@@ -1,0 +1,10 @@
+[package]
+name = "jfc-css"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+cssparser = "0.37"
+rustc-hash = "2"
+smallvec = "1"
