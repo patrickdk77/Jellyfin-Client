@@ -1,0 +1,158 @@
+use jfc_core::api::{Client, ImageKind, ImageOptions, Item, ItemsQuery, Result};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Page {
+    Home,
+    Favorites,
+    Search(String),
+    Library(String, String),
+    Details(String),
+    Themes,
+    Plugins,
+}
+
+#[derive(Clone, Default)]
+pub struct Content {
+    pub item: Option<Item>,
+    pub rows: Vec<(String, Vec<Item>)>,
+    pub more: bool,
+}
+
+impl Page {
+    pub fn route(&self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Favorites => "favorites",
+            Self::Search(_) => "search",
+            Self::Library(..) => "library",
+            Self::Details(_) => "details",
+            Self::Themes => "themes",
+            Self::Plugins => "plugins",
+        }
+    }
+
+    pub fn load(&self, client: &Client, start: usize, mut publish: impl FnMut(&Content) -> bool) -> Result<Content> {
+        let mut content = Content::default();
+        match self {
+            Self::Home => {
+                let views = client.views()?;
+                content.rows.push(("My Media".into(), views.clone()));
+                if !publish(&content) {
+                    return Ok(content);
+                }
+                for (name, items) in [
+                    ("Continue Watching", client.resume("Video", 16)),
+                    ("Next Up", client.next_up(None, 16)),
+                ] {
+                    if let Ok(items) = items
+                        && !items.is_empty()
+                    {
+                        content.rows.push((name.into(), items));
+                        if !publish(&content) {
+                            return Ok(content);
+                        }
+                    }
+                }
+                for view in views {
+                    if let Ok(items) = client.latest(&view.id, 16)
+                        && !items.is_empty()
+                    {
+                        content.rows.push((format!("Latest {}", view.name), items));
+                        if !publish(&content) {
+                            break;
+                        }
+                    }
+                }
+            }
+            Self::Details(id) => {
+                let item = client.item(id)?;
+                content.item = Some(item.clone());
+                if !publish(&content) {
+                    return Ok(content);
+                }
+                let (title, items) = match item.kind.as_str() {
+                    "Series" => ("Seasons", client.seasons(id)?),
+                    "Season" => (
+                        "Episodes",
+                        client.episodes(item.series_id.as_deref().unwrap_or_default(), Some(id))?,
+                    ),
+                    "Playlist" => ("Playlist", client.playlist_items(id)?),
+                    "MusicArtist" => ("Albums", client.albums(Some(id), &ItemsQuery::default())?.items),
+                    _ if item.is_folder => (
+                        "Items",
+                        client
+                            .items(&ItemsQuery {
+                                parent_id: Some(id.clone()),
+                                sort_by: vec!["SortName".into()],
+                                ..Default::default()
+                            })?
+                            .items,
+                    ),
+                    _ => ("More Like This", client.similar(id, 16).unwrap_or_default()),
+                };
+                if !items.is_empty() {
+                    content.rows.push((title.into(), items))
+                }
+            }
+            Self::Library(..) | Self::Favorites | Self::Search(_) => {
+                let mut query = ItemsQuery {
+                    start,
+                    limit: Some(60),
+                    sort_by: vec!["SortName".into()],
+                    ..Default::default()
+                };
+                let title = match self {
+                    Self::Library(id, name) => {
+                        query.parent_id = Some(id.clone());
+                        name.clone()
+                    }
+                    Self::Search(term) => {
+                        if term.is_empty() {
+                            return Ok(content);
+                        }
+                        query.recursive = true;
+                        query.search = Some(term.clone());
+                        query.sort_by.clear();
+                        "Search Results".into()
+                    }
+                    _ => {
+                        query.recursive = true;
+                        query.filters.push("IsFavorite".into());
+                        "Favorites".into()
+                    }
+                };
+                let result = client.items(&query)?;
+                content.more =
+                    !result.items.is_empty() && start + result.items.len() < result.total_record_count as usize;
+                content.rows.push((title, result.items));
+            }
+            _ => {}
+        }
+        Ok(content)
+    }
+}
+
+pub fn artwork(client: &Client, item: &Item, wide: bool) -> Option<String> {
+    let (id, kind, tag) = if wide && !item.backdrop_image_tags.is_empty() {
+        (&item.id, ImageKind::Backdrop, item.backdrop_image_tags.first())
+    } else if wide && let Some(id) = &item.parent_backdrop_item_id {
+        (id, ImageKind::Backdrop, item.parent_backdrop_image_tags.first())
+    } else if wide && item.image_tags.contains_key("Thumb") {
+        (&item.id, ImageKind::Thumb, item.image_tags.get("Thumb"))
+    } else {
+        (&item.id, ImageKind::Primary, item.image_tags.get("Primary"))
+    };
+    client
+        .image_url(
+            id,
+            kind,
+            &ImageOptions {
+                tag: tag.cloned(),
+                max_width: Some(if wide { 640 } else { 360 }),
+                format: Some("Jpg".into()),
+                quality: Some(88),
+                ..Default::default()
+            },
+        )
+        .ok()
+}
