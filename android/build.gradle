@@ -1,0 +1,36 @@
+plugins {
+    id 'com.android.application' version '9.1.1'
+}
+
+def releaseVersion = (file('../Cargo.toml').text =~ /(?m)^version = "([0-9.]+)"/)[0][1]
+def parts = releaseVersion.tokenize('.').collect { it.toInteger() }
+assert parts[1] < 1000 && parts[2] < 1000
+
+android {
+    namespace 'io.github.thororen1234.jellyfin'
+    compileSdk 36
+
+    defaultConfig {
+        minSdk 26
+        targetSdk 36
+        versionCode parts[0] * 1000000 + parts[1] * 1000 + parts[2]
+        versionName releaseVersion
+    }
+
+    signingConfigs {
+        release {
+            storeFile file(System.getenv('ANDROID_KEYSTORE_PATH') ?: 'missing.p12')
+            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+            keyAlias 'jellyfin-client'
+            keyPassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+        }
+        debug {
+            applicationIdSuffix '.debug'
+        }
+    }
+}
