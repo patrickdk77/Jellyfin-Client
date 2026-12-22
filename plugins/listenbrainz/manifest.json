@@ -1,0 +1,18 @@
+{
+    "id": "listenbrainz",
+    "name": "ListenBrainz",
+    "description": "Submit music listens after half a track or four minutes.",
+    "version": "1.0.0",
+    "permissions": [
+        "player",
+        "net:api.listenbrainz.org"
+    ],
+    "settings": [
+        {
+            "key": "token",
+            "label": "User token (stored locally in plain text)",
+            "type": "secret",
+            "default": ""
+        }
+    ]
+}

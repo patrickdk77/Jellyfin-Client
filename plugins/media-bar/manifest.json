@@ -1,0 +1,11 @@
+{
+    "id": "media-bar",
+    "name": "Media bar",
+    "description": "Rotate featured movies and shows on Home.",
+    "version": "1.0.0",
+    "permissions": [
+        "library",
+        "ui"
+    ],
+    "settings": []
+}

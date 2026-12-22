@@ -1,0 +1,29 @@
+{
+    "id": "enhanced",
+    "name": "Playback preferences",
+    "description": "Set subtitle size and default playback speed.",
+    "version": "1.0.0",
+    "permissions": [
+        "player"
+    ],
+    "settings": [
+        {
+            "key": "scale",
+            "label": "Subtitle scale",
+            "type": "number",
+            "min": 0.5,
+            "max": 3,
+            "step": 0.1,
+            "default": 1.2
+        },
+        {
+            "key": "rate",
+            "label": "Speed",
+            "type": "number",
+            "min": 0.25,
+            "max": 4,
+            "step": 0.25,
+            "default": 1
+        }
+    ]
+}

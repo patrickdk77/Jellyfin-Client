@@ -1,0 +1,11 @@
+{
+    "id": "intro-skipper",
+    "name": "Intro skipper",
+    "description": "Skip opening chapters marked Intro, Opening or OP.",
+    "version": "1.0.0",
+    "permissions": [
+        "player",
+        "library"
+    ],
+    "settings": []
+}

@@ -1,0 +1,11 @@
+{
+    "id": "home-sections",
+    "name": "Home sections",
+    "description": "Show favorites and collections on Home.",
+    "version": "1.0.0",
+    "permissions": [
+        "library",
+        "ui"
+    ],
+    "settings": []
+}

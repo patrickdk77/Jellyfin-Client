@@ -1,0 +1,18 @@
+{
+    "id": "discord",
+    "name": "Discord presence",
+    "description": "Show the current title in Discord.",
+    "version": "1.0.0",
+    "permissions": [
+        "player",
+        "discord"
+    ],
+    "settings": [
+        {
+            "key": "client",
+            "label": "Discord application ID",
+            "type": "text",
+            "default": ""
+        }
+    ]
+}

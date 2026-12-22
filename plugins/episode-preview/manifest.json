@@ -1,0 +1,12 @@
+{
+    "id": "episode-preview",
+    "name": "Episode list",
+    "description": "Choose another episode during playback.",
+    "version": "1.0.0",
+    "permissions": [
+        "library",
+        "ui",
+        "player"
+    ],
+    "settings": []
+}
