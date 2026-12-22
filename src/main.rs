@@ -112,18 +112,13 @@ impl Desktop {
                 cx.background_executor().timer(Duration::from_millis(delay)).await;
                 if this
                     .update_in(cx, |app, window, cx| {
-                        let finished = app.video.as_mut().is_some_and(|v| !v.tick(window));
+                        let finished = app.video.as_mut().is_some_and(|v| !v.tick(window, cx));
                         Plugins::tick(app, window, cx);
                         if finished && let Some(video) = app.video.take() {
                             app.reload(cx);
                             app.notice = video.error.unwrap_or_default();
                         }
-                        delay = if app.video.is_some() {
-                            cx.notify();
-                            33
-                        } else {
-                            100
-                        };
+                        delay = if app.video.is_some() { 33 } else { 100 };
                     })
                     .is_err()
                 {
@@ -264,6 +259,10 @@ impl Desktop {
             },
         });
         let Some(client) = self.client.clone() else { return };
+        if let Page::Custom(route) = &page {
+            self.plugins.render_page(route);
+            return;
+        }
         let offset = self.offset;
         self.loading = true;
         let (tx, rx) = flume::unbounded();

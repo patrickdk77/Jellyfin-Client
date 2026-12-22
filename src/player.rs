@@ -44,6 +44,7 @@ pub struct Video {
     closing: bool,
     fullscreen: bool,
     active: Instant,
+    controls_visible: bool,
     mouse: Point<Pixels>,
     skip: Option<Segment>,
     menu: Option<&'static str>,
@@ -100,6 +101,7 @@ impl Video {
             closing: false,
             fullscreen: window.is_fullscreen(),
             active: Instant::now(),
+            controls_visible: true,
             mouse: window.mouse_position(),
             skip: None,
             menu: None,
@@ -236,7 +238,7 @@ impl Video {
         }
     }
 
-    pub fn tick(&mut self, window: &mut Window) -> bool {
+    pub fn tick(&mut self, window: &mut Window, cx: &mut Context<super::Desktop>) -> bool {
         if let Some(events) = &self.events {
             for event in events.try_iter() {
                 match event {
@@ -283,6 +285,17 @@ impl Video {
             self.mouse = window.mouse_position();
             self.active = Instant::now();
         }
+        let state = self.player.state();
+        let visible = self.menu.is_some()
+            || self.active.elapsed() < Duration::from_secs(3)
+            || state.paused
+            || state.buffering
+            || !state.loaded
+            || self.skip.is_some();
+        if visible || self.controls_visible {
+            cx.notify();
+        }
+        self.controls_visible = visible;
         let Surface { host, top } = self.surface;
         unsafe {
             if IsIconic(top) != 0 || IsWindowVisible(top) == 0 {
@@ -378,7 +391,12 @@ impl Video {
             .into_any_element()
     }
 
-    pub fn view(&self, cx: &mut Context<super::Desktop>, slot: AnyElement) -> AnyElement {
+    pub fn view(
+        &self,
+        cx: &mut Context<super::Desktop>,
+        slot: AnyElement,
+        styles: &super::styles::Styles,
+    ) -> AnyElement {
         let state = self.player.state();
         let mut view = div()
             .size_full()
@@ -387,12 +405,7 @@ impl Video {
             .text_color(rgb(0xffffff))
             .text_sm()
             .bg(rgba(0x00000001));
-        let visible = self.menu.is_some()
-            || self.active.elapsed() < Duration::from_secs(3)
-            || state.paused
-            || state.buffering
-            || !state.loaded;
-        if visible {
+        if self.controls_visible {
             let status = if !state.loaded {
                 "Loading".into()
             } else if state.buffering {
@@ -433,7 +446,7 @@ impl Video {
                 ),
             );
         }
-        if !visible {
+        if !self.controls_visible {
             return view.into_any_element();
         }
         if let Some(kind) = self.menu
@@ -550,7 +563,10 @@ impl Video {
             .child(self.button("Audio", "Audio", cx))
             .child(self.button("Subtitle", "Subtitles", cx))
             .child(self.button("f", "Fullscreen", cx));
-        view.child(div().bg(rgba(0x090b10dd)).child(slot).child(seek).child(row))
-            .into_any_element()
+        view.child(styles.apply(
+            div().bg(rgba(0x090b10dd)).child(slot).child(seek).child(row),
+            "videoOsdBottom",
+        ))
+        .into_any_element()
     }
 }

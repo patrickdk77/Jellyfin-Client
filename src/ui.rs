@@ -204,7 +204,7 @@ impl Desktop {
                             .text_color(rgb(0xbebebe))
                             .child(item.genres.join("  /  ")),
                     )
-                    .child(self.plugins.slot("details", cx)),
+                    .child(self.plugins.slot("details", Some(&item), cx)),
             )
     }
 
@@ -216,7 +216,7 @@ impl Desktop {
             .px_8()
             .pb_8();
         if self.page == Page::Home {
-            view = view.child(self.plugins.slot("home", cx))
+            view = view.child(self.plugins.slot("home", None, cx))
         }
         if let Page::Search(_) = self.page {
             view = view.child(
@@ -381,8 +381,9 @@ impl Render for Desktop {
                 }
             }));
         if let Some(video) = &self.video {
-            let slot = self.plugins.slot("player", cx);
-            root = root.child(video.view(cx, slot));
+            let now = video.session.as_ref().and_then(|session| session.now_playing());
+            let slot = self.plugins.slot("player", now.as_ref().map(|n| &n.item), cx);
+            root = root.child(video.view(cx, slot, &self.styles));
         } else {
             root = self.styles.apply(root.bg(rgb(0x101010)), "backgroundContainer");
             if self.client.is_some() {
@@ -513,6 +514,14 @@ impl Render for Desktop {
             } else {
                 match self.page {
                     Page::Themes => self.styles.view(window, cx),
+                    Page::Custom(ref route) => div()
+                        .id("custom-page")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .px_8()
+                        .py_4()
+                        .child(self.plugins.slot(&format!("page/{route}"), None, cx))
+                        .into_any_element(),
                     Page::Plugins => div()
                         .id("plugins-page")
                         .size_full()

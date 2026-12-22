@@ -77,6 +77,7 @@ impl Styles {
         self.compiling = true;
         let themes = self.themes.clone();
         let plugins = self.plugins.clone();
+        let env = self.env;
         let task = cx.background_executor().spawn(async move {
             let loaded = themes.styles();
             let mut sheets = vec![css::Sheet {
@@ -104,11 +105,14 @@ impl Styles {
                 ..Default::default()
             }));
             sheets.extend(quick);
-            (css::Engine::compile(&sheets), themes.local_themes())
+            let engine = css::Engine::compile(&sheets);
+            let tokens = engine.root_variables(&env);
+            (engine, themes.local_themes(), tokens)
         });
         cx.spawn(async move |this, cx| {
-            let (engine, local) = task.await;
+            let (engine, local, tokens) = task.await;
             let _ = this.update(cx, |app, cx| {
+                app.plugins.engine.post(jfc_plugins::Event::ThemeChanged { tokens });
                 app.styles.engine = engine;
                 app.styles.local = local;
                 app.styles.compiling = false;

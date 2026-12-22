@@ -6,7 +6,7 @@ use jfc_core::{
     session::PlayOptions,
 };
 use jfc_plugins::{
-    Completion, Content, Engine, Host, HostCommand, HostRequest, HttpResponse, Message, Node, PlayerCommand,
+    Completion, Content, Engine, Host, HostCommand, HostRequest, HttpResponse, MenuPlace, Message, Node, PlayerCommand,
     PluginInfo, Registration, Server, Session, SettingKind, User, View as PluginView,
 };
 use serde_json::{Value, json};
@@ -42,6 +42,7 @@ pub struct Plugins {
     errors: Vec<String>,
     registrations: BTreeMap<u64, (String, Registration)>,
     views: HashMap<u64, PluginView>,
+    menus: HashMap<u64, (String, bool)>,
     presence: HashMap<String, (String, discord::Discord)>,
     dialog: Option<(String, HostRequest, Completion)>,
     initialized: bool,
@@ -61,6 +62,7 @@ impl Plugins {
             errors: vec![],
             registrations: BTreeMap::new(),
             views: HashMap::new(),
+            menus: HashMap::new(),
             presence: HashMap::new(),
             dialog: None,
             initialized: false,
@@ -113,6 +115,7 @@ impl Plugins {
         self.dialog = None;
         self.presence.clear();
         self.views.clear();
+        self.menus.clear();
         self.engine.set_session(Session {
             user: client.and_then(Client::session).map(|s| User {
                 id: s.user_id.clone(),
@@ -212,6 +215,15 @@ impl Plugins {
                 Message::Rendered { id, view: None, .. } => {
                     plugins.views.remove(&id);
                 }
+                Message::MenuVisible {
+                    id, item_id, visible, ..
+                } => {
+                    if let Some((current, shown)) = plugins.menus.get_mut(&id)
+                        && *current == item_id
+                    {
+                        *shown = visible;
+                    }
+                }
                 Message::Navigate { route, .. } if app.client.is_some() => match route.as_str() {
                     "home" => app.go(Page::Home, cx),
                     "favorites" => app.go(Page::Favorites, cx),
@@ -220,6 +232,12 @@ impl Plugins {
                     _ => {
                         if let Some(id) = route.strip_prefix("item/") {
                             app.open(id.into(), cx);
+                        } else if plugins
+                            .registrations
+                            .values()
+                            .any(|(_, reg)| matches!(reg, Registration::Page { route: r, .. } if *r == route))
+                        {
+                            app.go(Page::Custom(route), cx);
                         }
                     }
                 },
@@ -227,6 +245,28 @@ impl Plugins {
             }
         }
         let plugins = &mut app.plugins;
+        let playing = app.video.as_ref().and_then(|v| v.session.as_ref()?.now_playing());
+        plugins.menus.retain(|id, _| plugins.registrations.contains_key(id));
+        for (&id, (_, reg)) in &plugins.registrations {
+            let Registration::MenuItem {
+                place,
+                conditional: true,
+                ..
+            } = reg
+            else {
+                continue;
+            };
+            let item = match place {
+                MenuPlace::Player => playing.as_ref().map(|now| &now.item),
+                MenuPlace::Item => app.content.item.as_ref(),
+            };
+            if let Some(item) = item
+                && plugins.menus.get(&id).is_none_or(|(old, _)| old != &item.id)
+                && plugins.engine.request_menu(id, (*item.raw).clone())
+            {
+                plugins.menus.insert(id, (item.id.clone(), false));
+            }
+        }
         if css {
             app.styles.set_plugins(
                 plugins
@@ -444,6 +484,17 @@ impl Plugins {
                     }))),
             )
             .children(self.errors.clone());
+        let mut links = div().flex().flex_wrap().gap_2();
+        for (&id, (_, reg)) in &self.registrations {
+            if let Registration::NavItem { title, route, .. } = reg {
+                let route = route.clone();
+                links = links.child(
+                    button(title.clone(), format!("nav-{id}"))
+                        .on_click(cx.listener(move |app, _, _, cx| app.go(Page::Custom(route.clone()), cx))),
+                );
+            }
+        }
+        list = list.child(links);
         for info in &self.installed {
             let m = &info.manifest;
             let id = m.id.clone();
@@ -561,7 +612,15 @@ impl Plugins {
         list.into_any_element()
     }
 
-    pub fn slot(&self, name: &str, cx: &mut Context<Desktop>) -> AnyElement {
+    pub fn render_page(&self, route: &str) {
+        for (&id, (_, reg)) in &self.registrations {
+            if matches!(reg,Registration::Page{route:r,..} if r == route) {
+                self.engine.request_render(id, json!({"route":route}));
+            }
+        }
+    }
+
+    pub fn slot(&self, name: &str, item: Option<&jfc_core::api::Item>, cx: &mut Context<Desktop>) -> AnyElement {
         let mut container = div().flex().gap_2().when(name != "player", |v| v.flex_col());
         for (&id, (_, reg)) in &self.registrations {
             let initial = match reg {
@@ -575,11 +634,42 @@ impl Plugins {
                     Some(node.as_ref())
                 }
                 Registration::HomeSection { .. } if name == "home" => None,
+                Registration::Page { route, .. } if name.strip_prefix("page/") == Some(route.as_str()) => None,
+                Registration::MenuItem {
+                    place,
+                    title,
+                    types,
+                    conditional,
+                    on_click,
+                    ..
+                } => {
+                    let Some(item) = item else { continue };
+                    if !matches!(
+                        (name, place),
+                        ("details", MenuPlace::Item) | ("player", MenuPlace::Player)
+                    ) || types.as_ref().is_some_and(|types| !types.contains(&item.kind))
+                        || (*conditional
+                            && !self
+                                .menus
+                                .get(&id)
+                                .is_some_and(|(key, visible)| *visible && key == &item.id))
+                    {
+                        continue;
+                    }
+                    let raw = item.raw.clone();
+                    let handler = *on_click;
+                    container = container.child(button(title.clone(), format!("menu-{id}")).on_click(cx.listener(
+                        move |app, _, _, _| {
+                            app.plugins.engine.invoke(handler, (*raw).clone());
+                        },
+                    )));
+                    continue;
+                }
                 _ => continue,
             };
             let mut block = div().id(("plugin-slot", id as usize)).flex().flex_col().gap_2();
             let view = self.views.get(&id);
-            if let Registration::HomeSection { title, .. } = reg {
+            if let Registration::HomeSection { title, .. } | Registration::Page { title, .. } = reg {
                 if matches!(view,Some(PluginView::Items(items)) if items.is_empty()) {
                     continue;
                 }

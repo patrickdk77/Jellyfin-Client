@@ -9,6 +9,7 @@ pub enum Page {
     Details(String),
     Themes,
     Plugins,
+    Custom(String),
 }
 
 #[derive(Clone, Default)]
@@ -19,7 +20,7 @@ pub struct Content {
 }
 
 impl Page {
-    pub fn route(&self) -> &'static str {
+    pub fn route(&self) -> &str {
         match self {
             Self::Home => "home",
             Self::Favorites => "favorites",
@@ -28,6 +29,7 @@ impl Page {
             Self::Details(_) => "details",
             Self::Themes => "themes",
             Self::Plugins => "plugins",
+            Self::Custom(route) => route,
         }
     }
 
