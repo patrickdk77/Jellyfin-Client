@@ -350,6 +350,7 @@ fn main() {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         let store = Store::open().expect("Open settings");
+        Theme::global_mut(cx).font_size = px(0.16 * f32::from(store.get().ui.scale.clamp(75, 200)));
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()

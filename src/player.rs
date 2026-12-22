@@ -460,8 +460,9 @@ impl Video {
             };
             let mut menu = div()
                 .id("tracks")
-                .w(px(350.))
-                .max_h(px(250.))
+                .w(rems(21.875))
+                .max_w_full()
+                .max_h(rems(15.625))
                 .overflow_y_scroll()
                 .p_2()
                 .rounded_lg()
@@ -521,7 +522,7 @@ impl Video {
             .cursor_pointer()
             .child(
                 div()
-                    .h(px(4.))
+                    .h_1()
                     .bg(rgba(0xffffff55))
                     .child(div().h_full().w(relative(fraction as f32)).bg(rgb(0x00a4dc))),
             )

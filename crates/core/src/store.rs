@@ -165,6 +165,8 @@ pub struct WindowBounds {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ui {
+    pub scale: u16,
+    pub theme_colors: BTreeMap<String, BTreeMap<String, u32>>,
     pub home_sections: Vec<String>,
     pub backdrops: bool,
     pub theme_songs: bool,
@@ -177,6 +179,8 @@ pub struct Ui {
 impl Default for Ui {
     fn default() -> Self {
         Self {
+            scale: 100,
+            theme_colors: BTreeMap::new(),
             home_sections: ["views", "resume", "resume_audio", "live_tv", "next_up", "latest"]
                 .map(str::to_owned)
                 .to_vec(),

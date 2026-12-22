@@ -1,6 +1,9 @@
 use super::Desktop;
 use gpui_kit::{
-    component::input::{Textarea, TextareaState},
+    component::{
+        color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect},
+        input::{Textarea, TextareaState},
+    },
     prelude::*,
     *,
 };
@@ -25,7 +28,10 @@ pub struct Styles {
     local: Vec<themes::ThemeInfo>,
     selected: String,
     preview: Option<(String, Option<Arc<Image>>)>,
+    pickers: std::collections::HashMap<&'static str, Entity<ColorPickerState>>,
+    active: String,
     pub elegant: bool,
+    pub scale: f32,
 }
 
 impl Styles {
@@ -56,6 +62,9 @@ impl Styles {
                 .find_map(|s| catalog::find(s))
                 .map_or_else(|| "abyss".into(), |(t, _)| t.id.clone()),
             preview: None,
+            active: String::new(),
+            pickers: Default::default(),
+            scale: 1.,
             elegant: false,
             store,
             themes,
@@ -80,18 +89,24 @@ impl Styles {
 
     pub fn frame(&mut self, window: &Window, cx: &mut Context<Desktop>) {
         let size = window.viewport_size();
-        self.env.width = size.width.into();
-        self.env.height = size.height.into();
+        self.scale = window.rem_size() / px(16.);
+        self.env.width = f32::from(size.width) / self.scale;
+        self.env.height = f32::from(size.height) / self.scale;
         if !self.dirty || self.compiling {
             return;
         }
-        self.elegant = self
-            .store
-            .get()
+        let settings = self.store.get();
+        let active = settings
             .themes
             .enabled
             .iter()
-            .any(|s| s == "catalog:elegantfin/ElegantFin");
+            .find(|source| catalog::find(source).is_none_or(|(theme, v)| theme.variants.contains(v)))
+            .map_or("default", String::as_str);
+        if self.active != active {
+            self.active = active.into();
+            self.pickers.clear();
+        }
+        self.elegant = active == "catalog:elegantfin/ElegantFin";
         self.dirty = false;
         self.compiling = true;
         let themes = self.themes.clone();
@@ -139,6 +154,37 @@ impl Styles {
             });
         })
         .detach();
+    }
+
+    fn set_color(&self, key: &str, color: Option<Rgba>) {
+        self.store.update(|s| {
+            let colors = s.ui.theme_colors.entry(self.active.clone()).or_default();
+            if let Some(color) = color {
+                let channels = [color.r, color.g, color.b, color.a].map(|channel| (channel * 255.).round() as u8);
+                colors.insert(key.into(), u32::from_be_bytes(channels));
+            } else {
+                colors.remove(key);
+            }
+        });
+    }
+
+    pub fn custom_color(&self, key: &str) -> Option<Rgba> {
+        self.store
+            .get()
+            .ui
+            .theme_colors
+            .get(&self.active)?
+            .get(key)
+            .copied()
+            .map(rgba)
+    }
+
+    pub fn accent<T: Styled>(&self, el: T) -> T {
+        let Some(accent) = self.custom_color("accent") else {
+            return el;
+        };
+        let light = 0.299 * accent.r + 0.587 * accent.g + 0.114 * accent.b > 0.58;
+        el.bg(accent).text_color(if light { black() } else { white() })
     }
 
     pub fn apply<T: Styled>(&self, mut el: T, classes: &str) -> T {
@@ -274,16 +320,31 @@ impl Styles {
         let loaded = self.themes.styles();
         let settings = self.store.get();
         let enabled = &settings.themes.enabled;
-        let compact = window.viewport_size().width < px(800.);
+        let compact = self.env.width < 800.;
+        let stacked = self.env.width < 580.;
         let mut menu = div()
             .id("catalog")
             .h_full()
-            .overflow_y_scroll()
-            .w(px(if compact { 166. } else { 234. }))
+            .when(!stacked, |m| m.overflow_y_scroll())
+            .w(px(if compact { 166. } else { 234. }) * self.scale)
+            .when(stacked, |m| {
+                m.w_full()
+                    .h(rems(3.5))
+                    .flex()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .p_1()
+            })
             .flex_shrink_0()
             .p_3()
             .bg(rgba(0x00000030));
-        let entries = [("css", "QuickCSS"), ("local", "Local themes")].into_iter().chain(
+        let entries = [
+            ("appearance", "Appearance"),
+            ("css", "QuickCSS"),
+            ("local", "Local themes"),
+        ]
+        .into_iter()
+        .chain(
             catalog::themes()
                 .iter()
                 .filter(|t| !t.variants.is_empty() || !t.addons.is_empty())
@@ -306,6 +367,7 @@ impl Styles {
                     .mb_1()
                     .rounded_md()
                     .cursor_pointer()
+                    .when(stacked, |d| d.flex_shrink_0().whitespace_nowrap().mb_0().gap_1())
                     .when(id == self.selected, |d| d.bg(rgba(0xffffff22)))
                     .hover(|d| d.bg(rgba(0xffffff18)))
                     .child(div().flex_1().text_sm().child(name))
@@ -324,24 +386,113 @@ impl Styles {
             .h_full()
             .overflow_y_scroll()
             .p_5();
-        let mut heading = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .mb_4()
-            .child(div().flex_1().text_2xl().child(theme.map_or_else(
-                || {
-                    if self.selected == "css" {
-                        "QuickCSS"
-                    } else {
-                        "Local themes"
-                    }
-                },
-                |t| t.name.as_str(),
-            )));
+        let mut heading =
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .mb_4()
+                .flex_wrap()
+                .child(div().flex_1().text_2xl().child(theme.map_or_else(
+                    || {
+                        if self.selected == "appearance" {
+                            "Appearance"
+                        } else if self.selected == "css" {
+                            "QuickCSS"
+                        } else {
+                            "Local themes"
+                        }
+                    },
+                    |t| t.name.as_str(),
+                )));
         let mut sections = Vec::new();
         let mut preview = None;
-        if self.selected == "css" {
+        if self.selected == "appearance" {
+            let scale = settings.ui.scale.clamp(75, 200);
+            pane = pane.child(heading).child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .mb_5()
+                    .child(div().flex_1().min_w(rems(7.)).child("Interface scale"))
+                    .child(
+                        super::ui::button("smaller", "-")
+                            .on_click(cx.listener(|app, _, _, cx| app.change_scale(-10, cx))),
+                    )
+                    .child(div().w(rems(3.5)).text_center().child(format!("{scale}%")))
+                    .child(
+                        super::ui::button("larger", "+")
+                            .on_click(cx.listener(|app, _, _, cx| app.change_scale(10, cx))),
+                    )
+                    .child(
+                        super::ui::button("reset-scale", "Reset")
+                            .on_click(cx.listener(|app, _, _, cx| app.change_scale(0, cx))),
+                    ),
+            );
+            let name = catalog::find(&self.active).map_or_else(
+                || {
+                    self.local
+                        .iter()
+                        .find(|t| t.source == self.active)
+                        .map_or("Default", |t| &t.name)
+                },
+                |(_, v)| v.name.as_str(),
+            );
+            pane = pane.child(div().text_lg().mb_2().child(format!("{name} colors")));
+            for (key, label) in [
+                ("background", "Background"),
+                ("header", "Header"),
+                ("accent", "Accent"),
+                ("text", "Text"),
+            ] {
+                let value = self.custom_color(key);
+                let state = self
+                    .pickers
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let state = cx.new(|cx| {
+                            let picker = ColorPickerState::new(window, cx);
+                            if let Some(color) = value {
+                                picker.default_value(color)
+                            } else {
+                                picker
+                            }
+                        });
+                        cx.subscribe(&state, move |app, _, event: &ColorPickerEvent, cx| {
+                            let ColorPickerEvent::Change(color) = event;
+                            app.styles.set_color(key, color.map(Rgba::from));
+                            cx.notify();
+                        })
+                        .detach();
+                        state
+                    })
+                    .clone();
+                pane = pane.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .py_2()
+                        .items_center()
+                        .child(div().flex_1().min_w(rems(6.)).child(label))
+                        .child(
+                            div()
+                                .w(rems(11.))
+                                .max_w_full()
+                                .child(ColorSelect::new(&state).placeholder("Theme")),
+                        )
+                        .child(
+                            super::ui::button(key, "Reset").on_click(cx.listener(move |app, _, window, cx| {
+                                app.styles.set_color(key, None);
+                                state.update(cx, |s, cx| s.clear_value(window, cx));
+                                cx.notify();
+                            })),
+                        ),
+                );
+            }
+        } else if self.selected == "css" {
             heading = heading.child(
                 super::ui::button("apply", "Apply")
                     .bg(rgb(0x007fa9))
@@ -355,9 +506,10 @@ impl Styles {
                         cx.notify();
                     })),
             );
-            pane = pane
-                .child(heading)
-                .child(Textarea::new(&self.editor).h((window.viewport_size().height - px(200.)).max(px(160.))));
+            pane = pane.child(heading).child(
+                Textarea::new(&self.editor)
+                    .h((window.viewport_size().height - px(200.) * self.scale).max(px(160.) * self.scale)),
+            );
         } else {
             if theme.is_none() {
                 heading = heading.child(
@@ -416,7 +568,7 @@ impl Styles {
                         preview = Some(
                             img(image.clone())
                                 .w_full()
-                                .h(px(if compact { 180. } else { 310. }))
+                                .h(px(if compact { 180. } else { 310. }) * self.scale)
                                 .mt_5()
                                 .rounded_lg()
                                 .object_fit(ObjectFit::Contain),
@@ -511,7 +663,13 @@ impl Styles {
                 .chain(loaded.problems.iter().map(|p| format!("{}: {}", p.source, p.message)))
                 .map(|e| div().mt_3().text_color(rgb(0xffaaaa)).child(e)),
         );
-        div().size_full().flex().child(menu).child(pane).into_any_element()
+        div()
+            .size_full()
+            .flex()
+            .when(stacked, |d| d.flex_col())
+            .child(menu)
+            .child(pane.min_h_0())
+            .into_any_element()
     }
 }
 fn color(c: css::Rgba) -> Hsla {

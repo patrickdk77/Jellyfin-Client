@@ -40,6 +40,18 @@ fn brand() -> Div {
 }
 
 impl Desktop {
+    pub(super) fn change_scale(&mut self, delta: i16, cx: &mut Context<Self>) {
+        let current = self.store.get().ui.scale.clamp(75, 200);
+        let next = if delta == 0 {
+            100
+        } else {
+            current.saturating_add_signed(delta).clamp(75, 200)
+        };
+        self.store.update(|s| s.ui.scale = next);
+        Theme::update(cx, |theme| theme.font_size = px(0.16 * f32::from(next)));
+        cx.refresh_windows();
+    }
+
     fn artwork(&mut self, url: String) -> Option<Arc<Image>> {
         let client = self.client.as_ref()?;
         self.images
@@ -104,7 +116,7 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(rgb(0x00a4dc))
+                    .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc)))
                     .child("✓"),
             );
         } else if let Some(progress) = item.user_data.played_percentage {
@@ -115,7 +127,7 @@ impl Desktop {
                     .left_0()
                     .h_1()
                     .w(relative((progress as f32 / 100.).clamp(0., 1.)))
-                    .bg(rgb(0x00a4dc)),
+                    .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc))),
             );
         }
         self.styles
@@ -155,9 +167,10 @@ impl Desktop {
                             d.bg(rgb(0xe2e7ed))
                                 .text_color(rgb(0x121927))
                                 .rounded_full()
-                                .w(px(154.))
+                                .w(rems(9.625))
                                 .font_weight(FontWeight::SEMIBOLD)
                         })
+                        .map(|d| self.styles.accent(d))
                         .on_click(cx.listener(move |app, _, window, cx| {
                             app.play_queue(
                                 vec![media.clone()],
@@ -212,6 +225,7 @@ impl Desktop {
                     })),
             );
         }
+        let scale = window.rem_size() / px(16.);
         let wide = item.kind == "Episode";
         let backdrop = item.backdrop_image_tags.first().map(|tag| (&item.id, tag)).or_else(|| {
             item.parent_backdrop_item_id
@@ -225,7 +239,7 @@ impl Desktop {
         });
         let mut hero = div()
             .relative()
-            .mx(-px(32.))
+            .mx(-px(32.) * scale)
             .px_8()
             .py_6()
             .flex()
@@ -233,23 +247,32 @@ impl Desktop {
             .gap_6()
             .when(centered, |d| d.justify_center());
         if let Some((id, tag)) = backdrop {
-            hero = hero.min_h(px((f32::from(window.viewport_size().height) * 0.69).clamp(360., 760.)));
+            hero = hero.min_h(px(
+                (f32::from(window.viewport_size().height) * 0.69).clamp(360. * scale, 760. * scale)
+            ));
             if let Some(image) = self.detail_art(id, tag, ImageKind::Backdrop, 1920) {
                 hero = hero
                     .child(img(image).absolute().inset_0().size_full().object_fit(ObjectFit::Cover))
                     .child(div().absolute().inset_0().bg(linear_gradient(
                         180.,
                         linear_color_stop(rgba(0x03061030), 0.),
-                        linear_color_stop(rgba(if centered { 0x111827ff } else { 0x08090aff }), 1.),
+                        linear_color_stop(
+                            self.styles.custom_color("background").unwrap_or(rgba(if centered {
+                                0x111827ff
+                            } else {
+                                0x08090aff
+                            })),
+                            1.,
+                        ),
                     )));
             }
         }
-        if !centered && window.viewport_size().width > px(720.) {
+        if !centered && window.viewport_size().width > px(720.) * scale {
             hero = hero.child(
                 div()
                     .flex_shrink_0()
-                    .w(px(if wide { 260. } else { 185. }))
-                    .h(px(if wide { 146. } else { 278. }))
+                    .w(px(if wide { 260. } else { 185. }) * scale)
+                    .h(px(if wide { 146. } else { 278. }) * scale)
                     .child(self.picture(&item, wide)),
             );
         }
@@ -267,9 +290,9 @@ impl Desktop {
         if let Some(image) = logo {
             info = info.child(
                 div()
-                    .w(px(360.))
+                    .w(rems(22.5))
                     .max_w_full()
-                    .h(px(150.))
+                    .h(rems(9.375))
                     .child(img(image).size_full().object_fit(ObjectFit::Contain)),
             );
         } else {
@@ -310,7 +333,7 @@ impl Desktop {
                 .py_3();
             for person in item.people.iter().take(24) {
                 let mut face = div()
-                    .size(px(104.))
+                    .size(rems(6.5))
                     .rounded_full()
                     .bg(rgba(0xffffff15))
                     .flex()
@@ -328,7 +351,7 @@ impl Desktop {
                 }
                 cast = cast.child(
                     div()
-                        .w(px(124.))
+                        .w(rems(7.75))
                         .flex_shrink_0()
                         .flex()
                         .flex_col()
@@ -388,10 +411,11 @@ impl Desktop {
             let home = self.page == Page::Home;
             let library = home && index == 0;
             let wide = library || matches!(name.as_str(), "Continue Watching" | "Next Up" | "Episodes");
-            let area = f32::from(window.viewport_size().width) - 64.;
+            let scale = window.rem_size() / px(16.);
+            let area = f32::from(window.viewport_size().width) / scale - 64.;
             let cols = (area / if wide { 255. } else { 164. }).floor().max(1.);
             let width = ((area + 14.) / cols - 14.).floor();
-            let mut row = div().id(("row", index)).flex().gap(px(14.)).py_2().when_else(
+            let mut row = div().id(("row", index)).flex().gap(rems(0.875)).py_2().when_else(
                 home,
                 |d| {
                     d.overflow_x_scroll()
@@ -432,13 +456,13 @@ impl Desktop {
                     .id(("card", n))
                     .flex_shrink_0()
                     .cursor_pointer()
-                    .w(px(width))
+                    .w(px(width * scale))
                     .rounded_md()
                     .hover(|s| s.bg(rgb(0x303030)).text_color(rgb(0x43c9f7)))
                     .child(
                         div()
                             .w_full()
-                            .h(px(width * if wide { 0.5625 } else { 1.5 }))
+                            .h(px(width * scale * if wide { 0.5625 } else { 1.5 }))
                             .child(picture),
                     )
                     .child(
@@ -484,7 +508,7 @@ impl Desktop {
                 for (id, glyph, direction) in [("previous", "\u{e76b}", 1.), ("next", "\u{e76c}", -1.)] {
                     let handle = self.shelves[index].clone();
                     heading = heading.child(icon(id, glyph).h_8().on_click(cx.listener(move |_, _, _, cx| {
-                        let x = handle.offset().x + px(direction * cols * (width + 14.));
+                        let x = handle.offset().x + px(direction * scale * cols * (width + 14.));
                         handle.set_offset(point(x.clamp(-handle.max_offset().x, px(0.)), px(0.)));
                         cx.notify();
                     })));
@@ -528,6 +552,19 @@ impl Render for Desktop {
             .text_color(rgb(0xf6f6f6))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.control {
+                    let step = match event.keystroke.key.as_str() {
+                        "=" | "+" => Some(10),
+                        "-" => Some(-10),
+                        "0" => Some(0),
+                        _ => None,
+                    };
+                    if let Some(delta) = step {
+                        app.change_scale(delta, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 if app.client.is_some() && app.focus.is_focused(window) {
                     app.plugins.key(&event.keystroke);
                 }
@@ -543,9 +580,15 @@ impl Render for Desktop {
             let slot = self.plugins.slot("player", now.as_ref().map(|n| &n.item), cx);
             root = root.child(video.view(cx, slot, &self.styles));
         } else {
-            root = self.styles.apply(root.bg(rgb(0x101010)), "backgroundContainer");
+            root = self
+                .styles
+                .apply(root.bg(rgb(0x101010)), "backgroundContainer")
+                .when_some(self.styles.custom_color("background"), |d, c| d.bg(c))
+                .when_some(self.styles.custom_color("text"), |d, c| d.text_color(c));
             if self.client.is_some() {
-                let compact = window.viewport_size().width < px(830.);
+                let width = window.viewport_size().width / window.rem_size() * 16.;
+                let compact = width < 830.;
+                let stacked = width < 570.;
                 let mut header = div()
                     .flex()
                     .items_center()
@@ -592,6 +635,7 @@ impl Render for Desktop {
                                     .bg(rgb(if active { 0xe0e6ed } else { 0x101726 }))
                                     .text_color(rgb(if active { 0x121926 } else { 0xe0e6ed }))
                             })
+                            .when(active, |d| self.styles.accent(d))
                             .when(compact, |d| d.px_2().text_sm())
                             .on_click(cx.listener(move |app, _, _, cx| app.go(page.clone(), cx))),
                     );
@@ -630,8 +674,25 @@ impl Render for Desktop {
                                 app.go(Page::Home, cx);
                             })),
                     );
-                header = header.child(left).child(tabs).child(right);
-                root = root.child(self.styles.apply(header, "skinHeader"));
+                header = if stacked {
+                    header
+                        .flex_col()
+                        .h_auto()
+                        .px_2()
+                        .py_1()
+                        .child(div().w_full().flex().items_center().child(left).child(right))
+                        .child(tabs)
+                } else {
+                    header.child(left).child(tabs).child(right)
+                };
+                root = root.child(
+                    self.styles.apply(header, "skinHeader").when_some(
+                        self.styles
+                            .custom_color("header")
+                            .or_else(|| self.styles.custom_color("background")),
+                        |d, c| d.bg(c),
+                    ),
+                );
             }
             if let Some(update) = &self.update {
                 let label = if self.installer.is_some() {
@@ -712,7 +773,8 @@ impl Render for Desktop {
                 let mut form = div()
                     .flex()
                     .flex_col()
-                    .w(px(355.))
+                    .w(rems(22.1875))
+                    .max_w_full()
                     .gap_4()
                     .child(div().flex().justify_center().mb_5().child(brand()));
                 for (label, input) in [
@@ -744,7 +806,9 @@ impl Render for Desktop {
                     .flex()
                     .justify_center()
                     .items_center()
-                    .child(self.styles.apply(form, "readOnlyContent loginPage"))
+                    .id("login-scroll")
+                    .overflow_y_scroll()
+                    .child(self.styles.apply(form.flex_shrink_0(), "readOnlyContent loginPage"))
                     .into_any_element()
             } else {
                 match self.page {

@@ -508,7 +508,7 @@ impl Plugins {
             }
         }
         list = list.child(links);
-        let columns = ((f32::from(window.viewport_size().width) - 52.) / 280.)
+        let columns = ((window.viewport_size().width / window.rem_size() * 16. - 52.) / 280.)
             .floor()
             .clamp(1., 4.) as u16;
         let mut grid = div().grid().grid_cols(columns).gap_3().w_full();
@@ -846,8 +846,9 @@ impl Plugins {
         };
         let mut panel = div()
             .id("plugin-dialog")
-            .w(px(480.))
-            .max_h(px(480.))
+            .w(rems(30.))
+            .max_w_full()
+            .max_h(rems(30.))
             .overflow_y_scroll()
             .bg(rgb(0x242424))
             .rounded_lg()
