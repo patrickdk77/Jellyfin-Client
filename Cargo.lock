@@ -3757,10 +3757,16 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 name = "jellyfin-client"
 version = "0.1.0"
 dependencies = [
+ "flume",
  "gpui-kit",
  "jfc-core",
  "jfc-css",
  "jfc-plugins",
+ "raw-window-handle",
+ "serde_json",
+ "ureq",
+ "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -10,6 +10,12 @@ license = "GPL-3.0-only"
 
 [dependencies]
 gpui-kit = "1.1.0"
+flume = "0.12"
+serde_json = "1"
+url = "2"
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier", "gzip", "json"] }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
 jfc-core = { path = "crates/core" }
 jfc-css = { path = "crates/css" }
 jfc-plugins = { path = "crates/plugins" }
