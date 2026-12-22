@@ -5,6 +5,7 @@ mod player;
 mod plugins;
 mod styles;
 mod ui;
+mod update;
 
 use browse::{Content, Page};
 use gpui_kit::{
@@ -38,6 +39,9 @@ struct Desktop {
     search: Entity<InputState>,
     focus: FocusHandle,
     notice: String,
+    update: Option<update::Update>,
+    downloading: bool,
+    installer: Option<update::Installer>,
     page: Page,
     history: Vec<(Page, usize)>,
     offset: usize,
@@ -146,6 +150,9 @@ impl Desktop {
             search,
             focus: cx.focus_handle(),
             notice: String::new(),
+            update: None,
+            downloading: false,
+            installer: None,
             page: Page::Home,
             history: vec![],
             offset: 0,
@@ -157,6 +164,18 @@ impl Desktop {
             art,
             generation,
         };
+        if update::KEY.is_some_and(|key| !key.is_empty()) {
+            let check = cx.background_spawn(async { update::Update::check().ok().flatten() });
+            cx.spawn(async move |this, cx| {
+                if let Some(update) = check.await {
+                    let _ = this.update(cx, |app, cx| {
+                        app.update = Some(update);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
         if active.is_some() {
             app.login(active, window, cx)
         }

@@ -454,6 +454,62 @@ impl Render for Desktop {
                 header = header.child(left).child(tabs).child(right);
                 root = root.child(self.styles.apply(header, "skinHeader"));
             }
+            if let Some(update) = &self.update {
+                let label = if self.installer.is_some() {
+                    "Restart and install"
+                } else {
+                    "Download"
+                };
+                root = root.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .py_2()
+                        .child(format!("Jellyfin Client {}", update.version))
+                        .child(button("update", label).on_click(cx.listener(|app, _, _, cx| {
+                            if let Some(installer) = &app.installer {
+                                match app.store.flush().and_then(|_| installer.install()) {
+                                    Ok(()) => cx.quit(),
+                                    Err(e) => {
+                                        app.notice = e.to_string();
+                                        cx.notify()
+                                    }
+                                }
+                            } else if !app.downloading
+                                && let Some(update) = app.update.take()
+                            {
+                                app.downloading = true;
+                                let task = cx.background_spawn(async move {
+                                    let result = update.download().map_err(|e| e.to_string());
+                                    (update, result)
+                                });
+                                cx.spawn(async move |this, cx| {
+                                    let (update, result) = task.await;
+                                    let _ = this.update(cx, |app, cx| {
+                                        app.downloading = false;
+                                        app.update = Some(update);
+                                        match result {
+                                            Ok(path) => app.installer = Some(path),
+                                            Err(e) => app.notice = format!("Update failed. {e}"),
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                                cx.notify();
+                            }
+                        })))
+                        .child(button("later", "Later").on_click(cx.listener(|app, _, _, cx| {
+                            app.update = None;
+                            app.installer = None;
+                            cx.notify();
+                        }))),
+                );
+            } else if self.downloading {
+                root = root.child(div().p_3().child("Downloading update..."));
+            }
             if !self.notice.is_empty() {
                 root = root.child(
                     div()

@@ -3757,13 +3757,17 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 name = "jellyfin-client"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "flume",
  "gpui-kit",
  "jfc-core",
  "jfc-css",
  "jfc-plugins",
+ "minisign-verify",
  "raw-window-handle",
+ "semver",
  "serde_json",
+ "tempfile",
  "ureq",
  "url",
  "windows-sys 0.61.2",
@@ -4394,6 +4398,12 @@ dependencies = [
  "mime",
  "unicase",
 ]
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"
