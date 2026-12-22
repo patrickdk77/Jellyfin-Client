@@ -1,0 +1,64 @@
+# Architecture
+
+A native Jellyfin client in Rust and gpui. Themes and plugins run in the client, so any server works unmodified.
+
+## Crates
+
+| Path | Name | Job | May depend on gpui |
+| --- | --- | --- | --- |
+| `crates/css` | `jfc-css` | Parse CSS, match selectors, return computed styles | No |
+| `crates/plugins` | `jfc-plugins` | Run JavaScript and TypeScript plugins on their own thread | No |
+| `crates/core` | `jfc-core` | Jellyfin API, sessions, settings, theme store, mpv | No |
+| `src` | `jellyfin-client` | The gpui app | Yes |
+
+The three library crates do not depend on each other. The app connects them.
+
+User data lives in `%APPDATA%/jellyfin-client`, or in `JELLYFIN_CLIENT_DIR` when set. Tests always set it.
+
+```text
+settings.json
+quick.css
+themes/<name>.css
+themes/cache/
+plugins/<id>/manifest.json
+plugins/<id>/index.ts
+plugins/<id>/data.json
+```
+
+## Playback never waits for JavaScript
+
+- mpv decodes and renders on its own threads into its own window. The gpui window is transparent above it during playback and draws the controls.
+- The plugin engine has one thread at below normal priority. It starts when the first plugin is enabled and stops when the last is disabled.
+- Events to plugins go through a bounded queue with `try_send`. A full queue drops the event. Position events are coalesced to one per second, latest wins.
+- Every call into a plugin has a time budget and the engine has a memory limit. A plugin that exceeds its budget three times is disabled and reported.
+- The app never blocks on an answer from a plugin. Plugins push UI trees and settings, and the app draws the last one it received.
+- Work that needs exact timing is declared in advance. A plugin sends skip segments, and `jfc-core` performs the skip.
+
+## Themes
+
+Elements carry the tag, id and class names jellyfin-web uses, such as `.skinHeader`, `.card`, `.cardBox` and `.cardImageContainer`. Jellyfin themes are loaded from their own CSS. Rules for things gpui cannot draw are ignored.
+
+The cascade is: built-in base sheet, enabled themes in order, plugin styles, QuickCSS.
+
+The CSS engine is based on the one in Equicord-2 (GPL-3.0).
+
+## Plugins
+
+A plugin is a folder with a `manifest.json` and an `index.ts` or `index.js`.
+
+```json
+{
+    "id": "sleep-timer",
+    "name": "Sleep Timer",
+    "version": "1.0.0",
+    "author": "you",
+    "description": "Pauses playback after a delay",
+    "main": "index.ts",
+    "permissions": ["player", "ui", "net:api.example.com"],
+    "settings": [
+        { "key": "minutes", "type": "number", "label": "Minutes", "default": 30, "min": 1, "max": 240 }
+    ]
+}
+```
+
+Permissions are `library` (read the server), `library:write`, `player`, `ui`, `styles`, `notifications`, `discord` and `net:<host>`. A plugin never receives the access token. Library requests go through the app, which adds it. There is no file system or process access.
