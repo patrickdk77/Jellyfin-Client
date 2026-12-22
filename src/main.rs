@@ -27,6 +27,19 @@ use plugins::Plugins;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use styles::Styles;
 
+fn art_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
+    let format = if bytes.starts_with(b"\x89PNG") {
+        ImageFormat::Png
+    } else if bytes.starts_with(b"\xff\xd8") {
+        ImageFormat::Jpeg
+    } else if bytes.get(8..12) == Some(b"WEBP") {
+        ImageFormat::Webp
+    } else {
+        return None;
+    };
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
 struct Desktop {
     store: Store,
     styles: Styles,
@@ -84,10 +97,7 @@ impl Desktop {
                     if generation.load(std::sync::atomic::Ordering::Relaxed) != epoch {
                         continue;
                     }
-                    let image = client
-                        .fetch(&url)
-                        .ok()
-                        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes)));
+                    let image = client.fetch(&url).ok().and_then(art_image);
                     if tx.send((url, image, epoch)).is_err() {
                         break;
                     }

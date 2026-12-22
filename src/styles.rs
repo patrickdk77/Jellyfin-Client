@@ -9,7 +9,7 @@ use jfc_core::{
     themes::{self, ThemeStore, catalog},
 };
 use jfc_css as css;
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc, time::Duration};
 
 pub struct Styles {
     store: Store,
@@ -23,6 +23,9 @@ pub struct Styles {
     compiling: bool,
     error: Option<String>,
     local: Vec<themes::ThemeInfo>,
+    selected: String,
+    preview: Option<(String, Option<Arc<Image>>)>,
+    pub elegant: bool,
 }
 
 impl Styles {
@@ -45,6 +48,15 @@ impl Styles {
         })
         .detach();
         Ok(Self {
+            selected: store
+                .get()
+                .themes
+                .enabled
+                .iter()
+                .find_map(|s| catalog::find(s))
+                .map_or_else(|| "abyss".into(), |(t, _)| t.id.clone()),
+            preview: None,
+            elegant: false,
             store,
             themes,
             editor,
@@ -73,6 +85,13 @@ impl Styles {
         if !self.dirty || self.compiling {
             return;
         }
+        self.elegant = self
+            .store
+            .get()
+            .themes
+            .enabled
+            .iter()
+            .any(|s| s == "catalog:elegantfin/ElegantFin");
         self.dirty = false;
         self.compiling = true;
         let themes = self.themes.clone();
@@ -251,135 +270,249 @@ impl Styles {
         el
     }
 
-    pub fn view(&self, _: &mut Window, cx: &mut Context<Desktop>) -> AnyElement {
+    pub fn view(&mut self, window: &mut Window, cx: &mut Context<Desktop>) -> AnyElement {
         let loaded = self.themes.styles();
         let settings = self.store.get();
-        let mut view = div()
-            .id("themes")
-            .size_full()
+        let enabled = &settings.themes.enabled;
+        let compact = window.viewport_size().width < px(800.);
+        let mut menu = div()
+            .id("catalog")
+            .h_full()
             .overflow_y_scroll()
-            .px_8()
-            .py_4()
-            .child(div().text_2xl().mb_3().child("QuickCSS"))
-            .child(Textarea::new(&self.editor).h(px(150.)))
-            .child(
+            .w(px(if compact { 166. } else { 234. }))
+            .flex_shrink_0()
+            .p_3()
+            .bg(rgba(0x00000030));
+        let entries = [("css", "QuickCSS"), ("local", "Local themes")].into_iter().chain(
+            catalog::themes()
+                .iter()
+                .filter(|t| !t.variants.is_empty() || !t.addons.is_empty())
+                .map(|t| (t.id.as_str(), t.name.as_str())),
+        );
+        for (id, name) in entries {
+            let active = enabled.iter().any(|s| {
+                catalog::find(s).map_or_else(
+                    || id == "local" && self.local.iter().any(|t| t.source == *s),
+                    |(t, _)| t.id == id,
+                )
+            });
+            menu = menu.child(
                 div()
+                    .id(id)
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .mt_2()
-                    .mb_6()
-                    .child(
-                        div()
-                            .id("save-css")
-                            .cursor_pointer()
-                            .rounded_md()
-                            .bg(rgb(0x00a4dc))
-                            .text_color(white())
-                            .px_4()
-                            .py_2()
-                            .child("Apply")
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                let styles = &mut app.styles;
-                                styles.error = styles
-                                    .themes
-                                    .set_quick_css(&styles.editor.read(cx).value())
-                                    .err()
-                                    .map(|e| e.to_string());
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("themes-dir")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .child("Open themes folder")
-                            .on_click(
-                                cx.listener(|app, _, _, cx| cx.open_with_system(&app.styles.themes.themes_dir())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("themes-refresh")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .child(if loaded.loading { "Loading..." } else { "Refresh" })
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.styles.themes.refresh();
-                                app.styles.dirty = true;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .children(
-                self.error
-                    .iter()
-                    .cloned()
-                    .chain(loaded.problems.iter().map(|p| format!("{}: {}", p.source, p.message)))
-                    .map(|e| div().text_color(rgb(0xffaaaa)).child(e)),
+                    .px_3()
+                    .py_2()
+                    .mb_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(id == self.selected, |d| d.bg(rgba(0xffffff22)))
+                    .hover(|d| d.bg(rgba(0xffffff18)))
+                    .child(div().flex_1().text_sm().child(name))
+                    .when(active, |d| d.child(div().size_2().rounded_full().bg(rgb(0x36c9ff))))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.styles.selected = id.into();
+                        cx.notify();
+                    })),
             );
-        let mut groups = vec![(
-            "Local themes".to_string(),
-            self.local
-                .iter()
-                .map(|t| (t.source.clone(), t.name.clone()))
-                .collect::<Vec<_>>(),
-        )];
-        for theme in catalog::themes() {
-            let variants = theme
-                .variants
-                .iter()
-                .chain(&theme.addons)
-                .map(|v| (theme.source(v), v.name.clone()))
-                .collect();
-            groups.push((theme.name.clone(), variants));
         }
-        for (name, items) in groups {
-            if items.is_empty() {
+        let theme = catalog::themes().iter().find(|t| t.id == self.selected);
+        let mut pane = div()
+            .id(SharedString::from(format!("theme-{}", self.selected)))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .p_5();
+        let mut heading = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .mb_4()
+            .child(div().flex_1().text_2xl().child(theme.map_or_else(
+                || {
+                    if self.selected == "css" {
+                        "QuickCSS"
+                    } else {
+                        "Local themes"
+                    }
+                },
+                |t| t.name.as_str(),
+            )));
+        let mut sections = Vec::new();
+        let mut preview = None;
+        if self.selected == "css" {
+            heading = heading.child(
+                super::ui::button("apply", "Apply")
+                    .bg(rgb(0x007fa9))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        let styles = &mut app.styles;
+                        styles.error = styles
+                            .themes
+                            .set_quick_css(&styles.editor.read(cx).value())
+                            .err()
+                            .map(|e| e.to_string());
+                        cx.notify();
+                    })),
+            );
+            pane = pane
+                .child(heading)
+                .child(Textarea::new(&self.editor).h((window.viewport_size().height - px(200.)).max(px(160.))));
+        } else {
+            if theme.is_none() {
+                heading = heading.child(
+                    super::ui::button("folder", "Open folder")
+                        .on_click(cx.listener(|app, _, _, cx| cx.open_with_system(&app.styles.themes.themes_dir()))),
+                );
+            }
+            pane = pane.child(heading.child(
+                super::ui::button("refresh", if loaded.loading { "Loading..." } else { "Refresh" }).on_click(
+                    cx.listener(|app, _, _, cx| {
+                        app.styles.preview = None;
+                        app.styles.themes.refresh();
+                        app.styles.dirty = true;
+                        cx.notify();
+                    }),
+                ),
+            ));
+            if let Some(t) = theme {
+                pane = pane.child(div().text_sm().opacity(0.75).mb_4().child(format!("By {}", t.author)));
+                if let Some(url) = t.previews.first().and_then(|p| themes::normalize_link(p)) {
+                    if self.preview.as_ref().is_none_or(|(key, _)| key != &url) {
+                        self.preview = Some((url.clone(), None));
+                        let request = url.clone();
+                        let task = cx.background_spawn(async move {
+                            let agent: ureq::Agent = ureq::Agent::config_builder()
+                                .https_only(true)
+                                .tls_config(jfc_core::api::tls_config())
+                                .timeout_global(Some(Duration::from_secs(12)))
+                                .build()
+                                .into();
+                            let bytes = agent
+                                .get(&request)
+                                .call()
+                                .ok()?
+                                .body_mut()
+                                .with_config()
+                                .limit(12 * 1024 * 1024)
+                                .read_to_vec()
+                                .ok()?;
+                            super::art_image(bytes)
+                        });
+                        cx.spawn(async move |this, cx| {
+                            let image = task.await;
+                            let _ = this.update(cx, |app, cx| {
+                                if let Some((key, preview)) = &mut app.styles.preview
+                                    && *key == url
+                                {
+                                    *preview = image;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                    if let Some((_, Some(image))) = &self.preview {
+                        preview = Some(
+                            img(image.clone())
+                                .w_full()
+                                .mt_5()
+                                .rounded_lg()
+                                .object_fit(ObjectFit::Contain),
+                        );
+                    }
+                }
+                for (title, choices) in [("Variants", &t.variants), ("Add-ons", &t.addons)] {
+                    sections.push((
+                        title,
+                        choices
+                            .iter()
+                            .map(|v| (t.source(v), v.name.clone()))
+                            .collect::<Vec<_>>(),
+                    ));
+                }
+            } else {
+                if self.local.is_empty() {
+                    pane = pane.child("No local themes");
+                }
+                sections.push((
+                    "Installed",
+                    self.local.iter().map(|t| (t.source.clone(), t.name.clone())).collect(),
+                ));
+            }
+        }
+        for (title, choices) in sections {
+            if choices.is_empty() {
                 continue;
             }
-            view =
-                view.child(div().mt_4().mb_2().text_lg().child(name))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(items.into_iter().map(|(source, label)| {
-                                let enabled = settings.themes.enabled.contains(&source);
-                                div()
-                                    .id(SharedString::from(source.clone()))
-                                    .cursor_pointer()
-                                    .rounded_md()
-                                    .px_3()
-                                    .py_2()
-                                    .text_sm()
-                                    .bg(rgb(if enabled { 0x007fa9 } else { 0x333339 }))
-                                    .hover(|s| s.bg(rgb(0x466070)))
-                                    .child(label)
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        let styles = &mut app.styles;
-                                        styles.store.update(|settings| {
-                                            let list = &mut settings.themes.enabled;
-                                            if list.contains(&source) {
-                                                list.retain(|s| s != &source)
-                                            } else {
-                                                list.push(source.clone())
+            let base = title == "Variants";
+            pane = pane
+                .child(div().mt_5().mb_2().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(
+                    div()
+                        .grid()
+                        .grid_cols(if compact || choices.len() == 1 { 1 } else { 2 })
+                        .gap_2()
+                        .children(choices.into_iter().map(|(source, label)| {
+                            let active = enabled.contains(&source);
+                            div()
+                                .id(SharedString::from(source.clone()))
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .cursor_pointer()
+                                .p_3()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(if active { rgb(0x38bdec).into() } else { rgba(0xffffff18) })
+                                .bg(rgba(if active { 0x008ab532 } else { 0xffffff09 }))
+                                .hover(|d| d.bg(rgba(0xffffff18)))
+                                .child(
+                                    div()
+                                        .size_4()
+                                        .flex_shrink_0()
+                                        .rounded_sm()
+                                        .when(base, |d| d.rounded_full())
+                                        .border_1()
+                                        .border_color(rgba(0xffffff77))
+                                        .when(active, |d| d.bg(rgb(0x20b5ee))),
+                                )
+                                .child(div().text_sm().child(label))
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    let styles = &mut app.styles;
+                                    styles.store.update(|settings| {
+                                        let list = &mut settings.themes.enabled;
+                                        if base {
+                                            list.retain(|s| {
+                                                catalog::find(s).is_none_or(|(t, v)| {
+                                                    !active && Some(t) == theme && t.addons.contains(v)
+                                                })
+                                            });
+                                            if !active {
+                                                list.insert(0, source.clone());
                                             }
-                                        });
-                                        styles.themes.configure(styles.store.get().themes.clone());
-                                        cx.notify();
-                                    }))
-                            })),
-                    );
+                                        } else if active {
+                                            list.retain(|s| s != &source);
+                                        } else {
+                                            list.push(source.clone());
+                                        }
+                                    });
+                                    styles.themes.configure(styles.store.get().themes.clone());
+                                    cx.notify();
+                                }))
+                        })),
+                );
         }
-        view.into_any_element()
+        pane = pane.children(preview).children(
+            self.error
+                .iter()
+                .cloned()
+                .chain(loaded.problems.iter().map(|p| format!("{}: {}", p.source, p.message)))
+                .map(|e| div().mt_3().text_color(rgb(0xffaaaa)).child(e)),
+        );
+        div().size_full().flex().child(menu).child(pane).into_any_element()
     }
 }
-
 fn color(c: css::Rgba) -> Hsla {
     Rgba {
         r: c.r,
