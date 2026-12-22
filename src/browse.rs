@@ -165,3 +165,22 @@ pub fn artwork(client: &Client, item: &Item, wide: bool) -> Option<String> {
         )
         .ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portrait_uses_series_poster_and_wide_uses_episode_still() {
+        let client = Client::new("https://example.invalid", "test").unwrap();
+        let episode: Item = serde_json::from_value(serde_json::json!({
+            "Id":"episode","Type":"Episode","SeriesId":"series","SeriesPrimaryImageTag":"poster",
+            "ImageTags":{"Primary":"still"},"ParentBackdropItemId":"series"
+        }))
+        .unwrap();
+        let portrait = artwork(&client, &episode, false).unwrap();
+        assert!(portrait.contains("/Items/series/Images/Primary?") && portrait.contains("tag=poster"));
+        let wide = artwork(&client, &episode, true).unwrap();
+        assert!(wide.contains("/Items/episode/Images/Primary?") && wide.contains("tag=still"));
+    }
+}

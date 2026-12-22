@@ -1,5 +1,6 @@
 use super::*;
 use gpui_kit::component::input::Input;
+use jfc_core::api::{ImageKind, ImageOptions};
 
 pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
@@ -12,7 +13,7 @@ pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
         .rounded_md()
         .bg(rgb(0x292929))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(0x404040)))
+        .hover(|s| s.bg(rgb(0x404040)).text_color(white()))
         .child(label.into())
 }
 
@@ -39,6 +40,39 @@ fn brand() -> Div {
 }
 
 impl Desktop {
+    fn artwork(&mut self, url: String) -> Option<Arc<Image>> {
+        let client = self.client.as_ref()?;
+        self.images
+            .entry(url.clone())
+            .or_insert_with(|| {
+                let _ = self.art.send((
+                    client.clone(),
+                    url,
+                    self.generation.load(std::sync::atomic::Ordering::Relaxed),
+                ));
+                None
+            })
+            .clone()
+    }
+
+    fn detail_art(&mut self, id: &str, tag: &str, kind: ImageKind, width: u32) -> Option<Arc<Image>> {
+        let format = if matches!(kind, ImageKind::Logo) { "Png" } else { "Jpg" };
+        let url = self
+            .client
+            .as_ref()?
+            .image_url(
+                id,
+                kind,
+                &ImageOptions {
+                    tag: Some(tag.into()),
+                    max_width: Some(width),
+                    format: Some(format.into()),
+                    ..Default::default()
+                },
+            )
+            .ok()?;
+        self.artwork(url)
+    }
     fn picture(&mut self, item: &Item, wide: bool) -> Div {
         let mut frame = div()
             .relative()
@@ -46,20 +80,18 @@ impl Desktop {
             .bg(rgb(0x252a31))
             .overflow_hidden()
             .rounded_md();
+
         if let Some(client) = &self.client
             && let Some(url) = browse::artwork(client, item, wide)
+            && let Some(image) = self.artwork(url)
         {
-            let image = self.images.entry(url.clone()).or_insert_with(|| {
-                let _ = self.art.send((
-                    client.clone(),
-                    url,
-                    self.generation.load(std::sync::atomic::Ordering::Relaxed),
-                ));
-                None
-            });
-            if let Some(image) = image {
-                frame = frame.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover));
-            }
+            frame = frame.child(
+                img(image)
+                    .size_full()
+                    .rounded_md()
+                    .when(self.styles.elegant, |i| i.rounded_xl())
+                    .object_fit(ObjectFit::Cover),
+            );
         }
         if item.user_data.played {
             frame = frame.child(
@@ -90,7 +122,7 @@ impl Desktop {
             .apply(frame, "card > cardBox > cardScalable > cardImageContainer")
     }
 
-    fn details(&mut self, item: Item, cx: &mut Context<Self>) -> Div {
+    fn details(&mut self, item: Item, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut meta = Vec::new();
         if let Some(year) = item.production_year {
             meta.push(year.to_string())
@@ -104,7 +136,8 @@ impl Desktop {
         if let Some(score) = item.community_rating {
             meta.push(format!("★ {score:.1}"))
         }
-        let mut actions = div().flex().flex_wrap().gap_2();
+        let centered = self.styles.elegant && matches!(item.kind.as_str(), "Movie" | "Series" | "Episode" | "Season");
+        let mut actions = div().flex().flex_wrap().gap_2().when(centered, |d| d.justify_center());
         if !item.is_folder && matches!(item.media_type.as_str(), "Audio" | "Video") {
             let start = item.resume_position();
             for (label, position) in [("Resume", start), ("Play", 0.)] {
@@ -114,7 +147,17 @@ impl Desktop {
                 let media = item.clone();
                 actions = actions.child(
                     self.styles
-                        .apply(button(label, label).bg(rgb(0x008bb9)), "button-submit btnPlay")
+                        .apply(
+                            button(label, label).bg(rgb(0x008bb9)),
+                            "mainDetailButtons > button-submit btnPlay",
+                        )
+                        .when(centered, |d| {
+                            d.bg(rgb(0xe2e7ed))
+                                .text_color(rgb(0x121927))
+                                .rounded_full()
+                                .w(px(154.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                        })
                         .on_click(cx.listener(move |app, _, window, cx| {
                             app.play_queue(
                                 vec![media.clone()],
@@ -136,6 +179,7 @@ impl Desktop {
             let id = item.id.clone();
             actions = actions.child(
                 button(label, label)
+                    .when(centered, |b| b.rounded_full().bg(rgba(0x10182788)))
                     .when(active, |b| {
                         b.text_color(rgb(if favorite { 0xff5465 } else { 0x00b4ed }))
                     })
@@ -169,45 +213,148 @@ impl Desktop {
             );
         }
         let wide = item.kind == "Episode";
-        div()
+        let backdrop = item.backdrop_image_tags.first().map(|tag| (&item.id, tag)).or_else(|| {
+            item.parent_backdrop_item_id
+                .as_ref()
+                .zip(item.parent_backdrop_image_tags.first())
+        });
+        let logo = item.image_tags.get("Logo").map(|tag| (&item.id, tag)).or_else(|| {
+            item.parent_logo_item_id
+                .as_ref()
+                .zip(item.parent_logo_image_tag.as_ref())
+        });
+        let mut hero = div()
+            .relative()
+            .mx(-px(32.))
+            .px_8()
+            .py_6()
             .flex()
+            .items_end()
             .gap_6()
-            .py_4()
-            .child(
+            .when(centered, |d| d.justify_center());
+        if let Some((id, tag)) = backdrop {
+            hero = hero.min_h(px((f32::from(window.viewport_size().height) * 0.69).clamp(360., 760.)));
+            if let Some(image) = self.detail_art(id, tag, ImageKind::Backdrop, 1920) {
+                hero = hero
+                    .child(img(image).absolute().inset_0().size_full().object_fit(ObjectFit::Cover))
+                    .child(div().absolute().inset_0().bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgba(0x03061030), 0.),
+                        linear_color_stop(rgba(if centered { 0x111827ff } else { 0x08090aff }), 1.),
+                    )));
+            }
+        }
+        if !centered && window.viewport_size().width > px(720.) {
+            hero = hero.child(
                 div()
                     .flex_shrink_0()
                     .w(px(if wide { 260. } else { 185. }))
                     .h(px(if wide { 146. } else { 278. }))
                     .child(self.picture(&item, wide)),
-            )
+            );
+        }
+        let mut info = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .when(centered, |d| d.items_center().text_center());
+        let logo = logo
+            .filter(|_| !wide)
+            .and_then(|(id, tag)| self.detail_art(id, tag, ImageKind::Logo, 720));
+        if let Some(image) = logo {
+            info = info.child(
+                div()
+                    .w(px(360.))
+                    .max_w_full()
+                    .h(px(150.))
+                    .child(img(image).size_full().object_fit(ObjectFit::Contain)),
+            );
+        } else {
+            info = info.children(item.series_name.clone()).child(
+                self.styles.apply(
+                    div()
+                        .text_3xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(item.name.clone()),
+                    "detailPagePrimaryContainer > itemName",
+                ),
+            );
+        }
+        info = info
+            .child(div().text_color(rgb(0xe0e5eb)).child(meta.join("    ")))
+            .child(actions);
+        let mut page = div()
+            .child(hero.child(info))
+            .child(self.styles.apply(
+                div().mt_3().child(item.overview.clone().unwrap_or_default()),
+                "detailPageContent > overview",
+            ))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .children(item.series_name.clone())
-                    .child(self.styles.apply(
-                        div().text_3xl().child(item.name.clone()),
-                        "detailPagePrimaryContainer > itemName",
-                    ))
-                    .child(div().text_color(rgb(0xc8c8c8)).child(meta.join("    ")))
-                    .child(actions)
-                    .child(
-                        self.styles
-                            .apply(div().child(item.overview.clone().unwrap_or_default()), "overview"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0xbebebe))
-                            .child(item.genres.join("  /  ")),
-                    )
-                    .child(self.plugins.slot("details", Some(&item), cx)),
+                    .mt_2()
+                    .text_sm()
+                    .text_color(rgb(0xbebebe))
+                    .child(item.genres.join("  /  ")),
             )
+            .child(self.plugins.slot("details", Some(&item), cx));
+        if !item.people.is_empty() {
+            let mut cast = div()
+                .id("cast")
+                .flex()
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .gap_4()
+                .py_3();
+            for person in item.people.iter().take(24) {
+                let mut face = div()
+                    .size(px(104.))
+                    .rounded_full()
+                    .bg(rgba(0xffffff15))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_2xl();
+                let portrait = person
+                    .primary_image_tag
+                    .as_ref()
+                    .and_then(|tag| self.detail_art(&person.id, tag, ImageKind::Primary, 220));
+                if let Some(image) = portrait {
+                    face = face.child(img(image).size_full().rounded_full().object_fit(ObjectFit::Cover));
+                } else {
+                    face = face.child(person.name.chars().take(1).collect::<String>());
+                }
+                cast = cast.child(
+                    div()
+                        .w(px(124.))
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_1()
+                        .child(face)
+                        .child(div().max_w_full().text_ellipsis().text_sm().child(person.name.clone()))
+                        .child(
+                            div()
+                                .max_w_full()
+                                .text_ellipsis()
+                                .text_xs()
+                                .opacity(0.7)
+                                .child(person.role.clone().unwrap_or_else(|| person.kind.clone())),
+                        ),
+                );
+            }
+            page = page
+                .child(
+                    self.styles
+                        .apply(div().mt_6().text_xl().child("Cast & Crew"), "sectionTitle"),
+                )
+                .child(cast);
+        }
+        page
     }
-
     fn library(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut view = div()
             .id(("body", self.generation.load(std::sync::atomic::Ordering::Relaxed)))
@@ -233,7 +380,7 @@ impl Desktop {
             );
         }
         if let Some(item) = self.content.item.clone() {
-            view = view.child(self.details(item, cx))
+            view = view.child(self.details(item, window, cx))
         }
         let rows = std::mem::take(&mut self.content.rows);
         self.shelves.resize_with(rows.len(), ScrollHandle::new);
@@ -398,22 +545,24 @@ impl Render for Desktop {
         } else {
             root = self.styles.apply(root.bg(rgb(0x101010)), "backgroundContainer");
             if self.client.is_some() {
+                let compact = window.viewport_size().width < px(830.);
                 let mut header = div()
                     .flex()
                     .items_center()
-                    .justify_between()
                     .h_16()
                     .flex_shrink_0()
                     .px_5()
-                    .bg(rgb(0x080808));
+                    .bg(rgb(if self.styles.elegant { 0x1b2433 } else { 0x080808 }));
                 let left = div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_3()
                     .when(!self.history.is_empty(), |d| {
                         d.child(icon("back", "\u{e72b}").on_click(cx.listener(|app, _, _, cx| app.back(cx))))
                     })
-                    .when(window.viewport_size().width > px(790.), |d| d.child(brand()));
+                    .when(!compact, |d| d.child(brand()));
                 let mut tabs = div().flex().items_center().gap_2();
                 for (label, page) in [
                     ("Home", Page::Home),
@@ -434,18 +583,37 @@ impl Render for Desktop {
                                     "emby-tab-button"
                                 },
                             )
+                            .when(self.styles.elegant, |d| {
+                                d.rounded_full()
+                                    .border_0()
+                                    .h_8()
+                                    .text_sm()
+                                    .px_5()
+                                    .bg(rgb(if active { 0xe0e6ed } else { 0x101726 }))
+                                    .text_color(rgb(if active { 0x121926 } else { 0xe0e6ed }))
+                            })
+                            .when(compact, |d| d.px_2().text_sm())
                             .on_click(cx.listener(move |app, _, _, cx| app.go(page.clone(), cx))),
                     );
                 }
                 let right = div()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .justify_end()
                     .flex()
                     .gap_2()
-                    .child(icon("search", "\u{e721}").on_click(cx.listener(|app, _, window, cx| {
-                        app.go(Page::Search(String::new()), cx);
-                        app.search.read(cx).focus_handle(cx).focus(window, cx);
-                    })))
+                    .child(
+                        icon("search", "\u{e721}")
+                            .when(self.styles.elegant || compact, |d| d.size_8().text_base())
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.go(Page::Search(String::new()), cx);
+                                app.search.read(cx).focus_handle(cx).focus(window, cx);
+                            })),
+                    )
                     .child(
                         button("logout", "Sign Out")
+                            .when(self.styles.elegant || compact, |d| d.h_8().text_sm().px_2())
                             .bg(transparent_black())
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.plugins.session(None);

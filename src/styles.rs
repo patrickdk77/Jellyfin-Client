@@ -416,6 +416,7 @@ impl Styles {
                         preview = Some(
                             img(image.clone())
                                 .w_full()
+                                .h(px(if compact { 180. } else { 310. }))
                                 .mt_5()
                                 .rounded_lg()
                                 .object_fit(ObjectFit::Contain),
@@ -464,7 +465,7 @@ impl Styles {
                                 .p_3()
                                 .rounded_lg()
                                 .border_1()
-                                .border_color(if active { rgb(0x38bdec).into() } else { rgba(0xffffff18) })
+                                .border_color(if active { rgb(0x38bdec) } else { rgba(0xffffff18) })
                                 .bg(rgba(if active { 0x008ab532 } else { 0xffffff09 }))
                                 .hover(|d| d.bg(rgba(0xffffff18)))
                                 .child(
