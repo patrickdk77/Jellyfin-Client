@@ -1,0 +1,823 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use arc_swap::ArcSwapOption;
+use flume::{Receiver, Selector, Sender};
+
+use crate::api::{
+    self, Client, ExternalSubtitle, Item, MediaSource, PlayMethod, PlaybackReport, PlaybackRequest, Relay,
+    TICKS_PER_SECOND,
+};
+use crate::mpv::{Event, Load, Player, State, SubtitleFile, TrackChoice};
+use crate::queue::{Entry, Queue, Repeat};
+use crate::skip::{self, Segment, SkipMode};
+use crate::store::{Playback, Store, SubtitleMode};
+
+const REPORT_INTERVAL: Duration = Duration::from_secs(10);
+pub const NO_SUBTITLE: i32 = -1;
+
+const LANGUAGES: &[&[&str]] = &[
+    &["ar", "ara"],
+    &["cs", "cze", "ces"],
+    &["da", "dan"],
+    &["de", "ger", "deu"],
+    &["el", "gre", "ell"],
+    &["en", "eng"],
+    &["es", "spa"],
+    &["fa", "per", "fas"],
+    &["fi", "fin"],
+    &["fr", "fre", "fra"],
+    &["he", "heb"],
+    &["hi", "hin"],
+    &["hu", "hun"],
+    &["id", "ind"],
+    &["is", "ice", "isl"],
+    &["it", "ita"],
+    &["ja", "jpn"],
+    &["ko", "kor"],
+    &["ms", "may", "msa"],
+    &["nl", "dut", "nld"],
+    &["no", "nor", "nb", "nob"],
+    &["pl", "pol"],
+    &["pt", "por"],
+    &["ro", "rum", "ron"],
+    &["ru", "rus"],
+    &["sk", "slo", "slk"],
+    &["sv", "swe"],
+    &["th", "tha"],
+    &["tr", "tur"],
+    &["uk", "ukr"],
+    &["vi", "vie"],
+    &["zh", "chi", "zho"],
+];
+
+pub trait Backend: Send + Sync {
+    fn load(&self, load: Load) -> u64;
+    fn stop(&self);
+    fn state(&self) -> Arc<State>;
+    fn events(&self) -> Receiver<Event>;
+    fn select_audio(&self, track: TrackChoice);
+    fn select_subtitle(&self, track: TrackChoice);
+    fn set_segments(&self, segments: Vec<Segment>);
+}
+
+impl Backend for Player {
+    fn load(&self, load: Load) -> u64 {
+        self.load(load)
+    }
+
+    fn stop(&self) {
+        self.stop();
+    }
+
+    fn state(&self) -> Arc<State> {
+        self.state()
+    }
+
+    fn events(&self) -> Receiver<Event> {
+        self.events()
+    }
+
+    fn select_audio(&self, track: TrackChoice) {
+        self.select_audio(track);
+    }
+
+    fn select_subtitle(&self, track: TrackChoice) {
+        self.select_subtitle(track);
+    }
+
+    fn set_segments(&self, segments: Vec<Segment>) {
+        self.set_segments(segments);
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayOptions {
+    pub start: f64,
+    pub media_source_id: Option<String>,
+    pub audio_stream_index: Option<i32>,
+    pub subtitle_stream_index: Option<i32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NowPlaying {
+    pub entry_id: u64,
+    pub item: Item,
+    pub source: MediaSource,
+    pub method: PlayMethod,
+    pub play_session_id: String,
+    pub audio_stream_index: Option<i32>,
+    pub subtitle_stream_index: i32,
+    pub external_subtitles: Vec<ExternalSubtitle>,
+    pub fell_back: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum SessionEvent {
+    Loading(Item),
+    Playing(Arc<NowPlaying>),
+    QueueChanged,
+    Failed { item: Item, message: String },
+    Stopped,
+}
+
+enum Command {
+    Play {
+        items: Vec<Item>,
+        index: usize,
+        options: PlayOptions,
+    },
+    PlayCurrent,
+    Next,
+    Previous,
+    Stop,
+    Audio(i32),
+    Subtitle(i32),
+    PluginSegments {
+        plugin: String,
+        item_id: String,
+        segments: Vec<Segment>,
+    },
+    Shutdown(Sender<()>),
+}
+
+enum Extra {
+    Segments { id: u64, segments: Vec<Segment> },
+    NextEpisode { id: u64, item: Box<Item> },
+}
+
+enum Message {
+    Command(Command),
+    Event(Event),
+    Extra(Extra),
+    Closed,
+}
+
+enum Report {
+    Start(PlaybackReport),
+    Progress(PlaybackReport),
+    Stopped(PlaybackReport),
+    StopTranscode(String),
+    CloseLiveStream(String),
+}
+
+#[derive(Default)]
+struct Shared {
+    queue: Mutex<Queue>,
+    now: ArcSwapOption<NowPlaying>,
+    listeners: Mutex<Vec<Sender<SessionEvent>>>,
+}
+
+impl Shared {
+    fn queue<T>(&self, change: impl FnOnce(&mut Queue) -> T) -> T {
+        change(&mut self.queue.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn emit(&self, event: &SessionEvent) {
+        let mut listeners = self.listeners.lock().unwrap_or_else(PoisonError::into_inner);
+        listeners.retain(|listener| listener.send(event.clone()).is_ok());
+    }
+}
+
+#[derive(Clone)]
+pub struct PlaybackSession {
+    shared: Arc<Shared>,
+    commands: Sender<Command>,
+}
+
+impl PlaybackSession {
+    pub fn new(client: Client, store: Store, backend: Arc<dyn Backend>) -> Self {
+        let shared = Arc::<Shared>::default();
+        let (commands, received) = flume::unbounded();
+        let (reports, outgoing) = flume::unbounded();
+        let reporting = client.clone();
+        let reporter = thread::spawn(move || {
+            while let Ok(report) = outgoing.recv() {
+                let _ = match report {
+                    Report::Start(report) => reporting.report_start(&report),
+                    Report::Progress(_) if !outgoing.is_empty() => Ok(()),
+                    Report::Progress(report) => reporting.report_progress(&report),
+                    Report::Stopped(report) => reporting.report_stopped(&report),
+                    Report::StopTranscode(id) => reporting.stop_transcode(&id),
+                    Report::CloseLiveStream(id) => reporting.close_live_stream(&id),
+                };
+            }
+        });
+        let worker = Worker {
+            events: backend.events(),
+            relay: client.open_relay().ok(),
+            client,
+            store,
+            backend,
+            shared: shared.clone(),
+            commands: received,
+            extras: flume::unbounded(),
+            reports,
+            current: None,
+            next_report: Instant::now(),
+        };
+        thread::spawn(move || worker.run(reporter));
+        Self { shared, commands }
+    }
+
+    fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+
+    pub fn events(&self) -> Receiver<SessionEvent> {
+        let (sender, receiver) = flume::unbounded();
+        self.shared
+            .listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(sender);
+        receiver
+    }
+
+    pub fn now_playing(&self) -> Option<Arc<NowPlaying>> {
+        self.shared.now.load_full()
+    }
+
+    pub fn queue(&self) -> Queue {
+        self.shared.queue(|queue| queue.clone())
+    }
+
+    pub fn edit_queue(&self, change: impl FnOnce(&mut Queue)) {
+        let moved = self.shared.queue(|queue| {
+            let before = queue.current().map(|entry| entry.id);
+            change(queue);
+            before != queue.current().map(|entry| entry.id)
+        });
+        self.shared.emit(&SessionEvent::QueueChanged);
+        if moved {
+            self.send(Command::PlayCurrent);
+        }
+    }
+
+    pub fn play(&self, items: Vec<Item>, index: usize, options: PlayOptions) {
+        self.send(Command::Play { items, index, options });
+    }
+
+    pub fn next(&self) {
+        self.send(Command::Next);
+    }
+
+    pub fn previous(&self) {
+        self.send(Command::Previous);
+    }
+
+    pub fn stop(&self) {
+        self.send(Command::Stop);
+    }
+
+    pub fn select_audio(&self, stream_index: i32) {
+        self.send(Command::Audio(stream_index));
+    }
+
+    pub fn select_subtitle(&self, stream_index: i32) {
+        self.send(Command::Subtitle(stream_index));
+    }
+
+    pub fn set_plugin_segments(&self, plugin: &str, item_id: &str, segments: Vec<Segment>) {
+        self.send(Command::PluginSegments {
+            plugin: plugin.to_owned(),
+            item_id: item_id.to_owned(),
+            segments,
+        });
+    }
+
+    pub fn shutdown(&self, timeout: Duration) -> bool {
+        let (done, finished) = flume::bounded(1);
+        self.send(Command::Shutdown(done));
+        finished.recv_timeout(timeout).is_ok()
+    }
+}
+
+struct Current {
+    id: u64,
+    now: Arc<NowPlaying>,
+    direct: bool,
+    started: bool,
+    position: f64,
+    server_segments: Vec<Segment>,
+    plugin_segments: BTreeMap<String, Vec<Segment>>,
+}
+
+struct Worker {
+    client: Client,
+    relay: Option<Relay>,
+    store: Store,
+    backend: Arc<dyn Backend>,
+    shared: Arc<Shared>,
+    commands: Receiver<Command>,
+    events: Receiver<Event>,
+    extras: (Sender<Extra>, Receiver<Extra>),
+    reports: Sender<Report>,
+    current: Option<Current>,
+    next_report: Instant,
+}
+
+impl Worker {
+    fn run(mut self, reporter: JoinHandle<()>) {
+        let done = loop {
+            let message = Selector::new()
+                .recv(&self.commands, |command| {
+                    command.map_or(Message::Closed, Message::Command)
+                })
+                .recv(&self.events, |event| event.map_or(Message::Closed, Message::Event))
+                .recv(&self.extras.1, |extra| extra.map_or(Message::Closed, Message::Extra))
+                .wait_deadline(self.next_report);
+            match message {
+                Ok(Message::Command(Command::Shutdown(done))) => break Some(done),
+                Ok(Message::Closed | Message::Event(Event::Closed)) => break None,
+                Ok(Message::Command(command)) => self.command(command),
+                Ok(Message::Event(event)) => self.event(event),
+                Ok(Message::Extra(extra)) => self.extra(extra),
+                Err(_) => self.progress(),
+            }
+        };
+        self.stop();
+        drop(self);
+        let _ = reporter.join();
+        if let Some(done) = done {
+            let _ = done.send(());
+        }
+    }
+
+    fn command(&mut self, command: Command) {
+        match command {
+            Command::Play {
+                mut items,
+                index,
+                options,
+            } => {
+                let first = items
+                    .get(index)
+                    .filter(|item| matches!(item.kind.as_str(), "Movie" | "Episode"));
+                if let Some(first) = first
+                    && options.start == 0.0
+                    && self.store.get().playback.cinema_mode
+                {
+                    let intros = self.client.intros(&first.id).unwrap_or_default();
+                    items.splice(index..index, intros);
+                }
+                self.shared.queue(|queue| queue.set(items, index));
+                self.shared.emit(&SessionEvent::QueueChanged);
+                self.start(options, false);
+            }
+            Command::PlayCurrent => self.start(PlayOptions::default(), false),
+            Command::Next => {
+                if self.shared.queue(|queue| queue.go_next().is_some()) {
+                    self.start(PlayOptions::default(), false);
+                }
+            }
+            Command::Previous => {
+                if self.shared.queue(|queue| queue.go_previous().is_some()) {
+                    self.start(PlayOptions::default(), false);
+                }
+            }
+            Command::Stop => self.stop(),
+            Command::Audio(index) => {
+                let Some(current) = &mut self.current else { return };
+                if current.direct {
+                    let Some(track) = embedded_track(&current.now.source, "Audio", index) else {
+                        return;
+                    };
+                    self.backend.select_audio(track);
+                    let now = NowPlaying {
+                        audio_stream_index: Some(index),
+                        ..NowPlaying::clone(&current.now)
+                    };
+                    self.show(now);
+                } else {
+                    let (mut options, forced) = self.resume_options();
+                    options.audio_stream_index = Some(index);
+                    self.start(options, forced);
+                }
+            }
+            Command::Subtitle(index) => {
+                let Some(current) = &self.current else { return };
+                let now = &current.now;
+                let file = now.external_subtitles.iter().find(|s| s.index == index);
+                let url = file.and_then(|file| self.relay.as_ref()?.url(&file.url));
+                let state = self.backend.state();
+                let loaded = state
+                    .tracks
+                    .iter()
+                    .find(|t| t.kind == "sub" && t.external_filename == url.as_deref().unwrap_or("-"));
+                let burned_in = !current.direct
+                    && now.subtitle_stream_index != NO_SUBTITLE
+                    && now
+                        .external_subtitles
+                        .iter()
+                        .all(|s| s.index != now.subtitle_stream_index);
+                let track = match loaded {
+                    Some(track) => Some(TrackChoice::Id(track.id)),
+                    None if index == NO_SUBTITLE => Some(TrackChoice::Off),
+                    None if current.direct => embedded_track(&now.source, "Subtitle", index),
+                    None => None,
+                };
+                if let Some(track) = track.filter(|_| !burned_in) {
+                    self.backend.select_subtitle(track);
+                    let now = NowPlaying {
+                        subtitle_stream_index: index,
+                        ..NowPlaying::clone(now)
+                    };
+                    self.show(now);
+                } else if !current.direct {
+                    let (mut options, forced) = self.resume_options();
+                    options.subtitle_stream_index = Some(index);
+                    self.start(options, forced);
+                }
+            }
+            Command::PluginSegments {
+                plugin,
+                item_id,
+                segments,
+            } => {
+                if let Some(current) = self.current.as_mut().filter(|current| current.now.item.id == item_id) {
+                    current.plugin_segments.insert(plugin, segments);
+                    self.send_segments();
+                }
+            }
+            Command::Shutdown(_) => {}
+        }
+    }
+
+    fn event(&mut self, event: Event) {
+        let Some(current) = &mut self.current else { return };
+        match event {
+            Event::Started { id } if id == current.id => {
+                current.started = true;
+                let _ = self.reports.send(Report::Start(self.report(false)));
+                self.next_report = Instant::now() + REPORT_INTERVAL;
+            }
+            Event::Position { id, position } if id == current.id => current.position = position,
+            Event::Paused(_) => self.progress(),
+            Event::Seeked { id } if id == current.id => self.progress(),
+            Event::Ended { id } if id == current.id => {
+                let item = &current.now.item;
+                let episode = item.kind == "Episode";
+                current.position = self
+                    .backend
+                    .state()
+                    .duration
+                    .or(item.duration())
+                    .unwrap_or(current.position);
+                self.finish(false);
+                let auto_play = self.store.get().playback.auto_play_next;
+                let next = self.shared.queue(|queue| {
+                    (auto_play || !episode || queue.repeat != Repeat::Off) && queue.finished().is_some()
+                });
+                if next {
+                    self.start(PlayOptions::default(), false);
+                } else {
+                    self.stop();
+                }
+            }
+            Event::Failed { id, message } if id == current.id => {
+                if current.now.fell_back {
+                    let item = current.now.item.clone();
+                    self.finish(true);
+                    self.fail(item, format!("The player could not play this: {message}."));
+                } else {
+                    let (options, _) = self.resume_options();
+                    self.start(options, true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn extra(&mut self, extra: Extra) {
+        let Some(current) = &mut self.current else { return };
+        match extra {
+            Extra::Segments { id, segments } if id == current.id => {
+                current.server_segments = segments;
+                self.send_segments();
+            }
+            Extra::NextEpisode { id, item } if id == current.id => {
+                let added = self.shared.queue(|queue| {
+                    let wanted = queue.peek_next().is_none() && queue.repeat == Repeat::Off;
+                    if wanted {
+                        queue.append(vec![*item]);
+                    }
+                    wanted
+                });
+                if added {
+                    self.shared.emit(&SessionEvent::QueueChanged);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn send_segments(&self) {
+        let Some(current) = &self.current else { return };
+        let plugins = current.plugin_segments.values().flatten();
+        self.backend
+            .set_segments(current.server_segments.iter().chain(plugins).cloned().collect());
+    }
+
+    fn show(&mut self, now: NowPlaying) {
+        let now = Arc::new(now);
+        if let Some(current) = &mut self.current {
+            current.now = now.clone();
+        }
+        self.shared.now.store(Some(now.clone()));
+        self.shared.emit(&SessionEvent::Playing(now));
+        self.progress();
+    }
+
+    fn resume_options(&self) -> (PlayOptions, bool) {
+        let Some(current) = &self.current else {
+            return Default::default();
+        };
+        let state = self.backend.state();
+        let options = PlayOptions {
+            start: if state.id == current.id {
+                state.position
+            } else {
+                current.position
+            },
+            media_source_id: Some(current.now.source.id.clone()),
+            audio_stream_index: current.now.audio_stream_index,
+            subtitle_stream_index: Some(current.now.subtitle_stream_index),
+        };
+        (options, current.now.fell_back)
+    }
+
+    fn report(&self, failed: bool) -> PlaybackReport {
+        let Some(Current { id, now, position, .. }) = &self.current else {
+            return PlaybackReport::default();
+        };
+        let state = self.backend.state();
+        let position = if state.id == *id && !state.ended {
+            state.position
+        } else {
+            *position
+        };
+        PlaybackReport {
+            item_id: now.item.id.clone(),
+            media_source_id: now.source.id.clone(),
+            play_session_id: now.play_session_id.clone(),
+            live_stream_id: now.source.live_stream_id.clone(),
+            playlist_item_id: Some(now.entry_id.to_string()),
+            position_ticks: (position * TICKS_PER_SECOND) as i64,
+            is_paused: state.paused,
+            is_muted: state.muted,
+            volume_level: state.volume as i32,
+            play_method: now.method,
+            audio_stream_index: now.audio_stream_index,
+            subtitle_stream_index: Some(now.subtitle_stream_index),
+            can_seek: !now.source.is_infinite_stream,
+            repeat_mode: self.shared.queue(|queue| queue.repeat.server_name()).to_owned(),
+            failed,
+        }
+    }
+
+    fn progress(&mut self) {
+        self.next_report = Instant::now() + REPORT_INTERVAL;
+        if self.current.as_ref().is_some_and(|current| current.started) {
+            let _ = self.reports.send(Report::Progress(self.report(false)));
+        }
+    }
+
+    fn finish(&mut self, failed: bool) {
+        let report = self.report(failed);
+        let Some(current) = self.current.take() else { return };
+        self.shared.now.store(None);
+        if current.started {
+            let _ = self.reports.send(Report::Stopped(report));
+        }
+        if !current.direct {
+            let _ = self
+                .reports
+                .send(Report::StopTranscode(current.now.play_session_id.clone()));
+        }
+        if let Some(id) = &current.now.source.live_stream_id {
+            let _ = self.reports.send(Report::CloseLiveStream(id.clone()));
+        }
+    }
+
+    fn stop(&mut self) {
+        self.finish(false);
+        self.backend.stop();
+        self.shared.emit(&SessionEvent::Stopped);
+    }
+
+    fn fail(&self, item: Item, message: String) {
+        self.backend.stop();
+        self.shared.emit(&SessionEvent::Failed { item, message });
+    }
+
+    fn start(&mut self, options: PlayOptions, forced: bool) {
+        self.finish(false);
+        let Some(entry) = self.shared.queue(|queue| queue.current().cloned()) else {
+            return self.stop();
+        };
+        self.shared.emit(&SessionEvent::Loading(entry.item.clone()));
+        let opened = self.open(&entry, &options, forced).or_else(|error| match error {
+            api::Error::NotFound | api::Error::Server { .. } | api::Error::Refused(_) if !forced => {
+                self.open(&entry, &options, true)
+            }
+            error => Err(error),
+        });
+        let current = match opened {
+            Ok(current) => current,
+            Err(error) => return self.fail(entry.item, error.to_string()),
+        };
+        let (id, now) = (current.id, current.now.clone());
+        self.current = Some(current);
+        self.shared.now.store(Some(now.clone()));
+        self.shared.emit(&SessionEvent::Playing(now));
+
+        let modes = self.store.get().playback.skip.clone();
+        let (client, extras, item) = (self.client.clone(), self.extras.0.clone(), entry.item);
+        let last = self.shared.queue(|queue| queue.peek_next().is_none());
+        thread::spawn(move || {
+            if item.media_type == "Video" && modes.values().any(|mode| *mode != SkipMode::Off) {
+                let segments = skip::from_server(&client.segments(&item.id).unwrap_or_default(), &modes);
+                let _ = extras.send(Extra::Segments { id, segments });
+            }
+            if let Some(series) = item.series_id.as_deref().filter(|_| last && item.kind == "Episode") {
+                let episodes = client.episodes(series, None).unwrap_or_default();
+                let after = episodes.into_iter().skip_while(|episode| episode.id != item.id).skip(1);
+                let next = after
+                    .into_iter()
+                    .find(|episode| episode.location_type.as_deref() != Some("Virtual"));
+                if let Some(next) = next {
+                    let _ = extras.send(Extra::NextEpisode {
+                        id,
+                        item: Box::new(next),
+                    });
+                }
+            }
+        });
+    }
+
+    fn open(&self, entry: &Entry, options: &PlayOptions, forced: bool) -> api::Result<Current> {
+        let settings = self.store.get();
+        let playback = &settings.playback;
+        let item = &entry.item;
+        let mut request = PlaybackRequest {
+            media_source_id: options.media_source_id.clone(),
+            start_ticks: 0,
+            audio_stream_index: options.audio_stream_index,
+            subtitle_stream_index: options.subtitle_stream_index,
+            max_bitrate: playback.max_bitrate,
+            force_transcode: forced,
+        };
+        let mut asked_again = false;
+        let (source, play_session_id, direct, audio, subtitle) = loop {
+            let mut info = self.client.playback_info(&item.id, &request)?;
+            if let Some(code) = info.error_code {
+                return Err(api::Error::Refused(format!(
+                    "the server cannot play this item ({code})"
+                )));
+            }
+            if info.media_sources.is_empty() {
+                return Err(api::Error::Refused("the server has no file for this item".to_owned()));
+            }
+            let wanted = info
+                .media_sources
+                .iter()
+                .position(|s| Some(&s.id) == request.media_source_id.as_ref());
+            let mut source = info.media_sources.swap_remove(wanted.unwrap_or_default());
+            if forced {
+                (source.supports_direct_play, source.supports_direct_stream) = (false, false);
+            }
+            let direct = source.supports_direct_play || source.transcoding_url.is_none();
+            let (audio, subtitle) = choose_tracks(
+                &source,
+                playback,
+                options.audio_stream_index,
+                options.subtitle_stream_index,
+            );
+            let agreed = request.audio_stream_index == audio && request.subtitle_stream_index == Some(subtitle);
+            if direct || agreed || asked_again || source.live_stream_id.is_some() {
+                break (source, info.play_session_id, direct, audio, subtitle);
+            }
+            asked_again = true;
+            request.media_source_id = Some(source.id.clone());
+            request.audio_stream_index = audio;
+            request.subtitle_stream_index = Some(subtitle);
+        };
+
+        let resolved = self.client.stream_url(item, &source, &play_session_id)?;
+        self.client.stream(&resolved.url)?;
+        let relay = |url: &str| self.relay.as_ref().and_then(|relay| relay.url(url));
+        let url = relay(&resolved.url)
+            .ok_or_else(|| api::Error::Refused("the app could not open a local port for the player".to_owned()))?;
+        let mut external_subtitles = self.client.external_subtitles(&item.id, &source);
+        if direct {
+            external_subtitles.retain(|file| {
+                source
+                    .media_streams
+                    .iter()
+                    .any(|s| s.index == file.index && s.is_external)
+            });
+        }
+        let subtitle_files = external_subtitles
+            .iter()
+            .map(|file| SubtitleFile {
+                url: relay(&file.url).unwrap_or_default(),
+                title: file.title.clone(),
+                language: file.language.clone(),
+                selected: file.index == subtitle,
+            })
+            .collect();
+        let audio_track = audio
+            .filter(|_| direct)
+            .and_then(|index| embedded_track(&source, "Audio", index));
+        let subtitle_track = embedded_track(&source, "Subtitle", subtitle).filter(|_| direct);
+        let id = self.backend.load(Load {
+            url,
+            headers: Vec::new(),
+            start: options.start,
+            paused: false,
+            audio: audio_track.unwrap_or(TrackChoice::Auto),
+            subtitle: subtitle_track.unwrap_or(TrackChoice::Off),
+            subtitle_files,
+            segments: Vec::new(),
+        });
+        let now = NowPlaying {
+            entry_id: entry.id,
+            item: item.clone(),
+            source,
+            method: resolved.method,
+            play_session_id,
+            audio_stream_index: audio,
+            subtitle_stream_index: subtitle,
+            external_subtitles,
+            fell_back: forced,
+        };
+        Ok(Current {
+            id,
+            now: Arc::new(now),
+            direct,
+            started: false,
+            position: options.start,
+            server_segments: Vec::new(),
+            plugin_segments: BTreeMap::new(),
+        })
+    }
+}
+
+fn embedded_track(source: &MediaSource, kind: &str, index: i32) -> Option<TrackChoice> {
+    let mut embedded = source.media_streams.iter().filter(|s| s.kind == kind && !s.is_external);
+    embedded
+        .position(|s| s.index == index)
+        .map(|at| TrackChoice::Id(at as i64 + 1))
+}
+
+fn same_language(a: &str, b: &str) -> bool {
+    let known = |code: &str| {
+        let code = code.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
+        let group = LANGUAGES.iter().find(|group| group.contains(&code.as_str()));
+        group.map_or(code, |group| group[0].to_owned())
+    };
+    !a.is_empty() && known(a) == known(b)
+}
+
+fn choose_tracks(
+    source: &MediaSource,
+    playback: &Playback,
+    audio: Option<i32>,
+    subtitle: Option<i32>,
+) -> (Option<i32>, i32) {
+    let streams = |kind: &'static str| source.media_streams.iter().filter(move |s| s.kind == kind);
+    let spoken = |wanted: &str, language: &Option<String>| same_language(wanted, language.as_deref().unwrap_or(""));
+    let audio = audio
+        .or_else(|| {
+            streams("Audio")
+                .find(|s| spoken(&playback.audio_language, &s.language))
+                .map(|s| s.index)
+        })
+        .or(source.default_audio_stream_index)
+        .or_else(|| streams("Audio").next().map(|s| s.index));
+    if let Some(subtitle) = subtitle {
+        return (audio, subtitle);
+    }
+    let wanted = playback.subtitle_language.as_str();
+    let matching = |forced: bool| {
+        streams("Subtitle")
+            .filter(|s| s.is_forced == forced)
+            .find(|s| wanted.is_empty() || spoken(wanted, &s.language))
+            .map(|s| s.index)
+    };
+    let understood = streams("Audio").any(|s| Some(s.index) == audio && spoken(wanted, &s.language));
+    let subtitle = match playback.subtitle_mode {
+        SubtitleMode::Default => source.default_subtitle_stream_index,
+        SubtitleMode::None => None,
+        SubtitleMode::OnlyForced => matching(true),
+        SubtitleMode::Smart if understood => matching(true),
+        SubtitleMode::Always | SubtitleMode::Smart => matching(false).or_else(|| matching(true)),
+    };
+    (audio, subtitle.unwrap_or(NO_SUBTITLE))
+}
+
+#[cfg(test)]
+mod tests;

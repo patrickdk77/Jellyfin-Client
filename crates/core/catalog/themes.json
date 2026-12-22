@@ -1,0 +1,1728 @@
+[
+    {
+        "id": "abyss",
+        "name": "Abyss",
+        "author": "AumGupta",
+        "description": "A clean, minimal dark theme with frosted glass surfaces, smooth transitions, and a clutter-free home screen spotlight add-on.",
+        "homepage": "https://aumgupta.github.io/abyss-jellyfin/",
+        "repository": "https://github.com/AumGupta/abyss-jellyfin",
+        "license": "MIT",
+        "note": null,
+        "previews": [
+            "https://github.com/AumGupta/abyss-jellyfin/blob/main/docs/assets/images/abyss_1.png?raw=true",
+            "https://github.com/AumGupta/abyss-jellyfin/blob/main/docs/assets/images/abyss_2.png?raw=true",
+            "https://github.com/AumGupta/abyss-jellyfin/blob/main/docs/assets/images/abyss_3.png?raw=true",
+            "https://github.com/AumGupta/abyss-jellyfin/blob/main/docs/assets/images/abyss_4.png?raw=true",
+            "https://github.com/AumGupta/abyss-jellyfin/blob/main/docs/assets/images/abyss_5.png?raw=true",
+            "https://github.com/AumGupta/abyss-jellyfin/blob/main/docs/assets/images/abyss_6.png?raw=true"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "Abyss",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/AumGupta/abyss-jellyfin@main/abyss.css"
+                ]
+            },
+            {
+                "name": "Abyss Lite",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/AumGupta/abyss-jellyfin@main/abyss.css",
+                    "https://cdn.jsdelivr.net/gh/AumGupta/abyss-jellyfin@main/styles/abyss-lite.css"
+                ]
+            }
+        ],
+        "addons": [
+            {
+                "name": "Jellyfin Enhanced",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/AumGupta/abyss-jellyfin@main/styles/abyss-je.css"
+                ]
+            },
+            {
+                "name": "Media Bar Enhanced",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/AumGupta/abyss-jellyfin@main/styles/abyss-mbe.css"
+                ]
+            }
+        ]
+    },
+    {
+        "id": "better-jellyfin-ui",
+        "name": "Better Jellyfin UI",
+        "author": "tromoSM",
+        "description": "A refined and modern UI enhancement for Jellyfin focused on improved layout, animations, and iOS design.",
+        "homepage": "https://github.com/tromoSM/better-jellyfin-ui",
+        "repository": "https://github.com/tromoSM/better-jellyfin-ui",
+        "license": "Apache-2.0",
+        "note": null,
+        "previews": [
+            "https://github.com/tromoSM/better-jellyfin-ui/blob/main/Assets/desktop-main.png?raw=true",
+            "https://github.com/tromoSM/better-jellyfin-ui/blob/main/Assets/desktop-library-i.png?raw=true",
+            "https://github.com/tromoSM/better-jellyfin-ui/blob/main/Assets/desktop-or.png?raw=true",
+            "https://github.com/tromoSM/better-jellyfin-ui/blob/main/Assets/desktop-player.png?raw=true"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "Better Jellyfin UI",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/tromoSM/better-jellyfin-ui@main/theme.css"
+                ]
+            }
+        ],
+        "addons": [
+            {
+                "name": "Floating header",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/tromoSM/better-jellyfin-ui@main/options/Floating-header.css"
+                ]
+            },
+            {
+                "name": "High contrast",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/tromoSM/better-jellyfin-ui@main/options/High-contrast-interface.css"
+                ]
+            },
+            {
+                "name": "Scale up on hover",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/tromoSM/better-jellyfin-ui@main/options/Scale-up-animation-on-hover-card.css"
+                ]
+            },
+            {
+                "name": "No liquid glass borders",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/tromoSM/better-jellyfin-ui@main/options/no-liquid-glass-borders.css"
+                ]
+            },
+            {
+                "name": "Alternative navigation bar",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/tromoSM/better-jellyfin-ui@main/options/alternative-navigation-bar.css"
+                ]
+            },
+            {
+                "name": "Remove header logo",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/tromoSM/better-jellyfin-ui@main/options/Remove-jellyfin-logo-from-header.css"
+                ]
+            },
+            {
+                "name": "Alternative detail logo",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/tromoSM/better-jellyfin-ui@main/options/alternative-detail-logo.css"
+                ]
+            },
+            {
+                "name": "Trickplay support",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/tromoSM/better-jellyfin-ui@main/options/Trickplay-support.css"
+                ]
+            },
+            {
+                "name": "iOS toggles",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/tromoSM/better-jellyfin-ui@main/options/iOS-toggle-styling.css"
+                ]
+            }
+        ]
+    },
+    {
+        "id": "catppuccin",
+        "name": "Catppuccin",
+        "author": "catppuccin",
+        "description": "The pastel Catppuccin palette, in all four flavours.",
+        "homepage": "https://github.com/catppuccin/jellyfin",
+        "repository": "https://github.com/catppuccin/jellyfin",
+        "license": "MIT",
+        "note": null,
+        "previews": [
+            "https://github.com/catppuccin/jellyfin/raw/main/assets/latte.webp",
+            "https://github.com/catppuccin/jellyfin/raw/main/assets/frappe.webp",
+            "https://github.com/catppuccin/jellyfin/raw/main/assets/macchiato.webp",
+            "https://github.com/catppuccin/jellyfin/raw/main/assets/mocha.webp"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "Latte",
+                "urls": [
+                    "https://jellyfin.catppuccin.com/theme.css",
+                    "https://jellyfin.catppuccin.com/catppuccin-latte.css"
+                ]
+            },
+            {
+                "name": "Frappé",
+                "urls": [
+                    "https://jellyfin.catppuccin.com/theme.css",
+                    "https://jellyfin.catppuccin.com/catppuccin-frappe.css"
+                ]
+            },
+            {
+                "name": "Macchiato",
+                "urls": [
+                    "https://jellyfin.catppuccin.com/theme.css",
+                    "https://jellyfin.catppuccin.com/catppuccin-macchiato.css"
+                ]
+            },
+            {
+                "name": "Mocha",
+                "urls": [
+                    "https://jellyfin.catppuccin.com/theme.css",
+                    "https://jellyfin.catppuccin.com/catppuccin-mocha.css"
+                ]
+            }
+        ],
+        "addons": []
+    },
+    {
+        "id": "elegantfin",
+        "name": "ElegantFin",
+        "author": "lscambo13",
+        "description": "Inspired by Jellyseerr, with many small fixes to the UI and UX.",
+        "homepage": "https://github.com/lscambo13/ElegantFin",
+        "repository": "https://github.com/lscambo13/ElegantFin",
+        "license": "GPL-2.0",
+        "note": "For Jellyfin v12, see https://github.com/mihaif7/elegantfin-jf12",
+        "previews": [
+            "https://github.com/lscambo13/ElegantFin/blob/main/Previews/previews-v25.08.02/optimized/desktop/4.%20Movie%20Page.webp?raw=true",
+            "https://github.com/lscambo13/ElegantFin/blob/main/Previews/previews-v25.08.02/optimized/desktop/1.%20Homepage.webp?raw=true",
+            "https://github.com/lscambo13/ElegantFin/blob/main/Previews/previews-v25.08.02/optimized/desktop/3.%20Sidebar.webp?raw=true",
+            "https://github.com/lscambo13/ElegantFin/blob/main/Previews/previews-v25.08.02/optimized/desktop/9.%20Web%20Player.webp?raw=true",
+            "https://github.com/lscambo13/ElegantFin/blob/main/Previews/previews-v25.08.02/optimized/desktop/20.%20Live%20TV%20Guide.webp?raw=true",
+            "https://github.com/lscambo13/ElegantFin/blob/main/Previews/previews-v25.08.02/optimized/desktop/12.%20Movie%20Details.webp?raw=true"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "ElegantFin",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/lscambo13/ElegantFin@main/Theme/ElegantFin-jellyfin-theme-build-latest-minified.css"
+                ]
+            }
+        ],
+        "addons": [
+            {
+                "name": "Media Bar support",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/lscambo13/ElegantFin@main/Theme/assets/add-ons/media-bar-plugin-support-latest-min.css"
+                ]
+            },
+            {
+                "name": "Custom media covers",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/lscambo13/ElegantFin@main/Theme/assets/add-ons/custom-media-covers-latest-min.css"
+                ]
+            }
+        ]
+    },
+    {
+        "id": "evergarden",
+        "name": "Evergarden",
+        "author": "evergardentheme",
+        "description": "A cozy, muted palette with one variant for each season.",
+        "homepage": "https://github.com/evergardentheme/jellyfin",
+        "repository": "https://github.com/evergardentheme/jellyfin",
+        "license": "EUPL-1.2",
+        "note": null,
+        "previews": [
+            "https://github.com/evergardentheme/jellyfin/raw/main/assets/summer.webp",
+            "https://github.com/evergardentheme/jellyfin/raw/main/assets/spring.webp",
+            "https://github.com/evergardentheme/jellyfin/raw/main/assets/fall.webp",
+            "https://github.com/evergardentheme/jellyfin/raw/main/assets/winter.webp"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "Winter",
+                "urls": [
+                    "https://evergardentheme.github.io/jellyfin/evergarden-winter.css"
+                ]
+            },
+            {
+                "name": "Fall",
+                "urls": [
+                    "https://evergardentheme.github.io/jellyfin/evergarden-fall.css"
+                ]
+            },
+            {
+                "name": "Spring",
+                "urls": [
+                    "https://evergardentheme.github.io/jellyfin/evergarden-spring.css"
+                ]
+            },
+            {
+                "name": "Summer",
+                "urls": [
+                    "https://evergardentheme.github.io/jellyfin/evergarden-summer.css"
+                ]
+            }
+        ],
+        "addons": []
+    },
+    {
+        "id": "ijelly",
+        "name": "ijelly",
+        "author": "safiyu",
+        "description": "A collection of six themes for Jellyfin Web (Apple TV, Cinematheque Noir, Editorial, Gallery, Blueprint, and Poster-Tinted).",
+        "homepage": "https://github.com/safiyu/ijelly",
+        "repository": "https://github.com/safiyu/ijelly",
+        "license": "MIT",
+        "note": null,
+        "previews": [
+            "https://github.com/safiyu/ijelly/blob/main/screenshots/web/apple-library.jpg?raw=true",
+            "https://github.com/safiyu/ijelly/blob/main/screenshots/web/noir-library.jpg?raw=true",
+            "https://github.com/safiyu/ijelly/blob/main/screenshots/web/editorial-library.jpg?raw=true",
+            "https://github.com/safiyu/ijelly/blob/main/screenshots/web/gallery-library.jpg?raw=true",
+            "https://github.com/safiyu/ijelly/blob/main/screenshots/web/blueprint-library.jpg?raw=true",
+            "https://github.com/safiyu/ijelly/blob/main/screenshots/web/tinted-library.jpg?raw=true"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "Apple TV",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/safiyu/ijelly@latest/ijelly.css"
+                ]
+            },
+            {
+                "name": "Cinematheque Noir",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/safiyu/ijelly@latest/ijelly_noir.css"
+                ]
+            },
+            {
+                "name": "Editorial",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/safiyu/ijelly@latest/ijelly_editorial.css"
+                ]
+            },
+            {
+                "name": "Gallery",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/safiyu/ijelly@latest/ijelly_gallery.css"
+                ]
+            },
+            {
+                "name": "Blueprint",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/safiyu/ijelly@latest/ijelly_blueprint.css"
+                ]
+            },
+            {
+                "name": "Poster-Tinted",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/safiyu/ijelly@latest/ijelly_tinted.css"
+                ]
+            }
+        ],
+        "addons": []
+    },
+    {
+        "id": "infinitv",
+        "name": "infinitv",
+        "author": "buesche87",
+        "description": "A theme for Jellyfin, with a work-in-progress build for Jellyfin 12.",
+        "homepage": "https://github.com/buesche87/infinitv",
+        "repository": "https://github.com/buesche87/infinitv",
+        "license": "GPL-3.0",
+        "note": null,
+        "previews": [
+            "https://raw.githubusercontent.com/buesche87/infinitv/refs/heads/main/resource/desktop-home.png",
+            "https://raw.githubusercontent.com/buesche87/infinitv/refs/heads/main/resource/desktop-library.png",
+            "https://raw.githubusercontent.com/buesche87/infinitv/refs/heads/main/resource/desktop-series.png",
+            "https://raw.githubusercontent.com/buesche87/infinitv/refs/heads/main/resource/desktop-episodes.png",
+            "https://raw.githubusercontent.com/buesche87/infinitv/refs/heads/main/resource/desktop-movie.png",
+            "https://raw.githubusercontent.com/buesche87/infinitv/refs/heads/main/resource/desktop-player.png"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "infinitv",
+                "urls": [
+                    "https://buesche87.github.io/infinitv/infinitv.css"
+                ]
+            },
+            {
+                "name": "Jellyfin 12 preview",
+                "urls": [
+                    "https://buesche87.github.io/infinitv/infinitv-dev-v12.css"
+                ]
+            }
+        ],
+        "addons": []
+    },
+    {
+        "id": "jellyfish",
+        "name": "Jellyfish",
+        "author": "n00bcodr",
+        "description": "Inspired by Flow, Zesty and Ultrachromic, with a large set of color schemes.",
+        "homepage": "https://github.com/n00bcodr/Jellyfish",
+        "repository": "https://github.com/n00bcodr/Jellyfish",
+        "license": "DBAD",
+        "note": null,
+        "previews": [
+            "https://raw.githubusercontent.com/n00bcodr/Jellyfish/main/screenshots/home.png",
+            "https://raw.githubusercontent.com/n00bcodr/Jellyfish/main/screenshots/item-details.png",
+            "https://raw.githubusercontent.com/n00bcodr/Jellyfish/main/screenshots/login1.png",
+            "https://raw.githubusercontent.com/n00bcodr/Jellyfish/main/screenshots/login2.png"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "Jelly Blue",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/jellyblue.css"
+                ]
+            },
+            {
+                "name": "Aurora",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/aurora.css"
+                ]
+            },
+            {
+                "name": "Banana",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/banana.css"
+                ]
+            },
+            {
+                "name": "Coal",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/coal.css"
+                ]
+            },
+            {
+                "name": "Coral",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/coral.css"
+                ]
+            },
+            {
+                "name": "Forest",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/forest.css"
+                ]
+            },
+            {
+                "name": "Grass",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/grass.css"
+                ]
+            },
+            {
+                "name": "Jellyflix",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/jellyflix.css"
+                ]
+            },
+            {
+                "name": "Jelly Purple",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/jellypurple.css"
+                ]
+            },
+            {
+                "name": "Lavender",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/lavender.css"
+                ]
+            },
+            {
+                "name": "Liquid Glass",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/liquidglass.css"
+                ]
+            },
+            {
+                "name": "Midnight",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/midnight.css"
+                ]
+            },
+            {
+                "name": "Mint",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/mint.css"
+                ]
+            },
+            {
+                "name": "Ocean",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/ocean.css"
+                ]
+            },
+            {
+                "name": "Peach",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/peach.css"
+                ]
+            },
+            {
+                "name": "Watermelon",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/theme.css",
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/colors/watermelon.css"
+                ]
+            }
+        ],
+        "addons": [
+            {
+                "name": "Progress bar",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/progress_bar.css"
+                ]
+            },
+            {
+                "name": "Indicators",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/indicators.css"
+                ]
+            },
+            {
+                "name": "Slideshow",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/slideshow.css"
+                ]
+            },
+            {
+                "name": "Compact slideshow",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/slideshow-compact.css"
+                ]
+            },
+            {
+                "name": "Compact slideshow on phones",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/slideshow-compact-mobile.css"
+                ]
+            },
+            {
+                "name": "Scrollbar",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/scrollbar.css"
+                ]
+            },
+            {
+                "name": "Card buttons",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/card_buttons.css"
+                ]
+            },
+            {
+                "name": "Lite",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/lite.css"
+                ]
+            },
+            {
+                "name": "Jellyfin Enhanced",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/jellyfin-enhanced.css"
+                ]
+            },
+            {
+                "name": "Episode grid on phones",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/mobile-episode-grid.css"
+                ]
+            },
+            {
+                "name": "Icon text",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/icontext.css"
+                ]
+            },
+            {
+                "name": "Ratings",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/ratings.css"
+                ]
+            },
+            {
+                "name": "Streamberry logo",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/n00bcodr/Jellyfish/streamberry_logo.css"
+                ]
+            }
+        ]
+    },
+    {
+        "id": "jellythemes",
+        "name": "JellyThemes",
+        "author": "kingchenc",
+        "description": "Six dark themes, each with its own accent on a near-black background, from violet, gold, cyan and orange to gray on black and slate. Floating glass top bar with own icons, a jellyfish logo and styled menus. Works in every display mode of Jellyfin 12, including TVs.",
+        "homepage": "https://github.com/kingchenc/JellyThemes",
+        "repository": "https://github.com/kingchenc/JellyThemes",
+        "license": "GPL-3.0",
+        "note": null,
+        "previews": [
+            "https://raw.githubusercontent.com/kingchenc/JellyThemes/main/Themes/Obsidian/assets/preview/Obsidian.png",
+            "https://raw.githubusercontent.com/kingchenc/JellyThemes/main/Themes/Solaris/assets/preview/Solaris.png"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "Obsidian",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/kingchenc/JellyThemes@master/Themes/Obsidian/Obsidian.css"
+                ]
+            },
+            {
+                "name": "Solaris",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/kingchenc/JellyThemes@master/Themes/Solaris/Solaris.css"
+                ]
+            },
+            {
+                "name": "Nebula",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/kingchenc/JellyThemes@master/Themes/Nebula/Nebula.css"
+                ]
+            },
+            {
+                "name": "Ember",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/kingchenc/JellyThemes@master/Themes/Ember/Ember.css"
+                ]
+            },
+            {
+                "name": "Void",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/kingchenc/JellyThemes@master/Themes/Void/Void.css"
+                ]
+            },
+            {
+                "name": "Phantom",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/kingchenc/JellyThemes@master/Themes/Phantom/Phantom.css"
+                ]
+            }
+        ],
+        "addons": []
+    },
+    {
+        "id": "nebula",
+        "name": "Nebula",
+        "author": "nemesbak",
+        "description": "A dark theme with rounded cards, glass menus, the Inter font and a violet to cyan gradient accent. Movie pages show the title logo, and episodes are shown as cards.",
+        "homepage": "https://github.com/nemesbak/jellyfin-nebula",
+        "repository": "https://github.com/nemesbak/jellyfin-nebula",
+        "license": "MIT",
+        "note": "Built for Jellyfin 12. On 10.x it only partly works.",
+        "previews": [
+            "https://raw.githubusercontent.com/nemesbak/jellyfin-nebula/main/screenshots/inicio.jpg",
+            "https://raw.githubusercontent.com/nemesbak/jellyfin-nebula/main/screenshots/ficha.jpg",
+            "https://raw.githubusercontent.com/nemesbak/jellyfin-nebula/main/screenshots/biblioteca.jpg",
+            "https://raw.githubusercontent.com/nemesbak/jellyfin-nebula/main/screenshots/temporada.jpg"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "Violet to cyan",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/nebula.css"
+                ]
+            },
+            {
+                "name": "Coral",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/nebula.css",
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/acento-coral.css"
+                ]
+            },
+            {
+                "name": "Emerald",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/nebula.css",
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/acento-esmeralda.css"
+                ]
+            },
+            {
+                "name": "Ocean",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/nebula.css",
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/acento-oceano.css"
+                ]
+            },
+            {
+                "name": "Pink",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/nebula.css",
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/acento-rosa.css"
+                ]
+            },
+            {
+                "name": "Gold",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/nebula.css",
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/acento-oro.css"
+                ]
+            },
+            {
+                "name": "White",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/nebula.css",
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/acento-blanco.css"
+                ]
+            }
+        ],
+        "addons": [
+            {
+                "name": "Minimal top bar",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/cabecera-minima.css"
+                ]
+            },
+            {
+                "name": "Hide libraries in the top bar",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/ocultar-bibliotecas-cabecera.css"
+                ]
+            },
+            {
+                "name": "Hide Favorites in the top bar",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/ocultar-favoritos-cabecera.css"
+                ]
+            },
+            {
+                "name": "Hide the More menu",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/ocultar-menu-mas.css"
+                ]
+            },
+            {
+                "name": "Text title",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/titulo-en-texto.css"
+                ]
+            },
+            {
+                "name": "Centered card text",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/tarjetas-texto-centrado.css"
+                ]
+            },
+            {
+                "name": "No animations",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/sin-animaciones.css"
+                ]
+            },
+            {
+                "name": "Hide the carousel",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/nemesbak/jellyfin-nebula@2/opciones/sin-carrusel.css"
+                ]
+            }
+        ]
+    },
+    {
+        "id": "netflin",
+        "name": "Netflin",
+        "author": "ahza-code",
+        "description": "A Netflix-style dark theme for the new Modern layout, with title-art heroes, rows of cards and red accents on black and grey. Media Bar and KefinTweaks are styled to match.",
+        "homepage": "https://github.com/ahza-code/Netflin",
+        "repository": "https://github.com/ahza-code/Netflin",
+        "license": "GPL-2.0",
+        "note": "Built for Jellyfin 12 with Display Mode set to Auto. To theme the admin dashboard too, load the same files with the JavaScript Injector plugin instead of Custom CSS.",
+        "previews": [
+            "https://raw.githubusercontent.com/ahza-code/Netflin/main/Previews/desktop/01-home.webp",
+            "https://raw.githubusercontent.com/ahza-code/Netflin/main/Previews/desktop/02-home-rows.webp",
+            "https://raw.githubusercontent.com/ahza-code/Netflin/main/Previews/desktop/05-movie-details.webp",
+            "https://raw.githubusercontent.com/ahza-code/Netflin/main/Previews/desktop/06-series.webp",
+            "https://raw.githubusercontent.com/ahza-code/Netflin/main/Previews/desktop/03-library.webp",
+            "https://raw.githubusercontent.com/ahza-code/Netflin/main/Previews/desktop/04-movie.webp"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "Netflin",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/ahza-code/Netflin@latest/Theme/Netflin.min.css"
+                ]
+            }
+        ],
+        "addons": [
+            {
+                "name": "Netflin logo",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/ahza-code/Netflin@latest/Theme/add-ons/netflin-logo.min.css"
+                ]
+            },
+            {
+                "name": "Media covers",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/ahza-code/Netflin@latest/Theme/add-ons/media-covers.min.css"
+                ]
+            }
+        ]
+    },
+    {
+        "id": "neutralfin",
+        "name": "NeutralFin",
+        "author": "KartoffelChipss",
+        "description": "NeutralFin is a custom Jellyfin theme based on lscambo13's ElegantFin, featuring a sleek black and grey color scheme for a more neutral and modern look.",
+        "homepage": "https://github.com/KartoffelChipss/NeutralFin",
+        "repository": "https://github.com/KartoffelChipss/NeutralFin",
+        "license": "GPL-2.0",
+        "note": null,
+        "previews": [
+            "https://github.com/KartoffelChipss/NeutralFin/raw/main/assets/neutralfin-movie2.webp",
+            "https://github.com/KartoffelChipss/NeutralFin/raw/main/assets/neutralfin-home.webp",
+            "https://github.com/KartoffelChipss/NeutralFin/raw/main/assets/neutralfin-movies.webp",
+            "https://github.com/KartoffelChipss/NeutralFin/raw/main/assets/neutralfin-movie.webp"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "NeutralFin",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/KartoffelChipss/NeutralFin@latest/theme/neutralfin-minified.css"
+                ]
+            }
+        ],
+        "addons": []
+    },
+    {
+        "id": "scyfin",
+        "name": "Scyfin",
+        "author": "loof2736",
+        "description": "Custom CSS theme for Jellyfin with support for backdrops and themes",
+        "homepage": "https://github.com/loof2736/scyfin",
+        "repository": "https://github.com/loof2736/scyfin",
+        "license": "GPL-3.0",
+        "note": null,
+        "previews": [
+            "https://github.com/loof2736/scyfin/raw/main/images/homepage.png",
+            "https://github.com/loof2736/scyfin/raw/main/images/homepage-backdrops.png",
+            "https://github.com/loof2736/scyfin/raw/main/images/details.png",
+            "https://github.com/loof2736/scyfin/raw/main/images/details-backdrops.png",
+            "https://github.com/loof2736/scyfin/raw/main/images/dashboard.png",
+            "https://github.com/loof2736/scyfin/raw/main/images/login.png"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "Scyfin",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/loof2736/scyfin@latest/CSS/scyfin-theme.css"
+                ]
+            },
+            {
+                "name": "Seafoam",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/loof2736/scyfin@latest/CSS/scyfin-theme.css",
+                    "https://cdn.jsdelivr.net/gh/loof2736/scyfin@latest/CSS/theme-seafoam.css"
+                ]
+            },
+            {
+                "name": "Coral",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/loof2736/scyfin@latest/CSS/scyfin-theme.css",
+                    "https://cdn.jsdelivr.net/gh/loof2736/scyfin@latest/CSS/theme-coral.css"
+                ]
+            },
+            {
+                "name": "Snow",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/loof2736/scyfin@latest/CSS/scyfin-theme.css",
+                    "https://cdn.jsdelivr.net/gh/loof2736/scyfin@latest/CSS/theme-snow.css"
+                ]
+            },
+            {
+                "name": "OLED",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/loof2736/scyfin@latest/CSS/scyfin-theme.css",
+                    "https://cdn.jsdelivr.net/gh/loof2736/scyfin@latest/CSS/theme-oled.css"
+                ]
+            },
+            {
+                "name": "Scyfin 1.4",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/loof2736/scyfin@v1.4/CSS/scyfin-theme.css"
+                ]
+            }
+        ],
+        "addons": [
+            {
+                "name": "Disable the static drawer",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/loof2736/scyfin@latest/CSS/disable-static-drawer.css"
+                ]
+            },
+            {
+                "name": "No backdrops on navigation pages",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/loof2736/scyfin@latest/CSS/disable-backdrops-navigation.css"
+                ]
+            },
+            {
+                "name": "List view in Identify",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/loof2736/scyfin@latest/CSS/identify-list-view.css"
+                ]
+            }
+        ]
+    },
+    {
+        "id": "sleekfin",
+        "name": "SleekFin",
+        "author": "varunaditya-plus",
+        "description": "A full reskin of every part of Jellyfin, with a modern black interface and precise customisation through a live UI Builder.",
+        "homepage": "https://github.com/varunaditya-plus/SleekFin",
+        "repository": "https://github.com/varunaditya-plus/SleekFin",
+        "license": "MIT",
+        "note": "Requires Jellyfin 12.0 and File Transformation.",
+        "previews": [
+            "https://raw.githubusercontent.com/varunaditya-plus/awesome-jellyfin/473c8c43dc13f59f91a790d13d96882d296312e2/screenshots/sleekfin/01-home-the-gentlemen.webp",
+            "https://raw.githubusercontent.com/varunaditya-plus/awesome-jellyfin/473c8c43dc13f59f91a790d13d96882d296312e2/screenshots/sleekfin/02-inception.webp",
+            "https://raw.githubusercontent.com/varunaditya-plus/awesome-jellyfin/473c8c43dc13f59f91a790d13d96882d296312e2/screenshots/sleekfin/03-mr-robot.webp",
+            "https://raw.githubusercontent.com/varunaditya-plus/awesome-jellyfin/473c8c43dc13f59f91a790d13d96882d296312e2/screenshots/sleekfin/04-movies.webp"
+        ],
+        "outdated": false,
+        "variants": [],
+        "addons": []
+    },
+    {
+        "id": "ultrachromic",
+        "name": "Ultrachromic",
+        "author": "CTalvio",
+        "description": "The final form, the true evolution of the chromic theme saga",
+        "homepage": "https://github.com/CTalvio/Ultrachromic",
+        "repository": "https://github.com/CTalvio/Ultrachromic",
+        "license": "MIT",
+        "note": "There are several variations of the theme, for a more detailed overview, see the Ultrachromic README: https://github.com/CTalvio/Ultrachromic#readme",
+        "previews": [
+            "https://user-images.githubusercontent.com/4365015/127774204-03957527-7178-4ea2-8674-d83fe6a97d1c.png",
+            "https://user-images.githubusercontent.com/4365015/127768733-c86aee2c-3bff-4b78-be54-003823d60276.png",
+            "https://user-images.githubusercontent.com/4365015/127768970-e827c7e4-f4ce-4229-a68a-b2e87a723ef0.png",
+            "https://user-images.githubusercontent.com/4365015/127778994-ddee8235-6bb2-42ae-a8b1-f9023dc69398.png"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "Monochromic",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/presets/monochromic_preset.css"
+                ]
+            },
+            {
+                "name": "Kaleidochromic",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/presets/kaleidochromic_preset.css"
+                ]
+            },
+            {
+                "name": "Novachromic",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/presets/novachromic_preset.css"
+                ]
+            },
+            {
+                "name": "Dark",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/fixes.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/jf_font.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/base.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/accentlist.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/type/dark.css"
+                ]
+            },
+            {
+                "name": "Dark with accent",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/fixes.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/jf_font.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/base.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/accentlist.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/type/dark_withaccent.css"
+                ]
+            },
+            {
+                "name": "Colorful",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/fixes.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/jf_font.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/base.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/accentlist.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/type/colorful.css"
+                ]
+            },
+            {
+                "name": "Light",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/fixes.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/jf_font.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/base.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/accentlist.css",
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/type/light.css"
+                ]
+            }
+        ],
+        "addons": [
+            {
+                "name": "Rounding",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/rounding.css"
+                ]
+            },
+            {
+                "name": "Rounding with circle hover",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/rounding_circlehover.css"
+                ]
+            },
+            {
+                "name": "Smaller cast list",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/smallercast.css"
+                ]
+            },
+            {
+                "name": "Compact episode list",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/episodelist/episodes_compactlist.css"
+                ]
+            },
+            {
+                "name": "Episode grid",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/episodelist/episodes_grid.css"
+                ]
+            },
+            {
+                "name": "Transparent top bar",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/header/header_transparent.css"
+                ]
+            },
+            {
+                "name": "Minimal login",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/login/login_minimalistic.css"
+                ]
+            },
+            {
+                "name": "Framed login",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/login/login_frame.css"
+                ]
+            },
+            {
+                "name": "Bordered fields",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/fields/fields_border.css"
+                ]
+            },
+            {
+                "name": "Borderless fields",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/fields/fields_noborder.css"
+                ]
+            },
+            {
+                "name": "Floating indicators",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/cornerindicator/indicator_floating.css"
+                ]
+            },
+            {
+                "name": "Corner indicators",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/cornerindicator/indicator_corner.css"
+                ]
+            },
+            {
+                "name": "Overlay progress",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/overlayprogress.css"
+                ]
+            },
+            {
+                "name": "Bottom progress",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/bottombarprogress.css"
+                ]
+            },
+            {
+                "name": "Floating progress",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/progress/floating.css"
+                ]
+            },
+            {
+                "name": "Simple title page",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/titlepage/title_simple.css"
+                ]
+            },
+            {
+                "name": "Simple title page with logo",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/titlepage/title_simple-logo.css"
+                ]
+            },
+            {
+                "name": "Banner title page",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/titlepage/title_banner.css"
+                ]
+            },
+            {
+                "name": "Banner title page with logo",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/titlepage/title_banner-logo.css"
+                ]
+            },
+            {
+                "name": "Hover glow",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/effects/hoverglow.css"
+                ]
+            },
+            {
+                "name": "Glassy",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/effects/glassy.css"
+                ]
+            },
+            {
+                "name": "Pan animation",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/effects/pan-animation.css"
+                ]
+            },
+            {
+                "name": "TV",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/CTalvio/Ultrachromic/tv.css"
+                ]
+            }
+        ]
+    },
+    {
+        "id": "zombie",
+        "name": "Zombie",
+        "author": "MakD",
+        "description": "An AMOLED black theme for Jellyfin 12, made for desktop, phones and tablets.",
+        "homepage": "https://github.com/MakD/zombie-release",
+        "repository": "https://github.com/MakD/zombie-release",
+        "license": null,
+        "note": "The featured hero on the home page needs the separate Jellyfin Media Bar.",
+        "previews": [
+            "https://raw.githubusercontent.com/MakD/zombie-release/main/img/desktop/v12-home.jpg",
+            "https://raw.githubusercontent.com/MakD/zombie-release/main/img/desktop/v12-movie.jpg",
+            "https://raw.githubusercontent.com/MakD/zombie-release/main/img/desktop/v12-home-rows.jpg",
+            "https://raw.githubusercontent.com/MakD/zombie-release/main/img/desktop/v12-series.jpg"
+        ],
+        "outdated": false,
+        "variants": [
+            {
+                "name": "Zombie",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css"
+                ]
+            },
+            {
+                "name": "Netflix",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/color-schemes/netflix.css"
+                ]
+            },
+            {
+                "name": "Amazon Prime",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/color-schemes/amazon-prime.css"
+                ]
+            },
+            {
+                "name": "Apple TV",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/color-schemes/apple-tv.css"
+                ]
+            },
+            {
+                "name": "Disney",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/color-schemes/disney.css"
+                ]
+            },
+            {
+                "name": "HBO Max",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/color-schemes/hbo-max.css"
+                ]
+            },
+            {
+                "name": "Hulu",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/color-schemes/hulu.css"
+                ]
+            },
+            {
+                "name": "YouTube",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/color-schemes/youtube.css"
+                ]
+            },
+            {
+                "name": "Palette 1",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@main/colorPalette/palette-1.css"
+                ]
+            },
+            {
+                "name": "Palette 2",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@main/colorPalette/palette-2.css"
+                ]
+            },
+            {
+                "name": "Palette 3",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@main/colorPalette/palette-3.css"
+                ]
+            },
+            {
+                "name": "Palette 4",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@main/colorPalette/palette-4.css"
+                ]
+            },
+            {
+                "name": "Palette 5",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@main/colorPalette/palette-5.css"
+                ]
+            },
+            {
+                "name": "Palette 6",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@main/colorPalette/palette-6.css"
+                ]
+            },
+            {
+                "name": "Palette 7",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@main/colorPalette/palette-7.css"
+                ]
+            },
+            {
+                "name": "Palette 8",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/zombie_revived.css",
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@main/colorPalette/palette-8.css"
+                ]
+            }
+        ],
+        "addons": [
+            {
+                "name": "Media Bar",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/mediabar/zombie-mediabar.css"
+                ]
+            },
+            {
+                "name": "Media Bar backdrop",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/MakD/zombie-release@latest/mediabar/zombie-mediabar-backdrop.css"
+                ]
+            }
+        ]
+    },
+    {
+        "id": "finimalism",
+        "name": "Finimalism",
+        "author": "tedhinklater",
+        "description": "A minimal theme with separate builds for Jellyfin 10.11 and 12.",
+        "homepage": "https://github.com/tedhinklater/finimalism",
+        "repository": "https://github.com/tedhinklater/finimalism",
+        "license": "GPL-3.0",
+        "note": null,
+        "previews": [
+            "https://github.com/user-attachments/assets/caaa8d3a-c3f1-46d7-8a51-4ba6f08c047f",
+            "https://github.com/user-attachments/assets/b2c1e0ca-0304-47d6-b4cc-3f77ac83f806"
+        ],
+        "outdated": true,
+        "variants": [
+            {
+                "name": "Jellyfin 10.11",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/tedhinklater/finimalism@main/Finimalism11.css"
+                ]
+            },
+            {
+                "name": "Jellyfin 12",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/tedhinklater/finimalism@main/Finimalism12.css"
+                ]
+            }
+        ],
+        "addons": [
+            {
+                "name": "Scrollers for 10.11",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/tedhinklater/finimalism@main/scrollers-11.css"
+                ]
+            }
+        ]
+    },
+    {
+        "id": "finity",
+        "name": "Finity",
+        "author": "prism2001",
+        "description": "A modern dark theme in two editions, complete and minimal.",
+        "homepage": "https://github.com/prism2001/finity",
+        "repository": "https://github.com/prism2001/finity",
+        "license": "GPL-3.0",
+        "note": null,
+        "previews": [
+            "https://github.com/prism2001/finity/raw/main/screenshots/home_featured.png",
+            "https://github.com/prism2001/finity/raw/main/screenshots/home_drawers.png",
+            "https://github.com/prism2001/finity/raw/main/screenshots/show_season.png",
+            "https://github.com/prism2001/finity/raw/main/screenshots/movie.png"
+        ],
+        "outdated": true,
+        "variants": [
+            {
+                "name": "Complete",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/prism2001/finity@main/complete/finity-complete.css"
+                ]
+            },
+            {
+                "name": "Minimal",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/prism2001/finity@main/minimal/finity-minimal.css"
+                ]
+            }
+        ],
+        "addons": []
+    },
+    {
+        "id": "flow",
+        "name": "Flow",
+        "author": "LitCastVlog",
+        "description": "Inspired by Plex and built on Scyfin and Ultrachromic.",
+        "homepage": "https://github.com/LitCastVlog/Flow",
+        "repository": "https://github.com/LitCastVlog/Flow",
+        "license": "GPL-3.0",
+        "note": null,
+        "previews": [
+            "https://github.com/LitCastVlog/Flow/raw/main/images/screen.jpg",
+            "https://github.com/LitCastVlog/Flow/raw/main/images/details.png",
+            "https://github.com/LitCastVlog/Flow/raw/main/images/episodegrid-outline.gif",
+            "https://github.com/LitCastVlog/Flow/raw/main/images/blue.png"
+        ],
+        "outdated": true,
+        "variants": [
+            {
+                "name": "Flow",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-oneliner.css"
+                ]
+            },
+            {
+                "name": "Mobile",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-oneliner-mobile.css"
+                ]
+            },
+            {
+                "name": "Orange",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-oneliner.css",
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/Themes/ScyFlow-Orange.css"
+                ]
+            },
+            {
+                "name": "Pink",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-oneliner.css",
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/Themes/ScyFlow-Pink.css"
+                ]
+            },
+            {
+                "name": "Rainbow",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-oneliner.css",
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/Themes/ScyFlow-Rainbow.css"
+                ]
+            },
+            {
+                "name": "Red",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-oneliner.css",
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/Themes/ScyFlow-Red.css"
+                ]
+            },
+            {
+                "name": "White",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-oneliner.css",
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/Themes/ScyFlow-White.css"
+                ]
+            },
+            {
+                "name": "Blue",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-oneliner.css",
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/Themes/ScyFlow-Blue.css"
+                ]
+            },
+            {
+                "name": "Dark",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-oneliner.css",
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/Themes/ScyFlow-Dark.css"
+                ]
+            },
+            {
+                "name": "Base only",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-main.css"
+                ]
+            }
+        ],
+        "addons": [
+            {
+                "name": "Extras",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-Extras.css"
+                ]
+            },
+            {
+                "name": "Drawer toggle",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-Drawer-Toggle.css"
+                ]
+            },
+            {
+                "name": "High DPI extras",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-HighDPIExtras.css"
+                ]
+            },
+            {
+                "name": "Episode grid",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-EpisodeGrid.css"
+                ]
+            },
+            {
+                "name": "Episode grid outline",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-EpisodeGrid-outline.css"
+                ]
+            },
+            {
+                "name": "Round cast and crew",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFLow-RoundCastCrew.css"
+                ]
+            },
+            {
+                "name": "Scrollable episodes",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-Scrollable-Episodes-WIP.css"
+                ]
+            },
+            {
+                "name": "Scrollable episodes, alternative",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-Scrollable-Episodes-ALT.css"
+                ]
+            },
+            {
+                "name": "Animated overlay",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-AnimatedOverlay.css"
+                ]
+            },
+            {
+                "name": "Nyan progress",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/Themes/NyanProgress.css"
+                ]
+            },
+            {
+                "name": "Font tweaks",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-FontTweaks.css"
+                ]
+            },
+            {
+                "name": "Music",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-Music.css"
+                ]
+            },
+            {
+                "name": "Mobile fixes",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-mobilefixes.css"
+                ]
+            },
+            {
+                "name": "Small screen fixes",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-smallscreen-fixes.css"
+                ]
+            },
+            {
+                "name": "Legacy compatibility",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/LitCastVlog/Flow@main/CSS/ScyFlow-Compatibility-Legacy.css"
+                ]
+            },
+            {
+                "name": "Compatibility",
+                "urls": [
+                    "https://cdn.statically.io/gh/LitCastVlog/Flow@main/CSS/ScyFlow-Compatibility.css"
+                ]
+            },
+            {
+                "name": "Nyan home item progress",
+                "urls": [
+                    "https://cdn.statically.io/gh/LitCastVlog/Flow@main/CSS/Themes/NyanHomeItemProgress.css"
+                ]
+            }
+        ]
+    },
+    {
+        "id": "jamfin",
+        "name": "Jamfin",
+        "author": "JamsRepos",
+        "description": "Bringing a modern, sleek glassmorphism design to Jellyfin, enhancing your media server's aesthetics.",
+        "homepage": "https://github.com/JamsRepos/Jamfin",
+        "repository": "https://github.com/JamsRepos/Jamfin",
+        "license": "MIT",
+        "note": null,
+        "previews": [
+            "https://github.com/JamsRepos/Jamfin/raw/main/assets/screenshots/home.jpg",
+            "https://github.com/JamsRepos/Jamfin/raw/main/assets/screenshots/details.jpg",
+            "https://github.com/JamsRepos/Jamfin/raw/main/assets/screenshots/library.jpg",
+            "https://github.com/JamsRepos/Jamfin/raw/main/assets/screenshots/admin.jpg"
+        ],
+        "outdated": true,
+        "variants": [
+            {
+                "name": "Complete",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/JamsRepos/Jamfin@latest/theme/complete.css"
+                ]
+            },
+            {
+                "name": "Base",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/JamsRepos/Jamfin@latest/theme/base.css"
+                ]
+            }
+        ],
+        "addons": [
+            {
+                "name": "Small central libraries",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/JamsRepos/Jamfin@latest/theme/modules/central-libraries-small.css"
+                ]
+            },
+            {
+                "name": "Change logo",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/JamsRepos/Jamfin@latest/theme/modules/change-logo.css"
+                ]
+            },
+            {
+                "name": "Count indicators",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/JamsRepos/Jamfin@latest/theme/modules/count-indicators.css"
+                ]
+            },
+            {
+                "name": "Floating progress",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/JamsRepos/Jamfin@latest/theme/modules/floating-progress.css"
+                ]
+            },
+            {
+                "name": "Forgot password",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/JamsRepos/Jamfin@latest/theme/modules/forgot-password.css"
+                ]
+            },
+            {
+                "name": "Hide My Media",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/JamsRepos/Jamfin@latest/theme/modules/hide-my-media.css"
+                ]
+            },
+            {
+                "name": "Moving cards",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/JamsRepos/Jamfin@latest/theme/modules/moving-cards.css"
+                ]
+            },
+            {
+                "name": "Smaller cast",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/JamsRepos/Jamfin@latest/theme/modules/smaller-cast.css"
+                ]
+            },
+            {
+                "name": "Static sidebar",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/JamsRepos/Jamfin@latest/theme/modules/static-sidebar.css"
+                ]
+            }
+        ]
+    },
+    {
+        "id": "netfin",
+        "name": "NetFin",
+        "author": "ya0903",
+        "description": "A cinematic Netflix-inspired theme with deep dark visuals, refined hover effects, and a focus on poster artwork.",
+        "homepage": "https://github.com/ya0903/NetFin",
+        "repository": "https://github.com/ya0903/NetFin",
+        "license": "MIT",
+        "note": null,
+        "previews": [
+            "https://github.com/user-attachments/assets/5eee060a-0c1d-4ab3-8b64-027251973997",
+            "https://github.com/user-attachments/assets/adc6ae25-6687-43b9-aa19-3319794c297b",
+            "https://github.com/user-attachments/assets/192bd752-be1a-462d-a9f2-088f61940f4a",
+            "https://github.com/user-attachments/assets/69d1e032-e99e-4fdf-af4e-428d7e81252b"
+        ],
+        "outdated": true,
+        "variants": [
+            {
+                "name": "NetFin",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/ya0903/NetFin@main/netfin.css"
+                ]
+            }
+        ],
+        "addons": []
+    },
+    {
+        "id": "zesty",
+        "name": "Zesty",
+        "author": "stpnwf",
+        "description": "A minimal and elegant theme for Jellyfin",
+        "homepage": "https://github.com/stpnwf/ZestyTheme",
+        "repository": "https://github.com/stpnwf/ZestyTheme",
+        "license": "MIT",
+        "note": null,
+        "previews": [
+            "https://raw.githubusercontent.com/stpnwf/ZestyTheme/main/images/home.jpg",
+            "https://raw.githubusercontent.com/stpnwf/ZestyTheme/main/images/nice-guys.jpg",
+            "https://raw.githubusercontent.com/stpnwf/ZestyTheme/main/images/avatar.jpg",
+            "https://raw.githubusercontent.com/stpnwf/ZestyTheme/main/images/player.jpg",
+            "https://raw.githubusercontent.com/stpnwf/ZestyTheme/main/images/login.jpg",
+            "https://raw.githubusercontent.com/stpnwf/ZestyTheme/main/images/phone.jpg"
+        ],
+        "outdated": true,
+        "variants": [
+            {
+                "name": "Cyan",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/theme.css"
+                ]
+            },
+            {
+                "name": "Blue",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/theme.css",
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/colorschemes/blue.css"
+                ]
+            },
+            {
+                "name": "Coral",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/theme.css",
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/colorschemes/coral.css"
+                ]
+            },
+            {
+                "name": "Gray",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/theme.css",
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/colorschemes/gray.css"
+                ]
+            },
+            {
+                "name": "Green",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/theme.css",
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/colorschemes/green.css"
+                ]
+            },
+            {
+                "name": "Purple",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/theme.css",
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/colorschemes/purple.css"
+                ]
+            },
+            {
+                "name": "Red",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/theme.css",
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/colorschemes/red.css"
+                ]
+            },
+            {
+                "name": "Yellow",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/theme.css",
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/colorschemes/yellow.css"
+                ]
+            },
+            {
+                "name": "Jellyfin 10.10",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@legacy/v10.10/theme.css"
+                ]
+            }
+        ],
+        "addons": [
+            {
+                "name": "Alternative login wallpaper",
+                "urls": [
+                    "https://cdn.jsdelivr.net/gh/stpnwf/ZestyTheme@latest/login-alt.css"
+                ]
+            }
+        ]
+    }
+]

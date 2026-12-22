@@ -1,0 +1,470 @@
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::Mutex;
+use std::thread;
+
+use serde_json::json;
+
+use super::*;
+
+pub(crate) const TOKEN: &str = "0123secret";
+type Log = Arc<Mutex<Vec<String>>>;
+
+pub(crate) fn fake_server(answer: impl Fn(&str, &str) -> String + Send + 'static) -> (String, Log) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/stable", listener.local_addr().unwrap());
+    let log = Log::default();
+    let seen = log.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut data = Vec::new();
+            let mut chunk = [0; 4096];
+            loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                data.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&data);
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    if n == 0 { break } else { continue }
+                };
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")?
+                            .parse::<usize>()
+                            .ok()
+                    })
+                    .unwrap_or(0);
+                if n == 0 || body.len() >= length {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&data).into_owned();
+            let line = text.lines().next().unwrap_or_default().to_owned();
+            seen.lock().unwrap().push(text.clone());
+            let _ = stream.write_all(answer(&line, &text).as_bytes());
+        }
+    });
+    (base, log)
+}
+
+pub(crate) fn reply(status: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn redirect(to: &str) -> String {
+    format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+}
+
+pub(crate) fn signed_in(base: &str) -> Client {
+    let client = Client::new(base, "device").unwrap();
+    client.set_session(Some(Session {
+        user_id: "u1".into(),
+        user_name: "demo".into(),
+        token: TOKEN.into(),
+    }));
+    client
+}
+
+#[test]
+fn addresses_are_normalized() {
+    let list = |address: &str| {
+        address_candidates(address)
+            .unwrap()
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        list(" media.example "),
+        [
+            "https://media.example/",
+            "http://media.example:8096/",
+            "http://media.example/"
+        ]
+    );
+    assert_eq!(
+        list("media.example:8096"),
+        ["https://media.example:8096/", "http://media.example:8096/"]
+    );
+    assert_eq!(list("https://media.example/stable/"), ["https://media.example/stable/"]);
+    assert_eq!(
+        list("https://media.example/stable/web/index.html#/home"),
+        ["https://media.example/stable/"]
+    );
+    assert_eq!(list("HTTP://media.example:80/jf?x=1"), ["http://media.example/jf/"]);
+    assert_eq!(list("[::1]:8096"), ["https://[::1]:8096/", "http://[::1]:8096/"]);
+    for bad in [
+        "",
+        "ftp://media.example",
+        "https://",
+        "https://user:pw@media.example",
+        "not a host",
+    ] {
+        assert!(
+            matches!(address_candidates(bad), Err(Error::InvalidAddress(_))),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn paths_stay_inside_the_server() {
+    let client = signed_in("https://media.example/stable");
+    for good in ["Items", "/Items/1?x=../..", "Items/a:b", "Items/%C3%A9"] {
+        assert!(
+            client
+                .resolve(good)
+                .unwrap()
+                .as_str()
+                .starts_with("https://media.example/stable/Items"),
+            "{good}"
+        );
+    }
+    for bad in [
+        "../admin",
+        "Items/../../admin",
+        "Items/%2e%2e/%2E%2e/admin",
+        "%252e%252e/admin",
+        "..%2fadmin",
+        "//evil.example/x",
+        "/\\evil.example",
+        "Items\\..\\x",
+        "Items/\n../x",
+    ] {
+        assert!(matches!(client.resolve(bad), Err(Error::Refused(_))), "{bad}");
+    }
+    assert_eq!(
+        client.resolve("https://evil.example/x").unwrap().as_str(),
+        "https://media.example/stable/https://evil.example/x"
+    );
+}
+
+#[test]
+fn owned_urls_need_the_same_origin_and_base() {
+    let client = signed_in("https://media.example/stable");
+    for (url, owned) in [
+        ("https://media.example/stable/x", true),
+        ("https://media.example/stablex", false),
+        ("https://media.example/other", false),
+        ("http://media.example/stable/x", false),
+        ("https://media.example:444/stable/x", false),
+        ("https://media.example.evil.example/stable/x", false),
+        ("https://a@media.example/stable/x", false),
+    ] {
+        assert_eq!(client.owns(&Url::parse(url).unwrap()), owned, "{url}");
+    }
+}
+
+#[test]
+fn token_is_not_printed() {
+    let client = signed_in("https://media.example");
+    assert!(!format!("{client:?} {:?}", client.session()).contains(TOKEN));
+}
+
+#[test]
+fn token_never_follows_a_redirect_to_another_host() {
+    let (other, other_log) = fake_server(|_, _| reply("200 OK", "{}"));
+    let target = other.clone();
+    let (base, log) = fake_server(move |_, _| redirect(&format!("{target}/steal")));
+    let client = signed_in(&base);
+
+    assert!(matches!(client.me(), Err(Error::Redirected(_))));
+    assert!(matches!(
+        client.request("POST", "Items", &[], Some(&json!({}))),
+        Err(Error::Redirected(_))
+    ));
+    assert!(other_log.lock().unwrap().is_empty());
+
+    client.fetch(&format!("{base}/image")).unwrap();
+    let stream = client.stream(&format!("{base}/Videos/1/stream")).unwrap();
+    assert!(stream.headers.is_empty() && stream.url.starts_with(&other));
+    let seen = other_log.lock().unwrap();
+    assert!(seen.len() == 2 && seen.iter().all(|r| !r.contains(TOKEN)), "{seen:?}");
+    assert!(log.lock().unwrap().iter().all(|r| r.contains(TOKEN)));
+}
+
+#[test]
+fn redirects_inside_the_server_are_followed_with_the_token() {
+    let (base, log) = fake_server(|line, _| {
+        if line.contains("/moved") {
+            reply("200 OK", r#"{"Id":"u1","Name":null}"#)
+        } else {
+            redirect("/stable/moved")
+        }
+    });
+    assert_eq!(signed_in(&base).me().unwrap().id, "u1");
+    assert_eq!(log.lock().unwrap().iter().filter(|r| r.contains(TOKEN)).count(), 2);
+}
+
+#[test]
+fn header_names_no_computer_or_user() {
+    let (base, log) = fake_server(|_, _| reply("200 OK", "[]"));
+    signed_in(&base).public_users().unwrap();
+    let request = log.lock().unwrap()[0].clone();
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(request.contains(&format!(
+        r#"MediaBrowser Client="Jellyfin Client", Device="Desktop", DeviceId="device", Version="{version}", Token="{TOKEN}""#
+    )));
+    assert!(request.to_ascii_lowercase().contains("user-agent: jellyfin-client"));
+}
+
+#[test]
+fn errors_are_told_apart() {
+    let (base, _) = fake_server(|line, _| {
+        let status = ["401 Unauthorized", "403 Forbidden", "404 Not Found", "500 Broken"]
+            .into_iter()
+            .find(|status| line.contains(&format!("/{}", &status[..3])))
+            .unwrap_or("200 OK");
+        reply(status, "went wrong")
+    });
+    let client = signed_in(&base);
+    let error = |path: &str| client.request("GET", path, &[], None).unwrap_err();
+    assert_eq!(error("401"), Error::Unauthorized);
+    assert_eq!(error("403"), Error::Forbidden);
+    assert_eq!(error("404"), Error::NotFound);
+    assert_eq!(
+        error("500"),
+        Error::Server {
+            status: 500,
+            message: "went wrong".into()
+        }
+    );
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    assert!(matches!(
+        signed_in(&format!("http://{closed}")).me(),
+        Err(Error::Unreachable { .. })
+    ));
+}
+
+#[test]
+fn connect_checks_that_it_is_jellyfin() {
+    let (base, _) = fake_server(|_, _| reply("200 OK", "<html>"));
+    assert!(matches!(Client::connect(&base, "d"), Err(Error::NotJellyfin(_))));
+    let (base, log) = fake_server(|_, _| reply("200 OK", r#"{"Id":"s","ServerName":"S","Version":"10.11.0"}"#));
+    let (client, info) = Client::connect(&base, "d").unwrap();
+    assert_eq!((info.server_name.as_str(), client.base_url().path()), ("S", "/stable/"));
+    assert!(!log.lock().unwrap()[0].to_ascii_lowercase().contains("authorization"));
+}
+
+#[test]
+fn plugin_requests_are_fenced() {
+    let (base, log) = fake_server(|_, text| reply("200 OK", &json!({ "Echo": text }).to_string()));
+    let client = signed_in(&base);
+    let query = [("userId".to_owned(), "{userId}".to_owned())];
+    let answer = client
+        .request(
+            "post",
+            "Users/{userId}/Items",
+            &query,
+            Some(&json!({ "U": "{userId}" })),
+        )
+        .unwrap();
+    assert!(!answer.to_string().contains(TOKEN));
+    let request = log.lock().unwrap()[0].clone();
+    assert!(request.starts_with("POST /stable/Users/u1/Items?userId=u1 ") && request.ends_with(r#"{"U":"u1"}"#));
+    for path in [
+        "../x",
+        "Auth/Keys",
+        "/auth/keys",
+        "%41uth/Keys",
+        "QuickConnect/Authorize",
+        "Users/AuthenticateByName",
+        "Users/u1/Password",
+        "Users/ForgotPassword",
+        "Devices",
+    ] {
+        assert!(
+            matches!(client.request("GET", path, &[], None), Err(Error::Refused(_))),
+            "{path}"
+        );
+    }
+    assert!(matches!(
+        client.request("TRACE", "Items", &[], None),
+        Err(Error::Refused(_))
+    ));
+    assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn odd_fields_do_not_fail_a_page() {
+    let page: ItemsPage = serde_json::from_value(json!({
+        "Items": [
+            { "Id": "a", "Name": null, "Type": "Movie", "RunTimeTicks": 600000000, "Genres": null, "UserData": null,
+              "ProductionYear": "soon", "ImageTags": { "Primary": "t" }, "NewThing": { "x": 1 },
+              "CurrentProgram": { "Name": "News" } },
+            { "Id": "b", "MediaSources": [{ "Id": "s", "MediaStreams": [{ "Type": "Audio", "Index": 1 }] }] }
+        ],
+        "TotalRecordCount": null
+    }))
+    .unwrap();
+    let item = &page.items[0];
+    assert_eq!(
+        (item.duration(), item.production_year, item.name.as_str()),
+        (Some(60.0), None, "")
+    );
+    assert_eq!(item.raw["NewThing"]["x"], 1);
+    assert_eq!(item.current_program.as_ref().unwrap().name, "News");
+    assert_eq!(page.items[1].media_sources[0].media_streams[0].kind, "Audio");
+}
+
+#[test]
+fn stream_urls_carry_no_token() {
+    let client = signed_in("https://media.example/stable");
+    let data = ItemData {
+        id: "i".into(),
+        ..Default::default()
+    };
+    let item = Item {
+        data,
+        ..Default::default()
+    };
+    let mut source = MediaSource {
+        id: "s".into(),
+        supports_direct_play: true,
+        transcoding_url: Some(format!(
+            "/videos/i/master.m3u8?MediaSourceId=s&ApiKey={TOKEN}&api_key={TOKEN}"
+        )),
+        ..Default::default()
+    };
+    let direct = client.stream_url(&item, &source, "p").unwrap();
+    assert!(
+        direct
+            .url
+            .starts_with("https://media.example/stable/Videos/i/stream?static=true&mediaSourceId=s")
+    );
+    assert_eq!(direct.method, PlayMethod::DirectPlay);
+    source.supports_direct_play = false;
+    let transcode = client.stream_url(&item, &source, "p").unwrap();
+    assert_eq!(
+        transcode.url,
+        "https://media.example/stable/videos/i/master.m3u8?MediaSourceId=s"
+    );
+    assert_eq!(transcode.method, PlayMethod::Transcode);
+    source.transcoding_url = None;
+    assert!(client.stream_url(&item, &source, "p").is_err());
+}
+
+#[test]
+fn subtitle_urls_stay_on_the_server() {
+    let client = signed_in("https://media.example/stable");
+    let stream = |index, url: Option<&str>, external_url| MediaStream {
+        index,
+        kind: "Subtitle".into(),
+        codec: "subrip".into(),
+        is_external: true,
+        is_external_url: external_url,
+        delivery_url: url.map(str::to_owned),
+        ..Default::default()
+    };
+    let source = MediaSource {
+        id: "s".into(),
+        media_streams: vec![
+            stream(1, Some("/Videos/i/s/Subtitles/1/0/Stream.srt?api_key=x"), false),
+            stream(2, Some("https://evil.example/a.srt"), true),
+            stream(3, None, false),
+        ],
+        ..Default::default()
+    };
+    let urls: Vec<_> = client
+        .external_subtitles("i", &source)
+        .into_iter()
+        .map(|s| s.url)
+        .collect();
+    let expected = [1, 2, 3].map(|n| format!("https://media.example/stable/Videos/i/s/Subtitles/{n}/0/Stream.srt"));
+    assert_eq!(urls, expected);
+}
+
+#[test]
+fn trickplay_tiles_are_cut_from_the_right_sheet() {
+    let client = signed_in("https://media.example");
+    let info = TrickplayInfo {
+        width: 320,
+        height: 180,
+        tile_width: 10,
+        tile_height: 10,
+        thumbnail_count: 150,
+        interval: 10_000,
+        ..Default::default()
+    };
+    let tile = client.trickplay_tile("i", "s", &info, 1125.0).unwrap();
+    assert_eq!((tile.x, tile.y), (640, 180));
+    assert_eq!(
+        tile.url,
+        "https://media.example/Videos/i/Trickplay/320/1.jpg?mediaSourceId=s"
+    );
+    assert_eq!(client.trickplay_tile("i", "s", &info, 9e9).unwrap().x, 9 * 320);
+    assert!(
+        client
+            .trickplay_tile("i", "s", &TrickplayInfo::default(), 1.0)
+            .is_none()
+    );
+}
+
+#[test]
+fn image_urls_have_all_options() {
+    let client = signed_in("https://media.example/stable");
+    let options = ImageOptions {
+        tag: Some("a b".into()),
+        index: Some(2),
+        fill_width: Some(300),
+        quality: Some(90),
+        ..Default::default()
+    };
+    assert_eq!(
+        client.image_url("i", ImageKind::Backdrop, &options).unwrap(),
+        "https://media.example/stable/Items/i/Images/Backdrop/2?fillWidth=300&quality=90&tag=a+b"
+    );
+}
+
+#[test]
+fn the_relay_adds_the_token_only_for_the_server() {
+    let (other, other_log) = fake_server(|_, _| reply("200 OK", "elsewhere"));
+    let (base, log) = fake_server(move |line, _| {
+        if line.contains("/moved") {
+            redirect(&format!("{other}/x"))
+        } else {
+            reply("206 Partial Content", "bytes")
+        }
+    });
+    let client = signed_in(&base);
+    let relay = client.open_relay().unwrap();
+    let url = relay.url(&format!("{base}/Videos/1/stream?static=true")).unwrap();
+    assert!(!url.contains(TOKEN) && relay.url("https://evil.example/x").is_none());
+    let get = |url: &str| {
+        let answer = ureq::get(url)
+            .header("Range", "bytes=5-")
+            .config()
+            .http_status_as_error(false)
+            .build();
+        let mut answer = answer.call().unwrap();
+        (answer.status().as_u16(), answer.body_mut().read_to_string().unwrap())
+    };
+    assert_eq!(get(&url), (206, "bytes".to_owned()));
+    let request = log.lock().unwrap()[0].to_ascii_lowercase();
+    assert!(request.starts_with("get /stable/videos/1/stream?static=true ") && request.contains("range: bytes=5-"));
+    assert!(request.contains(TOKEN));
+    assert_eq!(get(&relay.url(&format!("{base}/moved")).unwrap()).1, "elsewhere");
+    assert!(!other_log.lock().unwrap()[0].contains(TOKEN));
+
+    let root = &url[..url.find("Videos").unwrap()];
+    for bad in [format!("{root}%2e%2e/admin"), url.replacen("/Videos", "x/Videos", 1)] {
+        assert_eq!(get(&bad).0, 404, "{bad}");
+    }
+    assert_eq!(log.lock().unwrap().len(), 2);
+    drop(relay);
+    assert!(ureq::get(&url).call().is_err());
+}
+
+#[test]
+#[ignore = "network"]
+fn certificates_must_match_the_host() {
+    for host in ["wrong.host", "self-signed", "expired"] {
+        let client = signed_in(&format!("https://{host}.badssl.com"));
+        assert!(matches!(client.public_info(), Err(Error::Unreachable { .. })), "{host}");
+    }
+}

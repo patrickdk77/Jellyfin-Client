@@ -1,0 +1,770 @@
+use serde_json::{Value, json};
+use ureq::http::Method;
+use url::Url;
+
+use super::*;
+
+const FIELDS: &str = "Overview,Genres,Tags,Studios,PrimaryImageAspectRatio,DateCreated,OriginalTitle,SortName,ParentId,ChildCount,RecursiveItemCount,ProviderIds,Trickplay,ChannelInfo";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stream {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ItemsQuery {
+    pub parent_id: Option<String>,
+    pub ids: Vec<String>,
+    pub types: Vec<String>,
+    pub exclude_types: Vec<String>,
+    pub media_types: Vec<String>,
+    pub sort_by: Vec<String>,
+    pub descending: bool,
+    pub filters: Vec<String>,
+    pub genres: Vec<String>,
+    pub genre_ids: Vec<String>,
+    pub years: Vec<i32>,
+    pub tags: Vec<String>,
+    pub official_ratings: Vec<String>,
+    pub studio_ids: Vec<String>,
+    pub person_ids: Vec<String>,
+    pub artist_ids: Vec<String>,
+    pub album_artist_ids: Vec<String>,
+    pub search: Option<String>,
+    pub name_starts_with: Option<String>,
+    pub name_less_than: Option<String>,
+    pub recursive: bool,
+    pub start: usize,
+    pub limit: Option<usize>,
+    pub extra: Vec<(String, String)>,
+}
+
+impl ItemsQuery {
+    fn pairs(&self) -> Vec<(&str, String)> {
+        let years: Vec<_> = self.years.iter().map(i32::to_string).collect();
+        let mut pairs = vec![
+            ("fields", FIELDS.to_owned()),
+            ("enableTotalRecordCount", "true".to_owned()),
+        ];
+        for (key, values, separator) in [
+            ("ids", &self.ids, ","),
+            ("includeItemTypes", &self.types, ","),
+            ("excludeItemTypes", &self.exclude_types, ","),
+            ("mediaTypes", &self.media_types, ","),
+            ("sortBy", &self.sort_by, ","),
+            ("filters", &self.filters, ","),
+            ("genres", &self.genres, "|"),
+            ("genreIds", &self.genre_ids, ","),
+            ("years", &years, ","),
+            ("tags", &self.tags, "|"),
+            ("officialRatings", &self.official_ratings, "|"),
+            ("studioIds", &self.studio_ids, ","),
+            ("personIds", &self.person_ids, ","),
+            ("artistIds", &self.artist_ids, ","),
+            ("albumArtistIds", &self.album_artist_ids, ","),
+        ] {
+            if !values.is_empty() {
+                pairs.push((key, values.join(separator)));
+            }
+        }
+        for (key, value) in [
+            ("parentId", &self.parent_id),
+            ("searchTerm", &self.search),
+            ("nameStartsWith", &self.name_starts_with),
+            ("nameLessThan", &self.name_less_than),
+        ] {
+            if let Some(value) = value {
+                pairs.push((key, value.clone()));
+            }
+        }
+        if !self.sort_by.is_empty() {
+            pairs.push((
+                "sortOrder",
+                if self.descending { "Descending" } else { "Ascending" }.to_owned(),
+            ));
+        }
+        if self.recursive {
+            pairs.push(("recursive", "true".to_owned()));
+        }
+        if self.start > 0 {
+            pairs.push(("startIndex", self.start.to_string()));
+        }
+        if let Some(limit) = self.limit {
+            pairs.push(("limit", limit.to_string()));
+        }
+        pairs.extend(self.extra.iter().map(|(key, value)| (key.as_str(), value.clone())));
+        pairs
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ImageKind {
+    Primary,
+    Art,
+    Backdrop,
+    Banner,
+    Logo,
+    Thumb,
+    Disc,
+    Box,
+    BoxRear,
+    Menu,
+    Screenshot,
+    Chapter,
+    Profile,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ImageOptions {
+    pub tag: Option<String>,
+    pub index: Option<u32>,
+    pub max_width: Option<u32>,
+    pub max_height: Option<u32>,
+    pub fill_width: Option<u32>,
+    pub fill_height: Option<u32>,
+    pub quality: Option<u32>,
+    pub format: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrickplayTile {
+    pub url: String,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlaybackRequest {
+    pub media_source_id: Option<String>,
+    pub start_ticks: i64,
+    pub audio_stream_index: Option<i32>,
+    pub subtitle_stream_index: Option<i32>,
+    pub max_bitrate: Option<u64>,
+    pub force_transcode: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedStream {
+    pub url: String,
+    pub method: PlayMethod,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalSubtitle {
+    pub index: i32,
+    pub url: String,
+    pub title: String,
+    pub language: String,
+}
+
+pub fn device_profile(max_bitrate: Option<u64>) -> Value {
+    let subtitles: Vec<_> = [
+        "srt", "subrip", "ass", "ssa", "vtt", "webvtt", "sub", "microdvd", "smi", "ttml", "mov_text", "pgs", "pgssub",
+        "dvdsub", "dvbsub", "xsub",
+    ]
+    .iter()
+    .flat_map(|format| ["Embed", "External"].map(|method| json!({ "Format": format, "Method": method })))
+    .collect();
+    json!({
+        "Name": "mpv",
+        "MaxStreamingBitrate": max_bitrate.unwrap_or(1_000_000_000),
+        "MaxStaticBitrate": max_bitrate.unwrap_or(1_000_000_000),
+        "MusicStreamingTranscodingBitrate": 1_280_000,
+        "DirectPlayProfiles": [{ "Type": "Video" }, { "Type": "Audio" }, { "Type": "Photo" }],
+        "TranscodingProfiles": [
+            {
+                "Type": "Video", "Context": "Streaming", "Protocol": "hls", "Container": "ts",
+                "VideoCodec": "h264,hevc,mpeg4,mpeg2video", "AudioCodec": "aac,mp3,ac3,eac3,opus,flac",
+                "MaxAudioChannels": "8", "MinSegments": 1, "BreakOnNonKeyFrames": true
+            },
+            {
+                "Type": "Audio", "Context": "Streaming", "Protocol": "http", "Container": "mp3",
+                "AudioCodec": "mp3", "MaxAudioChannels": "2"
+            },
+            { "Type": "Photo", "Container": "jpeg" }
+        ],
+        "ContainerProfiles": [],
+        "CodecProfiles": [],
+        "SubtitleProfiles": subtitles
+    })
+}
+
+impl Client {
+    pub fn public_info(&self) -> Result<PublicInfo> {
+        self.get("System/Info/Public", &[])
+    }
+
+    pub fn public_users(&self) -> Result<Vec<User>> {
+        self.get("Users/Public", &[])
+    }
+
+    fn sign_in(&self, path: &str, body: &Value) -> Result<User> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Answer {
+            user: User,
+            access_token: String,
+        }
+        self.set_session(None);
+        let Answer {
+            user,
+            access_token: token,
+        } = self.post(path, &[], Some(body))?;
+        self.set_session(Some(Session {
+            user_id: user.id.clone(),
+            user_name: user.name.clone(),
+            token,
+        }));
+        Ok(user)
+    }
+
+    pub fn login(&self, user_name: &str, password: &str) -> Result<User> {
+        self.sign_in(
+            "Users/AuthenticateByName",
+            &json!({ "Username": user_name, "Pw": password }),
+        )
+    }
+
+    pub fn quick_connect_enabled(&self) -> Result<bool> {
+        self.get("QuickConnect/Enabled", &[])
+    }
+
+    pub fn quick_connect_start(&self) -> Result<QuickConnect> {
+        self.post("QuickConnect/Initiate", &[], None)
+    }
+
+    pub fn quick_connect_poll(&self, secret: &str) -> Result<QuickConnect> {
+        self.get("QuickConnect/Connect", &[("secret", secret)])
+    }
+
+    pub fn quick_connect_login(&self, secret: &str) -> Result<User> {
+        self.sign_in("Users/AuthenticateWithQuickConnect", &json!({ "Secret": secret }))
+    }
+
+    pub fn quick_connect_approve(&self, code: &str) -> Result<bool> {
+        self.post(
+            "QuickConnect/Authorize",
+            &[("code", code), ("userId", &self.user_id()?)],
+            None,
+        )
+    }
+
+    pub fn restore(&self, session: Session) -> Result<User> {
+        self.set_session(Some(session));
+        self.me().inspect_err(|error| {
+            if *error == Error::Unauthorized {
+                self.set_session(None);
+            }
+        })
+    }
+
+    pub fn logout(&self) -> Result<()> {
+        let result = self.call(Method::POST, "Sessions/Logout", &[], None);
+        self.set_session(None);
+        match result {
+            Err(Error::Unauthorized) => Ok(()),
+            other => other.map(drop),
+        }
+    }
+
+    pub fn me(&self) -> Result<User> {
+        self.get("Users/Me", &[])
+    }
+
+    pub fn views(&self) -> Result<Vec<Item>> {
+        Ok(self
+            .get::<ItemsPage>("UserViews", &[("userId", &self.user_id()?)])?
+            .items)
+    }
+
+    pub fn resume(&self, media_type: &str, limit: usize) -> Result<Vec<Item>> {
+        let (user, limit) = (self.user_id()?, limit.to_string());
+        let query = [
+            ("userId", user.as_str()),
+            ("mediaTypes", media_type),
+            ("limit", &limit),
+            ("fields", FIELDS),
+            ("enableTotalRecordCount", "false"),
+        ];
+        Ok(self.get::<ItemsPage>("UserItems/Resume", &query)?.items)
+    }
+
+    pub fn next_up(&self, series_id: Option<&str>, limit: usize) -> Result<Vec<Item>> {
+        let (user, limit) = (self.user_id()?, limit.to_string());
+        let mut query = vec![
+            ("userId", user.as_str()),
+            ("limit", &limit),
+            ("fields", FIELDS),
+            ("enableTotalRecordCount", "false"),
+        ];
+        query.extend(series_id.map(|id| ("seriesId", id)));
+        Ok(self.get::<ItemsPage>("Shows/NextUp", &query)?.items)
+    }
+
+    pub fn latest(&self, view_id: &str, limit: usize) -> Result<Vec<Item>> {
+        let (user, limit) = (self.user_id()?, limit.to_string());
+        let query = [
+            ("userId", user.as_str()),
+            ("parentId", view_id),
+            ("limit", &limit),
+            ("fields", FIELDS),
+        ];
+        self.get("Items/Latest", &query)
+    }
+
+    fn page(&self, path: &str, query: &ItemsQuery) -> Result<ItemsPage> {
+        let user = self.user_id()?;
+        let pairs = query.pairs();
+        let mut pairs: Vec<_> = pairs.iter().map(|(key, value)| (*key, value.as_str())).collect();
+        pairs.push(("userId", &user));
+        self.get(path, &pairs)
+    }
+
+    pub fn items(&self, query: &ItemsQuery) -> Result<ItemsPage> {
+        self.page("Items", query)
+    }
+
+    pub fn item(&self, id: &str) -> Result<Item> {
+        self.get(&format!("Items/{id}"), &[("userId", &self.user_id()?)])
+    }
+
+    pub fn seasons(&self, series_id: &str) -> Result<Vec<Item>> {
+        let query = [("userId", self.user_id()?), ("fields", FIELDS.to_owned())];
+        let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
+        Ok(self
+            .get::<ItemsPage>(&format!("Shows/{series_id}/Seasons"), &query)?
+            .items)
+    }
+
+    pub fn episodes(&self, series_id: &str, season_id: Option<&str>) -> Result<Vec<Item>> {
+        let user = self.user_id()?;
+        let mut query = vec![("userId", user.as_str()), ("fields", FIELDS)];
+        query.extend(season_id.map(|id| ("seasonId", id)));
+        Ok(self
+            .get::<ItemsPage>(&format!("Shows/{series_id}/Episodes"), &query)?
+            .items)
+    }
+
+    pub fn similar(&self, id: &str, limit: usize) -> Result<Vec<Item>> {
+        let query = [
+            ("userId", self.user_id()?),
+            ("limit", limit.to_string()),
+            ("fields", FIELDS.to_owned()),
+        ];
+        let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
+        Ok(self.get::<ItemsPage>(&format!("Items/{id}/Similar"), &query)?.items)
+    }
+
+    pub fn people(&self, query: &ItemsQuery) -> Result<ItemsPage> {
+        self.page("Persons", query)
+    }
+
+    pub fn items_by_person(&self, person_id: &str) -> Result<ItemsPage> {
+        self.items(&ItemsQuery {
+            person_ids: vec![person_id.to_owned()],
+            types: ["Movie", "Series", "Episode", "MusicVideo"].map(str::to_owned).to_vec(),
+            sort_by: ["PremiereDate", "SortName"].map(str::to_owned).to_vec(),
+            descending: true,
+            recursive: true,
+            ..Default::default()
+        })
+    }
+
+    pub fn genres(&self, query: &ItemsQuery) -> Result<ItemsPage> {
+        self.page("Genres", query)
+    }
+
+    pub fn music_genres(&self, query: &ItemsQuery) -> Result<ItemsPage> {
+        self.page("MusicGenres", query)
+    }
+
+    pub fn studios(&self, query: &ItemsQuery) -> Result<ItemsPage> {
+        self.page("Studios", query)
+    }
+
+    pub fn collections(&self, query: &ItemsQuery) -> Result<ItemsPage> {
+        self.items(&ItemsQuery {
+            types: vec!["BoxSet".to_owned()],
+            recursive: true,
+            ..query.clone()
+        })
+    }
+
+    pub fn playlists(&self) -> Result<Vec<Item>> {
+        let query = ItemsQuery {
+            types: vec!["Playlist".to_owned()],
+            sort_by: vec!["SortName".to_owned()],
+            recursive: true,
+            ..Default::default()
+        };
+        Ok(self.items(&query)?.items)
+    }
+
+    pub fn playlist_items(&self, playlist_id: &str) -> Result<Vec<Item>> {
+        Ok(self
+            .page(&format!("Playlists/{playlist_id}/Items"), &ItemsQuery::default())?
+            .items)
+    }
+
+    pub fn create_playlist(&self, name: &str, item_ids: &[String]) -> Result<String> {
+        let body = json!({ "Name": name, "Ids": item_ids, "UserId": self.user_id()? });
+        let created: NamedItem = self.post("Playlists", &[], Some(&body))?;
+        Ok(created.id)
+    }
+
+    pub fn add_to_playlist(&self, playlist_id: &str, item_ids: &[String]) -> Result<()> {
+        let query = [("ids", item_ids.join(",")), ("userId", self.user_id()?)];
+        let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
+        self.call(Method::POST, &format!("Playlists/{playlist_id}/Items"), &query, None)
+            .map(drop)
+    }
+
+    pub fn remove_from_playlist(&self, playlist_id: &str, entry_ids: &[String]) -> Result<()> {
+        let path = format!("Playlists/{playlist_id}/Items");
+        self.call(Method::DELETE, &path, &[("entryIds", &entry_ids.join(","))], None)
+            .map(drop)
+    }
+
+    pub fn special_features(&self, id: &str) -> Result<Vec<Item>> {
+        self.get(&format!("Items/{id}/SpecialFeatures"), &[("userId", &self.user_id()?)])
+    }
+
+    pub fn local_trailers(&self, id: &str) -> Result<Vec<Item>> {
+        self.get(&format!("Items/{id}/LocalTrailers"), &[("userId", &self.user_id()?)])
+    }
+
+    pub fn intros(&self, id: &str) -> Result<Vec<Item>> {
+        Ok(self
+            .get::<ItemsPage>(&format!("Items/{id}/Intros"), &[("userId", &self.user_id()?)])?
+            .items)
+    }
+
+    pub fn theme_songs(&self, id: &str) -> Result<Vec<Item>> {
+        let query = [("userId", self.user_id()?), ("inheritFromParent", "true".to_owned())];
+        let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
+        Ok(self.get::<ItemsPage>(&format!("Items/{id}/ThemeSongs"), &query)?.items)
+    }
+
+    pub fn search_hints(&self, term: &str, types: &[&str], limit: usize) -> Result<Vec<SearchHint>> {
+        let (user, limit, types) = (self.user_id()?, limit.to_string(), types.join(","));
+        let mut query = vec![("userId", user.as_str()), ("searchTerm", term), ("limit", &limit)];
+        if !types.is_empty() {
+            query.push(("includeItemTypes", &types));
+        }
+        Ok(self.get::<SearchHints>("Search/Hints", &query)?.search_hints)
+    }
+
+    fn toggle(&self, path: &str, on: bool, query: &[(&str, &str)]) -> Result<UserData> {
+        let user = self.user_id()?;
+        let mut query = query.to_vec();
+        query.push(("userId", &user));
+        let method = if on { Method::POST } else { Method::DELETE };
+        serde_json::from_str(&self.call(method, path, &query, None)?).map_err(|e| Error::Unreadable(e.to_string()))
+    }
+
+    pub fn set_favorite(&self, id: &str, favorite: bool) -> Result<UserData> {
+        self.toggle(&format!("UserFavoriteItems/{id}"), favorite, &[])
+    }
+
+    pub fn set_played(&self, id: &str, played: bool) -> Result<UserData> {
+        self.toggle(&format!("UserPlayedItems/{id}"), played, &[])
+    }
+
+    pub fn set_rating(&self, id: &str, likes: Option<bool>) -> Result<UserData> {
+        let value = likes.unwrap_or_default().to_string();
+        let query = likes.map(|_| ("likes", value.as_str()));
+        self.toggle(&format!("UserItems/{id}/Rating"), likes.is_some(), query.as_slice())
+    }
+
+    pub fn image_url(&self, item_id: &str, kind: ImageKind, options: &ImageOptions) -> Result<String> {
+        let index = options.index.map(|index| format!("/{index}")).unwrap_or_default();
+        let mut url = self.resolve(&format!("Items/{item_id}/Images/{kind:?}{index}"))?;
+        for (key, value) in [
+            ("maxWidth", options.max_width),
+            ("maxHeight", options.max_height),
+            ("fillWidth", options.fill_width),
+            ("fillHeight", options.fill_height),
+            ("quality", options.quality),
+        ] {
+            if let Some(value) = value {
+                url.query_pairs_mut().append_pair(key, &value.to_string());
+            }
+        }
+        for (key, value) in [("tag", &options.tag), ("format", &options.format)] {
+            if let Some(value) = value {
+                url.query_pairs_mut().append_pair(key, value);
+            }
+        }
+        Ok(url.into())
+    }
+
+    pub fn user_image_url(&self, user: &User) -> Option<String> {
+        let mut url = self.resolve("UserImage").ok()?;
+        url.query_pairs_mut()
+            .append_pair("userId", &user.id)
+            .append_pair("tag", user.primary_image_tag.as_deref()?);
+        Some(url.into())
+    }
+
+    pub fn trickplay_tile(
+        &self,
+        item_id: &str,
+        media_source_id: &str,
+        info: &TrickplayInfo,
+        seconds: f64,
+    ) -> Option<TrickplayTile> {
+        let per_tile = info.tile_width.checked_mul(info.tile_height).filter(|n| *n > 0)?;
+        if info.interval == 0 || info.thumbnail_count == 0 {
+            return None;
+        }
+        let thumbnail = ((seconds.max(0.0) * 1000.0) as u32 / info.interval).min(info.thumbnail_count - 1);
+        let (sheet, cell) = (thumbnail / per_tile, thumbnail % per_tile);
+        let mut url = self
+            .resolve(&format!("Videos/{item_id}/Trickplay/{}/{sheet}.jpg", info.width))
+            .ok()?;
+        url.query_pairs_mut().append_pair("mediaSourceId", media_source_id);
+        Some(TrickplayTile {
+            url: url.into(),
+            x: cell % info.tile_width * info.width,
+            y: cell / info.tile_width * info.height,
+            width: info.width,
+            height: info.height,
+        })
+    }
+
+    pub fn segments(&self, item_id: &str) -> Result<Vec<MediaSegment>> {
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default, rename_all = "PascalCase")]
+        struct Page {
+            #[serde(deserialize_with = "lenient")]
+            items: Vec<MediaSegment>,
+        }
+        match self.get::<Page>(&format!("MediaSegments/{item_id}"), &[]) {
+            Err(Error::NotFound) => Ok(Vec::new()),
+            other => other.map(|page| page.items),
+        }
+    }
+
+    pub fn playback_info(&self, item_id: &str, request: &PlaybackRequest) -> Result<PlaybackInfo> {
+        let user = self.user_id()?;
+        let body = json!({
+            "UserId": user,
+            "MediaSourceId": request.media_source_id,
+            "StartTimeTicks": request.start_ticks,
+            "AudioStreamIndex": request.audio_stream_index,
+            "SubtitleStreamIndex": request.subtitle_stream_index,
+            "MaxStreamingBitrate": request.max_bitrate.unwrap_or(1_000_000_000),
+            "EnableDirectPlay": !request.force_transcode,
+            "EnableDirectStream": !request.force_transcode,
+            "EnableTranscoding": true,
+            "AllowVideoStreamCopy": !request.force_transcode,
+            "AllowAudioStreamCopy": !request.force_transcode,
+            "AutoOpenLiveStream": true,
+            "DeviceProfile": device_profile(request.max_bitrate),
+        });
+        self.post(
+            &format!("Items/{item_id}/PlaybackInfo"),
+            &[("userId", &user)],
+            Some(&body),
+        )
+    }
+
+    pub fn stream_url(&self, item: &Item, source: &MediaSource, play_session_id: &str) -> Result<ResolvedStream> {
+        if !source.supports_direct_play
+            && let Some(path) = source.transcoding_url.as_deref().filter(|path| !path.is_empty())
+        {
+            let mut url = self.resolve(path)?;
+            let kept: Vec<_> = url
+                .query_pairs()
+                .into_owned()
+                .filter(|(key, _)| !matches!(key.to_ascii_lowercase().as_str(), "api_key" | "apikey"))
+                .collect();
+            url.query_pairs_mut().clear().extend_pairs(kept);
+            let method = if source.supports_direct_stream {
+                PlayMethod::DirectStream
+            } else {
+                PlayMethod::Transcode
+            };
+            return Ok(ResolvedStream {
+                url: url.into(),
+                method,
+            });
+        }
+        if !source.supports_direct_play && !source.supports_direct_stream {
+            return Err(Error::Refused(
+                "the server has no playable version of this item for your account".to_owned(),
+            ));
+        }
+        let folder = if item.media_type == "Audio" { "Audio" } else { "Videos" };
+        let mut url: Url = self.resolve(&format!("{folder}/{}/stream", item.id))?;
+        url.query_pairs_mut()
+            .append_pair("static", "true")
+            .append_pair("mediaSourceId", &source.id)
+            .append_pair("deviceId", self.device_id())
+            .append_pair("playSessionId", play_session_id);
+        for (key, value) in [("tag", &source.etag), ("liveStreamId", &source.live_stream_id)] {
+            if let Some(value) = value {
+                url.query_pairs_mut().append_pair(key, value);
+            }
+        }
+        let method = if source.supports_direct_play {
+            PlayMethod::DirectPlay
+        } else {
+            PlayMethod::DirectStream
+        };
+        Ok(ResolvedStream {
+            url: url.into(),
+            method,
+        })
+    }
+
+    pub fn external_subtitles(&self, item_id: &str, source: &MediaSource) -> Vec<ExternalSubtitle> {
+        source
+            .media_streams
+            .iter()
+            .filter(|s| s.kind == "Subtitle" && (s.is_external || s.delivery_method.as_deref() == Some("External")))
+            .filter_map(|s| {
+                let format = match s.codec.as_str() {
+                    "subrip" | "" => "srt",
+                    "webvtt" => "vtt",
+                    codec => codec,
+                };
+                let fallback = format!("Videos/{item_id}/{}/Subtitles/{}/0/Stream.{format}", source.id, s.index);
+                let path = s
+                    .delivery_url
+                    .as_deref()
+                    .filter(|_| !s.is_external_url)
+                    .unwrap_or(&fallback);
+                let mut url = self.resolve(path).ok()?;
+                url.set_query(None);
+                Some(ExternalSubtitle {
+                    index: s.index,
+                    url: url.into(),
+                    title: s.title.clone().or_else(|| s.display_title.clone()).unwrap_or_default(),
+                    language: s.language.clone().unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn report_start(&self, report: &PlaybackReport) -> Result<()> {
+        self.call(Method::POST, "Sessions/Playing", &[], Some(&json!(report)))
+            .map(drop)
+    }
+
+    pub fn report_progress(&self, report: &PlaybackReport) -> Result<()> {
+        self.call(Method::POST, "Sessions/Playing/Progress", &[], Some(&json!(report)))
+            .map(drop)
+    }
+
+    pub fn report_stopped(&self, report: &PlaybackReport) -> Result<()> {
+        self.call(Method::POST, "Sessions/Playing/Stopped", &[], Some(&json!(report)))
+            .map(drop)
+    }
+
+    pub fn stop_transcode(&self, play_session_id: &str) -> Result<()> {
+        let query = [("deviceId", self.device_id()), ("playSessionId", play_session_id)];
+        self.call(Method::DELETE, "Videos/ActiveEncodings", &query, None)
+            .map(drop)
+    }
+
+    pub fn close_live_stream(&self, live_stream_id: &str) -> Result<()> {
+        self.call(
+            Method::POST,
+            "LiveStreams/Close",
+            &[("liveStreamId", live_stream_id)],
+            None,
+        )
+        .map(drop)
+    }
+
+    pub fn post_capabilities(&self) -> Result<()> {
+        let body = json!({
+            "PlayableMediaTypes": ["Video", "Audio"],
+            "SupportedCommands": [
+                "MoveUp", "MoveDown", "MoveLeft", "MoveRight", "Select", "Back", "GoHome", "GoToSettings", "GoToSearch",
+                "PageUp", "PageDown", "ToggleFullscreen", "ToggleOsd", "ToggleContextMenu", "TakeScreenshot",
+                "VolumeUp", "VolumeDown", "Mute", "Unmute", "ToggleMute", "SetVolume",
+                "SetAudioStreamIndex", "SetSubtitleStreamIndex", "SetRepeatMode", "SetShuffleQueue",
+                "SetMaxStreamingBitrate", "DisplayContent", "DisplayMessage",
+                "Play", "Playstate", "PlayNext", "PlayMediaSource"
+            ],
+            "SupportsMediaControl": true,
+            "SupportsPersistentIdentifier": true,
+            "DeviceProfile": device_profile(None),
+        });
+        self.call(Method::POST, "Sessions/Capabilities/Full", &[], Some(&body))
+            .map(drop)
+    }
+
+    pub fn live_channels(&self, query: &ItemsQuery) -> Result<ItemsPage> {
+        self.page("LiveTv/Channels", query)
+    }
+
+    pub fn live_programs(&self, channel_ids: &[String], from: &str, until: &str) -> Result<Vec<Item>> {
+        let mut query = ItemsQuery {
+            sort_by: vec!["StartDate".to_owned()],
+            ..Default::default()
+        };
+        for (key, value) in [
+            ("channelIds", channel_ids.join(",")),
+            ("minEndDate", from.to_owned()),
+            ("maxStartDate", until.to_owned()),
+        ] {
+            if !value.is_empty() {
+                query.extra.push((key.to_owned(), value));
+            }
+        }
+        Ok(self.page("LiveTv/Programs", &query)?.items)
+    }
+
+    pub fn albums(&self, artist_id: Option<&str>, query: &ItemsQuery) -> Result<ItemsPage> {
+        self.items(&ItemsQuery {
+            types: vec!["MusicAlbum".to_owned()],
+            album_artist_ids: artist_id.map(str::to_owned).into_iter().collect(),
+            recursive: true,
+            ..query.clone()
+        })
+    }
+
+    pub fn artists(&self, query: &ItemsQuery) -> Result<ItemsPage> {
+        self.page("Artists/AlbumArtists", query)
+    }
+
+    pub fn instant_mix(&self, id: &str, limit: usize) -> Result<Vec<Item>> {
+        let query = ItemsQuery {
+            limit: Some(limit),
+            ..Default::default()
+        };
+        Ok(self.page(&format!("Items/{id}/InstantMix"), &query)?.items)
+    }
+
+    pub fn lyrics(&self, id: &str) -> Result<Lyrics> {
+        match self.get(&format!("Audio/{id}/Lyrics"), &[]) {
+            Err(Error::NotFound) => Ok(Lyrics::default()),
+            other => other,
+        }
+    }
+
+    pub fn display_preferences(&self, id: &str, client: &str) -> Result<DisplayPreferences> {
+        self.get(
+            &format!("DisplayPreferences/{id}"),
+            &[("userId", &self.user_id()?), ("client", client)],
+        )
+    }
+
+    pub fn save_display_preferences(&self, id: &str, client: &str, preferences: &DisplayPreferences) -> Result<()> {
+        let query = [("userId", self.user_id()?), ("client", client.to_owned())];
+        let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
+        self.call(
+            Method::POST,
+            &format!("DisplayPreferences/{id}"),
+            &query,
+            Some(&json!(preferences)),
+        )
+        .map(drop)
+    }
+}

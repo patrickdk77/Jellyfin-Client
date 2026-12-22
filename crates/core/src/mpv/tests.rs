@@ -1,0 +1,261 @@
+use std::fs;
+use std::process::Command;
+
+use super::*;
+use crate::api::tests::{fake_server, reply};
+
+pub(crate) fn clip(dir: &Path) -> PathBuf {
+    let subtitles = dir.join("in.srt");
+    fs::write(&subtitles, "1\n00:00:00,000 --> 00:00:20,000\nHello\n").unwrap();
+    let clip = dir.join("clip.mkv");
+    let done = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x180:rate=24:duration=20",
+        ])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=440:duration=20",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=880:duration=20",
+            "-i",
+        ])
+        .arg(&subtitles)
+        .args([
+            "-map", "0", "-map", "1", "-map", "2", "-map", "3", "-c:v", "mpeg4", "-g", "48", "-c:a", "aac",
+        ])
+        .args(["-c:s", "srt", "-metadata:s:a:1", "language=ger"])
+        .arg(&clip)
+        .status()
+        .unwrap();
+    assert!(done.success());
+    clip
+}
+
+pub(crate) fn quiet_player() -> Player {
+    let options = PlayerOptions {
+        audio_output: "null".into(),
+        hwdec: "no".into(),
+        ..Default::default()
+    };
+    Player::new(None, options).unwrap()
+}
+
+fn wait(events: &Receiver<Event>, matches: impl Fn(&Event) -> bool) -> Event {
+    let end = Instant::now() + Duration::from_secs(15);
+    let mut seen = Vec::new();
+    while let Ok(event) = events.recv_deadline(end) {
+        if matches(&event) {
+            return event;
+        }
+        if !matches!(event, Event::Position { .. }) {
+            seen.push(event);
+        }
+    }
+    panic!("not seen, only {seen:?}");
+}
+
+fn until(player: &Player, matches: impl Fn(&State) -> bool) -> Arc<State> {
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end && !matches(&player.state()) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let state = player.state();
+    assert!(matches(&state), "{state:?}");
+    state
+}
+
+#[test]
+fn plugin_properties_are_limited() {
+    for name in [
+        "glsl-shaders",
+        "vf",
+        "af",
+        "http-header-fields",
+        "path",
+        "stream-open-filename",
+        "log-file",
+        "options",
+    ] {
+        assert!(!PLUGIN_WRITABLE.contains(&name) && !PLUGIN_READABLE.contains(&name));
+    }
+}
+
+#[test]
+#[ignore = "needs libmpv and ffmpeg"]
+fn plays_a_clip() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = clip(dir.path());
+    let external = dir.path().join("extern.srt");
+    fs::write(&external, "1\n00:00:00,000 --> 00:00:20,000\nOutside\n").unwrap();
+    let external = external.to_string_lossy().into_owned();
+    let player = quiet_player();
+    let events = player.events();
+    let load = Load {
+        url: clip.to_string_lossy().into_owned(),
+        headers: vec![("Authorization".into(), "secret, with \"comma\"".into())],
+        start: 5.0,
+        audio: TrackChoice::Id(2),
+        subtitle: TrackChoice::Off,
+        subtitle_files: vec![SubtitleFile {
+            url: external.clone(),
+            title: "Mine".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let id = player.load(load.clone());
+    assert_eq!(player.state().position, 5.0);
+    wait(&events, |event| *event == Event::Loaded { id });
+    wait(&events, |event| *event == Event::Started { id });
+    let state = until(&player, |state| state.tracks.len() == 5 && state.position > 5.2);
+    assert!(state.position < 9.0 && (state.duration.unwrap() - 20.0).abs() < 0.5);
+    assert_eq!((state.width, state.height), (320, 180));
+    let selected: Vec<_> = state
+        .tracks
+        .iter()
+        .filter(|t| t.selected)
+        .map(|t| (t.kind.as_str(), t.id))
+        .collect();
+    assert_eq!(selected, [("video", 1), ("audio", 2)]);
+    let added = state.tracks.iter().find(|track| track.external).unwrap();
+    assert_eq!(
+        (added.external_filename.as_str(), added.title.as_str()),
+        (external.as_str(), "Mine")
+    );
+
+    player.select_subtitle(TrackChoice::Id(added.id));
+    until(&player, |state| {
+        state.tracks.iter().any(|track| track.external && track.selected)
+    });
+    assert_eq!(player.plugin_get("sub-text").unwrap(), "Outside");
+    player.set_paused(true);
+    wait(&events, |event| *event == Event::Paused(true));
+    player.plugin_set("speed", &json!(2)).unwrap();
+    player.set_volume(40.0);
+    until(&player, |state| state.rate == 2.0 && state.volume == 40.0);
+    assert!(matches!(player.plugin_get("path"), Err(Error::NotAllowed(_))));
+    player.seek(12.0);
+    wait(&events, |event| *event == Event::Seeked { id });
+    until(&player, |state| (state.position - 12.0).abs() < 0.1);
+    let shot = dir.path().join("shot.png");
+    player.screenshot(&shot, false);
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end && !fs::metadata(&shot).is_ok_and(|data| data.len() > 100) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(fs::metadata(&shot).unwrap().len() > 100);
+
+    player.seek(19.5);
+    player.set_paused(false);
+    wait(&events, |event| *event == Event::Ended { id });
+    assert!(player.state().ended);
+
+    let stale = player.load(load.clone());
+    let next = player.load(Load { start: 1.0, ..load });
+    wait(&events, |event| *event == Event::Started { id: next });
+    assert!(!player.state().paused && player.state().id == next && stale != next);
+    let broken = player.load(Load {
+        url: "C:/does/not/exist.mkv".into(),
+        ..Default::default()
+    });
+    let Event::Failed { id, message } = wait(&events, |event| matches!(event, Event::Failed { .. })) else {
+        panic!()
+    };
+    println!("{message}");
+    assert_eq!(id, broken);
+    player.stop();
+    drop(events);
+    assert!(player.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+#[ignore = "needs libmpv and ffmpeg"]
+fn skips_segments_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = clip(dir.path());
+    let player = quiet_player();
+    let events = player.events();
+    let segment = |start, end, auto| Segment {
+        start,
+        end,
+        auto,
+        kind: "Intro".into(),
+        label: String::new(),
+    };
+    player.load(Load {
+        url: clip.to_string_lossy().into_owned(),
+        segments: vec![segment(1.0, 8.0, true), segment(9.0, 14.0, false)],
+        ..Default::default()
+    });
+    wait(&events, |event| matches!(event, Event::Skipped(_)));
+    until(&player, |state| state.position >= 7.9);
+    player.seek(3.0);
+    until(&player, |state| state.position < 5.0);
+    thread::sleep(Duration::from_millis(700));
+    assert!(player.state().position < 6.0);
+    player.seek(8.8);
+    wait(&events, |event| matches!(event, Event::SkipOffered(_)));
+    assert!(player.accept_skip() && !player.accept_skip());
+    until(&player, |state| state.position >= 13.9);
+    assert!(player.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+#[ignore = "network and libmpv"]
+fn tls_certificates_are_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = PlayerOptions {
+        audio_output: "null".into(),
+        ..PlayerOptions::from_settings(&Playback::default(), dir.path())
+    };
+    let player = Player::new(None, options).unwrap();
+    let events = player.events();
+    let (server, _) = fake_server(|line, _| {
+        let host = if line.contains("/bad") {
+            "self-signed.badssl.com"
+        } else {
+            "badssl.com"
+        };
+        let playlist = format!("#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nhttps://{host}/a.ts\n#EXT-X-ENDLIST\n");
+        reply("200 OK", &playlist)
+    });
+    for (url, trusted) in [
+        ("https://badssl.com/", true),
+        ("https://self-signed.badssl.com/", false),
+        (&format!("{server}/good.m3u8"), true),
+        (&format!("{server}/bad.m3u8"), false),
+    ] {
+        let id = player.load(Load {
+            url: url.into(),
+            ..Default::default()
+        });
+        let mut lines = Vec::new();
+        for event in events.iter() {
+            match event {
+                Event::Log(line) => lines.push(line),
+                Event::Failed { id: failed, .. } if failed == id => break,
+                _ => {}
+            }
+        }
+        thread::sleep(Duration::from_millis(500));
+        lines.extend(
+            events
+                .try_iter()
+                .filter_map(|event| if let Event::Log(line) = event { Some(line) } else { None }),
+        );
+        assert_eq!(
+            lines.iter().any(|line| line.contains("tls: error")),
+            !trusted,
+            "{url} {lines:?}"
+        );
+    }
+}

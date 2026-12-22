@@ -1,0 +1,908 @@
+mod ffi;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use std::{fmt, ptr, thread};
+
+use arc_swap::ArcSwap;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use flume::{Receiver, Sender};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::skip::{Segment, SkipAction, Skipper};
+use crate::store::{Playback, write_atomic};
+use ffi::{Api, Handle, text};
+
+const POSITION_INTERVAL: Duration = Duration::from_millis(250);
+const MAX_WAITING_POSITIONS: usize = 32;
+
+const OBSERVED: &[(&str, i32)] = &[
+    ("time-pos", ffi::FORMAT_DOUBLE),
+    ("duration", ffi::FORMAT_DOUBLE),
+    ("pause", ffi::FORMAT_FLAG),
+    ("paused-for-cache", ffi::FORMAT_FLAG),
+    ("cache-buffering-state", ffi::FORMAT_INT64),
+    ("demuxer-cache-time", ffi::FORMAT_DOUBLE),
+    ("seeking", ffi::FORMAT_FLAG),
+    ("eof-reached", ffi::FORMAT_FLAG),
+    ("volume", ffi::FORMAT_DOUBLE),
+    ("mute", ffi::FORMAT_FLAG),
+    ("speed", ffi::FORMAT_DOUBLE),
+    ("track-list", ffi::FORMAT_NODE),
+    ("chapter-list", ffi::FORMAT_NODE),
+    ("chapter", ffi::FORMAT_INT64),
+    ("dwidth", ffi::FORMAT_INT64),
+    ("dheight", ffi::FORMAT_INT64),
+    ("container-fps", ffi::FORMAT_DOUBLE),
+    ("hwdec-current", ffi::FORMAT_STRING),
+    ("current-vo", ffi::FORMAT_STRING),
+    ("frame-drop-count", ffi::FORMAT_INT64),
+    ("decoder-frame-drop-count", ffi::FORMAT_INT64),
+];
+
+pub const PLUGIN_WRITABLE: &[&str] = &[
+    "ab-loop-a",
+    "ab-loop-b",
+    "aid",
+    "audio-delay",
+    "audio-pitch-correction",
+    "brightness",
+    "chapter",
+    "contrast",
+    "cscale",
+    "deband",
+    "deband-grain",
+    "deband-iterations",
+    "deband-range",
+    "deband-threshold",
+    "dscale",
+    "gamma",
+    "hdr-compute-peak",
+    "hue",
+    "interpolation",
+    "keepaspect",
+    "loop-file",
+    "mute",
+    "panscan",
+    "pause",
+    "saturation",
+    "scale",
+    "secondary-sid",
+    "secondary-sub-visibility",
+    "sid",
+    "speed",
+    "sub-delay",
+    "sub-pos",
+    "sub-scale",
+    "sub-visibility",
+    "target-peak",
+    "tone-mapping",
+    "tscale",
+    "video-align-x",
+    "video-align-y",
+    "video-aspect-override",
+    "video-pan-x",
+    "video-pan-y",
+    "video-rotate",
+    "video-sync",
+    "video-zoom",
+    "volume",
+];
+
+pub const PLUGIN_READABLE: &[&str] = &[
+    "audio-bitrate",
+    "audio-codec-name",
+    "audio-params",
+    "avsync",
+    "cache-buffering-state",
+    "chapter-list",
+    "container-fps",
+    "current-ao",
+    "current-vo",
+    "decoder-frame-drop-count",
+    "demuxer-cache-duration",
+    "demuxer-cache-time",
+    "duration",
+    "eof-reached",
+    "estimated-vf-fps",
+    "file-format",
+    "frame-drop-count",
+    "height",
+    "hwdec-current",
+    "paused-for-cache",
+    "percent-pos",
+    "seeking",
+    "sub-text",
+    "time-pos",
+    "time-remaining",
+    "video-bitrate",
+    "video-codec",
+    "video-params",
+    "width",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    Missing,
+    Unusable(String),
+    Setup(String),
+    NotAllowed(String),
+    NoAnswer,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => write!(
+                f,
+                "The mpv library was not found. Put libmpv-2.dll next to the app or set JELLYFIN_CLIENT_MPV to its path."
+            ),
+            Self::Unusable(reason) => write!(f, "The mpv library could not be used. {reason}"),
+            Self::Setup(reason) => write!(f, "The video player could not start: {reason}."),
+            Self::NotAllowed(name) => write!(f, "Plugins cannot use the player property \"{name}\"."),
+            Self::NoAnswer => write!(f, "The player has no value for this property right now."),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[derive(Clone, Debug)]
+pub struct PlayerOptions {
+    pub video_output: String,
+    pub audio_output: String,
+    pub hwdec: String,
+    pub volume: f64,
+    pub muted: bool,
+    pub config_dir: Option<PathBuf>,
+    pub extra: Vec<(String, String)>,
+}
+
+impl Default for PlayerOptions {
+    fn default() -> Self {
+        Self {
+            video_output: "gpu-next,gpu".to_owned(),
+            audio_output: String::new(),
+            hwdec: "auto-safe".to_owned(),
+            volume: 100.0,
+            muted: false,
+            config_dir: None,
+            extra: Vec::new(),
+        }
+    }
+}
+
+impl PlayerOptions {
+    pub fn from_settings(playback: &Playback, data_dir: &Path) -> Self {
+        let mut extra = subtitle_options(playback);
+        if !playback.audio_passthrough.is_empty() {
+            extra.push(("audio-spdif".to_owned(), playback.audio_passthrough.clone()));
+        }
+        let roots: String = rustls_native_certs::load_native_certs()
+            .certs
+            .iter()
+            .map(|cert| {
+                let encoded = STANDARD.encode(cert);
+                format!("-----BEGIN CERTIFICATE-----\n{encoded}\n-----END CERTIFICATE-----\n")
+            })
+            .collect();
+        let file = data_dir.join("certificates.pem");
+        if !roots.is_empty() && write_atomic(&file, roots.as_bytes()).is_ok() {
+            extra.push(("tls-ca-file".to_owned(), file.to_string_lossy().into_owned()));
+        }
+        Self {
+            hwdec: playback.hwdec.clone(),
+            volume: playback.volume,
+            muted: playback.muted,
+            config_dir: playback.use_mpv_config.then(|| data_dir.join("mpv")),
+            extra,
+            ..Self::default()
+        }
+    }
+}
+
+fn subtitle_options(playback: &Playback) -> Vec<(String, String)> {
+    let style = &playback.subtitle_style;
+    [
+        ("sub-font", style.font.clone()),
+        ("sub-font-size", style.size.to_string()),
+        ("sub-color", style.color.clone()),
+        ("sub-border-color", style.outline_color.clone()),
+        ("sub-border-size", style.outline_size.to_string()),
+        ("sub-back-color", style.background_color.clone()),
+        ("sub-bold", if style.bold { "yes" } else { "no" }.to_owned()),
+        ("sub-pos", style.position.to_string()),
+        (
+            "sub-ass-override",
+            if style.override_styled { "force" } else { "yes" }.to_owned(),
+        ),
+    ]
+    .map(|(name, value)| (name.to_owned(), value))
+    .to_vec()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrackChoice {
+    #[default]
+    Auto,
+    Off,
+    Id(i64),
+}
+
+impl TrackChoice {
+    fn value(self) -> String {
+        match self {
+            Self::Auto => "auto".to_owned(),
+            Self::Off => "no".to_owned(),
+            Self::Id(id) => id.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SubtitleFile {
+    pub url: String,
+    pub title: String,
+    pub language: String,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Load {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub start: f64,
+    pub paused: bool,
+    pub audio: TrackChoice,
+    pub subtitle: TrackChoice,
+    pub subtitle_files: Vec<SubtitleFile>,
+    pub segments: Vec<Segment>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all(deserialize = "kebab-case"))]
+pub struct Track {
+    pub id: i64,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub title: String,
+    pub lang: String,
+    pub codec: String,
+    pub selected: bool,
+    pub default: bool,
+    pub forced: bool,
+    pub external: bool,
+    pub external_filename: String,
+    pub demux_channel_count: i64,
+    pub demux_w: i64,
+    pub demux_h: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlayerChapter {
+    pub title: String,
+    pub time: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct State {
+    pub id: u64,
+    pub loaded: bool,
+    pub ended: bool,
+    pub position: f64,
+    pub duration: Option<f64>,
+    pub paused: bool,
+    pub buffering: bool,
+    pub buffer_percent: i64,
+    pub cached_until: Option<f64>,
+    pub seeking: bool,
+    pub volume: f64,
+    pub muted: bool,
+    pub rate: f64,
+    pub tracks: Arc<Vec<Track>>,
+    pub chapters: Arc<Vec<PlayerChapter>>,
+    pub chapter: Option<i64>,
+    pub width: i64,
+    pub height: i64,
+    pub fps: Option<f64>,
+    pub hwdec: Option<String>,
+    pub video_output: Option<String>,
+    pub dropped_frames: i64,
+    pub decoder_dropped_frames: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Loaded { id: u64 },
+    Started { id: u64 },
+    Position { id: u64, position: f64 },
+    Paused(bool),
+    Seeked { id: u64 },
+    TracksChanged,
+    Ended { id: u64 },
+    Failed { id: u64, message: String },
+    SkipOffered(Segment),
+    SkipWithdrawn,
+    Skipped(Segment),
+    Log(String),
+    Closed,
+}
+
+struct Shared {
+    state: ArcSwap<State>,
+    skipper: Mutex<Skipper>,
+    listeners: Mutex<Vec<Sender<Event>>>,
+    subtitle_files: Mutex<Vec<SubtitleFile>>,
+    secrets: Mutex<Vec<String>>,
+    answers: Mutex<HashMap<u64, Sender<Value>>>,
+    requested: AtomicU64,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    fn update(&self, change: impl Fn(&mut State)) {
+        self.state.rcu(|state| {
+            let mut state = State::clone(state);
+            change(&mut state);
+            state
+        });
+    }
+
+    fn emit(&self, event: &Event) {
+        let droppable = matches!(event, Event::Position { .. });
+        lock(&self.listeners).retain(|listener| {
+            if droppable && listener.len() >= MAX_WAITING_POSITIONS {
+                return !listener.is_disconnected();
+            }
+            listener.send(event.clone()).is_ok()
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Core {
+    api: &'static Api,
+    handle: *mut Handle,
+}
+
+// The mpv client API may be called from any thread.
+unsafe impl Send for Core {}
+unsafe impl Sync for Core {}
+
+impl Core {
+    fn command(self, id: u64, arguments: &[&str]) {
+        let arguments: Vec<_> = arguments.iter().map(|argument| text(argument)).collect();
+        let mut pointers: Vec<_> = arguments.iter().map(|argument| argument.as_ptr()).collect();
+        pointers.push(ptr::null());
+        unsafe { (self.api.mpv_command_async)(self.handle, id, pointers.as_ptr()) };
+    }
+
+    fn command_node(self, id: u64, command: &Value) {
+        let mut arena = ffi::Arena::default();
+        let mut node = arena.node(command);
+        unsafe { (self.api.mpv_command_node_async)(self.handle, id, &raw mut node) };
+    }
+
+    fn set(self, name: &str, value: &Value) {
+        let mut arena = ffi::Arena::default();
+        let mut node = arena.node(value);
+        let name = text(name);
+        let data = (&raw mut node).cast();
+        unsafe { (self.api.mpv_set_property_async)(self.handle, 0, name.as_ptr(), ffi::FORMAT_NODE, data) };
+    }
+
+    fn error(self, code: i32) -> String {
+        unsafe { ffi::string((self.api.mpv_error_string)(code)) }
+    }
+}
+
+struct Inner {
+    core: Core,
+    shared: Arc<Shared>,
+    load: Mutex<()>,
+    next_request: AtomicU64,
+    finished: Receiver<()>,
+    alive: Option<Sender<()>>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.core.command(0, &["quit"]);
+        self.alive.take();
+    }
+}
+
+#[derive(Clone)]
+pub struct Player {
+    inner: Arc<Inner>,
+}
+
+impl Player {
+    pub fn new(window: Option<isize>, options: PlayerOptions) -> Result<Self, Error> {
+        let api = ffi::api()?;
+        let handle = unsafe { (api.mpv_create)() };
+        if handle.is_null() {
+            return Err(Error::Setup("mpv could not be created".to_owned()));
+        }
+        let core = Core { api, handle };
+        let use_config = if options.config_dir.is_some() { "yes" } else { "no" };
+        let mut settings = vec![
+            ("config", use_config.to_owned()),
+            ("load-scripts", use_config.to_owned()),
+            ("hwdec", options.hwdec),
+            ("volume", options.volume.to_string()),
+            ("mute", if options.muted { "yes" } else { "no" }.to_owned()),
+        ];
+        for (name, value) in [
+            ("terminal", "no"),
+            ("idle", "yes"),
+            ("keep-open", "yes"),
+            ("force-window", "no"),
+            ("osc", "no"),
+            ("osd-level", "0"),
+            ("ytdl", "no"),
+            ("input-default-bindings", "no"),
+            ("input-builtin-bindings", "no"),
+            ("input-vo-keyboard", "no"),
+            ("input-cursor", "no"),
+            ("input-media-keys", "no"),
+            ("audio-client-name", "Jellyfin Client"),
+            ("audio-display", "no"),
+            ("hr-seek", "yes"),
+            ("tls-verify", "yes"),
+            ("user-agent", "jellyfin-client"),
+            ("resume-playback", "no"),
+            ("save-position-on-quit", "no"),
+            ("sub-auto", "no"),
+            ("audio-file-auto", "no"),
+        ] {
+            settings.push((name, value.to_owned()));
+        }
+        if let Some(dir) = &options.config_dir {
+            settings.push(("config-dir", dir.to_string_lossy().into_owned()));
+        }
+        match window {
+            Some(window) => {
+                settings.extend([("wid", window.to_string()), ("vo", options.video_output)]);
+            }
+            None => settings.push(("vo", "null".to_owned())),
+        }
+        if !options.audio_output.is_empty() {
+            settings.push(("ao", options.audio_output));
+        }
+        for (name, value) in settings
+            .iter()
+            .map(|(n, v)| (*n, v))
+            .chain(options.extra.iter().map(|(n, v)| (n.as_str(), v)))
+        {
+            unsafe { (api.mpv_set_option_string)(handle, text(name).as_ptr(), text(value).as_ptr()) };
+        }
+        let code = unsafe { (api.mpv_initialize)(handle) };
+        if code < 0 {
+            let reason = core.error(code);
+            unsafe { (api.mpv_terminate_destroy)(handle) };
+            return Err(Error::Setup(reason));
+        }
+        unsafe { (api.mpv_request_log_messages)(handle, text("error").as_ptr()) };
+        for (id, (name, format)) in OBSERVED.iter().enumerate() {
+            unsafe { (api.mpv_observe_property)(handle, id as u64, text(name).as_ptr(), *format) };
+        }
+
+        let state = State {
+            volume: options.volume,
+            muted: options.muted,
+            rate: 1.0,
+            ..Default::default()
+        };
+        let shared = Arc::new(Shared {
+            state: ArcSwap::from_pointee(state),
+            skipper: Mutex::default(),
+            listeners: Mutex::default(),
+            subtitle_files: Mutex::default(),
+            secrets: Mutex::default(),
+            answers: Mutex::default(),
+            requested: AtomicU64::new(0),
+        });
+        let (alive, released) = flume::bounded::<()>(0);
+        let (done, finished) = flume::bounded::<()>(1);
+        let events = EventLoop {
+            core,
+            shared: shared.clone(),
+            replied: 0,
+            active: false,
+            started: false,
+            seeked: false,
+            ended: false,
+            last_position: None,
+        };
+        thread::spawn(move || {
+            let core = events.core;
+            events.run();
+            let _ = released.recv();
+            unsafe { (core.api.mpv_terminate_destroy)(core.handle) };
+            let _ = done.send(());
+        });
+        let inner = Inner {
+            core,
+            shared,
+            load: Mutex::new(()),
+            next_request: AtomicU64::new(1 << 32),
+            finished,
+            alive: Some(alive),
+        };
+        Ok(Self { inner: Arc::new(inner) })
+    }
+
+    pub fn events(&self) -> Receiver<Event> {
+        let (sender, receiver) = flume::unbounded();
+        lock(&self.inner.shared.listeners).push(sender);
+        receiver
+    }
+
+    pub fn state(&self) -> Arc<State> {
+        self.inner.shared.state.load_full()
+    }
+
+    pub fn load(&self, load: Load) -> u64 {
+        let (core, shared) = (self.inner.core, &self.inner.shared);
+        let _guard = lock(&self.inner.load);
+        let id = shared.requested.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut skipper = lock(&shared.skipper);
+            skipper.reset();
+            skipper.set(load.segments);
+        }
+        *lock(&shared.subtitle_files) = load.subtitle_files;
+        *lock(&shared.secrets) = load.headers.iter().map(|(_, value)| value.clone()).collect();
+        let start = load.start.max(0.0);
+        shared.update(|state| {
+            *state = State {
+                id,
+                position: start,
+                paused: load.paused,
+                buffering: true,
+                volume: state.volume,
+                muted: state.muted,
+                rate: state.rate,
+                video_output: state.video_output.clone(),
+                ..Default::default()
+            };
+        });
+        let headers: Vec<_> = load
+            .headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect();
+        core.set("http-header-fields", &json!(headers));
+        core.set("pause", &json!(load.paused));
+        let options = json!({
+            "start": format!("{start:.3}"),
+            "aid": load.audio.value(),
+            "sid": load.subtitle.value(),
+        });
+        core.command_node(
+            id,
+            &json!({ "name": "loadfile", "url": load.url, "flags": "replace", "options": options }),
+        );
+        id
+    }
+
+    pub fn stop(&self) {
+        let shared = &self.inner.shared;
+        let _guard = lock(&self.inner.load);
+        let id = shared.requested.fetch_add(1, Ordering::SeqCst) + 1;
+        lock(&shared.skipper).reset();
+        shared.update(|state| {
+            let (volume, muted, rate) = (state.volume, state.muted, state.rate);
+            *state = State {
+                id,
+                volume,
+                muted,
+                rate,
+                ..Default::default()
+            };
+        });
+        self.inner.core.command(id, &["stop"]);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.inner.core.set("pause", &json!(paused));
+    }
+
+    pub fn seek(&self, seconds: f64) {
+        self.inner
+            .core
+            .command(0, &["seek", &format!("{:.3}", seconds.max(0.0)), "absolute+exact"]);
+    }
+
+    pub fn seek_by(&self, seconds: f64) {
+        self.inner
+            .core
+            .command(0, &["seek", &format!("{seconds:.3}"), "relative+exact"]);
+    }
+
+    pub fn frame_step(&self, forward: bool) {
+        self.inner
+            .core
+            .command(0, &[if forward { "frame-step" } else { "frame-back-step" }]);
+    }
+
+    pub fn set_volume(&self, volume: f64) {
+        self.inner.core.set("volume", &json!(volume.clamp(0.0, 130.0)));
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.inner.core.set("mute", &json!(muted));
+    }
+
+    pub fn set_rate(&self, rate: f64) {
+        self.inner.core.set("speed", &json!(rate.clamp(0.1, 8.0)));
+    }
+
+    pub fn select_audio(&self, track: TrackChoice) {
+        self.inner.core.set("aid", &json!(track.value()));
+    }
+
+    pub fn select_subtitle(&self, track: TrackChoice) {
+        self.inner.core.set("sid", &json!(track.value()));
+    }
+
+    pub fn add_subtitle(&self, file: &SubtitleFile) {
+        let flag = if file.selected { "select" } else { "auto" };
+        self.inner
+            .core
+            .command(0, &["sub-add", &file.url, flag, &file.title, &file.language]);
+    }
+
+    pub fn apply_subtitle_style(&self, playback: &Playback) {
+        for (name, value) in subtitle_options(playback) {
+            self.inner.core.set(&name, &json!(value));
+        }
+    }
+
+    pub fn screenshot(&self, file: &Path, with_subtitles: bool) {
+        let mode = if with_subtitles { "subtitles" } else { "video" };
+        self.inner
+            .core
+            .command(0, &["screenshot-to-file", &file.to_string_lossy(), mode]);
+    }
+
+    pub fn set_segments(&self, segments: Vec<Segment>) {
+        lock(&self.inner.shared.skipper).set(segments);
+    }
+
+    pub fn accept_skip(&self) -> bool {
+        let Some(segment) = lock(&self.inner.shared.skipper).accept() else {
+            return false;
+        };
+        let end = self
+            .state()
+            .duration
+            .map_or(segment.end, |duration| segment.end.min(duration));
+        self.seek(end);
+        self.inner.shared.emit(&Event::Skipped(segment));
+        true
+    }
+
+    pub fn plugin_set(&self, name: &str, value: &Value) -> Result<(), Error> {
+        let scalar = matches!(value, Value::Bool(_) | Value::Number(_) | Value::String(_));
+        if !scalar || !PLUGIN_WRITABLE.contains(&name) {
+            return Err(Error::NotAllowed(name.to_owned()));
+        }
+        self.inner.core.set(name, value);
+        Ok(())
+    }
+
+    pub fn plugin_get(&self, name: &str) -> Result<Value, Error> {
+        if !PLUGIN_WRITABLE.contains(&name) && !PLUGIN_READABLE.contains(&name) {
+            return Err(Error::NotAllowed(name.to_owned()));
+        }
+        let (core, answers) = (self.inner.core, &self.inner.shared.answers);
+        let id = self.inner.next_request.fetch_add(1, Ordering::Relaxed);
+        let (sender, answer) = flume::bounded(1);
+        lock(answers).insert(id, sender);
+        unsafe { (core.api.mpv_get_property_async)(core.handle, id, text(name).as_ptr(), ffi::FORMAT_NODE) };
+        let value = answer.recv_timeout(Duration::from_secs(2)).map_err(|_| Error::NoAnswer);
+        lock(answers).remove(&id);
+        value
+    }
+
+    pub fn shutdown(self, timeout: Duration) -> bool {
+        let finished = self.inner.finished.clone();
+        drop(self);
+        finished.recv_timeout(timeout).is_ok()
+    }
+}
+
+struct EventLoop {
+    core: Core,
+    shared: Arc<Shared>,
+    replied: u64,
+    active: bool,
+    started: bool,
+    seeked: bool,
+    ended: bool,
+    last_position: Option<Instant>,
+}
+
+impl EventLoop {
+    fn run(mut self) {
+        loop {
+            let event = unsafe { &*(self.core.api.mpv_wait_event)(self.core.handle, -1.0) };
+            let id = self.shared.requested.load(Ordering::SeqCst);
+            match event.event_id {
+                ffi::EVENT_SHUTDOWN => {
+                    self.shared.emit(&Event::Closed);
+                    lock(&self.shared.listeners).clear();
+                    return;
+                }
+                ffi::EVENT_LOG_MESSAGE => {
+                    let message = unsafe { &*event.data.cast::<ffi::EventLogMessage>() };
+                    let (prefix, line) = unsafe { (ffi::string(message.prefix), ffi::string(message.text)) };
+                    let line = lock(&self.shared.secrets)
+                        .iter()
+                        .fold(line, |line, secret| line.replace(secret, "..."));
+                    self.shared.emit(&Event::Log(format!("{prefix}: {}", line.trim())));
+                }
+                ffi::EVENT_GET_PROPERTY_REPLY => {
+                    let answer = lock(&self.shared.answers).remove(&event.reply_userdata);
+                    if let Some(answer) = answer.filter(|_| event.error >= 0) {
+                        let property = unsafe { &*event.data.cast::<ffi::EventProperty>() };
+                        let _ = answer.try_send(unsafe { ffi::read(property.format, property.data) });
+                    }
+                }
+                ffi::EVENT_COMMAND_REPLY if event.reply_userdata > 0 => {
+                    self.replied = event.reply_userdata;
+                    if event.error < 0 && self.replied == id {
+                        self.fail(id, event.error);
+                    }
+                }
+                ffi::EVENT_COMMAND_REPLY | ffi::EVENT_SET_PROPERTY_REPLY if event.error < 0 => {
+                    let message = self.core.error(event.error);
+                    self.shared
+                        .emit(&Event::Log(format!("A player command failed: {message}")));
+                }
+                ffi::EVENT_START_FILE => {
+                    self.active = self.replied == id;
+                    (self.started, self.seeked, self.ended, self.last_position) = (false, false, false, None);
+                }
+                ffi::EVENT_FILE_LOADED if self.active => {
+                    self.shared.update(|state| state.loaded = true);
+                    for file in std::mem::take(&mut *lock(&self.shared.subtitle_files)) {
+                        let flag = if file.selected { "select" } else { "auto" };
+                        self.core
+                            .command(0, &["sub-add", &file.url, flag, &file.title, &file.language]);
+                    }
+                    self.shared.emit(&Event::Loaded { id });
+                }
+                ffi::EVENT_END_FILE => {
+                    let end = unsafe { &*event.data.cast::<ffi::EventEndFile>() };
+                    if std::mem::take(&mut self.active) && self.replied == id {
+                        match end.reason {
+                            ffi::END_FILE_ERROR => self.fail(id, end.error),
+                            ffi::END_FILE_EOF => self.end(id),
+                            _ => {}
+                        }
+                    }
+                }
+                ffi::EVENT_SEEK if self.active => {
+                    self.seeked = true;
+                    lock(&self.shared.skipper).seeked();
+                }
+                ffi::EVENT_PLAYBACK_RESTART if self.active => {
+                    if !std::mem::replace(&mut self.started, true) {
+                        self.shared.update(|state| state.buffering = false);
+                        self.shared.emit(&Event::Started { id });
+                    } else if self.seeked {
+                        self.shared.emit(&Event::Seeked { id });
+                    }
+                    self.seeked = false;
+                }
+                ffi::EVENT_PROPERTY_CHANGE => {
+                    let property = unsafe { &*event.data.cast::<ffi::EventProperty>() };
+                    let value = unsafe { ffi::read(property.format, property.data) };
+                    if let Some((name, _)) = OBSERVED.get(event.reply_userdata as usize) {
+                        self.property(id, name, value);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn fail(&self, id: u64, code: i32) {
+        let message = self.core.error(code);
+        self.shared.update(|state| state.buffering = false);
+        self.shared.emit(&Event::Failed { id, message });
+    }
+
+    fn end(&mut self, id: u64) {
+        if !std::mem::replace(&mut self.ended, true) {
+            self.shared.update(|state| state.ended = true);
+            self.shared.emit(&Event::Ended { id });
+        }
+    }
+
+    fn property(&mut self, id: u64, name: &str, value: Value) {
+        let shared = self.shared.clone();
+        let flag = value.as_bool().unwrap_or_default();
+        let number = value.as_f64();
+        let integer = value.as_i64();
+        match name {
+            "volume" => shared.update(|state| state.volume = number.unwrap_or(state.volume)),
+            "mute" => shared.update(|state| state.muted = flag),
+            "speed" => shared.update(|state| state.rate = number.unwrap_or(1.0)),
+            "current-vo" => shared.update(|state| state.video_output = value.as_str().map(str::to_owned)),
+            _ if !self.active => {}
+            "time-pos" => {
+                let Some(position) = number else { return };
+                shared.update(|state| state.position = position);
+                let duration = shared.state.load().duration;
+                let action = lock(&shared.skipper).advance(position, duration);
+                match action {
+                    Some(SkipAction::Seek { to, segment }) => {
+                        self.core.command(0, &["seek", &format!("{to:.3}"), "absolute+exact"]);
+                        shared.emit(&Event::Skipped(segment));
+                    }
+                    Some(SkipAction::Offer(segment)) => shared.emit(&Event::SkipOffered(segment)),
+                    Some(SkipAction::Withdraw) => shared.emit(&Event::SkipWithdrawn),
+                    None => {}
+                }
+                if self.last_position.is_none_or(|at| at.elapsed() >= POSITION_INTERVAL) {
+                    self.last_position = Some(Instant::now());
+                    shared.emit(&Event::Position { id, position });
+                }
+            }
+            "duration" => shared.update(|state| state.duration = number),
+            "pause" => {
+                shared.update(|state| state.paused = flag);
+                shared.emit(&Event::Paused(flag));
+            }
+            "paused-for-cache" => shared.update(|state| state.buffering = flag),
+            "cache-buffering-state" => shared.update(|state| state.buffer_percent = integer.unwrap_or_default()),
+            "demuxer-cache-time" => shared.update(|state| state.cached_until = number),
+            "seeking" => shared.update(|state| state.seeking = flag),
+            "eof-reached" if flag => self.end(id),
+            "eof-reached" => {
+                self.ended = false;
+                shared.update(|state| state.ended = false);
+            }
+            "track-list" => {
+                let tracks = Arc::new(serde_json::from_value::<Vec<Track>>(value).unwrap_or_default());
+                shared.update(|state| state.tracks = tracks.clone());
+                shared.emit(&Event::TracksChanged);
+            }
+            "chapter-list" => {
+                let chapters = Arc::new(serde_json::from_value::<Vec<PlayerChapter>>(value).unwrap_or_default());
+                shared.update(|state| state.chapters = chapters.clone());
+            }
+            "chapter" => shared.update(|state| state.chapter = integer),
+            "dwidth" => shared.update(|state| state.width = integer.unwrap_or_default()),
+            "dheight" => shared.update(|state| state.height = integer.unwrap_or_default()),
+            "container-fps" => shared.update(|state| state.fps = number),
+            "hwdec-current" => {
+                let hwdec = value
+                    .as_str()
+                    .filter(|name| !matches!(*name, "" | "no"))
+                    .map(str::to_owned);
+                shared.update(|state| state.hwdec = hwdec.clone());
+            }
+            "frame-drop-count" => shared.update(|state| state.dropped_frames = integer.unwrap_or_default()),
+            "decoder-frame-drop-count" => {
+                shared.update(|state| state.decoder_dropped_frames = integer.unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
