@@ -1,0 +1,556 @@
+use gpui_kit::{prelude::*, *};
+use jfc_core::{
+    api::{Client, Item},
+    mpv::{Event as MpvEvent, Player, PlayerOptions},
+    session::{NO_SUBTITLE, NowPlaying, PlayOptions, PlaybackSession, SessionEvent},
+    skip::Segment,
+    store::Store,
+};
+use jfc_plugins::{Engine, Event, PlayerCommand};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use serde_json::{Value, json};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::{HWND, POINT, RECT},
+    Graphics::Gdi::ClientToScreen,
+    UI::WindowsAndMessaging::*,
+};
+
+struct Surface {
+    host: HWND,
+    top: HWND,
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.host);
+        }
+    }
+}
+
+pub struct Video {
+    surface: Surface,
+    store: Store,
+    pub player: Arc<Player>,
+    pub session: Option<PlaybackSession>,
+    events: Option<flume::Receiver<SessionEvent>>,
+    playback: flume::Receiver<MpvEvent>,
+    pub error: Option<String>,
+    title: String,
+    closing: bool,
+    fullscreen: bool,
+    active: Instant,
+    mouse: Point<Pixels>,
+    skip: Option<Segment>,
+    menu: Option<&'static str>,
+    started: Option<Arc<NowPlaying>>,
+    change: Option<Event>,
+    progress: Option<Instant>,
+    position_ms: u64,
+    completed: bool,
+    seeked: bool,
+    paused: bool,
+}
+
+impl Video {
+    pub fn new(window: &Window, store: Store) -> Result<Self, String> {
+        let handle = HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?;
+        let RawWindowHandle::Win32(h) = handle.as_raw() else {
+            return Err("Playback requires Windows".into());
+        };
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let host = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP | WS_CLIPCHILDREN,
+                0,
+                0,
+                10,
+                10,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        if host.is_null() {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let surface = Surface {
+            host,
+            top: h.hwnd.get() as HWND,
+        };
+        let options = PlayerOptions::from_settings(&store.get().playback, store.dir());
+        let player = Arc::new(Player::new(Some(host as isize), options).map_err(|e| e.to_string())?);
+        Ok(Self {
+            surface,
+            store,
+            playback: player.events(),
+            player,
+            session: None,
+            events: None,
+            error: None,
+            title: String::new(),
+            closing: false,
+            fullscreen: window.is_fullscreen(),
+            active: Instant::now(),
+            mouse: window.mouse_position(),
+            skip: None,
+            menu: None,
+            started: None,
+            change: None,
+            progress: None,
+            position_ms: 0,
+            completed: false,
+            seeked: false,
+            paused: false,
+        })
+    }
+
+    pub fn play_queue(&mut self, client: Client, items: Vec<Item>, options: PlayOptions) {
+        let session = self
+            .session
+            .get_or_insert_with(|| PlaybackSession::new(client, self.store.clone(), self.player.clone()));
+        self.events = Some(session.events());
+        session.play(items, 0, options);
+    }
+
+    pub fn queue(&self) -> Value {
+        self.session.as_ref().map_or_else(
+            || json!([]),
+            |s| Value::Array(s.queue().entries().iter().map(|e| (*e.item.raw).clone()).collect()),
+        )
+    }
+
+    pub fn command(&mut self, plugin: &str, command: PlayerCommand) {
+        let Some(s) = &self.session else { return };
+        use PlayerCommand::*;
+        match command {
+            Play { .. } => (),
+            Stop => self.closing = true,
+            Next => s.next(),
+            Previous => s.previous(),
+            Pause => self.player.set_paused(true),
+            Resume => self.player.set_paused(false),
+            Toggle => self.player.set_paused(!self.player.state().paused),
+            Seek { ms } => self.player.seek(ms as f64 / 1000.),
+            SeekBy { ms } => self.player.seek_by(ms as f64 / 1000.),
+            SetVolume { volume } => self.player.set_volume(volume),
+            SetRate { rate } => self.player.set_rate(rate),
+            SetAudioTrack { index } => {
+                if let Some(i) = index.and_then(|i| i.try_into().ok()) {
+                    s.select_audio(i)
+                }
+            }
+            SetSubtitleTrack { index } => {
+                s.select_subtitle(index.and_then(|i| i.try_into().ok()).unwrap_or(NO_SUBTITLE))
+            }
+            SetProperty { name, value } => {
+                let _ = self.player.plugin_set(&name, &value);
+            }
+            SetSkipSegments { segments } => {
+                if let Some(now) = s.now_playing() {
+                    s.set_plugin_segments(
+                        plugin,
+                        &now.item.id,
+                        segments
+                            .into_iter()
+                            .map(|seg| Segment {
+                                start: seg.start_ms as f64 / 1000.,
+                                end: seg.end_ms as f64 / 1000.,
+                                kind: seg.kind,
+                                label: seg.label.unwrap_or_default(),
+                                auto: seg.auto,
+                            })
+                            .collect(),
+                    )
+                }
+            }
+        }
+    }
+
+    pub fn post(&mut self, engine: &Engine) {
+        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        let state = self.player.state();
+        if self.closing || self.started.as_ref().map(|n| n.entry_id) != now.as_ref().map(|n| n.entry_id) {
+            if let Some(old) = self.started.take() {
+                engine.post(Event::PlaybackStop {
+                    item: (*old.item.raw).clone(),
+                    position_ms: self.position_ms,
+                    completed: self.completed || state.ended,
+                });
+            }
+            self.change = None;
+            self.progress = None;
+            self.completed = false;
+            self.paused = false;
+        }
+        let Some(now) = now else { return };
+        if self.closing || !state.loaded {
+            return;
+        }
+        if self.started.is_none() {
+            engine.post(Event::PlaybackStart {
+                item: (*now.item.raw).clone(),
+                media_source: json!(now.source),
+            });
+            self.started = Some(now.clone());
+        }
+        let position_ms = (state.position * 1000.) as u64;
+        self.position_ms = position_ms;
+        if self.paused != state.paused {
+            self.paused = state.paused;
+            engine.post(if self.paused {
+                Event::PlaybackPause { position_ms }
+            } else {
+                Event::PlaybackResume { position_ms }
+            });
+        }
+        if std::mem::take(&mut self.seeked) {
+            engine.post(Event::PlaybackSeek { position_ms });
+        }
+        let change = Event::PlaybackChange {
+            volume: state.volume,
+            muted: state.muted,
+            rate: state.rate,
+            audio_track: now.audio_stream_index.map(Into::into),
+            subtitle_track: (now.subtitle_stream_index >= 0).then_some(now.subtitle_stream_index.into()),
+        };
+        if self.change.as_ref() != Some(&change) {
+            engine.post(change.clone());
+            self.change = Some(change);
+        }
+        if self.progress.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            engine.post(Event::PlaybackProgress {
+                position_ms,
+                duration_ms: (state.duration.unwrap_or_default() * 1000.) as u64,
+                paused: state.paused,
+            });
+            self.progress = Some(Instant::now());
+        }
+    }
+
+    pub fn tick(&mut self, window: &mut Window) -> bool {
+        if let Some(events) = &self.events {
+            for event in events.try_iter() {
+                match event {
+                    SessionEvent::Loading(item) => {
+                        self.title = item.name.clone();
+                        self.skip = None;
+                    }
+                    SessionEvent::Failed { message, .. } => {
+                        self.error = Some(message);
+                        self.closing = true;
+                    }
+                    SessionEvent::Stopped => self.closing = true,
+                    _ => (),
+                }
+            }
+        }
+        for event in self.playback.try_iter() {
+            match event {
+                MpvEvent::SkipOffered(seg) => self.skip = Some(seg),
+                MpvEvent::SkipWithdrawn | MpvEvent::Skipped(_) => self.skip = None,
+                MpvEvent::Seeked { .. } => self.seeked = true,
+                MpvEvent::Ended { .. } => self.completed = true,
+                MpvEvent::Closed => self.closing = true,
+                _ => (),
+            }
+        }
+        if self.closing {
+            if window.is_fullscreen() != self.fullscreen {
+                window.toggle_fullscreen();
+            }
+            if let Some(session) = &self.session {
+                session.stop()
+            }
+            let state = self.player.state();
+            if state.loaded {
+                self.store.update(|s| {
+                    s.playback.volume = state.volume;
+                    s.playback.muted = state.muted;
+                });
+            }
+            return false;
+        }
+        if window.mouse_position() != self.mouse {
+            self.mouse = window.mouse_position();
+            self.active = Instant::now();
+        }
+        let Surface { host, top } = self.surface;
+        unsafe {
+            if IsIconic(top) != 0 || IsWindowVisible(top) == 0 {
+                ShowWindow(host, SW_HIDE);
+            } else {
+                let mut r: RECT = std::mem::zeroed();
+                let mut p = POINT { x: 0, y: 0 };
+                GetClientRect(top, &mut r);
+                ClientToScreen(top, &mut p);
+                let mut old: RECT = std::mem::zeroed();
+                GetWindowRect(host, &mut old);
+                if old.left != p.x
+                    || old.top != p.y
+                    || old.right - old.left != r.right
+                    || old.bottom - old.top != r.bottom
+                    || IsWindowVisible(host) == 0
+                    || GetWindow(top, GW_HWNDNEXT) != host
+                {
+                    SetWindowPos(host, top, p.x, p.y, r.right, r.bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                }
+            }
+        }
+        true
+    }
+
+    pub fn key(&mut self, key: &str, window: &mut Window) {
+        let state = self.player.state();
+        let settings = self.store.get();
+        self.active = Instant::now();
+        match key {
+            "escape" if self.menu.is_some() => self.menu = None,
+            "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
+            "escape" | "stop" => self.closing = true,
+            "f" | "f11" => window.toggle_fullscreen(),
+            "space" | "k" => self.player.set_paused(!state.paused),
+            "m" => self.player.set_muted(!state.muted),
+            "up" => self.player.set_volume(state.volume + 5.),
+            "down" => self.player.set_volume(state.volume - 5.),
+            "left" | "j" => self.player.seek_by(-settings.playback.seek_back),
+            "right" | "l" => self.player.seek_by(settings.playback.seek_forward),
+            "Audio" | "Subtitle" => {
+                self.menu = if self.menu == Some(key) {
+                    None
+                } else if key == "Audio" {
+                    Some("Audio")
+                } else {
+                    Some("Subtitle")
+                }
+            }
+            "skip" => {
+                self.player.accept_skip();
+            }
+            "next" => {
+                if let Some(s) = &self.session {
+                    s.next()
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
+fn timestamp(seconds: f64) -> String {
+    let s = seconds as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+impl Video {
+    fn button(
+        &self,
+        key: &'static str,
+        label: impl Into<SharedString>,
+        cx: &mut Context<super::Desktop>,
+    ) -> AnyElement {
+        div()
+            .id(key)
+            .rounded_lg()
+            .px_3()
+            .py_2()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgba(0xffffff30)))
+            .child(label.into())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(video) = this.video.as_mut() {
+                    video.key(key, window);
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+
+    pub fn view(&self, cx: &mut Context<super::Desktop>, slot: AnyElement) -> AnyElement {
+        let state = self.player.state();
+        let mut view = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_color(rgb(0xffffff))
+            .text_sm()
+            .bg(rgba(0x00000001));
+        let visible = self.menu.is_some()
+            || self.active.elapsed() < Duration::from_secs(3)
+            || state.paused
+            || state.buffering
+            || !state.loaded;
+        if visible {
+            let status = if !state.loaded {
+                "Loading".into()
+            } else if state.buffering {
+                format!("Buffering {}%", state.buffer_percent)
+            } else {
+                String::new()
+            };
+            view = view.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .p_3()
+                    .bg(rgba(0x090b10cc))
+                    .child(self.button("stop", "← Back", cx))
+                    .child(div().flex_1().truncate().text_lg().child(self.title.clone()))
+                    .child(status),
+            );
+        }
+        view = view.child(div().id("screen").flex_1().on_click(cx.listener(|this, _, window, cx| {
+            if let Some(video) = this.video.as_mut() {
+                video.key("space", window);
+                cx.notify();
+            }
+        })));
+        if let Some(skip) = &self.skip {
+            let label = if skip.label.is_empty() {
+                format!("Skip {}", skip.kind)
+            } else {
+                skip.label.clone()
+            };
+            view = view.child(
+                div().flex().justify_end().p_4().child(
+                    div()
+                        .rounded_lg()
+                        .bg(rgb(0x007da9))
+                        .child(self.button("skip", label, cx)),
+                ),
+            );
+        }
+        if !visible {
+            return view.into_any_element();
+        }
+        if let Some(kind) = self.menu
+            && let Some(now) = self.session.as_ref().and_then(PlaybackSession::now_playing)
+        {
+            let audio = kind == "Audio";
+            let selected = if audio {
+                now.audio_stream_index
+            } else {
+                Some(now.subtitle_stream_index)
+            };
+            let mut menu = div()
+                .id("tracks")
+                .w(px(350.))
+                .max_h(px(250.))
+                .overflow_y_scroll()
+                .p_2()
+                .rounded_lg()
+                .bg(rgba(0x0c1017f5));
+            let streams = now.source.media_streams.iter().filter(|s| s.kind == kind).map(|s| {
+                (
+                    s.index,
+                    s.display_title
+                        .clone()
+                        .or_else(|| s.title.clone())
+                        .unwrap_or_else(|| format!("{} {}", s.language.as_deref().unwrap_or(kind), s.index)),
+                )
+            });
+            for (index, label) in (!audio)
+                .then_some((NO_SUBTITLE, "Off".into()))
+                .into_iter()
+                .chain(streams)
+            {
+                menu = menu.child(
+                    div()
+                        .id(("track", index as u32))
+                        .rounded_md()
+                        .px_3()
+                        .py_2()
+                        .cursor_pointer()
+                        .when(selected == Some(index), |s| s.text_color(rgb(0x00a4dc)))
+                        .hover(|s| s.bg(rgba(0xffffff20)))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(video) = this.video.as_mut()
+                                && let Some(s) = &video.session
+                            {
+                                if audio {
+                                    s.select_audio(index)
+                                } else {
+                                    s.select_subtitle(index)
+                                }
+                                video.menu = None;
+                                video.active = Instant::now();
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            view = view.child(div().flex().justify_end().px_4().child(menu));
+        }
+        let total = state.duration.unwrap_or_default();
+        let fraction = if total > 0. {
+            (state.position / total).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let seek = div()
+            .id("seek")
+            .w_full()
+            .py_2()
+            .cursor_pointer()
+            .child(
+                div()
+                    .h(px(4.))
+                    .bg(rgba(0xffffff55))
+                    .child(div().h_full().w(relative(fraction as f32)).bg(rgb(0x00a4dc))),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, _| {
+                if let Some(video) = &this.video
+                    && total > 0.
+                {
+                    let ratio = event.position().x / window.viewport_size().width;
+                    video.player.seek(total * f64::from(ratio.clamp(0., 1.)));
+                }
+            }));
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .px_3()
+            .pb_3()
+            .child(self.button("space", if state.paused { "Play" } else { "Pause" }, cx))
+            .child(self.button("left", format!("-{}s", self.store.get().playback.seek_back), cx))
+            .child(self.button("right", format!("+{}s", self.store.get().playback.seek_forward), cx))
+            .child(self.button("next", "Next", cx))
+            .child(
+                div()
+                    .px_2()
+                    .child(format!("{} / {}", timestamp(state.position), timestamp(total))),
+            )
+            .child(div().flex_1())
+            .child(self.button("down", "-", cx))
+            .child(self.button(
+                "m",
+                if state.muted {
+                    "Muted".into()
+                } else {
+                    format!("{:.0}%", state.volume)
+                },
+                cx,
+            ))
+            .child(self.button("up", "+", cx))
+            .child(self.button("Audio", "Audio", cx))
+            .child(self.button("Subtitle", "Subtitles", cx))
+            .child(self.button("f", "Fullscreen", cx));
+        view.child(div().bg(rgba(0x090b10dd)).child(slot).child(seek).child(row))
+            .into_any_element()
+    }
+}
