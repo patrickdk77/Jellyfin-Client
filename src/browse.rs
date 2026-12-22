@@ -135,7 +135,14 @@ impl Page {
 }
 
 pub fn artwork(client: &Client, item: &Item, wide: bool) -> Option<String> {
-    let (id, kind, tag) = if wide && !item.backdrop_image_tags.is_empty() {
+    let (id, kind, tag) = if !wide
+        && item.kind == "Episode"
+        && let Some(series) = &item.series_id
+    {
+        (series, ImageKind::Primary, item.series_primary_image_tag.as_ref())
+    } else if wide && item.kind == "Episode" && item.image_tags.contains_key("Primary") {
+        (&item.id, ImageKind::Primary, item.image_tags.get("Primary"))
+    } else if wide && !item.backdrop_image_tags.is_empty() {
         (&item.id, ImageKind::Backdrop, item.backdrop_image_tags.first())
     } else if wide && let Some(id) = &item.parent_backdrop_item_id {
         (id, ImageKind::Backdrop, item.parent_backdrop_image_tags.first())

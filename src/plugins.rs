@@ -1,5 +1,12 @@
 use super::{Desktop, Page};
-use gpui_kit::{prelude::*, *};
+use gpui_kit::{
+    component::{
+        input::{Input, InputEvent, InputState},
+        slider::{Slider, SliderEvent, SliderState},
+    },
+    prelude::*,
+    *,
+};
 use jfc_core::{
     api::{Client, ItemsQuery},
     discord,
@@ -39,6 +46,8 @@ pub struct Plugins {
     actions: flume::Receiver<(String, Action)>,
     dir: PathBuf,
     installed: Vec<PluginInfo>,
+    inputs: HashMap<(String, String), Entity<InputState>>,
+    sliders: HashMap<(String, String), Entity<SliderState>>,
     errors: Vec<String>,
     registrations: BTreeMap<u64, (String, Registration)>,
     views: HashMap<u64, PluginView>,
@@ -59,6 +68,8 @@ impl Plugins {
             actions: rx,
             dir,
             installed: vec![],
+            inputs: HashMap::new(),
+            sliders: HashMap::new(),
             errors: vec![],
             registrations: BTreeMap::new(),
             views: HashMap::new(),
@@ -102,6 +113,8 @@ impl Plugins {
 
     fn scan(&mut self) {
         self.installed.clear();
+        self.inputs.clear();
+        self.sliders.clear();
         for result in self.engine.scan(&self.dir) {
             match result {
                 Ok(info) => self.installed.push(info),
@@ -439,7 +452,7 @@ impl Plugins {
         }
     }
 
-    pub fn view(&self, cx: &mut Context<Desktop>) -> AnyElement {
+    pub fn view(&mut self, window: &mut Window, cx: &mut Context<Desktop>) -> AnyElement {
         let mut list = div()
             .flex()
             .flex_col()
@@ -495,6 +508,10 @@ impl Plugins {
             }
         }
         list = list.child(links);
+        let columns = ((f32::from(window.viewport_size().width) - 52.) / 280.)
+            .floor()
+            .clamp(1., 4.) as u16;
+        let mut grid = div().grid().grid_cols(columns).gap_3().w_full();
         for info in &self.installed {
             let m = &info.manifest;
             let id = m.id.clone();
@@ -513,13 +530,22 @@ impl Plugins {
                 .gap_2()
                 .p_4()
                 .rounded_lg()
+                .border_1()
+                .border_color(rgba(0xffffff13))
                 .bg(rgba(0xffffff0e))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(m.name.clone())
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(m.name.clone()),
+                        )
                         .child(
                             button(if enabled { "Disable" } else { "Enable" }, format!("toggle-{id}")).on_click(
                                 cx.listener(move |app, _, _, cx| {
@@ -540,26 +566,118 @@ impl Plugins {
                             ),
                         ),
                 )
-                .child(div().text_sm().child(m.description.clone()))
+                .child(div().text_sm().text_color(rgb(0xcacacf)).child(m.description.clone()))
                 .child(div().text_xs().opacity(0.72).child(perms));
             let settings = self.engine.settings(&m.id).unwrap_or_default();
             for setting in &m.settings {
                 let value = settings.get(&setting.key).unwrap_or(&setting.default);
-                let shown = match setting.kind {
-                    SettingKind::Secret => {
-                        if value == "" {
-                            "Empty".into()
-                        } else {
-                            "Saved".into()
+                let mut row = div().flex().items_center().gap_2();
+                if matches!(setting.kind, SettingKind::Text | SettingKind::Secret) {
+                    let id = m.id.clone();
+                    let key = setting.key.clone();
+                    let field = self
+                        .inputs
+                        .entry((id.clone(), key.clone()))
+                        .or_insert_with(|| {
+                            let input = cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .masked(setting.kind == SettingKind::Secret)
+                                    .default_value(value.as_str().unwrap_or_default().to_owned())
+                            });
+                            let id = id.clone();
+                            let key = key.clone();
+                            cx.subscribe(&input, move |app, input, event: &InputEvent, cx| {
+                                if matches!(event, InputEvent::Change) {
+                                    let text = input.read(cx).value();
+                                    if let Err(e) = app.plugins.engine.set_setting(&id, &key, json!(text.as_ref())) {
+                                        app.notice = e.to_string();
+                                    }
+                                    cx.notify();
+                                }
+                            })
+                            .detach();
+                            input
+                        })
+                        .clone();
+                    let label = setting.label.trim_end_matches(" (stored locally in plain text)");
+                    let default = setting.default.clone();
+                    card = card.child(div().text_sm().mt_1().child(label.to_owned()));
+                    row = row.child(div().flex_1().min_w_0().child(Input::new(&field))).child(
+                        button("Reset", format!("reset-{id}-{key}")).on_click(cx.listener(
+                            move |app, _, window, cx| {
+                                if let Err(e) = app.plugins.engine.set_setting(&id, &key, default.clone()) {
+                                    app.notice = e.to_string();
+                                } else {
+                                    field.update(cx, |input, cx| {
+                                        input.set_value(default.as_str().unwrap_or_default().to_owned(), window, cx)
+                                    });
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    );
+                    card = card.child(row);
+                    continue;
+                }
+                if setting.kind == SettingKind::Number
+                    && let (Some(min), Some(max)) = (setting.min, setting.max)
+                    && min < max
+                {
+                    let id = m.id.clone();
+                    let key = setting.key.clone();
+                    let step = setting.step.filter(|s| *s > 0.).unwrap_or(1.) as f32;
+                    let slider = self.sliders.entry((id.clone(), key.clone())).or_insert_with(|| {
+                        let state = cx.new(|_| {
+                            SliderState::new()
+                                .min(min as f32)
+                                .max(max as f32)
+                                .step(step)
+                                .default_value(value.as_f64().unwrap_or(min) as f32)
+                        });
+                        let id = id.clone();
+                        let key = key.clone();
+                        cx.subscribe(&state, move |app, _, event: &SliderEvent, cx| {
+                            if let SliderEvent::Release(value) = event {
+                                let n = ((f64::from(value.start()) * 1e6).round() / 1e6).clamp(min, max);
+                                if let Err(e) = app.plugins.engine.set_setting(&id, &key, json!(n)) {
+                                    app.notice = e.to_string();
+                                }
+                            }
+                            cx.notify();
+                        })
+                        .detach();
+                        state
+                    });
+                    let current = (f64::from(slider.read(cx).value().start()) * 1e6).round() / 1e6;
+                    card = card.child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .text_sm()
+                            .child(setting.label.clone())
+                            .child(div().text_color(rgb(0x62cef5)).child(current.to_string())),
+                    );
+                    for (label, delta) in [("-", -step), ("+", step)] {
+                        if delta > 0. {
+                            row = row.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Slider::new(slider).accessibility_label(setting.label.clone())),
+                            );
                         }
+                        let state = slider.clone();
+                        row = row.child(button(label, format!("step-{id}-{key}-{label}")).on_click(cx.listener(
+                            move |_, _, window, cx| {
+                                state.update(cx, |s, cx| s.step_thumb(false, delta, window, cx));
+                            },
+                        )));
                     }
-                    _ => value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string()),
-                };
-                let mut row = div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(format!("{}   {}", setting.label, shown));
+                    card = card.child(row);
+                    continue;
+                }
+                let shown = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+                row = row.flex_wrap().child(format!("{}   {}", setting.label, shown));
                 let choices = match setting.kind {
                     SettingKind::Boolean => {
                         vec![("Toggle".to_string(), Some(json!(!value.as_bool().unwrap_or(false))))]
@@ -607,9 +725,9 @@ impl Plugins {
                 }
                 card = card.child(row);
             }
-            list = list.child(card);
+            grid = grid.child(card);
         }
-        list.into_any_element()
+        list.child(grid).into_any_element()
     }
 
     pub fn render_page(&self, route: &str) {

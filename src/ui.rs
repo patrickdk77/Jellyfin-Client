@@ -213,6 +213,7 @@ impl Desktop {
             .id(("body", self.generation.load(std::sync::atomic::Ordering::Relaxed)))
             .size_full()
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .px_8()
             .pb_8();
         if self.page == Page::Home {
@@ -245,7 +246,11 @@ impl Desktop {
             let width = ((area + 14.) / cols - 14.).floor();
             let mut row = div().id(("row", index)).flex().gap(px(14.)).py_2().when_else(
                 home,
-                |d| d.overflow_x_scroll().track_scroll(&self.shelves[index]),
+                |d| {
+                    d.overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .track_scroll(&self.shelves[index])
+                },
                 |d| d.flex_wrap(),
             );
             if items.is_empty() {
@@ -254,7 +259,7 @@ impl Desktop {
             for (n, item) in items.iter().enumerate() {
                 let id = item.id.clone();
                 let title = item.name.clone();
-                let caption = if item.kind == "Episode" {
+                let mut caption = if item.kind == "Episode" {
                     format!(
                         "S{} E{} · {}",
                         item.parent_index_number.unwrap_or_default(),
@@ -264,11 +269,17 @@ impl Desktop {
                 } else {
                     title.clone()
                 };
-                let sub = if item.kind == "Episode" {
+                let mut sub = if item.kind == "Episode" {
                     item.series_name.clone()
                 } else {
                     item.production_year.map(|v| v.to_string())
                 };
+                if !wide
+                    && item.kind == "Episode"
+                    && let Some(series) = &mut sub
+                {
+                    std::mem::swap(&mut caption, series);
+                }
                 let picture = self.picture(item, wide);
                 let card = div()
                     .id(("card", n))
@@ -584,7 +595,7 @@ impl Render for Desktop {
                         .overflow_y_scroll()
                         .px_8()
                         .py_4()
-                        .child(self.plugins.view(cx))
+                        .child(self.plugins.view(window, cx))
                         .into_any_element(),
                     _ => self.library(window, cx),
                 }

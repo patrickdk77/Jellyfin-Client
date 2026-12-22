@@ -10,7 +10,7 @@
     "settings": [
         {
             "key": "token",
-            "label": "User token (stored locally in plain text)",
+            "label": "User token",
             "type": "secret",
             "default": ""
         }

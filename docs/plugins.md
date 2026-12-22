@@ -31,7 +31,7 @@ jf.ui.insert(".videoOsdBottom", "append", h("button", {
 - Register a page with `jf.ui.page` and a matching `jf.ui.navItem` to link it from Plugins. Item and player menu actions accept type lists and async visibility checks. The desktop accepts dialogs, toast messages, key bindings, plugin CSS and Discord activity. Notifications appear inside the app. Use modifier order `ctrl+alt+shift+meta+fn`, omitting unused keys.
 - Player commands, queue reads, playback events and native skip segments use the player bridge. JavaScript runs separately from playback. The bridge can drop events and commands under load.
 - Jellyfin API calls use the signed-in account. Grant `library:write` only to code you trust. External requests require a matching `net:` permission. Redirects return to the plugin without being followed.
-- Settings and storage live in each plugin's `data.json`. Windows protects secret settings with DPAPI. Other settings and plugin storage are plain text. Paste a value to set text fields, or paste one line per list entry.
+- Settings and storage live in each plugin's `data.json`. Windows protects secret settings with DPAPI. Other settings and plugin storage are plain text. Edit text fields directly. Paste one line per list entry.
 
 The declarations also cover features the desktop does not render yet, including overlays, arbitrary selector operations, images in plugin trees and data filters.
 
