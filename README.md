@@ -20,7 +20,9 @@ Space pauses or resumes. Left and Right seek. Up and Down change volume. M toggl
 
 ## Themes
 
-Choose a variant under Themes to fetch its CSS. Click it again to disable it. For your own theme, use Open themes folder, add a CSS file and select Refresh. QuickCSS applies last. For example, paste this into QuickCSS and select Apply.
+On desktop, go to **Themes > Appearance** to change the interface scale from 75% to 200%. Use Ctrl and + or - to zoom, and Ctrl+0 to reset. Background, header, accent and text colors are saved per theme variant. Reset a color to follow the theme again.
+
+Choose a variant under Themes to fetch its CSS. Click it again to disable it. For your own theme, use **Local themes > Open folder**, add a CSS file and select Refresh. Paste custom rules into QuickCSS and select Apply. Appearance color overrides take priority.
 
 ```css
 .backgroundContainer { background-color: #181926; }
@@ -30,7 +32,7 @@ Choose a variant under Themes to fetch its CSS. Click it again to disable it. Fo
 .videoOsdBottom { background-color: #181926dc; }
 ```
 
-The client maps selected Jellyfin Web classes to native controls. It supports colors, borders, shadows, two-stop linear gradients and Direct3D backdrop filters. Selectors that depend on the full browser DOM, masks, image URLs and animations have limited or no effect. Backdrop filters cannot sample mpv video in its separate window.
+The client maps selected Jellyfin Web classes to native controls. It supports colors, borders, shadows, two-stop linear gradients, Direct3D backdrop filters, card hover and active states, text alignment, spacing, dimensions and common flex layouts. Selectors that depend on the full browser DOM, masks, image URLs and animations have limited or no effect. Backdrop filters cannot sample mpv video in its separate window.
 
 ## Plugins
 

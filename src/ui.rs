@@ -160,16 +160,15 @@ impl Desktop {
                 actions = actions.child(
                     self.styles
                         .apply(
-                            button(label, label).bg(rgb(0x008bb9)),
-                            "mainDetailButtons > button-submit btnPlay",
+                            button(label, label).bg(rgb(0x008bb9)).when(centered, |d| {
+                                d.bg(rgb(0xe2e7ed))
+                                    .text_color(rgb(0x121927))
+                                    .rounded_full()
+                                    .w(rems(9.625))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            }),
+                            "#itemDetailPage > mainDetailButtons > button-submit btnPlay",
                         )
-                        .when(centered, |d| {
-                            d.bg(rgb(0xe2e7ed))
-                                .text_color(rgb(0x121927))
-                                .rounded_full()
-                                .w(rems(9.625))
-                                .font_weight(FontWeight::SEMIBOLD)
-                        })
                         .map(|d| self.styles.accent(d))
                         .on_click(cx.listener(move |app, _, window, cx| {
                             app.play_queue(
@@ -302,7 +301,7 @@ impl Desktop {
                         .text_3xl()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(item.name.clone()),
-                    "detailPagePrimaryContainer > itemName",
+                    "#itemDetailPage > detailPagePrimaryContainer > itemName",
                 ),
             );
         }
@@ -313,7 +312,7 @@ impl Desktop {
             .child(hero.child(info))
             .child(self.styles.apply(
                 div().mt_3().child(item.overview.clone().unwrap_or_default()),
-                "detailPageContent > overview",
+                "#itemDetailPage > detailPageContent > overview",
             ))
             .child(
                 div()
@@ -452,13 +451,38 @@ impl Desktop {
                     std::mem::swap(&mut caption, series);
                 }
                 let picture = self.picture(item, wide);
+                let path = if wide {
+                    "card overflowBackdropCard"
+                } else {
+                    "card portraitCard"
+                };
                 let card = div()
                     .id(("card", n))
                     .flex_shrink_0()
                     .cursor_pointer()
                     .w(px(width * scale))
                     .rounded_md()
-                    .hover(|s| s.bg(rgb(0x303030)).text_color(rgb(0x43c9f7)))
+                    .hover(|s| {
+                        self.styles.apply_state(
+                            s.bg(rgb(0x303030)).text_color(rgb(0x43c9f7)),
+                            path,
+                            jfc_css::State {
+                                hover: true,
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .active(|s| {
+                        self.styles.apply_state(
+                            s,
+                            path,
+                            jfc_css::State {
+                                hover: true,
+                                active: true,
+                                ..Default::default()
+                            },
+                        )
+                    })
                     .child(
                         div()
                             .w_full()
@@ -471,11 +495,14 @@ impl Desktop {
                     )
                     .when_some(sub, |el, subtitle| {
                         el.child(
-                            div()
-                                .text_sm()
-                                .text_ellipsis()
-                                .text_color(rgb(0xa9a9a9))
-                                .child(subtitle),
+                            self.styles.apply(
+                                div()
+                                    .text_sm()
+                                    .text_ellipsis()
+                                    .text_color(rgb(0xa9a9a9))
+                                    .child(subtitle),
+                                "card > cardBox > cardText cardText-secondary",
+                            ),
                         )
                     })
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -485,14 +512,7 @@ impl Desktop {
                             app.open(id.clone(), cx)
                         }
                     }));
-                row = row.child(self.styles.apply(
-                    card,
-                    if wide {
-                        "card overflowBackdropCard"
-                    } else {
-                        "card portraitCard"
-                    },
-                ));
+                row = row.child(self.styles.apply(card, path));
             }
             let mut heading = div().id(("heading", index)).mt_5().flex().items_center().child(
                 self.styles.apply(
@@ -514,7 +534,9 @@ impl Desktop {
                     })));
                 }
             }
-            view = view.child(heading).child(row);
+            view = view
+                .child(heading)
+                .child(self.styles.apply(row, "verticalSection > itemsContainer"));
         }
         self.content.rows = rows;
         if self.offset > 0 || self.content.more {
@@ -617,24 +639,27 @@ impl Render for Desktop {
                     tabs = tabs.child(
                         self.styles
                             .apply(
-                                button(label, label).px_3().bg(transparent_black()).when(active, |d| {
-                                    d.text_color(rgb(0x00b4ef)).border_b_2().border_color(rgb(0x00a4dc))
-                                }),
+                                button(label, label)
+                                    .px_3()
+                                    .bg(transparent_black())
+                                    .when(active, |d| {
+                                        d.text_color(rgb(0x00b4ef)).border_b_2().border_color(rgb(0x00a4dc))
+                                    })
+                                    .when(self.styles.elegant, |d| {
+                                        d.rounded_full()
+                                            .border_0()
+                                            .h_8()
+                                            .text_sm()
+                                            .px_5()
+                                            .bg(rgb(if active { 0xe0e6ed } else { 0x101726 }))
+                                            .text_color(rgb(if active { 0x121926 } else { 0xe0e6ed }))
+                                    }),
                                 if active {
-                                    "emby-tab-button emby-tab-button-active"
+                                    "skinHeader > headerTabs > emby-tabs > emby-tab-button emby-tab-button-active"
                                 } else {
-                                    "emby-tab-button"
+                                    "skinHeader > headerTabs > emby-tabs > emby-tab-button"
                                 },
                             )
-                            .when(self.styles.elegant, |d| {
-                                d.rounded_full()
-                                    .border_0()
-                                    .h_8()
-                                    .text_sm()
-                                    .px_5()
-                                    .bg(rgb(if active { 0xe0e6ed } else { 0x101726 }))
-                                    .text_color(rgb(if active { 0x121926 } else { 0xe0e6ed }))
-                            })
                             .when(active, |d| self.styles.accent(d))
                             .when(compact, |d| d.px_2().text_sm())
                             .on_click(cx.listener(move |app, _, _, cx| app.go(page.clone(), cx))),
@@ -805,7 +830,11 @@ impl Render for Desktop {
                     .size_full()
                     .flex()
                     .justify_center()
-                    .items_center()
+                    .when_else(
+                        window.viewport_size().height / window.rem_size() > 27.,
+                        |d| d.items_center(),
+                        |d| d.items_start().py_4(),
+                    )
                     .id("login-scroll")
                     .overflow_y_scroll()
                     .child(self.styles.apply(form.flex_shrink_0(), "readOnlyContent loginPage"))

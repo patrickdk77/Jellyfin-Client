@@ -111,6 +111,7 @@ impl Styles {
         self.compiling = true;
         let themes = self.themes.clone();
         let plugins = self.plugins.clone();
+        let elegant = self.elegant;
         let env = self.env;
         let task = cx.background_executor().spawn(async move {
             let loaded = themes.styles();
@@ -132,6 +133,12 @@ impl Styles {
                 } else {
                     sheets.push(src);
                 }
+            }
+            if elegant {
+                sheets.push(css::Sheet {
+                    css: ".skinHeader .emby-tab-button-active, #itemDetailPage .btnPlay { background: #e0e6ed !important; color: #121926 !important; border-color: transparent !important; }",
+                    ..Default::default()
+                });
             }
             sheets.extend(plugins.iter().map(|css| css::Sheet {
                 css,
@@ -187,7 +194,11 @@ impl Styles {
         el.bg(accent).text_color(if light { black() } else { white() })
     }
 
-    pub fn apply<T: Styled>(&self, mut el: T, classes: &str) -> T {
+    pub fn apply<T: Styled>(&self, el: T, classes: &str) -> T {
+        self.apply_state(el, classes, css::State::default())
+    }
+
+    pub fn apply_state<T: Styled>(&self, mut el: T, classes: &str, state: css::State) -> T {
         if self.plugins.is_empty() && self.themes.styles().sheets.is_empty() {
             return el;
         }
@@ -218,7 +229,15 @@ impl Styles {
                 .unwrap_or("");
             style = walker.enter(
                 &css::ElementInfo {
-                    tag: "div",
+                    tag: if classes
+                        .iter()
+                        .any(|c| matches!(*c, "emby-tab-button" | "button-submit" | "emby-button"))
+                    {
+                        "button"
+                    } else {
+                        "div"
+                    },
+                    state,
                     id,
                     classes: &classes,
                     ..Default::default()
@@ -227,9 +246,11 @@ impl Styles {
             );
         }
         let s = &*style;
-        if s.display == css::Display::None || s.visibility == css::Visibility::Hidden {
+        let scaled = |n: f32| px(n * self.scale);
+        if s.display == css::Display::None || s.visibility != css::Visibility::Visible {
             return el.hidden();
         }
+        el = layout(el, s, self.scale);
         if s.color != css::Rgba::new(1., 1., 1., 1.) {
             el = el.text_color(color(s.color))
         }
@@ -237,7 +258,7 @@ impl Styles {
             el = el.font_family(family.to_string());
         }
         if s.font_size != 16. {
-            el = el.text_size(px(s.font_size))
+            el = el.text_size(scaled(s.font_size))
         }
         if s.font_weight != 400. {
             el = el.font_weight(FontWeight(s.font_weight))
@@ -261,8 +282,14 @@ impl Styles {
         {
             el = el.bg(linear_gradient(
                 angle.degrees(1., 1.),
-                linear_color_stop(color(first.color), 0.),
-                linear_color_stop(color(last.color), 1.),
+                linear_color_stop(
+                    color(first.color),
+                    first.position.and_then(|p| p.resolve(1.)).unwrap_or(0.).clamp(0., 1.),
+                ),
+                linear_color_stop(
+                    color(last.color),
+                    last.position.and_then(|p| p.resolve(1.)).unwrap_or(1.).clamp(0., 1.),
+                ),
             ));
         }
         let r = s.border_radius;
@@ -271,39 +298,39 @@ impl Styles {
             .any(|v| *v != css::Length::ZERO)
         {
             el = el
-                .rounded_tl(px(r.top_left.resolve(100.).unwrap_or_default()))
-                .rounded_tr(px(r.top_right.resolve(100.).unwrap_or_default()))
-                .rounded_bl(px(r.bottom_left.resolve(100.).unwrap_or_default()))
-                .rounded_br(px(r.bottom_right.resolve(100.).unwrap_or_default()));
+                .rounded_tl(scaled(r.top_left.resolve(100.).unwrap_or_default()))
+                .rounded_tr(scaled(r.top_right.resolve(100.).unwrap_or_default()))
+                .rounded_bl(scaled(r.bottom_left.resolve(100.).unwrap_or_default()))
+                .rounded_br(scaled(r.bottom_right.resolve(100.).unwrap_or_default()));
         }
         if s.border_style.top != css::LineStyle::None {
             el = el
                 .border_color(color(s.border_color.top))
-                .border_t(px(s.border_width.top));
+                .border_t(scaled(s.border_width.top));
         }
         if s.border_style.right != css::LineStyle::None {
             el = el
                 .border_color(color(s.border_color.right))
-                .border_r(px(s.border_width.right));
+                .border_r(scaled(s.border_width.right));
         }
         if s.border_style.bottom != css::LineStyle::None {
             el = el
                 .border_color(color(s.border_color.bottom))
-                .border_b(px(s.border_width.bottom));
+                .border_b(scaled(s.border_width.bottom));
         }
         if s.border_style.left != css::LineStyle::None {
             el = el
                 .border_color(color(s.border_color.left))
-                .border_l(px(s.border_width.left));
+                .border_l(scaled(s.border_width.left));
         }
         if !s.box_shadow.is_empty() {
             el.style().box_shadow = Some(
                 s.box_shadow
                     .iter()
                     .map(|shadow| BoxShadow {
-                        offset: point(px(shadow.x), px(shadow.y)),
-                        blur_radius: px(shadow.blur),
-                        spread_radius: px(shadow.spread),
+                        offset: point(scaled(shadow.x), scaled(shadow.y)),
+                        blur_radius: scaled(shadow.blur),
+                        spread_radius: scaled(shadow.spread),
                         color: color(shadow.color),
                         inset: shadow.inset,
                     })
@@ -311,7 +338,7 @@ impl Styles {
             );
         }
         if !s.effects.backdrop_filter.is_empty() {
-            el = el.backdrop_filter(backdrop(&s.effects.backdrop_filter))
+            el = el.backdrop_filter(backdrop(&s.effects.backdrop_filter, self.scale))
         }
         el
     }
@@ -418,17 +445,23 @@ impl Styles {
                     .mb_5()
                     .child(div().flex_1().min_w(rems(7.)).child("Interface scale"))
                     .child(
-                        super::ui::button("smaller", "-")
-                            .on_click(cx.listener(|app, _, _, cx| app.change_scale(-10, cx))),
-                    )
-                    .child(div().w(rems(3.5)).text_center().child(format!("{scale}%")))
-                    .child(
-                        super::ui::button("larger", "+")
-                            .on_click(cx.listener(|app, _, _, cx| app.change_scale(10, cx))),
-                    )
-                    .child(
-                        super::ui::button("reset-scale", "Reset")
-                            .on_click(cx.listener(|app, _, _, cx| app.change_scale(0, cx))),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                super::ui::button("smaller", "-")
+                                    .on_click(cx.listener(|app, _, _, cx| app.change_scale(-10, cx))),
+                            )
+                            .child(div().w(rems(3.5)).text_center().child(format!("{scale}%")))
+                            .child(
+                                super::ui::button("larger", "+")
+                                    .on_click(cx.listener(|app, _, _, cx| app.change_scale(10, cx))),
+                            )
+                            .child(
+                                super::ui::button("reset-scale", "Reset")
+                                    .on_click(cx.listener(|app, _, _, cx| app.change_scale(0, cx))),
+                            ),
                     ),
             );
             let name = catalog::find(&self.active).map_or_else(
@@ -672,6 +705,154 @@ impl Styles {
             .into_any_element()
     }
 }
+fn layout<T: Styled>(mut el: T, s: &css::ComputedStyle, scale: f32) -> T {
+    use css::Align;
+    let length = |value: css::Length| -> Option<DefiniteLength> {
+        match value {
+            css::Length::Px(n) => Some(px(n * scale).into()),
+            css::Length::Percent(p) => Some(relative(p / 100.)),
+            css::Length::Calc { percent: 0., px: n } => Some(px(n * scale).into()),
+            _ => None,
+        }
+    };
+    el = match s.display {
+        css::Display::Flex | css::Display::InlineFlex => el.flex(),
+        css::Display::Grid | css::Display::InlineGrid => el.grid(),
+        _ => el,
+    };
+    if matches!(s.display, css::Display::Grid | css::Display::InlineGrid) {
+        let mut count = 0usize;
+        for track in &s.grid_template_columns {
+            count += match track {
+                css::Track::Size(_) => 1,
+                css::Track::Repeat(css::RepeatCount::Times(n), tracks) => (*n as usize).saturating_mul(tracks.len()),
+                _ => 0,
+            };
+        }
+        if count > 0 {
+            el = el.grid_cols(count.min(128) as u16);
+        }
+    }
+    el = match s.flex_direction {
+        css::FlexDirection::Column => el.flex_col(),
+        css::FlexDirection::ColumnReverse => el.flex_col_reverse(),
+        css::FlexDirection::RowReverse => el.flex_row_reverse(),
+        _ => el,
+    };
+    el = match s.flex_wrap {
+        css::FlexWrap::Wrap => el.flex_wrap(),
+        css::FlexWrap::WrapReverse => el.flex_wrap_reverse(),
+        _ => el,
+    };
+    el = match s.align_items {
+        Align::Center => el.items_center(),
+        Align::Start | Align::FlexStart => el.items_start(),
+        Align::End | Align::FlexEnd => el.items_end(),
+        Align::Stretch => el.items_stretch(),
+        Align::Baseline => el.items_baseline(),
+        _ => el,
+    };
+    el = match s.justify_content {
+        Align::Center => el.justify_center(),
+        Align::Start | Align::FlexStart => el.justify_start(),
+        Align::End | Align::FlexEnd => el.justify_end(),
+        Align::SpaceBetween => el.justify_between(),
+        Align::SpaceAround => el.justify_around(),
+        Align::SpaceEvenly => el.justify_evenly(),
+        _ => el,
+    };
+    if s.flex_grow != 0. {
+        el = el.flex_grow(s.flex_grow);
+    }
+    if s.flex_shrink != 1. {
+        el.style().flex_shrink = Some(s.flex_shrink);
+    }
+    if let Some(n) = length(s.width) {
+        el = el.w(n);
+    }
+    if let Some(n) = length(s.height) {
+        el = el.h(n);
+    }
+    if let Some(n) = length(s.min_width) {
+        el = el.min_w(n);
+    }
+    if let Some(n) = length(s.min_height) {
+        el = el.min_h(n);
+    }
+    if let Some(n) = length(s.max_width) {
+        el = el.max_w(n);
+    }
+    if let Some(n) = length(s.max_height) {
+        el = el.max_h(n);
+    }
+    let style = el.style();
+    for (value, target) in [
+        (s.margin.top, &mut style.margin.top),
+        (s.margin.bottom, &mut style.margin.bottom),
+        (s.margin.left, &mut style.margin.left),
+        (s.margin.right, &mut style.margin.right),
+    ] {
+        if value != css::Length::ZERO
+            && let Some(n) = length(value)
+        {
+            *target = Some(n.into());
+        }
+    }
+    for (value, target) in [
+        (s.padding.top, &mut style.padding.top),
+        (s.padding.bottom, &mut style.padding.bottom),
+        (s.padding.left, &mut style.padding.left),
+        (s.padding.right, &mut style.padding.right),
+        (s.column_gap, &mut style.gap.width),
+        (s.row_gap, &mut style.gap.height),
+    ] {
+        if value != css::Length::ZERO
+            && let Some(n) = length(value)
+        {
+            *target = Some(n);
+        }
+    }
+    for (value, target) in [
+        (s.overflow_x, &mut style.overflow.x),
+        (s.overflow_y, &mut style.overflow.y),
+    ] {
+        match value {
+            css::Overflow::Hidden => *target = Some(Overflow::Hidden),
+            css::Overflow::Clip => *target = Some(Overflow::Clip),
+            _ => {}
+        }
+    }
+    el = match s.text_align {
+        css::TextAlign::Center => el.text_center(),
+        css::TextAlign::Right => el.text_right(),
+        _ => el,
+    };
+    el = match s.line_height {
+        css::LineHeight::Number(n) => el.line_height(px(s.font_size * n * scale)),
+        css::LineHeight::Px(n) => el.line_height(px(n * scale)),
+        _ => el,
+    };
+    if s.font_style != css::FontStyle::Normal {
+        el = el.italic();
+    }
+    if s.text_decoration.underline {
+        el = el.underline();
+    }
+    if s.text_decoration.line_through {
+        el = el.line_through();
+    }
+    if s.white_space == css::WhiteSpace::NoWrap {
+        el = el.whitespace_nowrap();
+    }
+    if s.text_overflow == css::TextOverflow::Ellipsis {
+        el = el.text_ellipsis();
+    }
+    if let Some(lines) = s.line_clamp {
+        el = el.line_clamp(lines as usize);
+    }
+    el
+}
+
 fn color(c: css::Rgba) -> Hsla {
     Rgba {
         r: c.r,
@@ -682,7 +863,7 @@ fn color(c: css::Rgba) -> Hsla {
     .into()
 }
 
-fn backdrop(filters: &[css::FilterFunction]) -> BackdropFilter {
+fn backdrop(filters: &[css::FilterFunction], scale: f32) -> BackdropFilter {
     use css::FilterFunction::*;
     let mut result = BackdropFilter::blur(px(0.));
     let luma = [0.213, 0.715, 0.072];
@@ -691,7 +872,7 @@ fn backdrop(filters: &[css::FilterFunction]) -> BackdropFilter {
         match filter {
             Blur(radius) => {
                 let prev: f32 = result.blur_radius.into();
-                result.blur_radius = px(prev.hypot(radius));
+                result.blur_radius = px(prev.hypot(radius * scale));
                 continue;
             }
             Opacity(alpha) => m[18] = alpha,
@@ -753,16 +934,44 @@ fn backdrop(filters: &[css::FilterFunction]) -> BackdropFilter {
 
 #[cfg(test)]
 mod tests {
-    use super::{backdrop, css, px};
+    use super::{backdrop, css, layout, px};
+    use gpui_kit::{FlexDirection, StyleRefinement, TextAlign, relative};
+
+    #[test]
+    fn scaled_layout_keeps_percentages_relative() {
+        let engine = css::Engine::compile(&[css::Sheet {
+            css: ".card { display:flex; flex-direction:column; width:50%; padding:6px 10px; gap:4px; text-align:center; line-height:1.5 }",
+            ..Default::default()
+        }]);
+        let mut cache = css::StyleCache::default();
+        let env = css::Env::default();
+        let mut walker = css::Walker::new(&engine, &env, &mut cache);
+        let style = walker.enter(
+            &css::ElementInfo {
+                tag: "div",
+                classes: &["card"],
+                ..Default::default()
+            },
+            css::SiblingInfo::ONLY,
+        );
+        let native = layout(StyleRefinement::default(), &style, 1.5);
+        assert_eq!(native.size.width, Some(relative(0.5).into()));
+        assert_eq!(native.flex_direction, Some(FlexDirection::Column));
+        assert_eq!(native.padding.top, Some(px(9.).into()));
+        assert_eq!(native.padding.left, Some(px(15.).into()));
+        assert_eq!(native.gap.width, Some(px(6.).into()));
+        assert_eq!(native.text.text_align, Some(TextAlign::Center));
+        assert_eq!(native.text.line_height, Some(px(36.).into()));
+    }
     use css::FilterFunction::*;
 
     #[test]
     fn backdrop_preserves_css_filter_order() {
-        let result = backdrop(&[Blur(3.), Brightness(0.5), Invert(1.), Blur(4.), Opacity(0.6)]);
+        let result = backdrop(&[Blur(3.), Brightness(0.5), Invert(1.), Blur(4.), Opacity(0.6)], 1.);
         assert_eq!(result.blur_radius, px(5.));
         assert_eq!(result.color_matrix[0], -0.5);
         assert_eq!(result.color_matrix[4], 1.);
         assert_eq!(result.color_matrix[18], 0.6);
-        assert_eq!(backdrop(&[Invert(1.), Brightness(0.5)]).color_matrix[4], 0.5);
+        assert_eq!(backdrop(&[Invert(1.), Brightness(0.5)], 1.).color_matrix[4], 0.5);
     }
 }
