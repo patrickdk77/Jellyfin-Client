@@ -1,6 +1,6 @@
-# Windows releases
+# Windows and Android releases
 
-The [Windows workflow](../.github/workflows/windows.yml) builds an x64 NSIS installer. The installer includes libmpv and installs in `%LOCALAPPDATA%\Programs\Jellyfin Client`. It adds a Start menu shortcut and an entry in Installed apps. Uninstall leaves the profile in place.
+The [release workflow](../.github/workflows/windows.yml) builds an x64 NSIS installer. The installer includes libmpv and installs in `%LOCALAPPDATA%\Programs\Jellyfin Client`. It adds a Start menu shortcut and an entry in Installed apps. Uninstall leaves the profile in place.
 
 ## Signing setup
 
@@ -42,3 +42,11 @@ The installer is in `target/dist`. Without `JFC_UPDATE_PUBLIC_KEY` at build time
 $env:JFC_VERIFY_RELEASE = (Resolve-Path target/dist).Path
 cargo test --locked -p jellyfin-client update::tests::signed_release -- --exact --ignored
 ```
+
+## Android
+
+The same tag publishes a signed APK alongside the Windows files. Android reads its version from Cargo.toml. The version code reserves three digits each for minor and patch. A manual branch run produces a debug APK with a separate application ID.
+
+Use JDK 21 or newer, Android SDK 36 and build tools 36.0.0. With ANDROID_HOME set, run `android\gradlew.bat -p android assembleDebug` from the repository root. For release builds set `ANDROID_KEYSTORE_PATH` to the PKCS12 file and `ANDROID_KEYSTORE_PASSWORD` to its password, then run `android\gradlew.bat -p android assembleRelease`. The APK is under `android/build/outputs/apk/release`.
+
+GitHub uses the Actions secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. Keep an independent backup of the keystore and password. The key alias is `jellyfin-client`. The workflow checks the certificate fingerprint before publishing.

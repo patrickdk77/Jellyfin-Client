@@ -1,10 +1,16 @@
 # Jellyfin Client
 
-A Windows desktop client built with Rust, GPUI and libmpv. Themes and plugins are local to the client.
+The Windows client uses Rust, GPUI and libmpv. The Android client uses Jellyfin Web in Android System WebView.
 
-Download the Windows x64 installer from [Releases](https://github.com/thororen1234/Jellyfin-Client/releases). See [Windows releases](docs/releases.md) for packaging and update signing.
+Download the Windows x64 installer or Android APK from [Releases](https://github.com/thororen1234/Jellyfin-Client/releases). See [Windows releases](docs/releases.md) for packaging and update signing.
 
-## Run
+## Android
+
+Install the signed APK on Android 8 or later. Enter the server URL, including any base path. The server must serve Jellyfin Web. Use the menu above the page to change servers, edit QuickCSS or run local JavaScript. These edits are stored per server. Only run scripts you trust with your Jellyfin account.
+
+Playback depends on WebView codec support and server transcoding. The desktop plugin runtime and Windows updater are unavailable on Android. Install newer signed APKs over the existing app to keep settings.
+
+## Run on Windows
 
 Use a recent stable Rust MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. Run `cargo run` from the checkout. For playback, put `libmpv-2.dll` beside the executable or set `JELLYFIN_CLIENT_MPV` to its full path. The loader also checks the standard Jellyfin Media Player installation folder.
 

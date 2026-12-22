@@ -1,4 +1,4 @@
-name: Windows release
+name: Windows and Android release
 
 on:
   workflow_dispatch:
@@ -53,16 +53,52 @@ jobs:
           path: target/dist/*
           if-no-files-found: error
 
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build test APK
+        if: github.ref_type != 'tag'
+        run: bash android/gradlew -p android assembleDebug
+      - name: Sign Android release
+        if: github.ref_type == 'tag'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          umask 077
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/android.p12"
+          trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          unset ANDROID_KEYSTORE_BASE64
+          bash android/gradlew -p android assembleRelease
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs android/build/outputs/apk/release/*.apk |
+            grep -Fx "Signer #1 certificate SHA-256 digest: 563dc6069fa69ba47d97b3ab4489d1999e63ce59c80bc517d61ed02a139ca269"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: android/build/outputs/apk/*/*.apk
+          if-no-files-found: error
+
   publish:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: windows-x64
+          merge-multiple: true
           path: dist
       - name: Publish GitHub release
         env:
