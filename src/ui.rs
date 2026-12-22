@@ -52,25 +52,50 @@ impl Desktop {
         cx.refresh_windows();
     }
 
-    fn artwork(&mut self, url: String) -> Option<Arc<Image>> {
-        let client = self.client.as_ref()?;
-        self.images
-            .entry(url.clone())
-            .or_insert_with(|| {
-                let _ = self.art.send((
-                    client.clone(),
-                    url,
-                    self.generation.load(std::sync::atomic::Ordering::Relaxed),
-                ));
-                None
-            })
-            .clone()
+    fn artwork(&self, url: String) -> Option<Arc<Image>> {
+        if let Some(image) = self.images.get(&url) {
+            return image.clone();
+        }
+        self.requests.borrow_mut().visible.push(url);
+        None
     }
 
-    fn detail_art(&mut self, id: &str, tag: &str, kind: ImageKind, width: u32) -> Option<Arc<Image>> {
+    fn image_frame(&self, frame: Div, url: String, round: bool) -> Div {
+        match self.images.get(&url) {
+            Some(Some(image)) => frame.child(
+                img(image.clone())
+                    .size_full()
+                    .rounded_md()
+                    .when(self.styles.elegant, |i| i.rounded_xl())
+                    .when(round, |i| i.rounded_full())
+                    .object_fit(ObjectFit::Cover),
+            ),
+            Some(None) => frame,
+            None => {
+                let requests = self.requests.clone();
+                frame.child(
+                    canvas(
+                        move |bounds, window, _| {
+                            let viewport = Bounds::new(Point::default(), window.viewport_size());
+                            if viewport.intersects(&bounds) && window.content_mask().bounds.intersects(&bounds) {
+                                requests.borrow_mut().visible.push(url);
+                            } else if viewport.dilate(window.rem_size() * 19.).intersects(&bounds) {
+                                requests.borrow_mut().nearby.push(url);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                )
+            }
+        }
+    }
+
+    fn detail_url(&self, id: &str, tag: &str, kind: ImageKind, width: u32) -> Option<String> {
         let format = if matches!(kind, ImageKind::Logo) { "Png" } else { "Jpg" };
-        let url = self
-            .client
+        self.client
             .as_ref()?
             .image_url(
                 id,
@@ -82,9 +107,9 @@ impl Desktop {
                     ..Default::default()
                 },
             )
-            .ok()?;
-        self.artwork(url)
+            .ok()
     }
+
     fn picture(&mut self, item: &Item, wide: bool) -> Div {
         let mut frame = div()
             .relative()
@@ -95,15 +120,8 @@ impl Desktop {
 
         if let Some(client) = &self.client
             && let Some(url) = browse::artwork(client, item, wide)
-            && let Some(image) = self.artwork(url)
         {
-            frame = frame.child(
-                img(image)
-                    .size_full()
-                    .rounded_md()
-                    .when(self.styles.elegant, |i| i.rounded_xl())
-                    .object_fit(ObjectFit::Cover),
-            );
+            frame = self.image_frame(frame, url, false);
         }
         if item.user_data.played {
             frame = frame.child(
@@ -249,7 +267,10 @@ impl Desktop {
             hero = hero.min_h(px(
                 (f32::from(window.viewport_size().height) * 0.69).clamp(360. * scale, 760. * scale)
             ));
-            if let Some(image) = self.detail_art(id, tag, ImageKind::Backdrop, 1920) {
+            if let Some(image) = self
+                .detail_url(id, tag, ImageKind::Backdrop, 1920)
+                .and_then(|url| self.artwork(url))
+            {
                 hero = hero
                     .child(img(image).absolute().inset_0().size_full().object_fit(ObjectFit::Cover))
                     .child(div().absolute().inset_0().bg(linear_gradient(
@@ -283,9 +304,10 @@ impl Desktop {
             .flex_col()
             .gap_3()
             .when(centered, |d| d.items_center().text_center());
-        let logo = logo
-            .filter(|_| !wide)
-            .and_then(|(id, tag)| self.detail_art(id, tag, ImageKind::Logo, 720));
+        let logo = logo.filter(|_| !wide).and_then(|(id, tag)| {
+            self.detail_url(id, tag, ImageKind::Logo, 720)
+                .and_then(|url| self.artwork(url))
+        });
         if let Some(image) = logo {
             info = info.child(
                 div()
@@ -342,9 +364,11 @@ impl Desktop {
                 let portrait = person
                     .primary_image_tag
                     .as_ref()
-                    .and_then(|tag| self.detail_art(&person.id, tag, ImageKind::Primary, 220));
-                if let Some(image) = portrait {
-                    face = face.child(img(image).size_full().rounded_full().object_fit(ObjectFit::Cover));
+                    .and_then(|tag| self.detail_url(&person.id, tag, ImageKind::Primary, 220));
+                if let Some(url) = portrait
+                    && !matches!(self.images.get(&url), Some(None))
+                {
+                    face = self.image_frame(face.relative(), url, true);
                 } else {
                     face = face.child(person.name.chars().take(1).collect::<String>());
                 }
@@ -558,7 +582,40 @@ impl Desktop {
         if self.loading {
             view = view.child(div().py_4().text_color(rgb(0xaaaaaa)).child("Loading..."))
         }
-        view.into_any_element()
+        let requests = self.requests.clone();
+        let art = self.art.clone();
+        let dir = self.cache_dir.clone();
+        let client = self.client.clone().unwrap();
+        let epoch = self.generation.load(std::sync::atomic::Ordering::Relaxed);
+        div()
+            .size_full()
+            .child(view)
+            .on_children_prepainted(move |_, _, _| {
+                let mut batch = requests.borrow_mut();
+                let Requests {
+                    visible,
+                    nearby,
+                    pending,
+                } = &mut *batch;
+                for url in visible.drain(..).chain(nearby.drain(..)) {
+                    if pending.contains(&url) {
+                        continue;
+                    }
+                    if art
+                        .try_send(Artwork {
+                            client: client.clone(),
+                            url: url.clone(),
+                            dir: dir.clone(),
+                            epoch,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    pending.insert(url);
+                }
+            })
+            .into_any_element()
     }
 }
 

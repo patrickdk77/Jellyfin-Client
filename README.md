@@ -40,6 +40,8 @@ See the [plugin guide](docs/plugins.md) for bundled features, permissions and a 
 
 ## Data and testing
 
+Desktop saves a Home snapshot and artwork under `%APPDATA%\jellyfin-client\cache`, separated by server and account. Home can display a snapshot up to a day old while it refreshes. Artwork with an image tag expires after 30 days or when the tag changes. Untagged artwork expires after 15 minutes. The client periodically trims the image cache to about 512 MiB per account. Close the app and delete the cache folder to clear it.
+
 Settings, QuickCSS, themes and plugin folders live in `%APPDATA%\jellyfin-client`. Set `JELLYFIN_CLIENT_DIR` to a separate directory for testing.
 
 ```powershell

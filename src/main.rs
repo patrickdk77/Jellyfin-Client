@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod browse;
+mod cache;
 mod player;
 mod plugins;
 mod styles;
@@ -40,6 +41,20 @@ fn art_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(format, bytes)))
 }
 
+struct Artwork {
+    client: Client,
+    url: String,
+    dir: Arc<std::path::PathBuf>,
+    epoch: usize,
+}
+
+#[derive(Default)]
+struct Requests {
+    visible: Vec<String>,
+    nearby: Vec<String>,
+    pending: std::collections::HashSet<String>,
+}
+
 struct Desktop {
     store: Store,
     styles: Styles,
@@ -62,8 +77,11 @@ struct Desktop {
     loading: bool,
     request: Option<Task<()>>,
     shelves: Vec<ScrollHandle>,
+    cache_dir: Arc<std::path::PathBuf>,
     images: HashMap<String, Option<Arc<Image>>>,
-    art: flume::Sender<(Client, String, usize)>,
+    art: flume::Sender<Artwork>,
+    queued_art: flume::Receiver<Artwork>,
+    requests: std::rc::Rc<std::cell::RefCell<Requests>>,
     generation: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -86,18 +104,24 @@ impl Desktop {
         })
         .detach();
         let generation = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (art, requests) = flume::unbounded::<(Client, String, usize)>();
+        let (art, requests) = flume::bounded::<Artwork>(4);
         let (tx, rx) = flume::bounded(12);
         for _ in 0..4 {
             let requests = requests.clone();
             let tx = tx.clone();
             let generation = generation.clone();
             std::thread::spawn(move || {
-                while let Ok((client, url, epoch)) = requests.recv() {
+                while let Ok(Artwork {
+                    client,
+                    url,
+                    dir,
+                    epoch,
+                }) = requests.recv()
+                {
                     if generation.load(std::sync::atomic::Ordering::Relaxed) != epoch {
                         continue;
                     }
-                    let image = client.fetch(&url).ok().and_then(art_image);
+                    let image = cache::artwork(&dir, &client, &url);
                     if tx.send((url, image, epoch)).is_err() {
                         break;
                     }
@@ -105,13 +129,17 @@ impl Desktop {
             });
         }
         cx.spawn(async move |this, cx| {
-            while let Ok((url, image, epoch)) = rx.recv_async().await {
+            while let Ok(first) = rx.recv_async().await {
                 if this
                     .update(cx, |app, cx| {
-                        if app.generation.load(std::sync::atomic::Ordering::Relaxed) == epoch {
-                            app.images.insert(url, image);
-                            cx.notify();
+                        let current = app.generation.load(std::sync::atomic::Ordering::Relaxed);
+                        for (url, image, epoch) in std::iter::once(first).chain(rx.drain()) {
+                            if epoch == current {
+                                app.requests.borrow_mut().pending.remove(&url);
+                                app.images.insert(url, image);
+                            }
                         }
+                        cx.notify();
                     })
                     .is_err()
                 {
@@ -170,8 +198,11 @@ impl Desktop {
             loading: false,
             request: None,
             shelves: Vec::new(),
+            cache_dir: Default::default(),
             images: HashMap::new(),
             art,
+            queued_art: requests,
+            requests: Default::default(),
             generation,
         };
         if update::KEY.is_some_and(|key| !key.is_empty()) {
@@ -233,6 +264,13 @@ impl Desktop {
                 app.loading = false;
                 match result {
                     Ok((client, server)) => {
+                        app.cache_dir = Arc::new(cache::directory(
+                            app.store.dir(),
+                            &server.id,
+                            &server.user_id,
+                            client.base_url().as_str(),
+                        ));
+                        app.images.clear();
                         app.store.update(|s| {
                             s.servers.retain(|v| v.id != server.id);
                             s.active_server = Some(server.id.clone());
@@ -273,7 +311,22 @@ impl Desktop {
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.request = None;
         self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.images.clear();
+        if self.client.is_none()
+            || self.images.len() > 300
+            || self
+                .images
+                .values()
+                .flatten()
+                .map(|image| image.bytes.len())
+                .sum::<usize>()
+                > 64 * 1024 * 1024
+        {
+            self.images.clear();
+        } else {
+            self.images.retain(|url, image| image.is_some() && url.contains("tag="));
+        }
+        self.queued_art.drain();
+        self.requests = Default::default();
         self.shelves.clear();
         self.content = Content::default();
         self.notice.clear();
@@ -292,18 +345,43 @@ impl Desktop {
             self.plugins.render_page(route);
             return;
         }
+        if matches!(page, Page::Themes | Page::Plugins) {
+            return;
+        }
         let offset = self.offset;
+        let home = (page == Page::Home).then(|| self.cache_dir.clone());
         self.loading = true;
         let (tx, rx) = flume::unbounded();
         std::thread::spawn(move || {
-            let result = page.load(&client, offset, |content| tx.send((Ok(content.clone()), false)).is_ok());
+            let snapshot = home.as_ref().and_then(|dir| cache::home(dir));
+            let cached = snapshot.is_some();
+            if let Some(content) = snapshot
+                && tx.send((Ok(content), false)).is_err()
+            {
+                return;
+            }
+            let result = page.load(&client, offset, |content| {
+                if cached {
+                    !tx.is_disconnected()
+                } else {
+                    tx.send((Ok(content.clone()), false)).is_ok()
+                }
+            });
+            if tx.is_disconnected() {
+                return;
+            }
+            if let Some(dir) = home
+                && let Ok(content) = &result
+            {
+                cache::save_home(&dir, content);
+            }
             let _ = tx.send((result, true));
         });
         self.request = Some(cx.spawn(async move |this, cx| {
             while let Ok((result, done)) = rx.recv_async().await {
                 if this
                     .update(cx, |app, cx| {
-                        app.loading = !done;
+                        app.loading = !done && app.page != Page::Home;
                         match result {
                             Ok(content) => {
                                 if app.content.item.is_none()

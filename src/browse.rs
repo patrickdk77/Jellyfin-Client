@@ -37,34 +37,55 @@ impl Page {
         let mut content = Content::default();
         match self {
             Self::Home => {
-                let views = client.views()?;
-                content.rows.push(("My Media".into(), views.clone()));
-                if !publish(&content) {
-                    return Ok(content);
-                }
-                for (name, items) in [
-                    ("Continue Watching", client.resume("Video", 16)),
-                    ("Next Up", client.next_up(None, 16)),
-                ] {
-                    if let Ok(items) = items
-                        && !items.is_empty()
-                    {
-                        content.rows.push((name.into(), items));
-                        if !publish(&content) {
-                            return Ok(content);
+                std::thread::scope(|scope| -> Result<()> {
+                    let resume = scope.spawn(|| client.resume("Video", 16));
+                    let next = scope.spawn(|| client.next_up(None, 16));
+                    let views = client.views()?;
+                    content.rows.push(("My Media".into(), views));
+                    if !publish(&content) {
+                        return Ok(());
+                    }
+                    let (work, jobs) = flume::unbounded();
+                    let mut shelves = Vec::new();
+                    for view in &content.rows[0].1 {
+                        let (tx, rx) = flume::bounded(1);
+                        work.send((view.id.clone(), tx)).unwrap();
+                        shelves.push((format!("Latest {}", view.name), rx));
+                    }
+                    drop(work);
+                    for _ in 0..shelves.len().min(4) {
+                        let jobs = jobs.clone();
+                        scope.spawn(move || {
+                            for (id, tx) in jobs {
+                                if tx.is_disconnected() {
+                                    break;
+                                }
+                                let _ = tx.send(client.latest(&id, 16));
+                            }
+                        });
+                    }
+                    for (name, task) in [("Continue Watching", resume), ("Next Up", next)] {
+                        if let Ok(Ok(items)) = task.join()
+                            && !items.is_empty()
+                        {
+                            content.rows.push((name.into(), items));
+                            if !publish(&content) {
+                                return Ok(());
+                            }
                         }
                     }
-                }
-                for view in views {
-                    if let Ok(items) = client.latest(&view.id, 16)
-                        && !items.is_empty()
-                    {
-                        content.rows.push((format!("Latest {}", view.name), items));
-                        if !publish(&content) {
-                            break;
+                    for (name, rx) in shelves {
+                        if let Ok(Ok(items)) = rx.recv()
+                            && !items.is_empty()
+                        {
+                            content.rows.push((name, items));
+                            if !publish(&content) {
+                                break;
+                            }
                         }
                     }
-                }
+                    Ok(())
+                })?;
             }
             Self::Details(id) => {
                 let item = client.item(id)?;
