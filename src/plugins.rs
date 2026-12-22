@@ -1,0 +1,800 @@
+use super::{Desktop, Page};
+use gpui_kit::{prelude::*, *};
+use jfc_core::{
+    api::{Client, ItemsQuery},
+    discord,
+    session::PlayOptions,
+};
+use jfc_plugins::{
+    Completion, Content, Engine, Host, HostCommand, HostRequest, HttpResponse, Message, Node, PlayerCommand,
+    PluginInfo, Registration, Server, Session, SettingKind, User, View as PluginView,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+enum Action {
+    Request(HostRequest, Completion),
+    Command(HostCommand),
+}
+
+struct Bridge(flume::Sender<(String, Action)>);
+
+impl Host for Bridge {
+    fn request(&self, plugin: &str, request: HostRequest, done: Completion) {
+        let _ = self.0.try_send((plugin.into(), Action::Request(request, done)));
+    }
+    fn command(&self, plugin: &str, command: HostCommand) {
+        let _ = self.0.try_send((plugin.into(), Action::Command(command)));
+    }
+}
+
+pub struct Plugins {
+    pub engine: Engine,
+    actions: flume::Receiver<(String, Action)>,
+    dir: PathBuf,
+    installed: Vec<PluginInfo>,
+    errors: Vec<String>,
+    registrations: BTreeMap<u64, (String, Registration)>,
+    views: HashMap<u64, PluginView>,
+    presence: HashMap<String, (String, discord::Discord)>,
+    dialog: Option<(String, HostRequest, Completion)>,
+    initialized: bool,
+    generation: u64,
+}
+
+impl Plugins {
+    pub fn new(dir: &Path) -> Self {
+        let dir = dir.join("plugins");
+        let (tx, rx) = flume::bounded(128);
+        let engine = Engine::new(Arc::new(Bridge(tx)), Default::default());
+        let mut plugins = Self {
+            engine,
+            actions: rx,
+            dir,
+            installed: vec![],
+            errors: vec![],
+            registrations: BTreeMap::new(),
+            views: HashMap::new(),
+            presence: HashMap::new(),
+            dialog: None,
+            initialized: false,
+            generation: 0,
+        };
+        macro_rules! bundle {
+            ($($name:literal),*) => {
+                [$((
+                    $name,
+                    include_str!(concat!("../plugins/", $name, "/index.ts")),
+                    include_str!(concat!("../plugins/", $name, "/manifest.json")),
+                )),*]
+            };
+        }
+        for (name, script, manifest) in bundle!(
+            "jellysleep",
+            "intro-skipper",
+            "home-sections",
+            "media-bar",
+            "episode-preview",
+            "enhanced",
+            "discord",
+            "listenbrainz"
+        ) {
+            let folder = plugins.dir.join(name);
+            if !folder.exists()
+                && let Err(error) = fs::create_dir_all(&folder)
+                    .and_then(|_| fs::write(folder.join("index.ts"), script))
+                    .and_then(|_| fs::write(folder.join("manifest.json"), manifest))
+            {
+                plugins.errors.push(format!("{name}: {error}"));
+            }
+        }
+        plugins.scan();
+        plugins
+    }
+
+    fn scan(&mut self) {
+        self.installed.clear();
+        for result in self.engine.scan(&self.dir) {
+            match result {
+                Ok(info) => self.installed.push(info),
+                Err(e) => self.errors.push(format!("{}: {}", e.folder, e.message)),
+            }
+        }
+    }
+
+    pub fn session(&mut self, client: Option<&Client>) {
+        self.generation += 1;
+        self.dialog = None;
+        self.presence.clear();
+        self.views.clear();
+        self.engine.set_session(Session {
+            user: client.and_then(Client::session).map(|s| User {
+                id: s.user_id.clone(),
+                name: s.user_name.clone(),
+                is_admin: false,
+            }),
+            server: client.map(|c| Server {
+                url: c.base_url().to_string(),
+                name: c.base_url().host_str().unwrap_or_default().into(),
+                id: String::new(),
+                version: String::new(),
+            }),
+        });
+    }
+
+    pub fn tick(app: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>) {
+        let plugins = &mut app.plugins;
+        if !plugins.initialized {
+            plugins.initialized = true;
+            let settings = app.store.get();
+            for info in &plugins.installed {
+                let id = &info.manifest.id;
+                if settings.plugins.get(id).is_some_and(|s| {
+                    s.enabled && s.settings.get("permissions") == Some(&json!(info.manifest.permissions))
+                }) && let Err(e) = plugins.engine.enable(id)
+                {
+                    plugins.errors.push(e.to_string());
+                }
+            }
+        }
+        if let Some(video) = &mut app.video {
+            video.post(&plugins.engine);
+        }
+        let messages = plugins.engine.drain();
+        let mut css = false;
+        if !messages.is_empty() {
+            cx.notify();
+        }
+        for msg in messages {
+            let plugins = &mut app.plugins;
+            match msg {
+                Message::Enabled { plugin, .. } => {
+                    if let Some(p) = plugins.installed.iter_mut().find(|p| p.manifest.id == plugin) {
+                        p.enabled = true;
+                    }
+                }
+                Message::Disabled { plugin, reason } => {
+                    if let Some(p) = plugins.installed.iter_mut().find(|p| p.manifest.id == plugin) {
+                        p.enabled = false;
+                    }
+                    if let Some(reason) = reason {
+                        app.notice = format!("{plugin}: {reason}");
+                        app.store
+                            .update(|s| s.plugins.entry(plugin.clone()).or_default().enabled = false);
+                    }
+                    plugins.registrations.retain(|_, (owner, _)| *owner != plugin);
+                    plugins.views.retain(|id, _| plugins.registrations.contains_key(id));
+                    plugins.presence.remove(&plugin);
+                    if plugins.dialog.as_ref().is_some_and(|(owner, _, _)| owner == &plugin) {
+                        plugins.dialog = None;
+                    }
+                    if let Some(video) = &mut app.video {
+                        video.command(&plugin, PlayerCommand::SetSkipSegments { segments: vec![] });
+                    }
+                    css = true;
+                }
+                Message::Error { plugin, message } => app.notice = format!("{plugin}: {message}"),
+                Message::Toast { text, .. } => app.notice = text,
+                Message::Log { plugin, text, .. } => eprintln!("{plugin}: {text}"),
+                Message::Register {
+                    plugin,
+                    id,
+                    registration,
+                } => {
+                    css |= matches!(registration, Registration::Style { .. });
+                    if matches!(registration, Registration::HomeSection { render: true, .. }) {
+                        plugins.engine.request_render(id, Value::Null);
+                    }
+                    plugins.registrations.insert(id, (plugin, registration));
+                }
+                Message::Update { id, view, .. }
+                | Message::Rendered {
+                    id, view: Some(view), ..
+                } => {
+                    if plugins.registrations.contains_key(&id) {
+                        css |= matches!(view, PluginView::Css(_));
+                        plugins.views.insert(id, view);
+                    }
+                }
+                Message::Refresh { id, .. } => {
+                    plugins.engine.request_render(id, Value::Null);
+                }
+                Message::Remove { id, .. } => {
+                    css |= matches!(plugins.registrations.remove(&id), Some((_, Registration::Style { .. })));
+                    plugins.views.remove(&id);
+                }
+                Message::Rendered { id, view: None, .. } => {
+                    plugins.views.remove(&id);
+                }
+                Message::Navigate { route, .. } if app.client.is_some() => match route.as_str() {
+                    "home" => app.go(Page::Home, cx),
+                    "favorites" => app.go(Page::Favorites, cx),
+                    "themes" => app.go(Page::Themes, cx),
+                    "plugins" => app.go(Page::Plugins, cx),
+                    _ => {
+                        if let Some(id) = route.strip_prefix("item/") {
+                            app.open(id.into(), cx);
+                        }
+                    }
+                },
+                _ => {}
+            }
+        }
+        let plugins = &mut app.plugins;
+        if css {
+            app.styles.set_plugins(
+                plugins
+                    .registrations
+                    .iter()
+                    .filter_map(|(id, (_, reg))| match reg {
+                        Registration::Style { css } => Some(
+                            match plugins.views.get(id) {
+                                Some(PluginView::Css(value)) => value,
+                                _ => css,
+                            }
+                            .clone(),
+                        ),
+                        _ => None,
+                    })
+                    .collect(),
+            );
+        }
+        for (plugin, action) in plugins.actions.try_iter().take(16) {
+            if !plugins.installed.iter().any(|p| p.enabled && p.manifest.id == plugin) {
+                continue;
+            }
+            match action {
+                Action::Request(HostRequest::Queue, done) => done.resolve(Content::Json(
+                    app.video.as_ref().map(|v| v.queue()).unwrap_or(json!([])).to_string(),
+                )),
+                Action::Request(request @ HostRequest::Dialog { .. }, done) => {
+                    if plugins.dialog.is_some() {
+                        done.reject("Another dialog is open");
+                    } else {
+                        plugins.dialog = Some((plugin, request, done));
+                        cx.notify();
+                    }
+                }
+                Action::Request(request, done) => {
+                    let client = app.client.clone();
+                    cx.background_executor()
+                        .spawn(async move {
+                            match fetch(request, client) {
+                                Ok(content) => done.resolve(content),
+                                Err(e) => done.reject(e.to_string()),
+                            }
+                        })
+                        .detach();
+                }
+                Action::Command(HostCommand::Notify { title, body }) => {
+                    app.notice = format!("{title} {body}");
+                    cx.notify();
+                }
+                Action::Command(HostCommand::Discord { client_id, activity }) => {
+                    if let Some(a) = activity {
+                        if plugins.presence.get(&plugin).is_none_or(|(id, _)| id != &client_id) {
+                            plugins
+                                .presence
+                                .insert(plugin.clone(), (client_id.clone(), discord::Discord::new(&client_id)));
+                        }
+                        plugins.presence[&plugin].1.set(discord::Activity {
+                            details: a.details.or(a.name).unwrap_or_default(),
+                            state: a.state.unwrap_or_default(),
+                            large_image: a.large_image,
+                            large_text: a.large_text,
+                            small_image: a.small_image,
+                            small_text: a.small_text,
+                            listening: a.kind.as_deref() == Some("listening"),
+                            start: a.start_ms.map(|x| x / 1000),
+                            end: a.end_ms.map(|x| x / 1000),
+                        });
+                    } else {
+                        plugins.presence.remove(&plugin);
+                    }
+                }
+                Action::Command(HostCommand::Player {
+                    command:
+                        PlayerCommand::Play {
+                            item_id,
+                            start_ms,
+                            media_source_id,
+                            audio_track,
+                            subtitle_track,
+                            queue,
+                        },
+                }) => {
+                    let Some(client) = app.client.clone() else {
+                        continue;
+                    };
+                    let generation = plugins.generation;
+                    let entity = cx.entity().downgrade();
+                    window
+                        .spawn(cx, async move |cx| {
+                            let result = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let mut items = vec![client.item(&item_id)?];
+                                    for ids in queue.chunks(64) {
+                                        let page = client.items(&ItemsQuery {
+                                            ids: ids.to_vec(),
+                                            ..Default::default()
+                                        })?;
+                                        let by_id: HashMap<_, _> =
+                                            page.items.into_iter().map(|item| (item.id.clone(), item)).collect();
+                                        items.extend(ids.iter().filter_map(|id| by_id.get(id).cloned()));
+                                    }
+                                    Ok::<_, jfc_core::api::Error>(items)
+                                })
+                                .await;
+                            let _ = cx.update(|window, cx| {
+                                entity.update(cx, |app, cx| {
+                                    if app.plugins.generation != generation
+                                        || !app
+                                            .plugins
+                                            .installed
+                                            .iter()
+                                            .any(|p| p.enabled && p.manifest.id == plugin)
+                                    {
+                                        return;
+                                    }
+                                    match result {
+                                        Ok(items) => app.play_queue(
+                                            items,
+                                            PlayOptions {
+                                                start: start_ms.unwrap_or_default() as f64 / 1000.,
+                                                media_source_id,
+                                                audio_stream_index: audio_track.and_then(|x| x.try_into().ok()),
+                                                subtitle_stream_index: subtitle_track.and_then(|x| x.try_into().ok()),
+                                            },
+                                            window,
+                                            cx,
+                                        ),
+                                        Err(e) => {
+                                            app.notice = e.to_string();
+                                            cx.notify();
+                                        }
+                                    }
+                                })
+                            });
+                        })
+                        .detach();
+                }
+                Action::Command(HostCommand::Player { command }) => {
+                    if let Some(video) = &mut app.video {
+                        video.command(&plugin, command);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn key(&self, key: &Keystroke) {
+        let modifiers = key.modifiers;
+        let mut parts = Vec::new();
+        for (held, name) in [
+            (modifiers.control, "ctrl"),
+            (modifiers.alt, "alt"),
+            (modifiers.shift, "shift"),
+            (modifiers.platform, "meta"),
+            (modifiers.function, "fn"),
+        ] {
+            if held {
+                parts.push(name);
+            }
+        }
+        parts.push(&key.key);
+        let pressed = parts.join("+");
+        for (_, reg) in self.registrations.values() {
+            if let Registration::Key { combo, on_press, .. } = reg
+                && pressed.eq_ignore_ascii_case(combo)
+            {
+                self.engine.invoke(*on_press, json!({"combo":combo}));
+            }
+        }
+    }
+
+    pub fn view(&self, cx: &mut Context<Desktop>) -> AnyElement {
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(
+                        button("Open folder", "plugins-folder").on_click(cx.listener(|app, _, _, _| {
+                            let _ = std::process::Command::new("explorer.exe").arg(&app.plugins.dir).spawn();
+                        })),
+                    )
+                    .child(
+                        button("New plugin", "plugins-new").on_click(cx.listener(|app, _, _, cx| {
+                            let dir = &app.plugins.dir;
+                            let id = (1..)
+                                .map(|n| format!("my-plugin-{n}"))
+                                .find(|id| !dir.join(id).exists())
+                                .unwrap();
+                            match jfc_plugins::create_plugin(dir, &id, &id) {
+                                Ok(path) => {
+                                    let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+                                    app.plugins.scan();
+                                }
+                                Err(e) => app.notice = e.to_string(),
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(button("Rescan", "plugins-scan").on_click(cx.listener(|app, _, _, cx| {
+                        let plugins = &mut app.plugins;
+                        for p in &plugins.installed {
+                            if p.enabled {
+                                plugins.engine.disable(&p.manifest.id);
+                            }
+                        }
+                        plugins.errors.clear();
+                        plugins.scan();
+                        plugins.initialized = false;
+                        cx.notify();
+                    }))),
+            )
+            .children(self.errors.clone());
+        for info in &self.installed {
+            let m = &info.manifest;
+            let id = m.id.clone();
+            let enabled = info.enabled;
+            let perms = m
+                .permissions
+                .iter()
+                .cloned()
+                .map(String::from)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let permissions = json!(m.permissions);
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_4()
+                .rounded_lg()
+                .bg(rgba(0xffffff0e))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(m.name.clone())
+                        .child(
+                            button(if enabled { "Disable" } else { "Enable" }, format!("toggle-{id}")).on_click(
+                                cx.listener(move |app, _, _, cx| {
+                                    if enabled {
+                                        app.plugins.engine.disable(&id);
+                                    } else if let Err(e) = app.plugins.engine.enable(&id) {
+                                        app.notice = e.to_string();
+                                        cx.notify();
+                                        return;
+                                    }
+                                    app.store.update(|s| {
+                                        let record = s.plugins.entry(id.clone()).or_default();
+                                        record.enabled = !enabled;
+                                        record.settings.insert("permissions".into(), permissions.clone());
+                                    });
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                )
+                .child(div().text_sm().child(m.description.clone()))
+                .child(div().text_xs().opacity(0.72).child(perms));
+            let settings = self.engine.settings(&m.id).unwrap_or_default();
+            for setting in &m.settings {
+                let value = settings.get(&setting.key).unwrap_or(&setting.default);
+                let shown = match setting.kind {
+                    SettingKind::Secret => {
+                        if value == "" {
+                            "Empty".into()
+                        } else {
+                            "Saved".into()
+                        }
+                    }
+                    _ => value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string()),
+                };
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(format!("{}   {}", setting.label, shown));
+                let choices = match setting.kind {
+                    SettingKind::Boolean => {
+                        vec![("Toggle".to_string(), Some(json!(!value.as_bool().unwrap_or(false))))]
+                    }
+                    SettingKind::Number => [-1., 1.]
+                        .into_iter()
+                        .map(|direction| {
+                            let n = value.as_f64().unwrap_or_default() + direction * setting.step.unwrap_or(1.);
+                            (
+                                (if direction < 0. { "-" } else { "+" }).into(),
+                                Some(json!((n * 1e6).round() / 1e6)),
+                            )
+                        })
+                        .collect(),
+                    SettingKind::Select => setting
+                        .options
+                        .iter()
+                        .map(|o| (o.label.clone(), Some(json!(o.value))))
+                        .collect(),
+                    _ => vec![("Paste".into(), None), ("Reset".into(), Some(setting.default.clone()))],
+                };
+                for (i, (label, next)) in choices.into_iter().enumerate() {
+                    let id = m.id.clone();
+                    let key = setting.key.clone();
+                    let list = setting.kind == SettingKind::List;
+                    row = row.child(button(label, format!("setting-{id}-{key}-{i}")).on_click(cx.listener(
+                        move |app, _, _, cx| {
+                            let value = next.clone().unwrap_or_else(|| {
+                                let text = cx
+                                    .read_from_clipboard()
+                                    .and_then(|data| data.text())
+                                    .unwrap_or_default();
+                                if list {
+                                    json!(text.lines().collect::<Vec<_>>())
+                                } else {
+                                    json!(text.trim())
+                                }
+                            });
+                            if let Err(e) = app.plugins.engine.set_setting(&id, &key, value) {
+                                app.notice = e.to_string();
+                            }
+                            cx.notify();
+                        },
+                    )));
+                }
+                card = card.child(row);
+            }
+            list = list.child(card);
+        }
+        list.into_any_element()
+    }
+
+    pub fn slot(&self, name: &str, cx: &mut Context<Desktop>) -> AnyElement {
+        let mut container = div().flex().gap_2().when(name != "player", |v| v.flex_col());
+        for (&id, (_, reg)) in &self.registrations {
+            let initial = match reg {
+                Registration::Insert { selector, node, .. }
+                    if selector == name
+                        || matches!(
+                            (name, selector.as_str()),
+                            ("home", "#homeTab") | ("details", ".detailPageContent") | ("player", ".videoOsdBottom")
+                        ) =>
+                {
+                    Some(node.as_ref())
+                }
+                Registration::HomeSection { .. } if name == "home" => None,
+                _ => continue,
+            };
+            let mut block = div().id(("plugin-slot", id as usize)).flex().flex_col().gap_2();
+            let view = self.views.get(&id);
+            if let Registration::HomeSection { title, .. } = reg {
+                if matches!(view,Some(PluginView::Items(items)) if items.is_empty()) {
+                    continue;
+                }
+                block = block.child(title.clone());
+            }
+            if let Some(node) = match view {
+                Some(PluginView::Node(n)) => Some(n.as_ref()),
+                _ => initial,
+            } {
+                block = block.child(tree(node, id.to_string(), cx));
+            }
+            let items = match view {
+                Some(PluginView::Items(items)) => Some(items),
+                _ => {
+                    if let Registration::HomeSection { items, .. } = reg {
+                        items.as_ref()
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some(items) = items {
+                let mut row = div().flex().gap_2().flex_wrap();
+                for (i, item) in items.iter().enumerate() {
+                    let Some(item_id) = item["Id"].as_str().map(str::to_owned) else {
+                        continue;
+                    };
+                    row = row.child(
+                        button(
+                            item["Name"].as_str().unwrap_or_default().to_owned(),
+                            format!("plugin-item-{id}-{i}"),
+                        )
+                        .on_click(cx.listener(move |app, _, _, cx| app.open(item_id.clone(), cx))),
+                    );
+                }
+                block = block.child(row);
+            }
+            container = container.child(block);
+        }
+        container.into_any_element()
+    }
+
+    pub fn dialog(&self, cx: &mut Context<Desktop>) -> Option<AnyElement> {
+        let Some((
+            _,
+            HostRequest::Dialog {
+                title,
+                text,
+                body,
+                buttons,
+            },
+            _,
+        )) = &self.dialog
+        else {
+            return None;
+        };
+        let mut panel = div()
+            .id("plugin-dialog")
+            .w(px(480.))
+            .max_h(px(480.))
+            .overflow_y_scroll()
+            .bg(rgb(0x242424))
+            .rounded_lg()
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(title.clone())
+            .children(text.clone());
+        if let Some(node) = body {
+            panel = panel.child(tree(node, "dialog".into(), cx));
+        }
+        for choice in buttons {
+            let id = choice.id.clone();
+            panel = panel.child(
+                button(choice.label.clone(), format!("dialog-{id}")).on_click(cx.listener(move |app, _, _, cx| {
+                    if let Some((_, _, done)) = app.plugins.dialog.take() {
+                        done.resolve(Content::Json(json!(id).to_string()));
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+        panel = panel.child(
+            button("Close", "plugin-dialog-close").on_click(cx.listener(|app, _, _, cx| {
+                if let Some((_, _, done)) = app.plugins.dialog.take() {
+                    done.resolve(Content::Empty);
+                }
+                cx.notify();
+            })),
+        );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x000000a0))
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+}
+
+fn button(label: impl Into<SharedString>, id: impl Into<SharedString>) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex_none()
+        .rounded_md()
+        .bg(rgba(0xffffff18))
+        .hover(|v| v.bg(rgb(0x0086b3)))
+        .cursor_pointer()
+        .px_3()
+        .py_1()
+        .child(label.into())
+}
+
+fn tree(node: &Node, key: String, cx: &mut Context<Desktop>) -> AnyElement {
+    let mut view = div()
+        .id(SharedString::from(key.clone()))
+        .flex_none()
+        .flex()
+        .gap_2()
+        .when(node.tag != "row", |v| v.flex_col())
+        .children(node.text.clone());
+    let item = node
+        .item_id
+        .clone()
+        .or_else(|| node.navigate.as_deref()?.strip_prefix("item/").map(str::to_owned));
+    let click = node.on_click;
+    if click.is_some() || item.is_some() {
+        view = view
+            .rounded_md()
+            .bg(rgba(0xffffff18))
+            .hover(|v| v.bg(rgb(0x0086b3)))
+            .px_3()
+            .py_1()
+            .cursor_pointer()
+            .on_click(cx.listener(move |app, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(handler) = click {
+                    app.plugins.engine.invoke(handler, Value::Null);
+                }
+                if let Some(item) = &item {
+                    app.open(item.clone(), cx);
+                }
+            }));
+    }
+    for (i, child) in node.children.iter().enumerate() {
+        view = view.child(tree(child, format!("{key}-{i}"), cx));
+    }
+    view.into_any_element()
+}
+
+fn fetch(request: HostRequest, client: Option<Client>) -> Result<Content, Box<dyn std::error::Error>> {
+    match request {
+        HostRequest::Api(api) => {
+            let client = client.ok_or("Sign in to use the library")?;
+            Ok(Content::Json(
+                client
+                    .request(
+                        json!(api.method).as_str().unwrap(),
+                        &api.path,
+                        &api.query,
+                        api.body.as_ref(),
+                    )?
+                    .to_string(),
+            ))
+        }
+        HostRequest::Http(http) => {
+            if !http.allows(&http.url) {
+                return Err("Host is not allowed".into());
+            }
+            let agent = ureq::Agent::config_builder()
+                .tls_config(jfc_core::api::tls_config())
+                .timeout_global(Some(Duration::from_millis(http.timeout_ms)))
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .build()
+                .new_agent();
+            let mut request = ureq::http::Request::builder()
+                .uri(&http.url)
+                .method(json!(http.method).as_str().unwrap());
+            for (key, value) in http.headers {
+                if ![
+                    "host",
+                    "content-length",
+                    "transfer-encoding",
+                    "connection",
+                    "proxy-authorization",
+                ]
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name))
+                {
+                    request = request.header(key, value);
+                }
+            }
+            let mut response = agent.run(request.body(http.body.unwrap_or_default())?)?;
+            let headers = response
+                .headers()
+                .iter()
+                .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.into())))
+                .collect();
+            Ok(Content::Http(HttpResponse {
+                status: response.status().as_u16(),
+                headers,
+                body: response
+                    .body_mut()
+                    .with_config()
+                    .limit(http.max_bytes as u64)
+                    .read_to_vec()?,
+            }))
+        }
+        _ => Err("Unsupported request".into()),
+    }
+}

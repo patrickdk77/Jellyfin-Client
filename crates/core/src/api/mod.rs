@@ -29,7 +29,7 @@ const MAX_BODY: u64 = 128 << 20;
 pub(crate) static CRYPTO: LazyLock<Arc<rustls::crypto::CryptoProvider>> =
     LazyLock::new(|| Arc::new(rustls::crypto::ring::default_provider()));
 
-pub(crate) fn tls_config() -> TlsConfig {
+pub fn tls_config() -> TlsConfig {
     TlsConfig::builder()
         .root_certs(RootCerts::PlatformVerifier)
         .unversioned_rustls_crypto_provider(CRYPTO.clone())
