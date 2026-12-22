@@ -1,0 +1,22 @@
+[workspace]
+members = ["crates/*"]
+exclude = ["vendor"]
+
+[package]
+name = "jellyfin-client"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+gpui-kit = "1.1.0"
+jfc-core = { path = "crates/core" }
+jfc-css = { path = "crates/css" }
+jfc-plugins = { path = "crates/plugins" }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }

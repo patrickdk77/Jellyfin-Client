@@ -36,7 +36,7 @@ plugins/<id>/data.json
 
 ## Themes
 
-Elements carry the tag, id and class names jellyfin-web uses, such as `.skinHeader`, `.card`, `.cardBox` and `.cardImageContainer`. Jellyfin themes are loaded from their own CSS. Rules for things gpui cannot draw are ignored.
+Elements carry the tag, id and class names jellyfin-web uses, such as `.skinHeader`, `.card`, `.cardBox` and `.cardImageContainer`. Jellyfin themes are loaded from their own CSS. gpui and its D3D11 renderer are patched in `vendor/` for effects stock gpui cannot draw.
 
 The cascade is: built-in base sheet, enabled themes in order, plugin styles, QuickCSS.
 
