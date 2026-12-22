@@ -457,7 +457,7 @@ fn backdrop(filters: &[css::FilterFunction]) -> BackdropFilter {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{backdrop, css, px};
     use css::FilterFunction::*;
 
     #[test]
