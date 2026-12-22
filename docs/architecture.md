@@ -6,12 +6,13 @@ A native Jellyfin client in Rust and gpui. Themes and plugins run in the client,
 
 | Path | Name | Job | May depend on gpui |
 | --- | --- | --- | --- |
+| `crates/secret` | `jfc-secret` | Windows protection for server tokens and plugin secrets | No |
 | `crates/css` | `jfc-css` | Parse CSS, match selectors, return computed styles | No |
 | `crates/plugins` | `jfc-plugins` | Run JavaScript and TypeScript plugins on their own thread | No |
 | `crates/core` | `jfc-core` | Jellyfin API, sessions, settings, theme store, mpv | No |
 | `src` | `jellyfin-client` | The gpui app | Yes |
 
-The three library crates do not depend on each other. The app connects them.
+The app connects CSS, plugins and the Jellyfin API. The plugin runtime and core share the secret storage crate.
 
 User data lives in `%APPDATA%/jellyfin-client`, or in `JELLYFIN_CLIENT_DIR` when set. Tests always set it.
 

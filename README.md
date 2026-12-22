@@ -1,0 +1,42 @@
+# Jellyfin Client
+
+A Windows desktop client built with Rust, GPUI and libmpv. Themes and plugins are local to the client.
+
+## Run
+
+Use a recent stable Rust MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. Run `cargo run` from the checkout. For playback, put `libmpv-2.dll` beside the executable or set `JELLYFIN_CLIENT_MPV` to its full path. The loader also checks the standard Jellyfin Media Player installation folder.
+
+Sign in with your Jellyfin server address and account. Home shows libraries, Continue Watching, Next Up and recent additions. Choose a title for playback or its seasons and episodes.
+
+Space pauses or resumes. Left and Right seek. Up and Down change volume. M toggles mute and F toggles fullscreen. Escape closes the track menu, leaves fullscreen or returns to browsing.
+
+## Themes
+
+Choose a variant under Themes to fetch its CSS. Click it again to disable it. For your own theme, use Open themes folder, add a CSS file and select Refresh. QuickCSS applies last. For example, paste this into QuickCSS and select Apply.
+
+```css
+.backgroundContainer { background-color: #181926; }
+.skinHeader { background-color: #24273acc; backdrop-filter: blur(14px); }
+.sectionTitle { color: #8aadf4; }
+.cardText { color: #cad3f5; }
+.videoOsdBottom { background-color: #181926dc; }
+```
+
+The client maps selected Jellyfin Web classes to native controls. It supports colors, borders, shadows, two-stop linear gradients and Direct3D backdrop filters. Selectors that depend on the full browser DOM, masks, image URLs and animations have limited or no effect. Backdrop filters cannot sample mpv video in its separate window.
+
+## Plugins
+
+See the [plugin guide](docs/plugins.md) for bundled features, permissions and a TypeScript example. Plugins run in QuickJS on a separate thread. The client passes skip segments to native playback and can drop plugin events under load.
+
+## Data and testing
+
+Settings, QuickCSS, themes and plugin folders live in `%APPDATA%\jellyfin-client`. Set `JELLYFIN_CLIENT_DIR` to a separate directory for testing.
+
+```powershell
+$env:JELLYFIN_CLIENT_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo run
+```
+
+Network and mpv integration tests are opt-in. The [architecture notes](docs/architecture.md) describe the crates and the [renderer notes](vendor/README.md) cover the GPUI patch.
