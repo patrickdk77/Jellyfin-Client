@@ -2,6 +2,8 @@
 
 A Windows desktop client built with Rust, GPUI and libmpv. Themes and plugins are local to the client.
 
+Download the Windows x64 installer from [Releases](https://github.com/thororen1234/Jellyfin-Client/releases). See [Windows releases](docs/releases.md) for packaging and update signing.
+
 ## Run
 
 Use a recent stable Rust MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. Run `cargo run` from the checkout. For playback, put `libmpv-2.dll` beside the executable or set `JELLYFIN_CLIENT_MPV` to its full path. The loader also checks the standard Jellyfin Media Player installation folder.

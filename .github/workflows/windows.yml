@@ -1,0 +1,70 @@
+name: Windows release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    env:
+      JFC_UPDATE_PUBLIC_KEY: ${{ vars.JFC_UPDATE_PUBLIC_KEY }}
+      JELLYFIN_CLIENT_DIR: ${{ github.workspace }}\target\test-profile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - name: Install build tools
+        run: |
+          rustup update stable
+          rustup default stable
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked --workspace
+      - name: Build Windows x64 client
+        run: cargo build --locked --release
+      - name: Package test installer
+        if: github.ref_type != 'tag'
+        run: ./installer/package.ps1
+      - name: Build and sign update
+        if: github.ref_type == 'tag'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./installer/package.ps1 -Sign
+      - name: Verify signed installer
+        if: github.ref_type == 'tag'
+        env:
+          JFC_VERIFY_RELEASE: ${{ github.workspace }}\target\dist
+        run: cargo test --locked -p jellyfin-client update::tests::signed_release -- --exact --ignored
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: target/dist/*
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: dist
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*
