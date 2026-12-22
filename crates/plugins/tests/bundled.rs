@@ -56,3 +56,24 @@ fn bundled_plugins_load_and_receive_playback() {
         })
     });
 }
+
+#[cfg(windows)]
+#[test]
+fn secret_settings_survive_restart_without_plaintext() {
+    let f = Fixture::new();
+    f.write(
+        "private",
+        json!({"settings":[{"key":"token","type":"secret","label":"Token"}]}),
+        &[("index.ts", "")],
+    );
+    let file = f.folder("private").join("data.json");
+    fs::write(&file, r#"{"settings":{"token":"old-token"}}"#).unwrap();
+    f.scan().pop().unwrap().unwrap();
+    assert_eq!(f.engine.settings("private").unwrap()["token"], "old-token");
+    assert!(!fs::read_to_string(&file).unwrap().contains("old-token"));
+    f.engine.set_setting("private", "token", json!("new-token")).unwrap();
+    assert!(!fs::read_to_string(&file).unwrap().contains("new-token"));
+    let other = Fixture::new();
+    other.engine.scan(&f.dir.path().join("plugins")).pop().unwrap().unwrap();
+    assert_eq!(other.engine.settings("private").unwrap()["token"], "new-token");
+}

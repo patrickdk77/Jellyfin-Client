@@ -360,7 +360,8 @@ impl Engine {
                         .get(&folder)
                         .filter(|known| known.dir == dir)
                         .cloned();
-                    let store = known.map_or_else(|| Arc::new(Store::open(&dir)), |known| known.store.clone());
+                    let store =
+                        known.map_or_else(|| Arc::new(Store::open(&dir, &manifest)), |known| known.store.clone());
                     found.insert(
                         folder,
                         Arc::new(Plugin {

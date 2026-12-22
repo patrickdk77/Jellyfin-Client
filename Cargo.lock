@@ -3778,6 +3778,7 @@ dependencies = [
  "cssparser",
  "flume",
  "getrandom 0.3.4",
+ "jfc-secret",
  "libloading",
  "rustls",
  "rustls-native-certs",
@@ -3811,6 +3812,7 @@ dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
  "hmac 0.12.1",
+ "jfc-secret",
  "md-5 0.10.6",
  "oxc_allocator",
  "oxc_codegen",
@@ -3827,6 +3829,15 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "jfc-secret"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
  "windows-sys 0.61.2",
 ]
 

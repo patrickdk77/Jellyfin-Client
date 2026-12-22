@@ -5,6 +5,7 @@ edition = "2024"
 license = "GPL-3.0-only"
 
 [dependencies]
+jfc-secret = { path = "../secret" }
 arc-swap = "1"
 base64 = "0.22"
 getrandom = "0.3"

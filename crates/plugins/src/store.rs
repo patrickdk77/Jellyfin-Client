@@ -8,7 +8,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, value::RawValue};
 
-use crate::manifest::{Manifest, Setting};
+use crate::manifest::{Manifest, Setting, SettingKind};
+use jfc_secret::Secret;
 
 pub const STORAGE_LIMIT: usize = 1024 * 1024;
 
@@ -16,6 +17,8 @@ pub const STORAGE_LIMIT: usize = 1024 * 1024;
 #[serde(default)]
 pub struct Data {
     pub settings: Map<String, Value>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    secrets: BTreeMap<String, Secret>,
     pub storage: BTreeMap<String, Box<RawValue>>,
     #[serde(skip)]
     dirty: bool,
@@ -28,7 +31,7 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn open(dir: &Path) -> Self {
+    pub fn open(dir: &Path, manifest: &Manifest) -> Self {
         let path = dir.join("data.json");
         let data = fs::read(&path).ok().and_then(|bytes| {
             let data = serde_json::from_slice(&bytes).ok();
@@ -37,11 +40,22 @@ impl Store {
             }
             data
         });
-        Self {
-            path,
-            data: Mutex::new(data.unwrap_or_default()),
-            writing: Mutex::default(),
+        let mut data: Data = data.unwrap_or_default();
+        for setting in &manifest.settings {
+            if matches!(setting.kind, SettingKind::Secret)
+                && let Some(Value::String(value)) = data.settings.remove(&setting.key)
+            {
+                data.secrets.insert(setting.key.clone(), Secret(value));
+                data.dirty = true;
+            }
         }
+        let store = Self {
+            path,
+            data: Mutex::new(data),
+            writing: Mutex::default(),
+        };
+        let _ = store.save();
+        store
     }
 
     pub fn lock(&self) -> MutexGuard<'_, Data> {
@@ -55,8 +69,9 @@ impl Store {
             if !data.dirty {
                 return Ok(());
             }
+            let bytes = serde_json::to_vec_pretty(&*data).map_err(|e| e.to_string())?;
             data.dirty = false;
-            serde_json::to_vec_pretty(&*data).map_err(|e| e.to_string())?
+            bytes
         };
         let temporary = self.path.with_extension("json.tmp");
         fs::write(&temporary, bytes)
@@ -70,6 +85,11 @@ impl Store {
 
 impl Data {
     pub fn setting(&self, setting: &Setting) -> Value {
+        if matches!(setting.kind, SettingKind::Secret)
+            && let Some(secret) = self.secrets.get(&setting.key)
+        {
+            return Value::String(secret.0.clone());
+        }
         let saved = self
             .settings
             .get(&setting.key)
@@ -93,7 +113,14 @@ impl Data {
         if self.setting(setting) == *value {
             return Ok(false);
         }
-        self.settings.insert(key.into(), value.clone());
+        if matches!(setting.kind, SettingKind::Secret) {
+            self.settings.remove(key);
+            self.secrets
+                .insert(key.into(), Secret(value.as_str().unwrap().to_owned()));
+        } else {
+            self.secrets.remove(key);
+            self.settings.insert(key.into(), value.clone());
+        }
         self.dirty = true;
         Ok(true)
     }
