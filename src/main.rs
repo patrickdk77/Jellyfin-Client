@@ -44,6 +44,7 @@ struct Desktop {
     content: Content,
     loading: bool,
     request: Option<Task<()>>,
+    shelves: Vec<ScrollHandle>,
     images: HashMap<String, Option<Arc<Image>>>,
     art: flume::Sender<(Client, String, usize)>,
     generation: Arc<std::sync::atomic::AtomicUsize>,
@@ -156,6 +157,7 @@ impl Desktop {
             content: Content::default(),
             loading: false,
             request: None,
+            shelves: Vec::new(),
             images: HashMap::new(),
             art,
             generation,
@@ -248,6 +250,7 @@ impl Desktop {
         self.request = None;
         self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.images.clear();
+        self.shelves.clear();
         self.content = Content::default();
         self.notice.clear();
         self.loading = false;

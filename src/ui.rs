@@ -235,6 +235,7 @@ impl Desktop {
             view = view.child(self.details(item, cx))
         }
         let rows = std::mem::take(&mut self.content.rows);
+        self.shelves.resize_with(rows.len(), ScrollHandle::new);
         for (index, (name, items)) in rows.iter().enumerate() {
             let home = self.page == Page::Home;
             let library = home && index == 0;
@@ -244,7 +245,7 @@ impl Desktop {
             let width = ((area + 14.) / cols - 14.).floor();
             let mut row = div().id(("row", index)).flex().gap(px(14.)).py_2().when_else(
                 home,
-                |d| d.overflow_x_scroll(),
+                |d| d.overflow_x_scroll().track_scroll(&self.shelves[index]),
                 |d| d.flex_wrap(),
             );
             if items.is_empty() {
@@ -311,18 +312,27 @@ impl Desktop {
                     },
                 ));
             }
-            view = view
-                .child(
-                    self.styles.apply(
-                        div()
-                            .mt_5()
-                            .text_xl()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name.clone()),
-                        "sectionTitle",
-                    ),
-                )
-                .child(row);
+            let mut heading = div().id(("heading", index)).mt_5().flex().items_center().child(
+                self.styles.apply(
+                    div()
+                        .flex_1()
+                        .text_xl()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name.clone()),
+                    "sectionTitle",
+                ),
+            );
+            if home && items.len() > cols as usize {
+                for (id, glyph, direction) in [("previous", "\u{e76b}", 1.), ("next", "\u{e76c}", -1.)] {
+                    let handle = self.shelves[index].clone();
+                    heading = heading.child(icon(id, glyph).h_8().on_click(cx.listener(move |_, _, _, cx| {
+                        let x = handle.offset().x + px(direction * cols * (width + 14.));
+                        handle.set_offset(point(x.clamp(-handle.max_offset().x, px(0.)), px(0.)));
+                        cx.notify();
+                    })));
+                }
+            }
+            view = view.child(heading).child(row);
         }
         self.content.rows = rows;
         if self.offset > 0 || self.content.more {
