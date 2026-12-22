@@ -1418,3 +1418,94 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
 }
+
+/*
+**
+**              Backdrop filters
+**
+*/
+
+cbuffer BackdropParams: register(b2) {
+    Bounds backdrop_bounds;
+    Bounds backdrop_mask;
+    Corners backdrop_corner_radii;
+    float4 backdrop_matrix[4];
+    float4 backdrop_matrix_offset;
+    float2 backdrop_region_origin;
+    float2 backdrop_source_size;
+    float2 backdrop_texel_size;
+    float2 backdrop_scale;
+    float2 backdrop_direction;
+    float backdrop_sigma;
+    float backdrop_opacity;
+};
+
+struct BackdropCompositeOutput {
+    float4 color: SV_Target0;
+    float4 coverage: SV_Target1;
+};
+
+float4 sample_backdrop(float2 texel) {
+    float2 clamped = clamp(texel, float2(0.5, 0.5), backdrop_source_size - 0.5);
+    return t_sprite.SampleLevel(s_sprite, clamped * backdrop_texel_size, 0);
+}
+
+float4 backdrop_pass_position(uint vertex_id) {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    return float4(unit_vertex * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+
+float4 backdrop_downsample_vertex(uint vertex_id: SV_VertexID): SV_Position {
+    return backdrop_pass_position(vertex_id);
+}
+
+float4 backdrop_downsample_fragment(float4 position: SV_Position): SV_Target {
+    return sample_backdrop(position.xy * 2.0);
+}
+
+float4 backdrop_blur_vertex(uint vertex_id: SV_VertexID): SV_Position {
+    return backdrop_pass_position(vertex_id);
+}
+
+float4 backdrop_blur_fragment(float4 position: SV_Position): SV_Target {
+    float falloff = -0.5 / (backdrop_sigma * backdrop_sigma);
+    int radius = int(ceil(backdrop_sigma * 3.0));
+    float4 total = sample_backdrop(position.xy);
+    float total_weight = 1.0;
+    [loop]
+    for (int i = 1; i <= radius; i += 2) {
+        float near_weight = exp(falloff * float(i * i));
+        float far_weight = exp(falloff * float((i + 1) * (i + 1)));
+        float weight = near_weight + far_weight;
+        float2 offset = backdrop_direction * (float(i) + far_weight / weight);
+        total += weight * (sample_backdrop(position.xy + offset) + sample_backdrop(position.xy - offset));
+        total_weight += 2.0 * weight;
+    }
+    return total / total_weight;
+}
+
+float4 backdrop_composite_vertex(uint vertex_id: SV_VertexID): SV_Position {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    ClippedVertex vertex = clip_to_mask(unit_vertex, backdrop_bounds, backdrop_mask);
+    return to_device_position_impl(vertex.position);
+}
+
+BackdropCompositeOutput backdrop_composite_fragment(float4 position: SV_Position) {
+    float4 color = sample_backdrop((position.xy - backdrop_region_origin) * backdrop_scale);
+    color.rgb = color.a > 0.0 ? color.rgb / color.a : float3(0.0, 0.0, 0.0);
+    color = saturate(float4(
+        dot(backdrop_matrix[0], color),
+        dot(backdrop_matrix[1], color),
+        dot(backdrop_matrix[2], color),
+        dot(backdrop_matrix[3], color)
+    ) + backdrop_matrix_offset);
+    color.rgb = saturate(color.rgb + dither_offset(position.xy) / 255.0) * color.a;
+
+    float distance = quad_sdf(position.xy, backdrop_bounds, backdrop_corner_radii);
+    float coverage = backdrop_opacity * saturate(0.5 - distance);
+
+    BackdropCompositeOutput output;
+    output.color = color * coverage;
+    output.coverage = float4(coverage, coverage, coverage, coverage);
+    return output;
+}

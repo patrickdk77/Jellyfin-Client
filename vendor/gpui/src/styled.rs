@@ -742,6 +742,12 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Filters whatever is already painted behind this element.
+    fn backdrop_filter(mut self, filter: crate::BackdropFilter) -> Self {
+        self.style().backdrop_filter = Some(Box::new(filter));
+        self
+    }
+
     /// Sets the opacity of this element and its children.
     fn opacity(mut self, opacity: f32) -> Self {
         self.style().opacity = Some(opacity);

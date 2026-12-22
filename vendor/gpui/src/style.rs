@@ -291,6 +291,9 @@ pub struct Style {
     /// Box shadow of the element
     pub box_shadow: Vec<BoxShadow>,
 
+    /// Filter applied to whatever is already painted behind the element.
+    pub backdrop_filter: Option<Box<BackdropFilter>>,
+
     /// The text style of this element
     #[refineable]
     pub text: TextStyleRefinement,
@@ -342,6 +345,33 @@ pub enum Visibility {
     Visible,
     /// The element should not be drawn, but should still take up space in the layout.
     Hidden,
+}
+
+/// The CSS `backdrop-filter` property.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BackdropFilter {
+    /// Standard deviation of the gaussian blur.
+    pub blur_radius: Pixels,
+    /// Row-major 4x5 color matrix, in the layout of SVG's `feColorMatrix`.
+    pub color_matrix: [f32; 20],
+}
+
+impl BackdropFilter {
+    /// A color matrix that changes nothing.
+    pub const IDENTITY: [f32; 20] = [
+        1., 0., 0., 0., 0., //
+        0., 1., 0., 0., 0., //
+        0., 0., 1., 0., 0., //
+        0., 0., 0., 1., 0., //
+    ];
+
+    /// Creates a filter that only blurs.
+    pub fn blur(blur_radius: Pixels) -> Self {
+        Self {
+            blur_radius,
+            color_matrix: Self::IDENTITY,
+        }
+    }
 }
 
 /// The possible values of the box-shadow property
@@ -710,6 +740,11 @@ impl Style {
 
         window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
 
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        if let Some(filter) = &self.backdrop_filter {
+            window.paint_backdrop_filter(bounds, corner_radii, filter);
+        }
+
         let background_color = self.background.as_ref().and_then(Fill::color);
         if background_color.is_some_and(|color| !color.is_transparent()) {
             let mut border_color = match background_color {
@@ -806,6 +841,7 @@ impl Default for Style {
             border_style: BorderStyle::default(),
             corner_radii: Corners::default(),
             box_shadow: Default::default(),
+            backdrop_filter: None,
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,
