@@ -1,0 +1,16 @@
+{
+    "compilerOptions": {
+        "target": "ES2023",
+        "lib": ["ES2023"],
+        "module": "ESNext",
+        "moduleResolution": "Bundler",
+        "allowImportingTsExtensions": true,
+        "jsx": "react",
+        "jsxFactory": "h",
+        "jsxFragmentFactory": "h.Fragment",
+        "strict": true,
+        "noEmit": true,
+        "skipLibCheck": true,
+        "types": []
+    }
+}
