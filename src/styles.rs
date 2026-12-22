@@ -20,6 +20,8 @@ pub struct Styles {
     editor: Entity<TextareaState>,
     engine: css::Engine,
     cache: RefCell<css::StyleCache>,
+    native: RefCell<std::collections::HashMap<(&'static str, css::State), StyleRefinement>>,
+    styled: bool,
     env: css::Env,
     plugins: Vec<String>,
     dirty: bool,
@@ -71,6 +73,8 @@ impl Styles {
             editor,
             engine: css::Engine::compile(&[]),
             cache: RefCell::default(),
+            native: Default::default(),
+            styled: false,
             env: css::Env::default(),
             plugins: vec![],
             dirty: true,
@@ -89,9 +93,13 @@ impl Styles {
 
     pub fn frame(&mut self, window: &Window, cx: &mut Context<Desktop>) {
         let size = window.viewport_size();
+        let previous = (self.env, self.scale);
         self.scale = window.rem_size() / px(16.);
         self.env.width = f32::from(size.width) / self.scale;
         self.env.height = f32::from(size.height) / self.scale;
+        if previous != (self.env, self.scale) {
+            self.native.get_mut().clear();
+        }
         if !self.dirty || self.compiling {
             return;
         }
@@ -148,12 +156,14 @@ impl Styles {
             sheets.extend(quick);
             let engine = css::Engine::compile(&sheets);
             let tokens = engine.root_variables(&env);
-            (engine, themes.local_themes(), tokens)
+            (engine, themes.local_themes(), tokens,sheets.len()>1)
         });
         cx.spawn(async move |this, cx| {
-            let (engine, local, tokens) = task.await;
+            let (engine, local, tokens, styled) = task.await;
             let _ = this.update(cx, |app, cx| {
                 app.plugins.engine.post(jfc_plugins::Event::ThemeChanged { tokens });
+                app.styles.native.get_mut().clear();
+                app.styles.styled = styled;
                 app.styles.engine = engine;
                 app.styles.local = local;
                 app.styles.compiling = false;
@@ -194,152 +204,158 @@ impl Styles {
         el.bg(accent).text_color(if light { black() } else { white() })
     }
 
-    pub fn apply<T: Styled>(&self, el: T, classes: &str) -> T {
+    pub fn apply<T: Styled>(&self, el: T, classes: &'static str) -> T {
         self.apply_state(el, classes, css::State::default())
     }
 
-    pub fn apply_state<T: Styled>(&self, mut el: T, classes: &str, state: css::State) -> T {
-        if self.plugins.is_empty() && self.themes.styles().sheets.is_empty() {
+    pub fn apply_state<T: Styled>(&self, mut el: T, classes: &'static str, state: css::State) -> T {
+        if !self.styled {
             return el;
         }
-        let mut cache = self.cache.borrow_mut();
-        let mut walker = css::Walker::new(&self.engine, &self.env, &mut cache);
-        let root = walker.enter(
-            &css::ElementInfo {
-                tag: "html",
-                classes: &["layout-desktop", "size-large"],
-                ..Default::default()
-            },
-            css::SiblingInfo::ONLY,
-        );
-        let body = walker.enter(
-            &css::ElementInfo {
-                tag: "body",
-                classes: &[],
-                ..Default::default()
-            },
-            css::SiblingInfo::ONLY,
-        );
-        let mut style = body.clone();
-        for node in classes.split('>') {
-            let classes: Vec<_> = node.split_ascii_whitespace().filter(|s| !s.starts_with('#')).collect();
-            let id = node
-                .split_ascii_whitespace()
-                .find_map(|s| s.strip_prefix('#'))
-                .unwrap_or("");
-            style = walker.enter(
+        let mut native = self.native.borrow_mut();
+        let refinement = native.entry((classes, state)).or_insert_with(|| {
+            let mut el = StyleRefinement::default();
+            let mut cache = self.cache.borrow_mut();
+            let mut walker = css::Walker::new(&self.engine, &self.env, &mut cache);
+            let root = walker.enter(
                 &css::ElementInfo {
-                    tag: if classes
-                        .iter()
-                        .any(|c| matches!(*c, "emby-tab-button" | "button-submit" | "emby-button"))
-                    {
-                        "button"
-                    } else {
-                        "div"
-                    },
-                    state,
-                    id,
-                    classes: &classes,
+                    tag: "html",
+                    classes: &["layout-desktop", "size-large"],
                     ..Default::default()
                 },
                 css::SiblingInfo::ONLY,
             );
-        }
-        let s = &*style;
-        let scaled = |n: f32| px(n * self.scale);
-        if s.display == css::Display::None || s.visibility != css::Visibility::Visible {
-            return el.hidden();
-        }
-        el = layout(el, s, self.scale);
-        if s.color != css::Rgba::new(1., 1., 1., 1.) {
-            el = el.text_color(color(s.color))
-        }
-        if let Some(family) = s.font_family.first() {
-            el = el.font_family(family.to_string());
-        }
-        if s.font_size != 16. {
-            el = el.text_size(scaled(s.font_size))
-        }
-        if s.font_weight != 400. {
-            el = el.font_weight(FontWeight(s.font_weight))
-        }
-        if s.opacity != 1. {
-            el = el.opacity(s.opacity)
-        }
-        let mut background = s;
-        if classes == "backgroundContainer" {
-            for ancestor in [&*body, &*root] {
-                if background.background_color.a == 0. && background.background_image.is_empty() {
-                    background = ancestor;
+            let body = walker.enter(
+                &css::ElementInfo {
+                    tag: "body",
+                    classes: &[],
+                    ..Default::default()
+                },
+                css::SiblingInfo::ONLY,
+            );
+            let mut style = body.clone();
+            for node in classes.split('>') {
+                let classes: Vec<_> = node.split_ascii_whitespace().filter(|s| !s.starts_with('#')).collect();
+                let id = node
+                    .split_ascii_whitespace()
+                    .find_map(|s| s.strip_prefix('#'))
+                    .unwrap_or("");
+                style = walker.enter(
+                    &css::ElementInfo {
+                        tag: if classes
+                            .iter()
+                            .any(|c| matches!(*c, "emby-tab-button" | "button-submit" | "emby-button"))
+                        {
+                            "button"
+                        } else {
+                            "div"
+                        },
+                        state,
+                        id,
+                        classes: &classes,
+                        ..Default::default()
+                    },
+                    css::SiblingInfo::ONLY,
+                );
+            }
+            let s = &*style;
+            let scaled = |n: f32| px(n * self.scale);
+            if s.display == css::Display::None || s.visibility != css::Visibility::Visible {
+                return el.hidden();
+            }
+            el = layout(el, s, self.scale);
+            if s.color != css::Rgba::new(1., 1., 1., 1.) {
+                el = el.text_color(color(s.color))
+            }
+            if let Some(family) = s.font_family.first() {
+                el = el.font_family(family.to_string());
+            }
+            if s.font_size != 16. {
+                el = el.text_size(scaled(s.font_size))
+            }
+            if s.font_weight != 400. {
+                el = el.font_weight(FontWeight(s.font_weight))
+            }
+            if s.opacity != 1. {
+                el = el.opacity(s.opacity)
+            }
+            let mut background = s;
+            if classes == "backgroundContainer" {
+                for ancestor in [&*body, &*root] {
+                    if background.background_color.a == 0. && background.background_image.is_empty() {
+                        background = ancestor;
+                    }
                 }
             }
-        }
-        if background.background_color.a > 0. {
-            el = el.bg(color(background.background_color))
-        }
-        if let Some(css::Image::LinearGradient { angle, stops, .. }) = background.background_image.first()
-            && let [first, .., last] = stops.as_slice()
-        {
-            el = el.bg(linear_gradient(
-                angle.degrees(1., 1.),
-                linear_color_stop(
-                    color(first.color),
-                    first.position.and_then(|p| p.resolve(1.)).unwrap_or(0.).clamp(0., 1.),
-                ),
-                linear_color_stop(
-                    color(last.color),
-                    last.position.and_then(|p| p.resolve(1.)).unwrap_or(1.).clamp(0., 1.),
-                ),
-            ));
-        }
-        let r = s.border_radius;
-        if [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
-            .iter()
-            .any(|v| *v != css::Length::ZERO)
-        {
-            el = el
-                .rounded_tl(scaled(r.top_left.resolve(100.).unwrap_or_default()))
-                .rounded_tr(scaled(r.top_right.resolve(100.).unwrap_or_default()))
-                .rounded_bl(scaled(r.bottom_left.resolve(100.).unwrap_or_default()))
-                .rounded_br(scaled(r.bottom_right.resolve(100.).unwrap_or_default()));
-        }
-        if s.border_style.top != css::LineStyle::None {
-            el = el
-                .border_color(color(s.border_color.top))
-                .border_t(scaled(s.border_width.top));
-        }
-        if s.border_style.right != css::LineStyle::None {
-            el = el
-                .border_color(color(s.border_color.right))
-                .border_r(scaled(s.border_width.right));
-        }
-        if s.border_style.bottom != css::LineStyle::None {
-            el = el
-                .border_color(color(s.border_color.bottom))
-                .border_b(scaled(s.border_width.bottom));
-        }
-        if s.border_style.left != css::LineStyle::None {
-            el = el
-                .border_color(color(s.border_color.left))
-                .border_l(scaled(s.border_width.left));
-        }
-        if !s.box_shadow.is_empty() {
-            el.style().box_shadow = Some(
-                s.box_shadow
-                    .iter()
-                    .map(|shadow| BoxShadow {
-                        offset: point(scaled(shadow.x), scaled(shadow.y)),
-                        blur_radius: scaled(shadow.blur),
-                        spread_radius: scaled(shadow.spread),
-                        color: color(shadow.color),
-                        inset: shadow.inset,
-                    })
-                    .collect(),
-            );
-        }
-        if !s.effects.backdrop_filter.is_empty() {
-            el = el.backdrop_filter(backdrop(&s.effects.backdrop_filter, self.scale))
-        }
+            if background.background_color.a > 0. {
+                el = el.bg(color(background.background_color))
+            }
+            if let Some(css::Image::LinearGradient { angle, stops, .. }) = background.background_image.first()
+                && let [first, .., last] = stops.as_slice()
+            {
+                el = el.bg(linear_gradient(
+                    angle.degrees(1., 1.),
+                    linear_color_stop(
+                        color(first.color),
+                        first.position.and_then(|p| p.resolve(1.)).unwrap_or(0.).clamp(0., 1.),
+                    ),
+                    linear_color_stop(
+                        color(last.color),
+                        last.position.and_then(|p| p.resolve(1.)).unwrap_or(1.).clamp(0., 1.),
+                    ),
+                ));
+            }
+            let r = s.border_radius;
+            if [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
+                .iter()
+                .any(|v| *v != css::Length::ZERO)
+            {
+                el = el
+                    .rounded_tl(scaled(r.top_left.resolve(100.).unwrap_or_default()))
+                    .rounded_tr(scaled(r.top_right.resolve(100.).unwrap_or_default()))
+                    .rounded_bl(scaled(r.bottom_left.resolve(100.).unwrap_or_default()))
+                    .rounded_br(scaled(r.bottom_right.resolve(100.).unwrap_or_default()));
+            }
+            if s.border_style.top != css::LineStyle::None {
+                el = el
+                    .border_color(color(s.border_color.top))
+                    .border_t(scaled(s.border_width.top));
+            }
+            if s.border_style.right != css::LineStyle::None {
+                el = el
+                    .border_color(color(s.border_color.right))
+                    .border_r(scaled(s.border_width.right));
+            }
+            if s.border_style.bottom != css::LineStyle::None {
+                el = el
+                    .border_color(color(s.border_color.bottom))
+                    .border_b(scaled(s.border_width.bottom));
+            }
+            if s.border_style.left != css::LineStyle::None {
+                el = el
+                    .border_color(color(s.border_color.left))
+                    .border_l(scaled(s.border_width.left));
+            }
+            if !s.box_shadow.is_empty() {
+                el.style().box_shadow = Some(
+                    s.box_shadow
+                        .iter()
+                        .map(|shadow| BoxShadow {
+                            offset: point(scaled(shadow.x), scaled(shadow.y)),
+                            blur_radius: scaled(shadow.blur),
+                            spread_radius: scaled(shadow.spread),
+                            color: color(shadow.color),
+                            inset: shadow.inset,
+                        })
+                        .collect(),
+                );
+            }
+            if !s.effects.backdrop_filter.is_empty() {
+                el = el.backdrop_filter(backdrop(&s.effects.backdrop_filter, self.scale))
+            }
+            el
+        });
+        el.style().refine(refinement);
         el
     }
 

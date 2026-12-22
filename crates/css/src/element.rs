@@ -60,7 +60,7 @@ pub(crate) fn bloom_bit(atom: Atom) -> u16 {
     (atom >> 55) as u16
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct State {
     pub hover: bool,
     pub focus: bool,
