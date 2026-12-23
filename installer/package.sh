@@ -71,12 +71,10 @@ Darwin)
         lipo "$lib" -verify_arch "$arch"
         lipo "$lib" -thin "$arch" -output "$lib.thin"
         mv "$lib.thin" "$lib"
-        codesign --remove-signature "$lib"
-        install_name_tool -add_rpath @loader_path "$lib"
-        codesign --force --sign - "$lib"
+        codesign --verify --strict "$lib"
     done
     if [[ "$arch" == "$(uname -m)" ]]; then
-        JELLYFIN_CLIENT_MPV="$frameworks/libmpv.2.dylib" cargo test --locked --release -p jfc-core software_frames -- --ignored
+        DYLD_LIBRARY_PATH="$frameworks" JELLYFIN_CLIENT_MPV="$frameworks/libmpv.2.dylib" cargo test --locked --release -p jfc-core software_frames -- --ignored
     fi
     cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
