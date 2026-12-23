@@ -116,6 +116,36 @@ fn filters_and_playlist_edits_use_library_and_entry_ids() {
 }
 
 #[test]
+fn quick_connect_and_channel_listing() {
+    let (base, _) = fake_server(|line, request| {
+        let body = if line.contains("/QuickConnect/Initiate") {
+            r#"{"Code":"123456","Secret":"pending"}"#
+        } else if line.contains("/QuickConnect/Connect?secret=pending") {
+            r#"{"Authenticated":true}"#
+        } else if line.contains("/Users/AuthenticateWithQuickConnect") {
+            assert!(request.contains("pending"));
+            r#"{"AccessToken":"mock","User":{"Id":"viewer","Policy":{"EnableLiveTvAccess":true,"SyncPlayAccess":"JoinGroups"}}}"#
+        } else if line.contains("/LiveTv/Channels?") {
+            assert!(line.contains("userId=viewer"));
+            r#"{"Items":[{"Id":"channel","CurrentProgram":{"Name":"News"}}]}"#
+        } else {
+            assert!(line.contains("/QuickConnect/Authorize?code=123456&userId=viewer"));
+            "true"
+        };
+        reply("200 OK", body)
+    });
+    let client = Client::new(&base, "device").unwrap();
+    let pending = client.quick_connect_start().unwrap();
+    assert!(client.quick_connect_poll(&pending.secret).unwrap().authenticated);
+    let user = client.quick_connect_login(&pending.secret).unwrap();
+    assert!(user.policy.enable_live_tv_access);
+    assert_eq!(user.policy.sync_play_access, "JoinGroups");
+    assert!(client.quick_connect_approve(&pending.code).unwrap());
+    let page = client.live_channels(&ItemsQuery::default()).unwrap();
+    assert_eq!(page.items[0].current_program.as_ref().unwrap().name, "News");
+}
+
+#[test]
 fn profile_changes_use_the_signed_in_user() {
     let (base, log) = fake_server(|_, _| reply("204 No Content", ""));
     let client = signed_in(&base);

@@ -6,6 +6,7 @@ pub enum Page {
     Home,
     Favorites,
     Playlists,
+    LiveTv,
     Search(String),
     Library(String, String, LibraryOptions),
     Details(String),
@@ -221,6 +222,7 @@ impl Page {
             Self::Home => "home",
             Self::Favorites => "favorites",
             Self::Playlists => "playlists",
+            Self::LiveTv => "live-tv",
             Self::Search(_) => "search",
             Self::Library(..) => "library",
             Self::Details(_) => "details",
@@ -407,6 +409,16 @@ impl Page {
                 if !items.is_empty() {
                     content.rows.push((title.into(), items))
                 }
+            }
+            Self::LiveTv => {
+                let page = client.live_channels(&ItemsQuery {
+                    start,
+                    limit: Some(60),
+                    extra: vec![("enableCurrentProgram".into(), "true".into())],
+                    ..Default::default()
+                })?;
+                content.more = !page.items.is_empty() && start + page.items.len() < page.total_record_count as usize;
+                content.rows.push(("Live TV".into(), page.items));
             }
             Self::Playlists => content.rows.push(("Playlists".into(), client.playlists()?)),
             Self::Library(..) | Self::Favorites | Self::Search(_) => {

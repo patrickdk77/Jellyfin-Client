@@ -16,9 +16,11 @@ Playback depends on WebView codec support and server transcoding. The desktop pl
 
 Use a recent stable Rust MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. Run `cargo run` from the checkout. For playback, put `libmpv-2.dll` beside the executable or set `JELLYFIN_CLIENT_MPV` to its full path. The loader also checks the standard Jellyfin Media Player installation folder.
 
-## Admin Panel
+## Desktop server windows
 
 Administrators can open Admin Panel from the profile menu. It loads the connected server's Jellyfin Web dashboard in a separate system webview using the current session. The server must serve Jellyfin Web under its base URL. Closing the client, signing out or switching servers closes the panel. Server Plugins and Server Themes & Branding affect the server. The client's Plugins and Themes tabs remain local.
+
+SyncPlay opens Jellyfin Web's group picker and plays the group session in that window. Live TV opens the native channel list. Select a channel to play it with libmpv, or TV Guide to open Jellyfin Web for schedules and recording controls. The profile menu also has a Jellyfin Web shortcut. On Windows these windows require the WebView2 Runtime.
 
 ## Linux and macOS
 
@@ -30,7 +32,9 @@ Linux and macOS use embedded video up to 1920 by 1080. Decoding can use the GPU.
 
 ## Desktop controls
 
-Sign in with your Jellyfin server address and account. Home shows libraries, Continue Watching, Next Up and recent additions. Choose a title for playback or its seasons and episodes.
+Sign in with your Jellyfin server address and account. Alternatively, select Quick Connect after entering the server address. Approve the code on an already signed-in device under Profile.
+
+Home shows libraries, Continue Watching, Next Up and recent additions. Choose a title for playback or its seasons and episodes.
 
 F11 toggles fullscreen throughout the app. In a library, use the letters on the right to filter by title. Select All to clear the filter. For movies and episodes with multiple versions, select a version before Play or Resume.
 

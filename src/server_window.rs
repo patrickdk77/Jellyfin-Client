@@ -11,8 +11,8 @@ use tao::{
 use url::Url;
 
 impl Desktop {
-    pub(super) fn open_admin(&mut self, cx: &mut Context<Self>) {
-        if let Some(panel) = self.admin_panel.as_mut()
+    pub(super) fn open_server_window(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(panel) = self.server_windows.get_mut(name)
             && panel.write_all(b"focus\n").is_ok()
         {
             return;
@@ -23,20 +23,24 @@ impl Desktop {
         let Some(server) = settings.active().filter(|s| s.user_id == session.user_id) else {
             return;
         };
-        let credentials = json!({
+        let credentials = json!({"page":name,"server":{
             "Id":server.id, "Name":server.name, "UserId":session.user_id, "AccessToken":session.token,
             "ManualAddress":client.base_url().as_str().trim_end_matches('/')
-        });
+        }});
         let result = std::env::current_exe().and_then(|exe| {
-            let mut child = Command::new(exe).arg("--admin-panel").stdin(Stdio::piped()).spawn()?;
+            let mut child = Command::new(exe).arg("--server-window").stdin(Stdio::piped()).spawn()?;
             let mut input = child.stdin.take().unwrap();
             writeln!(input, "{credentials}")?;
-            let task = cx.background_spawn(async move { child.wait() });
             cx.spawn(async move |this, cx| {
-                let status = task.await;
-                if !status.is_ok_and(|s| s.success()) {
+                let status = loop {
+                    match child.try_wait() {
+                        Ok(None) => cx.background_executor().timer(Duration::from_secs(1)).await,
+                        status => break status,
+                    }
+                };
+                if !matches!(status, Ok(Some(s)) if s.success()) {
                     let _ = this.update(cx, |app, cx| {
-                        app.notice = "Could not open Admin Panel. Check the system webview installation.".into();
+                        app.notice = "Could not open the server window. Check the system webview installation.".into();
                         cx.notify();
                     });
                 }
@@ -45,8 +49,10 @@ impl Desktop {
             Ok(input)
         });
         match result {
-            Ok(input) => self.admin_panel = Some(input),
-            Err(e) => self.notice = format!("Could not start Admin Panel: {e}"),
+            Ok(input) => {
+                self.server_windows.insert(name.to_owned(), input);
+            }
+            Err(e) => self.notice = format!("Could not start {name}: {e}"),
         }
         cx.notify();
     }
@@ -55,7 +61,15 @@ impl Desktop {
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
-    let server: Value = serde_json::from_str(&line)?;
+    let request: Value = serde_json::from_str(&line)?;
+    let server = &request["server"];
+    let name = request["page"].as_str().ok_or("Missing page")?;
+    let route = match name {
+        "Admin Panel" => "#/dashboard",
+        "SyncPlay" | "Jellyfin Web" => "#/home",
+        "TV Guide" => "#/livetv?tab=1",
+        _ => return Err("Unknown page".into()),
+    };
     let base = Url::parse(&format!(
         "{}/",
         server["ManualAddress"].as_str().ok_or("Missing address")?
@@ -64,18 +78,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Invalid server address".into());
     }
     let index = base.join("web/index.html")?;
-    let dashboard = index.join("#/dashboard")?;
+    let url = index.join(route)?;
     let script = format!(
-        "(() => {{if(location.origin + location.pathname !== {})return;const server={server};{} }})();",
+        "(() => {{if(location.origin + location.pathname !== {})return;const server={server};const page={};{} }})();",
         json!(index.as_str()),
-        include_str!("admin.js")
+        json!(name),
+        include_str!("server_window.js")
     );
     let events = EventLoopBuilder::<bool>::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title(format!(
-            "Admin Panel - {}",
-            server["Name"].as_str().unwrap_or("Jellyfin")
-        ))
+        .with_title(format!("{name} - {}", server["Name"].as_str().unwrap_or("Jellyfin")))
         .with_inner_size(LogicalSize::new(1200., 820.))
         .build(&events)?;
     let builder = wry::WebViewBuilder::new()
@@ -92,7 +104,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             })
         })
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-        .with_url(dashboard.as_str());
+        .with_url(url.as_str());
     #[cfg(target_os = "linux")]
     let view = {
         use tao::platform::unix::WindowExtUnix;

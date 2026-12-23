@@ -1,11 +1,11 @@
 #![windows_subsystem = "windows"]
 
-mod admin;
 mod browse;
 mod cache;
 mod media;
 mod player;
 mod plugins;
+mod server_window;
 mod styles;
 mod ui;
 #[cfg(windows)]
@@ -75,8 +75,8 @@ struct Desktop {
     plugins: Plugins,
     client: Option<Client>,
     avatar: Option<String>,
-    is_admin: bool,
-    admin_panel: Option<std::process::ChildStdin>,
+    policy: jfc_core::api::UserPolicy,
+    server_windows: HashMap<String, std::process::ChildStdin>,
     saving_profile: bool,
     selected_items: Vec<Item>,
     media_dialog: Option<media::Dialog>,
@@ -258,8 +258,8 @@ impl Desktop {
             store,
             client: None,
             avatar: None,
-            is_admin: false,
-            admin_panel: None,
+            policy: Default::default(),
+            server_windows: HashMap::new(),
             saving_profile: false,
             selected_items: Vec::new(),
             media_dialog: None,
@@ -347,7 +347,7 @@ impl Desktop {
                     token: server.token.0.clone(),
                 })?;
                 let avatar = client.user_image_url(&user);
-                return jfc_core::api::Result::Ok((client, server, avatar, user.policy.is_administrator));
+                return jfc_core::api::Result::Ok((client, server, avatar, user.policy));
             }
             let (client, info) = Client::connect(&address, &device)?;
             let user = if quick {
@@ -383,7 +383,7 @@ impl Desktop {
                 user_name: user.name,
                 token: Secret(session.token.clone()),
             };
-            Ok((client, server, avatar, user.policy.is_administrator))
+            Ok((client, server, avatar, user.policy))
         });
         self.request = Some(cx.spawn(async move |this, cx| {
             if let Ok(code) = receiver.recv_async().await {
@@ -398,8 +398,8 @@ impl Desktop {
                 app.quick_code = None;
                 app.loading = false;
                 match result {
-                    Ok((client, server, avatar, is_admin)) => {
-                        app.is_admin = is_admin;
+                    Ok((client, server, avatar, policy)) => {
+                        app.policy = policy;
                         app.avatar = avatar;
                         app.saving_profile = false;
                         app.cache_dir = Arc::new(cache::directory(
@@ -603,6 +603,9 @@ gpui_kit::assets::icon_assets!(
         Pause,
         SkipForward,
         Gauge,
+        Users,
+        Tv,
+        Globe,
         BookOpen,
         ListVideo,
         RotateCcw,
@@ -634,8 +637,8 @@ impl AssetSource for ClientAssets {
 }
 
 fn main() {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--admin-panel")) {
-        if admin::run().is_err() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--server-window")) {
+        if server_window::run().is_err() {
             std::process::exit(1);
         }
         return;

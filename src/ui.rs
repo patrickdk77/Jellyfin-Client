@@ -102,7 +102,10 @@ impl Desktop {
     fn shortcut(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>) {
         match label {
             "Home" => self.go(Page::Home, cx),
-            "Admin Panel" if self.is_admin => self.open_admin(cx),
+            "Admin Panel" if self.policy.is_administrator => self.open_server_window(label, cx),
+            "Jellyfin Web" => self.open_server_window(label, cx),
+            "SyncPlay" if self.policy.sync_play_access != "None" => self.open_server_window(label, cx),
+            "Live TV" if self.policy.enable_live_tv_access => self.go(Page::LiveTv, cx),
             "Favorites" => self.go(Page::Favorites, cx),
             "Playlists" => self.go(Page::Playlists, cx),
             "Themes" => self.go(Page::Themes, cx),
@@ -143,8 +146,8 @@ impl Desktop {
                     }
                 });
                 self.avatar = None;
-                self.is_admin = false;
-                self.admin_panel = None;
+                self.policy = Default::default();
+                self.server_windows.clear();
                 self.libraries.clear();
                 self.search.update(cx, |field, cx| field.set_value("", window, cx));
                 self.go(Page::Home, cx);
@@ -1470,6 +1473,19 @@ impl Desktop {
                     .child(bar),
             );
         }
+        if self.page == Page::LiveTv {
+            view = view.child(
+                div()
+                    .mt_4()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        button("tv-guide", "TV Guide")
+                            .on_click(cx.listener(|app, _, _, cx| app.open_server_window("TV Guide", cx))),
+                    )
+                    .child(button("tv-reload", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx)))),
+            );
+        }
         if self.page == Page::Home {
             view = view.child(self.plugins.slot("home", None, cx))
         }
@@ -1558,7 +1574,10 @@ impl Desktop {
             let library = home && index == 0;
             let season_row =
                 name.starts_with("More from ") && self.content.item.as_ref().is_some_and(|item| item.kind == "Episode");
-            let wide = library || season_row || matches!(name.as_str(), "Continue Watching" | "Next Up" | "Episodes");
+            let wide = self.page == Page::LiveTv
+                || library
+                || season_row
+                || matches!(name.as_str(), "Continue Watching" | "Next Up" | "Episodes");
             if season_row
                 && index >= previous_rows
                 && let Some(current) = self.content.item.as_ref()
@@ -1599,7 +1618,12 @@ impl Desktop {
             for (n, item) in items.iter().enumerate() {
                 let id = item.id.clone();
                 let title = item.name.clone();
-                let (caption, sub) = if item.kind == "Episode" {
+                let (caption, sub) = if self.page == Page::LiveTv {
+                    (
+                        (title.clone(), vec![]),
+                        item.current_program.as_ref().map(|show| (show.name.clone(), vec![])),
+                    )
+                } else if item.kind == "Episode" {
                     let series = item.series_name.as_deref().unwrap_or_default();
                     let mut lines = settings
                         .ui
@@ -1722,7 +1746,7 @@ impl Desktop {
                                         .child(caption_text(subtitle, 1)),
                                     "card > cardBox > cardText cardText-secondary",
                                 );
-                                el.child(if item.kind != "Episode" {
+                                el.child(if item.kind != "Episode" && self.page != Page::LiveTv {
                                     match settings.ui.year_alignment.as_str() {
                                         "Center" => label.text_center(),
                                         "Right" => label.text_right(),
@@ -1738,9 +1762,13 @@ impl Desktop {
                                 })
                             }),
                     )
-                    .on_click(cx.listener(move |app, _, _, cx| {
+                    .on_click(cx.listener(move |app, _, window, cx| {
                         if !app.selected_items.is_empty() && !library {
                             app.toggle_item(Some((index, n)), cx);
+                        } else if app.page == Page::LiveTv {
+                            if let Some(channel) = app.content.rows.first().and_then(|r| r.1.get(n)).cloned() {
+                                app.play_queue(vec![channel], Default::default(), window, cx);
+                            }
                         } else if library {
                             app.go(Page::Library(id.clone(), title.clone(), Default::default()), cx)
                         } else {
@@ -1982,7 +2010,14 @@ impl Render for Desktop {
                         .when(compact, |d| d.px_2().text_sm())
                 };
                 let mut entries = vec![Some(("Profile", IconName::CircleUser))];
-                if self.is_admin {
+                entries.push(Some(("Jellyfin Web", IconName::Globe)));
+                if self.policy.sync_play_access != "None" {
+                    entries.push(Some(("SyncPlay", IconName::Users)));
+                }
+                if self.policy.enable_live_tv_access {
+                    entries.push(Some(("Live TV", IconName::Tv)));
+                }
+                if self.policy.is_administrator {
                     entries.push(Some(("Admin Panel", IconName::Server)));
                 }
                 for &(label, glyph, pos) in &shortcuts {
