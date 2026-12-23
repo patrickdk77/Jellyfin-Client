@@ -3245,6 +3245,35 @@ impl Render for Desktop {
                                     )
                                     .justify_between(),
                                 )
+                                .child(div().mt_5().mb_1().text_lg().child("Always transcode"))
+                                .children(
+                                    [
+                                        ("hevc", "HEVC"),
+                                        ("av1", "AV1"),
+                                        ("h264-10bit", "10-bit H.264"),
+                                        ("hdr", "HDR"),
+                                        ("dolby-vision", "Dolby Vision"),
+                                        ("1080p", "Above 1080p"),
+                                    ]
+                                    .map(|(rule, name)| {
+                                        Self::media_selector(
+                                            name,
+                                            vec![(true, "On".into()), (false, "Off".into())],
+                                            settings.playback.transcode.contains(rule),
+                                            move |app, on| {
+                                                app.store.update(|s| {
+                                                    if on {
+                                                        s.playback.transcode.insert(rule.into());
+                                                    } else {
+                                                        s.playback.transcode.remove(rule);
+                                                    }
+                                                })
+                                            },
+                                            cx,
+                                        )
+                                        .justify_between()
+                                    }),
+                                )
                                 .child(div().mt_5().mb_1().text_lg().child("Advanced"))
                                 .child(
                                     Self::media_selector(

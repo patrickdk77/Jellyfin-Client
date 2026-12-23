@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 use ureq::http::Method;
 use url::Url;
@@ -143,6 +145,7 @@ pub struct PlaybackRequest {
     pub audio_stream_index: Option<i32>,
     pub subtitle_stream_index: Option<i32>,
     pub max_bitrate: Option<u64>,
+    pub transcode: BTreeSet<String>,
     pub force_transcode: bool,
 }
 
@@ -160,7 +163,33 @@ pub struct ExternalSubtitle {
     pub language: String,
 }
 
-pub fn device_profile(max_bitrate: Option<u64>) -> Value {
+pub fn device_profile(max_bitrate: Option<u64>, transcode: &BTreeSet<String>) -> Value {
+    let mut video = json!({ "Type": "Video" });
+    let codecs: Vec<_> = ["hevc", "av1"].into_iter().filter(|c| transcode.contains(*c)).collect();
+    if !codecs.is_empty() {
+        video["VideoCodec"] = format!("-{}", codecs.join(",")).into();
+    }
+    let limits: Vec<_> = [
+        ("h264-10bit", Some("h264"), "LessThanEqual", "VideoBitDepth", "8"),
+        ("1080p", None, "LessThanEqual", "Width", "1920"),
+        ("hdr", None, "EqualsAny", "VideoRangeType", "SDR|DOVIWithSDR"),
+        (
+            "dolby-vision",
+            None,
+            "EqualsAny",
+            "VideoRangeType",
+            "SDR|HDR10|HDR10Plus|HLG",
+        ),
+    ]
+    .into_iter()
+    .filter(|(rule, ..)| transcode.contains(*rule))
+    .map(|(_, codec, condition, property, value)| {
+        json!({
+            "Type": "Video", "Codec": codec,
+            "Conditions": [{ "Condition": condition, "Property": property, "Value": value, "IsRequired": false }]
+        })
+    })
+    .collect();
     let subtitles: Vec<_> = [
         "srt", "subrip", "ass", "ssa", "vtt", "webvtt", "sub", "microdvd", "smi", "ttml", "mov_text", "pgs", "pgssub",
         "dvdsub", "dvbsub", "xsub",
@@ -173,11 +202,12 @@ pub fn device_profile(max_bitrate: Option<u64>) -> Value {
         "MaxStreamingBitrate": max_bitrate.unwrap_or(1_000_000_000),
         "MaxStaticBitrate": max_bitrate.unwrap_or(1_000_000_000),
         "MusicStreamingTranscodingBitrate": 1_280_000,
-        "DirectPlayProfiles": [{ "Type": "Video" }, { "Type": "Audio" }, { "Type": "Photo" }],
+        "DirectPlayProfiles": [video, { "Type": "Audio" }, { "Type": "Photo" }],
         "TranscodingProfiles": [
             {
                 "Type": "Video", "Context": "Streaming", "Protocol": "hls", "Container": "ts",
-                "VideoCodec": "h264,hevc,mpeg4,mpeg2video", "AudioCodec": "aac,mp3,ac3,eac3,opus,flac",
+                "VideoCodec": if transcode.contains("hevc") { "h264,mpeg4,mpeg2video" } else { "h264,hevc,mpeg4,mpeg2video" },
+                "AudioCodec": "aac,mp3,ac3,eac3,opus,flac",
                 "MaxAudioChannels": "8", "MinSegments": 1, "BreakOnNonKeyFrames": true
             },
             {
@@ -187,7 +217,7 @@ pub fn device_profile(max_bitrate: Option<u64>) -> Value {
             { "Type": "Photo", "Container": "jpeg" }
         ],
         "ContainerProfiles": [],
-        "CodecProfiles": [],
+        "CodecProfiles": limits,
         "SubtitleProfiles": subtitles
     })
 }
@@ -708,7 +738,7 @@ impl Client {
             "AllowVideoStreamCopy": !request.force_transcode,
             "AllowAudioStreamCopy": !request.force_transcode,
             "AutoOpenLiveStream": true,
-            "DeviceProfile": device_profile(request.max_bitrate),
+            "DeviceProfile": device_profile(request.max_bitrate, &request.transcode),
         });
         self.post(
             &format!("Items/{item_id}/PlaybackInfo"),
@@ -838,7 +868,7 @@ impl Client {
             ],
             "SupportsMediaControl": true,
             "SupportsPersistentIdentifier": true,
-            "DeviceProfile": device_profile(None),
+            "DeviceProfile": device_profile(None, &BTreeSet::new()),
         });
         self.call(Method::POST, "Sessions/Capabilities/Full", &[], Some(&body))
             .map(drop)

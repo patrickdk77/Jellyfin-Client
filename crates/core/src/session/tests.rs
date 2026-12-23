@@ -213,6 +213,22 @@ fn falls_back_to_transcoding_once() {
 }
 
 #[test]
+fn transcoding_rules_reach_the_server() {
+    let s = setup();
+    s.store
+        .update(|settings| settings.playback.transcode = ["hevc", "1080p"].map(String::from).into());
+    s.session.play(vec![episode("e1")], 0, PlayOptions::default());
+    until("load", || s.loads() == 1);
+    let request = &s.sent("PlaybackInfo")[0];
+    let body: serde_json::Value = serde_json::from_str(&request[request.find('{').unwrap()..]).unwrap();
+    let profile = &body["DeviceProfile"];
+    assert_eq!(profile["DirectPlayProfiles"][0]["VideoCodec"], "-hevc");
+    assert_eq!(profile["TranscodingProfiles"][0]["VideoCodec"], "h264,mpeg4,mpeg2video");
+    let limits = profile["CodecProfiles"].as_array().unwrap();
+    assert!(limits.len() == 1 && limits[0]["Conditions"][0]["Property"] == "Width");
+}
+
+#[test]
 fn group_playback_keeps_the_server_queue_and_playlist_id() {
     let s = setup();
     s.store.update(|settings| settings.playback.cinema_mode = true);

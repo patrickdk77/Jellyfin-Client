@@ -693,6 +693,7 @@ impl Worker {
             audio_stream_index: options.audio_stream_index,
             subtitle_stream_index: options.subtitle_stream_index,
             max_bitrate: playback.max_bitrate,
+            transcode: playback.transcode.clone(),
             force_transcode: forced,
         };
         let mut asked_again = false;

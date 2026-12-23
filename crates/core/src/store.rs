@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
@@ -115,6 +115,7 @@ pub struct Playback {
     pub subtitle_mode: SubtitleMode,
     pub subtitle_style: SubtitleStyle,
     pub max_bitrate: Option<u64>,
+    pub transcode: BTreeSet<String>,
     pub hwdec: String,
     pub audio_device: String,
     pub audio_channels: String,
@@ -149,6 +150,7 @@ impl Default for Playback {
             subtitle_mode: SubtitleMode::Default,
             subtitle_style: SubtitleStyle::default(),
             max_bitrate: None,
+            transcode: BTreeSet::new(),
             hwdec: "auto-safe".to_owned(),
             audio_device: "auto".to_owned(),
             audio_channels: "auto-safe".to_owned(),
