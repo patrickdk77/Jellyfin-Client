@@ -1047,11 +1047,21 @@ impl Client {
         .map(drop)
     }
 
-    pub fn cancel_recording(&self, id: &str) -> Result<()> {
+    pub fn recording_schedule(&self, series: bool) -> Result<Vec<Item>> {
+        let page: ItemsPage = self.get(if series { "LiveTv/SeriesTimers" } else { "LiveTv/Timers" }, &[])?;
+        let mut items = page.items;
+        if !series {
+            items.sort_by(|a, b| a.start_date.cmp(&b.start_date));
+        }
+        Ok(items)
+    }
+
+    pub fn cancel_recording(&self, id: &str, series: bool) -> Result<()> {
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err(Error::Refused("Invalid recording ID".into()));
         }
-        self.call(Method::DELETE, &format!("LiveTv/Timers/{id}"), &[], None)
+        let path = if series { "SeriesTimers" } else { "Timers" };
+        self.call(Method::DELETE, &format!("LiveTv/{path}/{id}"), &[], None)
             .map(drop)
     }
 

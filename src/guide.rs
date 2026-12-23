@@ -3,6 +3,98 @@ use jiff::{Timestamp, tz::TimeZone};
 use ui::button;
 
 impl Desktop {
+    pub(super) fn schedule(&self, series: bool, cx: &mut Context<Self>) -> AnyElement {
+        let mut tools = div().flex().items_center().gap_2().flex_wrap();
+        for (label, tab) in [("Schedule", false), ("Series recordings", true)] {
+            tools = tools.child(
+                button(label, label)
+                    .when(tab == series, |d| self.styles.accent(d))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.page = Page::Timers(tab);
+                        app.reload(cx);
+                    })),
+            );
+        }
+        let mut view = div()
+            .id(("schedule", series as usize))
+            .size_full()
+            .overflow_y_scroll()
+            .p_6()
+            .child(
+                tools
+                    .child(button("refresh-dvr", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx))))
+                    .child(
+                        button("web-dvr", "Open in Jellyfin Web")
+                            .on_click(cx.listener(|app, _, _, cx| app.open_server_window("TV Guide", cx))),
+                    ),
+            );
+        if self.loading {
+            return view.child(div().mt_4().child("Loading...")).into_any_element();
+        }
+        let zone = TimeZone::system();
+        for (index, item) in self.content.programs.iter().enumerate() {
+            let when = item
+                .start_date
+                .as_deref()
+                .and_then(|s| s.parse::<Timestamp>().ok())
+                .map(|t| t.to_zoned(zone.clone()).strftime("%a, %b %d  %H:%M").to_string());
+            let mut info = div().flex_1().min_w_0().child(item.name.clone());
+            let subtitle = [when, item.channel_name.clone(), item.status.clone()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("   ");
+            info = info.child(div().text_sm().opacity(0.75).child(subtitle));
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .p_4()
+                .mt_3()
+                .rounded_md()
+                .bg(rgba(0x80808018))
+                .child(info);
+            if self.policy.enable_live_tv_management
+                && !item.id.is_empty()
+                && item.status.as_deref() != Some("Cancelled")
+            {
+                let confirm = self.content.item.as_ref().is_some_and(|i| i.id == item.id);
+                let label = if confirm {
+                    "Confirm cancellation"
+                } else if series {
+                    "Cancel series"
+                } else {
+                    "Cancel recording"
+                };
+                row = row.child(
+                    button(("cancel", index), label).on_click(cx.listener(move |app, _, _, cx| {
+                        let Some(item) = app.content.programs.get(index) else {
+                            return;
+                        };
+                        if confirm {
+                            let id = item.id.clone();
+                            app.server_action(cx, move |client| client.cancel_recording(&id, series));
+                        } else {
+                            app.content.item = Some(item.clone());
+                            cx.notify();
+                        }
+                    })),
+                );
+                if confirm {
+                    row = row.child(button("keep-timer", "Keep").on_click(cx.listener(|app, _, _, cx| {
+                        app.content.item = None;
+                        cx.notify();
+                    })));
+                }
+            }
+            view = view.child(row);
+        }
+        if self.content.programs.is_empty() {
+            view = view.child(div().mt_4().child("No scheduled recordings"));
+        }
+        view.into_any_element()
+    }
+
     pub(super) fn guide(&self, time: i64, cx: &mut Context<Self>) -> AnyElement {
         let now = Timestamp::now();
         let zone = TimeZone::system();
@@ -29,8 +121,14 @@ impl Desktop {
                 app.reload(cx);
             })));
         }
+        if self.policy.enable_live_tv_management {
+            tools = tools.child(
+                button("dvr-schedule", "Schedule")
+                    .on_click(cx.listener(|app, _, _, cx| app.go(Page::Timers(false), cx))),
+            );
+        }
         tools = tools.child(
-            button("dvr", "Manage recordings")
+            button("dvr", "Open in Jellyfin Web")
                 .on_click(cx.listener(|app, _, _, cx| app.open_server_window("TV Guide", cx))),
         );
         let mut view = div().id("guide").size_full().overflow_y_scroll().p_6().child(tools);
@@ -126,7 +224,7 @@ impl Desktop {
                             actions = actions.child(button("cancel-timer", "Cancel recording").on_click(cx.listener(
                                 move |app, _, _, cx| {
                                     let id = id.clone();
-                                    app.server_action(cx, move |client| client.cancel_recording(&id));
+                                    app.server_action(cx, move |client| client.cancel_recording(&id, false));
                                 },
                             )));
                         } else {

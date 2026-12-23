@@ -11,6 +11,7 @@ pub enum Page {
     LiveTv,
     Guide(i64),
     Recordings,
+    Timers(bool),
     Search(String),
     Library(String, String, LibraryOptions),
     Details(String),
@@ -233,6 +234,7 @@ impl Page {
             Self::Admin(_) => "admin",
             Self::SyncPlay => "syncplay",
             Self::LiveTv => "live-tv",
+            Self::Timers(_) => "recording-schedule",
             Self::Guide(_) => "guide",
             Self::Recordings => "recordings",
             Self::Search(_) => "search",
@@ -437,6 +439,7 @@ impl Page {
             }
             Self::SyncPlay => content.server_data = client.request("GET", "SyncPlay/List", &[], None)?,
             Self::Admin(section) => content.server_data = client.admin_section(section)?,
+            Self::Timers(series) => content.programs = client.recording_schedule(*series)?,
             Self::Guide(time) => {
                 let page = client.live_channels(&ItemsQuery {
                     start,

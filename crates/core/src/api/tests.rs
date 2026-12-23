@@ -596,9 +596,12 @@ fn guide_and_recording_requests_preserve_server_defaults() {
     assert_eq!(programs[0].raw["TimerId"], "t");
     client.record_program("p", false).unwrap();
     client.record_program("p", true).unwrap();
-    client.cancel_recording("t").unwrap();
-    assert!(client.cancel_recording("../bad").is_err());
+    client.cancel_recording("t", false).unwrap();
+    assert!(client.cancel_recording("../bad", true).is_err());
     client.recordings(60).unwrap();
+    assert_eq!(client.recording_schedule(false).unwrap()[0].id, "p");
+    assert_eq!(client.recording_schedule(true).unwrap()[0].id, "p");
+    client.cancel_recording("series", true).unwrap();
     let calls = log.lock().unwrap();
     assert!(
         calls[0].contains("channelIds=c")
@@ -610,6 +613,9 @@ fn guide_and_recording_requests_preserve_server_defaults() {
     assert!(calls[4].starts_with("POST /stable/LiveTv/SeriesTimers "));
     assert!(calls[5].starts_with("DELETE /stable/LiveTv/Timers/t "));
     assert!(calls[6].contains("startIndex=60"));
+    assert!(calls[7].starts_with("GET /stable/LiveTv/Timers "));
+    assert!(calls[8].starts_with("GET /stable/LiveTv/SeriesTimers "));
+    assert!(calls[9].starts_with("DELETE /stable/LiveTv/SeriesTimers/series "));
 }
 
 #[test]

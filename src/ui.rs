@@ -1537,6 +1537,12 @@ impl Desktop {
                         button("recordings", "Recordings")
                             .on_click(cx.listener(|app, _, _, cx| app.go(Page::Recordings, cx))),
                     )
+                    .when(self.policy.enable_live_tv_management, |d| {
+                        d.child(
+                            button("tv-schedule", "Schedule")
+                                .on_click(cx.listener(|app, _, _, cx| app.go(Page::Timers(false), cx))),
+                        )
+                    })
                     .child(button("tv-reload", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx)))),
             );
         }
@@ -3018,6 +3024,7 @@ impl Render for Desktop {
                     }
                     (Page::SyncPlay, _) => self.sync_picker(window, cx),
                     (Page::Admin(section), _) => self.admin(section, window, cx),
+                    (Page::Timers(series), _) => self.schedule(*series, cx),
                     (Page::Guide(time), _) => self.guide(*time, cx),
                     (Page::Custom(route), _) => div()
                         .id("custom-page")
