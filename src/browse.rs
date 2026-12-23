@@ -40,6 +40,33 @@ pub const EPISODE_PRESETS: &[(&str, [&str; 2])] = &[
     ("Title only", ["{title}", ""]),
 ];
 
+pub const DATE_FORMATS: &[&str] = &["%m/%d/%Y", "%d/%m/%Y", "%Y-%m-%d", "%B %-d, %Y", "%-d %B %Y", "%Y"];
+
+pub fn release_date(item: &Item, format: &str) -> Option<String> {
+    item.premiere_date
+        .as_deref()
+        .and_then(|date| date.get(..10))
+        .and_then(|date| date.parse::<jiff::civil::Date>().ok())
+        .map(|date| {
+            date.strftime(if DATE_FORMATS.contains(&format) {
+                format
+            } else {
+                DATE_FORMATS[0]
+            })
+            .to_string()
+        })
+        .or_else(|| item.production_year.map(|year| year.to_string()))
+}
+
+pub fn end_time(now: &jiff::Zoned, duration: f64, position: f64) -> Option<String> {
+    let seconds = (duration - position).ceil() as i64;
+    if seconds <= 0 {
+        return None;
+    }
+    let end = now.checked_add(std::time::Duration::from_secs(seconds as u64)).ok()?;
+    Some(format!("Ends at {}", end.strftime("%-I:%M %p")))
+}
+
 pub fn episode_label(mut pattern: &str, title: &str, series: &str, season: i32, episode: i32) -> String {
     use std::fmt::Write;
 
@@ -88,6 +115,7 @@ impl LibraryOptions {
 #[derive(Clone, Default)]
 pub struct Content {
     pub item: Option<Item>,
+    pub romaji: Option<String>,
     pub rows: Vec<(String, Vec<Item>)>,
     pub more: bool,
 }
@@ -165,6 +193,11 @@ impl Page {
             Self::Details(id) => {
                 let mut item = client.item(id)?;
                 item.overview = item.overview.take().map(overview_text);
+                if let Some(original) = item.original_title.as_deref()
+                    && kakasi::is_japanese(original) != kakasi::IsJapanese::False
+                {
+                    content.romaji = Some(kakasi::convert(original).romaji);
+                }
                 content.item = Some(item.clone());
                 if !publish(&content) {
                     return Ok(content);
@@ -325,6 +358,28 @@ pub fn artwork(client: &Client, item: &Item, wide: bool, preference: EpisodeArtw
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_uses_calendar_date_and_remaining_runtime() {
+        let mut item = Item::default();
+        item.premiere_date = Some("2026-04-17T00:00:00Z".into());
+        for (format, expected) in DATE_FORMATS.iter().zip([
+            "04/17/2026",
+            "17/04/2026",
+            "2026-04-17",
+            "April 17, 2026",
+            "17 April 2026",
+            "2026",
+        ]) {
+            assert_eq!(release_date(&item, format).as_deref(), Some(expected));
+        }
+        item.premiere_date = None;
+        item.production_year = Some(2026);
+        assert_eq!(release_date(&item, DATE_FORMATS[0]).as_deref(), Some("2026"));
+        let now: jiff::Zoned = "2026-04-17T23:55:00Z[UTC]".parse().unwrap();
+        assert_eq!(end_time(&now, 1440., 600.).as_deref(), Some("Ends at 12:09 AM"));
+        assert_eq!(end_time(&now, 20., 20.), None);
+    }
 
     #[test]
     fn episode_labels_allow_custom_order_and_literal_title_text() {

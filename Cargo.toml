@@ -13,6 +13,8 @@ sha2 = "0.10"
 tempfile = "3"
 gpui-kit = "1.1.0"
 html5ever = "0.27"
+jiff = "0.2"
+kakasi = "0.1"
 markup5ever_rcdom = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 flume = "0.12"

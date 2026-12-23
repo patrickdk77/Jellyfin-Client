@@ -2,10 +2,10 @@ use super::*;
 use gpui_kit::component::{
     button::Button,
     input::Input,
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
 };
 use jfc_core::api::{ImageKind, ImageOptions};
-use jfc_core::store::EpisodeArtwork;
+use jfc_core::store::{EpisodeArtwork, OriginalTitle};
 
 pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
@@ -44,7 +44,7 @@ fn icon(id: &'static str, glyph: &'static str) -> Stateful<Div> {
         .bg(transparent_black())
 }
 
-fn brand(window: &mut Window, cx: &mut App) -> Div {
+fn brand(window: &mut Window, cx: &mut App, name: &str) -> Div {
     let side = (f32::from(window.rem_size()) * 2.25 * window.scale_factor()).round() as i32;
     let logo = window.use_keyed_state(("brand", side as usize), cx, move |_, cx| {
         let renderer = cx.svg_renderer();
@@ -59,10 +59,11 @@ fn brand(window: &mut Window, cx: &mut App) -> Div {
         .flex()
         .items_center()
         .gap_2()
-        .child(img(logo.read(cx).clone()).size_9())
-        .child("Jellyfin")
-        .text_2xl()
-        .font_weight(FontWeight::LIGHT)
+        .min_w_0()
+        .child(img(logo.read(cx).clone()).size_9().flex_shrink_0())
+        .child(div().min_w_0().truncate().child(name.to_owned()))
+        .text_lg()
+        .font_weight(FontWeight::SEMIBOLD)
 }
 
 impl Desktop {
@@ -380,60 +381,198 @@ impl Desktop {
             .apply(frame, "card > cardBox > cardScalable > cardImageContainer")
     }
 
-    fn details(&mut self, item: Item, window: &Window, cx: &mut Context<Self>) -> Div {
-        let mut meta = Vec::new();
-        if let Some(year) = item.production_year {
-            meta.push(year.to_string())
+    fn media_selector<T: Clone + PartialEq + 'static>(
+        label: &'static str,
+        choices: Vec<(T, String)>,
+        current: T,
+        select: fn(&mut Desktop, T),
+        cx: &Context<Self>,
+    ) -> Div {
+        let name = choices
+            .iter()
+            .find(|(v, _)| *v == current)
+            .map(|(_, s)| s.clone())
+            .unwrap_or_default();
+        let row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().min_w_24().flex_shrink_0().text_sm().opacity(0.8).child(label));
+        if choices.len() == 1 {
+            return row.child(div().min_w_0().truncate().child(name));
         }
-        if let Some(rating) = &item.official_rating {
+        let app = cx.weak_entity();
+        row.child(
+            Button::new(label)
+                .label(name)
+                .max_w(rems(31.))
+                .min_w_0()
+                .dropdown_caret(true)
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu.scrollable(true);
+                    for (value, label) in &choices {
+                        let app = app.clone();
+                        let value = value.clone();
+                        menu = menu.item(PopupMenuItem::new(label.clone()).checked(value == current).on_click(
+                            move |_, _, cx| {
+                                let _ = app.update(cx, |app, cx| {
+                                    select(app, value.clone());
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                }),
+        )
+    }
+
+    fn metadata_menu(mut menu: PopupMenu, app: WeakEntity<Self>, hidden: &[String]) -> PopupMenu {
+        for name in [
+            "Season and episode",
+            "Release date",
+            "Runtime",
+            "Ends at",
+            "Age rating",
+            "Rating",
+            "Genres",
+            "Provider links",
+        ] {
+            let visible = !hidden.iter().any(|s| s == name);
+            let app = app.clone();
+            menu = menu.item(PopupMenuItem::new(name).checked(visible).on_click(move |_, _, cx| {
+                let _ = app.update(cx, |app, cx| {
+                    app.store.update(|s| {
+                        s.ui.hidden_episode_info.retain(|value| value != name);
+                        if visible {
+                            s.ui.hidden_episode_info.push(name.into());
+                        }
+                    });
+                    cx.notify();
+                });
+            }));
+        }
+        menu
+    }
+
+    fn details(&mut self, item: Item, window: &Window, cx: &mut Context<Self>) -> Div {
+        let settings = self.store.get();
+        let ui = &settings.ui;
+        let episode = item.kind == "Episode";
+        let show = |label: &str| !episode || !ui.hidden_episode_info.iter().any(|v| v == label);
+        let mut meta = Vec::new();
+        if episode
+            && show("Season and episode")
+            && let Some(n) = item.index_number
+        {
+            meta.push(match item.parent_index_number {
+                Some(season) => format!("Season {season} · Episode {n}"),
+                None => format!("Episode {n}"),
+            });
+        }
+        if show("Release date")
+            && let Some(date) = browse::release_date(&item, &ui.date_format)
+        {
+            meta.push(date)
+        }
+        if show("Age rating")
+            && let Some(rating) = &item.official_rating
+        {
             meta.push(rating.clone())
         }
-        if let Some(duration) = item.duration() {
-            meta.push(format!("{} min", (duration / 60.).round() as u64))
+        let selected = self
+            .selected_source
+            .as_ref()
+            .and_then(|id| item.media_sources.iter().find(|s| s.id == *id))
+            .or_else(|| item.media_sources.first());
+        if let Some(duration) = selected
+            .and_then(|s| s.run_time_ticks)
+            .map(|v| v as f64 / 10_000_000.)
+            .or_else(|| item.duration())
+        {
+            if show("Runtime") {
+                meta.push(format!("{} min", (duration / 60.).round() as u64))
+            }
+            if !item.is_folder
+                && show("Ends at")
+                && let Some(end) = browse::end_time(&jiff::Zoned::now(), duration, item.resume_position())
+            {
+                meta.push(end);
+            }
         }
-        if let Some(score) = item.community_rating {
+        if show("Rating")
+            && let Some(score) = item.community_rating
+        {
             meta.push(format!("★ {score:.1}"))
         }
         let centered = self.styles.elegant && matches!(item.kind.as_str(), "Movie" | "Series" | "Episode" | "Season");
-        let mut actions = div().flex().flex_wrap().gap_2().when(centered, |d| d.justify_center());
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .when(centered, |d| d.justify_center());
+        let action = |label: &'static str, icon: &'static str, tip: &'static str| {
+            if ui.action_icons {
+                div()
+                    .id(label)
+                    .size_10()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgba(0x0c1017aa))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgba(0xffffff30)))
+                    .child(svg().path(icon).size_5())
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+            } else {
+                button(label, label).when(centered, |d| d.rounded_full())
+            }
+        };
+        let mut selectors = Vec::new();
         if !item.is_folder && matches!(item.media_type.as_str(), "Audio" | "Video") {
-            let start = item.resume_position();
-            let versions = item
-                .media_sources
-                .iter()
-                .filter(|s| !s.id.is_empty())
-                .collect::<Vec<_>>();
-            let selected = self
-                .selected_source
-                .as_ref()
-                .and_then(|id| versions.iter().find(|s| &s.id == id))
-                .or_else(|| versions.first())
-                .filter(|_| versions.len() > 1);
-            for (label, position) in [("Resume", start), ("Play", 0.)] {
-                if label == "Resume" && start <= 0. {
+            let start = item.resume_position().max(0.);
+            let versions: Vec<_> = item.media_sources.iter().filter(|s| !s.id.is_empty()).collect();
+            let streams = selected
+                .map(|s| &s.media_streams)
+                .filter(|s| versions.len() > 1 || !s.is_empty())
+                .unwrap_or(&item.media_streams);
+            for restart in [false, true] {
+                if restart && start == 0. {
                     continue;
                 }
                 let media = item.clone();
-                let source = selected.map(|s| s.id.clone());
+                let source = selected.filter(|_| versions.len() > 1).map(|s| s.id.clone());
+                let label = if restart {
+                    "Start over"
+                } else if start > 0. {
+                    "Resume"
+                } else {
+                    "Play"
+                };
+                let control = action(
+                    label,
+                    if restart {
+                        "icons/rotate-cw.svg"
+                    } else {
+                        "icons/play.svg"
+                    },
+                    label,
+                );
                 actions = actions.child(
-                    self.styles
-                        .apply(
-                            button(label, label).bg(rgb(0x008bb9)).when(centered, |d| {
-                                d.bg(rgb(0xe2e7ed))
-                                    .text_color(rgb(0x121927))
-                                    .rounded_full()
-                                    .w(rems(9.625))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                            }),
-                            "#itemDetailPage > mainDetailButtons > button-submit btnPlay",
-                        )
-                        .map(|d| self.styles.accent(d))
+                    control
+                        .when(!restart, |d| {
+                            self.styles.accent(d.bg(rgb(0x007da5)).text_color(white()))
+                        })
                         .on_click(cx.listener(move |app, _, window, cx| {
                             app.play_queue(
                                 vec![media.clone()],
                                 PlayOptions {
-                                    start: position,
+                                    start: if restart { 0. } else { start },
                                     media_source_id: source.clone(),
+                                    audio_stream_index: app.selected_audio,
+                                    subtitle_stream_index: app.selected_subtitle,
                                     ..Default::default()
                                 },
                                 window,
@@ -442,57 +581,102 @@ impl Desktop {
                         })),
                 );
             }
-            if let Some(selected) = selected {
-                let mut choices = Vec::new();
-                let mut current = String::new();
-                for (i, source) in versions.iter().enumerate() {
-                    let id = source.id.clone();
-                    let label = if source.name.trim().is_empty()
-                        || versions.iter().any(|s| s.id != id && s.name == source.name)
-                    {
-                        format!("Version {} {}", i + 1, source.container)
-                    } else {
-                        source.name.clone()
-                    };
-                    if selected.id == id {
-                        current = label.clone();
-                    }
-                    choices.push((label, selected.id == id, id));
+            if versions.len() > 1
+                && let Some(selected) = selected
+            {
+                let choices = versions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let label =
+                            if s.name.trim().is_empty() || versions.iter().any(|v| v.id != s.id && v.name == s.name) {
+                                format!("Version {} {}", i + 1, s.container)
+                            } else {
+                                s.name.clone()
+                            };
+                        (s.id.clone(), label)
+                    })
+                    .collect();
+                selectors.push(Self::media_selector(
+                    "Video",
+                    choices,
+                    selected.id.clone(),
+                    |app, id| {
+                        app.selected_source = Some(id);
+                        app.selected_audio = None;
+                        app.selected_subtitle = None;
+                    },
+                    cx,
+                ));
+            } else if let Some(video) = streams.iter().find(|s| s.kind == "Video") {
+                let name = video
+                    .display_title
+                    .clone()
+                    .unwrap_or_else(|| video.codec.to_uppercase());
+                selectors.push(Self::media_selector("Video", vec![((), name)], (), |_, _| {}, cx));
+            }
+            for (kind, label) in [("Audio", "Audio"), ("Subtitle", "Subtitles")] {
+                let mut choices = vec![(None, "Auto".to_string())];
+                let audio = kind == "Audio";
+                if !audio {
+                    choices.push((Some(jfc_core::session::NO_SUBTITLE), "Off".into()));
                 }
-                let app = cx.weak_entity();
-                actions = actions.child(
-                    Button::new("media-version")
-                        .h_10()
-                        .max_w(rems(18.))
-                        .label(current)
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |menu, _, _| {
-                            let mut menu = menu.scrollable(true);
-                            for (label, checked, id) in &choices {
-                                let app = app.clone();
-                                let id = id.clone();
-                                menu = menu.item(PopupMenuItem::new(label.clone()).checked(*checked).on_click(
-                                    move |_, _, cx| {
-                                        let _ = app.update(cx, |app, cx| {
-                                            app.selected_source = Some(id.clone());
-                                            cx.notify();
-                                        });
-                                    },
-                                ));
-                            }
-                            menu
+                if !streams.iter().any(|s| s.kind == kind) {
+                    continue;
+                }
+                choices.extend(streams.iter().filter(|s| s.kind == kind).map(|s| {
+                    (
+                        Some(s.index),
+                        s.display_title.clone().or_else(|| s.title.clone()).unwrap_or_else(|| {
+                            format!("{} {} · {}", s.language.as_deref().unwrap_or(kind), s.index, s.codec)
                         }),
-                );
+                    )
+                }));
+                let current = if audio {
+                    self.selected_audio
+                } else {
+                    self.selected_subtitle
+                };
+                selectors.push(Self::media_selector(
+                    label,
+                    choices,
+                    current,
+                    if audio {
+                        |app, index| app.selected_audio = index
+                    } else {
+                        |app, index| app.selected_subtitle = index
+                    },
+                    cx,
+                ));
             }
         }
-        for (favorite, active, label) in [
-            (true, item.user_data.is_favorite, "Favorite"),
-            (false, item.user_data.played, "Watched"),
+        for (favorite, active, label, icon, tip) in [
+            (
+                false,
+                item.user_data.played,
+                "Watched",
+                "icons/check.svg",
+                if item.user_data.played {
+                    "Mark unwatched"
+                } else {
+                    "Mark watched"
+                },
+            ),
+            (
+                true,
+                item.user_data.is_favorite,
+                "Favorite",
+                "icons/heart.svg",
+                if item.user_data.is_favorite {
+                    "Remove from favorites"
+                } else {
+                    "Add to favorites"
+                },
+            ),
         ] {
             let id = item.id.clone();
             actions = actions.child(
-                button(label, label)
-                    .when(centered, |b| b.rounded_full().bg(rgba(0x10182788)))
+                action(label, icon, tip)
                     .when(active, |b| {
                         b.text_color(rgb(if favorite { 0xff5465 } else { 0x00b4ed }))
                     })
@@ -501,6 +685,31 @@ impl Desktop {
                     })),
             );
         }
+        let app = cx.weak_entity();
+        let hidden = ui.hidden_episode_info.clone();
+        actions = actions.child(
+            Button::new("detail-more")
+                .when_else(
+                    ui.action_icons,
+                    |b| {
+                        b.icon(gpui_kit::assets::IconName::EllipsisVertical)
+                            .rounded_full()
+                            .size_10()
+                    },
+                    |b| b.label("More"),
+                )
+                .dropdown_menu(move |menu, _, _| {
+                    let target = app.clone();
+                    let menu = menu.item(PopupMenuItem::new("Settings").on_click(move |_, _, cx| {
+                        let _ = target.update(cx, |app, cx| app.go(Page::Settings, cx));
+                    }));
+                    if episode {
+                        Self::metadata_menu(menu.separator(), app.clone(), &hidden)
+                    } else {
+                        menu
+                    }
+                }),
+        );
         let scale = window.rem_size() / px(16.);
         let wide = item.kind == "Episode";
         let backdrop = item.backdrop_image_tags.first().map(|tag| (&item.id, tag)).or_else(|| {
@@ -567,7 +776,7 @@ impl Desktop {
             self.detail_url(id, tag, ImageKind::Logo, 720)
                 .and_then(|url| self.artwork(url))
         });
-        if let Some(image) = logo {
+        if let Some(image) = logo.clone() {
             info = info.child(
                 div()
                     .relative()
@@ -599,11 +808,30 @@ impl Desktop {
                 ),
             );
         }
+        if let Some(original) = item.original_title.as_deref().filter(|t| !t.is_empty()) {
+            let roman = self
+                .content
+                .romaji
+                .as_deref()
+                .filter(|s| !s.is_empty() && *s != original);
+            let alternate = match (ui.original_title, roman) {
+                (OriginalTitle::Hidden, _) => None,
+                (OriginalTitle::Romaji, Some(text)) => Some(text.to_owned()),
+                (OriginalTitle::Both, Some(text)) => Some(format!("{original} · {text}")),
+                _ => Some(original.to_owned()),
+            };
+            if let Some(text) = alternate.filter(|s| logo.is_some() || s != &item.name) {
+                info = info.child(div().opacity(0.85).child(text));
+            }
+        }
         info = info
             .child(div().text_color(rgb(0xe0e5eb)).child(meta.join("    ")))
             .child(actions);
         let mut page = div()
             .child(hero.child(info))
+            .when(!selectors.is_empty(), |d| {
+                d.child(div().mt_4().flex().flex_col().gap_2().children(selectors))
+            })
             .child(self.styles.apply(
                 div().mt_3().child(item.overview.clone().unwrap_or_default()),
                 "#itemDetailPage > detailPageContent > overview",
@@ -613,9 +841,29 @@ impl Desktop {
                     .mt_2()
                     .text_sm()
                     .text_color(rgb(0xbebebe))
-                    .child(item.genres.join("  /  ")),
+                    .when(show("Genres"), |d| d.child(item.genres.join("  /  "))),
             )
             .child(self.plugins.slot("details", Some(&item), cx));
+        if show("Provider links") {
+            let mut links = div().mt_2().flex().flex_wrap().gap_3();
+            for (i, link) in item.external_urls.iter().enumerate() {
+                if let Ok(url) = url::Url::parse(&link.url)
+                    && matches!(url.scheme(), "https" | "http")
+                {
+                    links = links.child(
+                        div()
+                            .id(("provider", i))
+                            .cursor_pointer()
+                            .text_sm()
+                            .opacity(0.8)
+                            .hover(|d| d.opacity(1.))
+                            .child(link.name.clone())
+                            .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                    );
+                }
+            }
+            page = page.child(links);
+        }
         if !item.people.is_empty() {
             let mut cast = div()
                 .id("cast")
@@ -1115,10 +1363,18 @@ impl Render for Desktop {
                     })
                     .when(!compact, |d| {
                         d.child(
-                            brand(window, cx)
-                                .id("brand-home")
-                                .cursor_pointer()
-                                .on_click(cx.listener(|app, _, _, cx| app.go(Page::Home, cx))),
+                            brand(
+                                window,
+                                cx,
+                                settings
+                                    .active()
+                                    .map(|s| s.name.trim())
+                                    .filter(|n| !n.is_empty())
+                                    .unwrap_or("Jellyfin"),
+                            )
+                            .id("brand-home")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|app, _, _, cx| app.go(Page::Home, cx))),
                         )
                     });
                 let mut tabs = div()
@@ -1317,13 +1573,13 @@ impl Render for Desktop {
                 );
             }
             let content = if self.client.is_none() {
-                let mut form = div()
-                    .flex()
-                    .flex_col()
-                    .w(rems(22.1875))
-                    .max_w_full()
-                    .gap_4()
-                    .child(div().flex().justify_center().mb_5().child(brand(window, cx)));
+                let mut form = div().flex().flex_col().w(rems(22.1875)).max_w_full().gap_4().child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .mb_5()
+                        .child(brand(window, cx, "Jellyfin")),
+                );
                 for (label, input) in [
                     ("Server", &self.address),
                     ("Username", &self.username),
@@ -1471,13 +1727,70 @@ impl Render for Desktop {
                             });
                         let example = patterns
                             .map(|pattern| browse::episode_label(&pattern, "Ghost Hunt", "Example Series", 2, 3));
+                        let app = cx.weak_entity();
+                        let hidden = settings.ui.hidden_episode_info.clone();
+                        let example_date = jiff::civil::date(2026, 4, 17);
                         let mut panel = div()
                             .w_full()
                             .max_w(rems(42.))
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(div().text_2xl().mb_3().child("My Media"))
+                            .child(div().text_2xl().mb_3().child("Details"))
+                            .child(
+                                Self::media_selector(
+                                    "Actions",
+                                    vec![(true, "Icons".into()), (false, "Text".into())],
+                                    settings.ui.action_icons,
+                                    |app, icons| app.store.update(|s| s.ui.action_icons = icons),
+                                    cx,
+                                )
+                                .justify_between(),
+                            )
+                            .child(
+                                Self::media_selector(
+                                    "Original title",
+                                    vec![
+                                        (OriginalTitle::Original, "Original".into()),
+                                        (OriginalTitle::Romaji, "Romaji".into()),
+                                        (OriginalTitle::Both, "Original and romaji".into()),
+                                        (OriginalTitle::Hidden, "Hidden".into()),
+                                    ],
+                                    settings.ui.original_title,
+                                    |app, mode| app.store.update(|s| s.ui.original_title = mode),
+                                    cx,
+                                )
+                                .justify_between(),
+                            )
+                            .child(
+                                Self::media_selector(
+                                    "Date format",
+                                    browse::DATE_FORMATS
+                                        .iter()
+                                        .map(|&format| (format.to_owned(), example_date.strftime(format).to_string()))
+                                        .collect(),
+                                    settings.ui.date_format.clone(),
+                                    |app, format| app.store.update(|s| s.ui.date_format = format),
+                                    cx,
+                                )
+                                .justify_between(),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child("Episode metadata")
+                                    .child(
+                                        Button::new("metadata")
+                                            .label("Visible fields")
+                                            .dropdown_caret(true)
+                                            .dropdown_menu(move |menu, _, _| {
+                                                Self::metadata_menu(menu, app.clone(), &hidden)
+                                            }),
+                                    ),
+                            )
+                            .child(div().text_2xl().my_3().child("My Media"))
                             .child(
                                 div()
                                     .flex()

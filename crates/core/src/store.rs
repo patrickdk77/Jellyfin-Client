@@ -170,6 +170,15 @@ pub enum EpisodeArtwork {
     Thumb,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OriginalTitle {
+    #[default]
+    Original,
+    Romaji,
+    Both,
+    Hidden,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ui {
@@ -177,6 +186,10 @@ pub struct Ui {
     pub episode_list: bool,
     pub episode_artwork: EpisodeArtwork,
     pub resume_quick_play: bool,
+    pub action_icons: bool,
+    pub original_title: OriginalTitle,
+    pub date_format: String,
+    pub hidden_episode_info: Vec<String>,
     pub episode_format: Option<[String; 2]>,
     pub media_columns: Option<usize>,
     pub pinned_libraries: BTreeMap<String, Vec<String>>,
@@ -197,6 +210,10 @@ impl Default for Ui {
             episode_list: false,
             episode_artwork: EpisodeArtwork::Still,
             resume_quick_play: true,
+            action_icons: true,
+            original_title: OriginalTitle::Original,
+            date_format: "%m/%d/%Y".into(),
+            hidden_episode_info: Vec::new(),
             episode_format: None,
             media_columns: None,
             pinned_libraries: BTreeMap::new(),

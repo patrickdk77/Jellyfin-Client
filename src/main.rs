@@ -79,6 +79,8 @@ struct Desktop {
     history: Vec<(Page, usize)>,
     offset: usize,
     selected_source: Option<String>,
+    selected_audio: Option<i32>,
+    selected_subtitle: Option<i32>,
     libraries: Vec<(String, String)>,
     content: Content,
     loading: bool,
@@ -197,12 +199,20 @@ impl Desktop {
         .detach();
         cx.spawn_in(window, async move |this, cx| {
             let mut delay = 100;
+            let mut minute = jiff::Timestamp::now().as_second() / 60;
             loop {
                 cx.background_executor().timer(Duration::from_millis(delay)).await;
                 if this
                     .update_in(cx, |app, window, cx| {
                         let finished = app.video.as_mut().is_some_and(|v| !v.tick(window, cx));
                         Plugins::tick(app, window, cx);
+                        let current = jiff::Timestamp::now().as_second() / 60;
+                        if current != minute {
+                            minute = current;
+                            if app.video.is_none() && app.content.item.is_some() {
+                                cx.notify();
+                            }
+                        }
                         if finished && let Some(video) = app.video.take() {
                             app.reload(cx);
                             app.notice = video.error.unwrap_or_default();
@@ -250,6 +260,8 @@ impl Desktop {
             history: vec![],
             offset: 0,
             selected_source: None,
+            selected_audio: None,
+            selected_subtitle: None,
             libraries: Vec::new(),
             content: Content::default(),
             loading: false,
@@ -369,6 +381,8 @@ impl Desktop {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.selected_source = None;
+        self.selected_audio = None;
+        self.selected_subtitle = None;
         self.request = None;
         self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.client.is_none()
