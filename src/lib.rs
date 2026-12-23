@@ -146,6 +146,7 @@ struct Desktop {
     content: Content,
     loading: bool,
     quick_code: Option<String>,
+    reset: Option<(Client, String)>,
     found: Vec<FoundServer>,
     finding: Option<Task<()>>,
     request: Option<Task<()>>,
@@ -193,7 +194,11 @@ impl Desktop {
         });
         cx.subscribe_in(&password, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                this.login(None, false, window, cx)
+                if this.reset.is_some() {
+                    this.redeem_pin(window, cx)
+                } else {
+                    this.login(None, false, window, cx)
+                }
             }
         })
         .detach();
@@ -412,6 +417,7 @@ impl Desktop {
             content: Content::default(),
             loading: false,
             quick_code: None,
+            reset: None,
             found: Vec::new(),
             finding: None,
             request: None,
@@ -456,6 +462,82 @@ impl Desktop {
             app.find_servers(cx)
         }
         app
+    }
+
+    fn forgot_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        let address = self.address.read(cx).value().trim().to_owned();
+        let user = self.username.read(cx).value().trim().to_owned();
+        if address.is_empty() || user.is_empty() {
+            self.notice = "Enter the server and your username first.".into();
+            cx.notify();
+            return;
+        }
+        let device = self.store.get().device_id.clone();
+        self.loading = true;
+        self.notice.clear();
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            let (client, _) = Client::connect(&address, &device)?;
+            let answer = client.forgot_password(&user)?;
+            jfc_core::api::Result::Ok((client, answer))
+        });
+        self.request = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.loading = false;
+                match result {
+                    Ok((client, answer)) if answer.action == "PinCode" => {
+                        app.reset = Some((client, answer.pin_file));
+                        app.password.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                            input.set_masked(false, window, cx);
+                        });
+                        app.password.read(cx).focus_handle(cx).focus(window, cx);
+                    }
+                    Ok(_) => {
+                        app.notice =
+                            "The server refused. Check the username, and that you are on the server's home network."
+                                .into()
+                    }
+                    Err(e) => app.notice = e.to_string(),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn redeem_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pin = self.password.read(cx).value().trim().to_owned();
+        let Some((client, _)) = self.reset.clone().filter(|_| !self.loading && !pin.is_empty()) else {
+            return;
+        };
+        self.loading = true;
+        self.notice.clear();
+        cx.notify();
+        let task = cx.background_spawn(async move { client.redeem_password_pin(&pin).map(|_| pin) });
+        self.request = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.loading = false;
+                match result {
+                    Ok(pin) => {
+                        app.reset = None;
+                        app.password.update(cx, |input, cx| {
+                            input.set_value(pin, window, cx);
+                            input.set_masked(true, window, cx);
+                        });
+                        app.notice =
+                            "The PIN is now your password. Change it in your profile after you sign in.".into();
+                    }
+                    Err(jfc_core::api::Error::NotFound) => app.notice = "The PIN is wrong or has expired.".into(),
+                    Err(e) => app.notice = e.to_string(),
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn find_servers(&mut self, cx: &mut Context<Self>) {

@@ -270,6 +270,18 @@ impl Client {
         )
     }
 
+    pub fn forgot_password(&self, user_name: &str) -> Result<ForgotPassword> {
+        self.post(
+            "Users/ForgotPassword",
+            &[],
+            Some(&json!({ "EnteredUsername": user_name })),
+        )
+    }
+
+    pub fn redeem_password_pin(&self, pin: &str) -> Result<Value> {
+        self.post("Users/ForgotPassword/Pin", &[], Some(&json!({ "Pin": pin })))
+    }
+
     pub fn quick_connect_enabled(&self) -> Result<bool> {
         self.get("QuickConnect/Enabled", &[])
     }

@@ -2546,7 +2546,8 @@ impl Render for Desktop {
                         .mb_5()
                         .child(brand(window, cx, "Jellyfin")),
                 );
-                for (i, server) in self.store.get().servers.iter().enumerate() {
+                let saved = &self.store.get().servers;
+                for (i, server) in saved.iter().enumerate().filter(|_| self.reset.is_none()) {
                     let server = server.clone();
                     form = form.child(
                         button(("server", i), format!("{} · {}", server.name, server.user_name))
@@ -2556,11 +2557,17 @@ impl Render for Desktop {
                             })),
                     );
                 }
-                for (label, input) in [
+                if let Some((_, file)) = &self.reset {
+                    form = form
+                        .child("Enter the PIN from this file on the server:")
+                        .child(div().text_sm().text_color(rgb(0xcacaca)).child(file.clone()));
+                }
+                let fields = [
                     ("Server", &self.address),
                     ("Username", &self.username),
-                    ("Password", &self.password),
-                ] {
+                    (if self.reset.is_some() { "PIN" } else { "Password" }, &self.password),
+                ];
+                for (label, input) in fields.into_iter().skip(if self.reset.is_some() { 2 } else { 0 }) {
                     form = form.child(
                         div()
                             .flex()
@@ -2572,7 +2579,6 @@ impl Render for Desktop {
                     if label != "Server" {
                         continue;
                     }
-                    let saved = &self.store.get().servers;
                     for (i, server) in self.found.iter().enumerate() {
                         if saved.iter().any(|known| known.id == server.id) {
                             continue;
@@ -2606,6 +2612,37 @@ impl Render for Desktop {
                             app.loading = false;
                             cx.notify();
                         })));
+                } else if self.reset.is_some() {
+                    form = form
+                        .child(
+                            self.styles
+                                .apply(
+                                    button(
+                                        "redeem",
+                                        if self.loading {
+                                            "Connecting..."
+                                        } else {
+                                            "Reset Password"
+                                        },
+                                    )
+                                    .mt_3()
+                                    .bg(rgb(0x008cbf)),
+                                    "button-submit",
+                                )
+                                .on_click(cx.listener(|app, _, window, cx| app.redeem_pin(window, cx))),
+                        )
+                        .child(
+                            button("cancel-reset", "Cancel").on_click(cx.listener(|app, _, window, cx| {
+                                app.request = None;
+                                app.reset = None;
+                                app.loading = false;
+                                app.password.update(cx, |input, cx| {
+                                    input.set_value("", window, cx);
+                                    input.set_masked(true, window, cx);
+                                });
+                                cx.notify();
+                            })),
+                        );
                 } else {
                     form = form
                         .child(
@@ -2621,6 +2658,10 @@ impl Render for Desktop {
                         .child(
                             button("quick", "Quick Connect")
                                 .on_click(cx.listener(|app, _, window, cx| app.login(None, true, window, cx))),
+                        )
+                        .child(
+                            button("forgot", "Forgot Password")
+                                .on_click(cx.listener(|app, _, window, cx| app.forgot_password(window, cx))),
                         );
                 }
                 div()

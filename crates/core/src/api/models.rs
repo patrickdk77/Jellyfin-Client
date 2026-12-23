@@ -42,6 +42,10 @@ model! {
         id: String,
         name: String,
     }
+    ForgotPassword {
+        action: String,
+        pin_file: String,
+    }
     User {
         id: String,
         name: String,

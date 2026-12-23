@@ -196,6 +196,31 @@ fn servers_on_the_network() {
 }
 
 #[test]
+fn forgotten_password() {
+    let (base, _) = fake_server(|line, request| {
+        if line.contains("/Users/ForgotPassword/Pin") {
+            if request.contains(r#"{"Pin":"12-34"}"#) {
+                reply("200 OK", r#"{"Success":true,"UsersReset":["demo"]}"#)
+            } else {
+                reply("404 Not Found", "")
+            }
+        } else {
+            assert!(line.contains("/Users/ForgotPassword"));
+            assert!(request.contains(r#"{"EnteredUsername":"demo"}"#));
+            reply("200 OK", r#"{"Action":"PinCode","PinFile":"/config/reset.json"}"#)
+        }
+    });
+    let client = Client::new(&base, "device").unwrap();
+    let answer = client.forgot_password("demo").unwrap();
+    assert_eq!(
+        (answer.action.as_str(), answer.pin_file.as_str()),
+        ("PinCode", "/config/reset.json")
+    );
+    assert!(matches!(client.redeem_password_pin("99-99"), Err(Error::NotFound)));
+    client.redeem_password_pin("12-34").unwrap();
+}
+
+#[test]
 fn quick_connect_and_channel_listing() {
     let (base, _) = fake_server(|line, request| {
         let body = if line.contains("/QuickConnect/Initiate") {
