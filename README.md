@@ -16,11 +16,17 @@ Playback depends on WebView codec support and server transcoding. The desktop pl
 
 Use a recent stable Rust MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. Run `cargo run` from the checkout. For playback, put `libmpv-2.dll` beside the executable or set `JELLYFIN_CLIENT_MPV` to its full path. The loader also checks the standard Jellyfin Media Player installation folder.
 
-## Desktop server windows
+## Desktop server features
 
-Administrators can open Admin Panel from the profile menu. It loads the connected server's Jellyfin Web dashboard in a separate system webview using the current session. The server must serve Jellyfin Web under its base URL. Closing the client, signing out or switching servers closes the panel. Server Plugins and Server Themes & Branding affect the server. The client's Plugins and Themes tabs remain local.
+Use the profile menu to open Admin Panel, SyncPlay or Live TV. Availability depends on your Jellyfin permissions.
 
-SyncPlay opens Jellyfin Web's group picker and plays the group session in that window. Live TV opens the native channel list. Select a channel to play it with libmpv, or TV Guide to open Jellyfin Web for schedules and recording controls. The profile menu also has a Jellyfin Web shortcut. On Windows these windows require the WebView2 Runtime.
+- Admin Panel manages server settings, user access, playback sessions, scheduled tasks, backups, API keys and plugin repositories. Server Plugins and Server Themes affect the server. The Plugins and Themes tabs remain local.
+- Open dashboard takes you to the corresponding Jellyfin Web section for advanced controls, including server plugin configuration, restore and tuner setup.
+- SyncPlay lets you create or join a group. Start a title to send the queue to the group. Use the SyncPlay button to return to the group and leave.
+- Live TV includes channel playback, a three-hour guide and recordings. Users with DVR access can schedule programs or series. Manage recordings opens the server guide.
+- Enable Allow remote playback control under Settings > Playback to receive commands from other Jellyfin clients. This is off by default.
+
+The optional server windows use the current session and require Jellyfin Web under the server base URL. Windows also requires WebView2. Signing out, switching servers or closing the app closes these windows.
 
 ## Linux and macOS
 

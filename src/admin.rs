@@ -10,6 +10,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("Libraries", "#/dashboard/libraries"),
     ("Scheduled Tasks", "#/dashboard/tasks"),
     ("Server Plugins", "#/dashboard/plugins"),
+    ("Plugin Catalog", "#/dashboard/plugins"),
     ("Server Themes", "#/dashboard/branding"),
     ("Devices", "#/dashboard/devices"),
     ("Activity", "#/dashboard/activity"),
@@ -44,12 +45,7 @@ impl Desktop {
             .overflow_y_scroll()
             .p_3()
             .child(div().text_xl().mb_3().child("Admin Panel"));
-        let mut dashboard = false;
         for &(label, _) in ROUTES {
-            if label == "Backups" {
-                dashboard = true;
-                nav = nav.child(div().mt_4().mb_2().opacity(0.75).child("Server dashboard"));
-            }
             nav = nav.child(
                 div()
                     .id(label)
@@ -61,12 +57,8 @@ impl Desktop {
                     .hover(|s| s.bg(rgba(0xffffff18)))
                     .child(label)
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        if !dashboard {
-                            app.page = Page::Admin(label);
-                            app.reload(cx);
-                        } else {
-                            app.open_server_window(label, cx);
-                        }
+                        app.page = Page::Admin(label);
+                        app.reload(cx);
                     })),
             );
         }
@@ -357,6 +349,87 @@ impl Desktop {
                         },
                     )));
         } else if !data.is_null() {
+            if section == "API Keys" || section == "Repositories" {
+                let keys = section == "API Keys";
+                let name = window.use_keyed_state(("admin-name", generation), cx, |window, cx| {
+                    InputState::new(window, cx).placeholder(if keys { "Application name" } else { "Repository name" })
+                });
+                let url = window.use_keyed_state(("admin-url", generation), cx, |window, cx| {
+                    InputState::new(window, cx).placeholder("Manifest URL")
+                });
+                view = view.child(
+                    div()
+                        .mt_4()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().flex_1().child(Input::new(&name)))
+                        .when(!keys, |d| d.child(div().flex_1().child(Input::new(&url))))
+                        .child(
+                            button("admin-add", if keys { "Create key" } else { "Add repository" }).on_click(
+                                cx.listener(move |app, _, _, cx| {
+                                    let name = name.read(cx).value().trim().to_string();
+                                    let url = url.read(cx).value().trim().to_string();
+                                    if name.is_empty() {
+                                        app.notice = "Enter a name".into();
+                                        cx.notify();
+                                        return;
+                                    }
+                                    if keys {
+                                        app.server_action(cx, move |client| {
+                                            client.admin_action("Create key", &name, "")
+                                        });
+                                    } else if url::Url::parse(&url)
+                                        .is_ok_and(|u| matches!(u.scheme(), "https" | "http") && u.host().is_some())
+                                    {
+                                        let original = app.content.server_data.clone();
+                                        let mut repos = original.as_array().cloned().unwrap_or_default();
+                                        repos.push(serde_json::json!({"Name":name,"Url":url,"Enabled":true}));
+                                        app.server_action(cx, move |client| {
+                                            client.save_repositories(&original, &repos)
+                                        });
+                                    } else {
+                                        app.notice = "Enter an HTTP or HTTPS manifest URL".into();
+                                        cx.notify();
+                                    }
+                                }),
+                            ),
+                        ),
+                );
+            }
+            if section == "Backups" {
+                let mut actions = div().mt_4().flex().gap_2().items_center().flex_wrap().child("Database");
+                for key in ["Metadata", "Subtitles", "Trickplay"] {
+                    let enabled = self.content.admin_edits.get(key) == Some(&Value::Bool(true));
+                    actions = actions.child(button(key, key).when(enabled, |d| self.styles.accent(d)).on_click(
+                        cx.listener(move |app, _, _, cx| {
+                            app.content.admin_edits.insert(key.to_owned(), Value::Bool(!enabled));
+                            cx.notify();
+                        }),
+                    ));
+                }
+                view = view.child(actions.child(button("backup", "Create backup").on_click(cx.listener(
+                    |app, _, _, cx| {
+                        let flags = Value::Object(app.content.admin_edits.clone());
+                        app.server_action(cx, move |client| client.create_backup(&flags));
+                    },
+                ))));
+            }
+            let tuners;
+            let data = if section == "Live TV settings" {
+                view = view.child(button("guide-refresh", "Refresh guide").mt_3().on_click(cx.listener(
+                    |app, _, _, cx| app.server_action(cx, |client| client.admin_action("Refresh guide", "", "")),
+                )));
+                tuners = Value::Array(
+                    ["TunerHosts", "ListingProviders"]
+                        .iter()
+                        .flat_map(|key| data[*key].as_array().into_iter().flatten().cloned())
+                        .collect(),
+                );
+                &tuners
+            } else {
+                data
+            };
             let rows = data
                 .as_array()
                 .or_else(|| data["Items"].as_array())
@@ -386,6 +459,11 @@ impl Desktop {
                     "Libraries" => &["Name", "CollectionType"],
                     "Activity" => &["Name", "Date", "Overview"],
                     "Logs" => &["Name", "DateModified"],
+                    "Plugin Catalog" => &["name", "owner", "overview"],
+                    "API Keys" => &["AppName", "DateCreated"],
+                    "Repositories" => &["Name", "Url"],
+                    "Live TV settings" => &["FriendlyName", "Type"],
+                    "Backups" => &["DateCreated", "Path"],
                     _ => &["Name"],
                 };
                 let mut text = div().flex_1().min_w_0();
@@ -445,6 +523,80 @@ impl Desktop {
                             app.content.admin_user = Some(i);
                             app.content.admin_edits.clear();
                             cx.notify();
+                        })),
+                    );
+                }
+                if section == "API Keys" && !value("AccessToken").is_empty() {
+                    card = card.child(
+                        button(("copy", i), "Copy key").on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(key) = app.content.server_data["Items"][i]["AccessToken"].as_str() {
+                                cx.write_to_clipboard(ClipboardItem::new_string(key.to_owned()));
+                            }
+                        })),
+                    );
+                }
+                if section == "Repositories"
+                    && let Some(enabled) = row["Enabled"].as_bool()
+                {
+                    card = card.child(
+                        button(("repo-enable", i), if enabled { "Disable" } else { "Enable" }).on_click(cx.listener(
+                            move |app, _, _, cx| {
+                                let original = app.content.server_data.clone();
+                                if let Some(mut rows) = original.as_array().cloned()
+                                    && i < rows.len()
+                                {
+                                    rows[i]["Enabled"] = Value::Bool(!enabled);
+                                    app.server_action(cx, move |client| client.save_repositories(&original, &rows));
+                                }
+                            },
+                        )),
+                    );
+                }
+                if let Some(action) = match section {
+                    "API Keys" if !value("AccessToken").is_empty() => Some("Revoke"),
+                    "Repositories" => Some("Remove"),
+                    "Plugin Catalog" if !value("guid").is_empty() => Some("Install"),
+                    _ => None,
+                } {
+                    let confirm = self.content.admin_edits.get(action).and_then(Value::as_u64) == Some(i as u64);
+                    card = card.child(
+                        button(
+                            (action, i),
+                            if confirm {
+                                format!("Confirm {action}")
+                            } else {
+                                action.to_string()
+                            },
+                        )
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if !confirm {
+                                app.content.admin_edits.clear();
+                                app.content.admin_edits.insert(action.into(), Value::from(i));
+                                cx.notify();
+                                return;
+                            }
+                            app.content.admin_edits.clear();
+                            let original = app.content.server_data.clone();
+                            if action == "Remove" {
+                                if let Some(mut rows) = original.as_array().cloned()
+                                    && i < rows.len()
+                                {
+                                    rows.remove(i);
+                                    app.server_action(cx, move |client| client.save_repositories(&original, &rows));
+                                }
+                            } else {
+                                let row = if action == "Revoke" {
+                                    &original["Items"][i]
+                                } else {
+                                    &original[i]
+                                };
+                                let id = row[if action == "Revoke" { "AccessToken" } else { "guid" }]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_owned();
+                                let name = row["name"].as_str().unwrap_or_default().to_owned();
+                                app.server_action(cx, move |client| client.admin_action(action, &id, &name));
+                            }
                         })),
                     );
                 }

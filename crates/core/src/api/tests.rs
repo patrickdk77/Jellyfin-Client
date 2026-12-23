@@ -699,3 +699,52 @@ fn server_settings_merge_only_edited_fields_and_preserve_other_user_policies() {
     assert!(posts[1].contains(r#""TrickplayOptions":{"Interval":15000}"#));
     assert!(posts[2].starts_with("POST /stable/Users/u3/Policy ") && posts[2].contains(r#""MaxActiveSessions":5"#));
 }
+
+#[test]
+fn manage_server_extensions_backups_and_keys() {
+    let (base, log) = fake_server(|line, _| {
+        if line.starts_with("GET /stable/Users/Me") {
+            return reply("200 OK", r#"{"Policy":{"IsAdministrator":true}}"#);
+        }
+        if line.starts_with("GET /stable/Repositories") {
+            return reply("200 OK", "[]");
+        }
+        if line.starts_with("GET /stable/Packages") {
+            return reply("200 OK", r#"[{"name":"Example Plugin","guid":"abc"}]"#);
+        }
+        if line.starts_with("GET /stable/ScheduledTasks") {
+            return reply("200 OK", r#"[{"Key":"RefreshGuide","Id":"guide"}]"#);
+        }
+        reply("204 No Content", "")
+    });
+    let client = signed_in(&base);
+    let packages = client.admin_section("Plugin Catalog").unwrap();
+    client
+        .admin_action(
+            "Install",
+            packages[0]["guid"].as_str().unwrap(),
+            packages[0]["name"].as_str().unwrap(),
+        )
+        .unwrap();
+    assert!(client.admin_action("Install", "abc", "%2E%2E").is_err());
+    client
+        .save_repositories(
+            &json!([]),
+            &[json!({"Name":"Example","Url":"https://example.invalid/repo.json","Enabled":true})],
+        )
+        .unwrap();
+    assert!(client.save_repositories(&json!([{}]), &[]).is_err());
+    client.create_backup(&json!({"Metadata":true})).unwrap();
+    client.admin_action("Create key", "Test client", "").unwrap();
+    client.admin_action("Revoke", "test-key", "").unwrap();
+    client.admin_action("Refresh guide", "", "").unwrap();
+    let calls = log.lock().unwrap();
+    let writes: Vec<_> = calls.iter().filter(|c| !c.starts_with("GET")).collect();
+    assert_eq!(writes.len(), 6);
+    assert!(writes[0].starts_with("POST /stable/Packages/Installed/Example%20Plugin?assemblyGuid=abc "));
+    assert!(writes[1].starts_with("POST /stable/Repositories ") && writes[1].contains("repo.json"));
+    assert!(writes[2].starts_with("POST /stable/Backup/Create ") && writes[2].contains(r#""Metadata":true"#));
+    assert!(writes[3].starts_with("POST /stable/Auth/Keys?app=Test+client "));
+    assert!(writes[4].starts_with("DELETE /stable/Auth/Keys/test-key "));
+    assert!(writes[5].starts_with("POST /stable/ScheduledTasks/Running/guide "));
+}

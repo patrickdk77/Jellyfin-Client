@@ -861,6 +861,11 @@ impl Client {
             "Devices" => "Devices",
             "Activity" => "System/ActivityLog/Entries",
             "Logs" => "System/Logs",
+            "Backups" => "Backup",
+            "API Keys" => "Auth/Keys",
+            "Repositories" => "Repositories",
+            "Plugin Catalog" => "Packages",
+            "Live TV settings" => "System/Configuration/livetv",
             _ => return Err(Error::Refused("Unknown admin section".into())),
         })
     }
@@ -942,9 +947,61 @@ impl Client {
             .map(drop)
     }
 
+    pub fn save_repositories(&self, original: &Value, repositories: &[Value]) -> Result<()> {
+        let current = self.admin_section("Repositories")?;
+        if !current.is_array() || &current != original {
+            return Err(Error::Refused("Repositories changed. Refresh before saving.".into()));
+        }
+        self.call(Method::POST, "Repositories", &[], Some(&json!(repositories)))
+            .map(drop)
+    }
+
+    pub fn create_backup(&self, options: &Value) -> Result<()> {
+        if !self.me()?.policy.is_administrator {
+            return Err(Error::Unauthorized);
+        }
+        self.call(Method::POST, "Backup/Create", &[], Some(options)).map(drop)
+    }
+
     pub fn admin_action(&self, action: &str, id: &str, version: &str) -> Result<()> {
         let valid = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
         let (method, path) = match action {
+            "Create key" if !id.trim().is_empty() => {
+                if !self.me()?.policy.is_administrator {
+                    return Err(Error::Unauthorized);
+                }
+                return self
+                    .call(Method::POST, "Auth/Keys", &[("app", id.trim())], None)
+                    .map(drop);
+            }
+            "Revoke" if valid(id) => (Method::DELETE, format!("Auth/Keys/{id}")),
+            "Install"
+                if valid(id)
+                    && !version.is_empty()
+                    && !version.contains(['/', '\\', '?', '#', '%'])
+                    && !matches!(version, "." | "..") =>
+            {
+                if !self.me()?.policy.is_administrator {
+                    return Err(Error::Unauthorized);
+                }
+                return self
+                    .call(
+                        Method::POST,
+                        &format!("Packages/Installed/{version}"),
+                        &[("assemblyGuid", id)],
+                        None,
+                    )
+                    .map(drop);
+            }
+            "Refresh guide" => {
+                let tasks = self.admin_section("Scheduled Tasks")?;
+                let task = tasks
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|t| t["Key"] == "RefreshGuide"))
+                    .and_then(|t| t["Id"].as_str())
+                    .ok_or(Error::NotFound)?;
+                return self.admin_action("Run", task, "");
+            }
             "Scan libraries" => (Method::POST, "Library/Refresh".to_owned()),
             "Run" | "Stop" if valid(id) => (
                 if action == "Run" { Method::POST } else { Method::DELETE },
