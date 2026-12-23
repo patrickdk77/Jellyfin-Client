@@ -10,6 +10,7 @@ mod images;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod keys;
+mod lyrics;
 mod manage;
 mod media;
 mod metadata;
@@ -886,7 +887,8 @@ gpui_kit::assets::icon_assets!(
         RefreshCw,
         Pencil,
         FileSearch,
-        Image
+        Image,
+        MicVocal
     ]
 );
 

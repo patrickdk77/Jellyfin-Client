@@ -1,0 +1,156 @@
+use super::*;
+use crate::{player::timestamp, ui::button};
+use gpui_kit::component::button::Button;
+use jfc_core::api::{Error, Lyrics};
+use serde_json::json;
+
+impl Desktop {
+    fn lyric_task(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&Client) -> jfc_core::api::Result<Lyrics> + Send + 'static,
+    ) {
+        self.content.admin_edits.remove("Delete");
+        let id = id.to_owned();
+        self.page_task("Lyrics", cx, move |client| {
+            let before = json!(client.lyrics(&id)?);
+            let saved = json!(run(client)?);
+            let mut lyrics = json!(client.lyrics(&id)?);
+            for _ in 0..10 {
+                if lyrics != before {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+                lyrics = json!(client.lyrics(&id)?);
+            }
+            if lyrics == before && saved != before && saved != json!(Lyrics::default()) {
+                lyrics["OldInUse"] = true.into();
+            }
+            Ok(lyrics)
+        });
+    }
+
+    pub(super) fn lyric_editor(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let data = &self.content.server_data;
+        let mut view = self.item_page("lyric-editor", cx);
+        if data.is_null() {
+            return view.children(self.loading.then_some("Loading...")).into_any_element();
+        }
+        let lines = data["Lyrics"]["Lyrics"].as_array().map_or(&[][..], Vec::as_slice);
+        let confirm = self.content.admin_edits.contains_key("Delete");
+        let [find_id, upload_id, delete_id] = [id.to_owned(), id.to_owned(), id.to_owned()];
+        view = view.child(
+            div()
+                .flex()
+                .gap_3()
+                .child(
+                    button("find-lyrics", "Search").on_click(cx.listener(move |app, _, _, cx| {
+                        let path = format!("Audio/{find_id}/RemoteSearch/Lyrics");
+                        app.page_task("Found", cx, move |client| client.request("GET", &path, &[], None));
+                    })),
+                )
+                .child(
+                    button("upload-lyrics", "Upload").on_click(cx.listener(move |app, _, _, cx| {
+                        let id = upload_id.clone();
+                        app.pick_file("Choose lyrics", cx, move |app, file, cx| {
+                            let item_id = id.clone();
+                            app.lyric_task(&id, cx, move |client| {
+                                let format = file.extension().and_then(|e| e.to_str()).unwrap_or_default();
+                                let format = format.to_ascii_lowercase();
+                                if !["lrc", "elrc", "txt"].contains(&format.as_str()) {
+                                    return Err(Error::Refused("Choose an LRC, ELRC or TXT file".into()));
+                                }
+                                let bytes = std::fs::read(file).map_err(|e| Error::Refused(e.to_string()))?;
+                                client.save_lyrics(&item_id, &format!("lyrics.{format}"), &bytes)
+                            });
+                        });
+                    })),
+                )
+                .children((!lines.is_empty()).then(|| {
+                    button("delete-lyrics", if confirm { "Confirm delete" } else { "Delete" }).on_click(cx.listener(
+                        move |app, _, _, cx| {
+                            if !confirm {
+                                app.content.admin_edits.insert("Delete".into(), true.into());
+                                cx.notify();
+                                return;
+                            }
+                            let path = format!("Audio/{delete_id}/Lyrics");
+                            app.lyric_task(&delete_id, cx, move |client| {
+                                client.request("DELETE", &path, &[], None)?;
+                                Ok(Lyrics::default())
+                            });
+                        },
+                    ))
+                })),
+        );
+        if let Some(found) = data["Found"].as_array() {
+            let mut results = div().mt_3();
+            for (n, result) in found.iter().enumerate() {
+                let Some(lyric_id) = result["Id"].as_str() else {
+                    continue;
+                };
+                let lines = result["Lyrics"]["Lyrics"].as_array().map_or(&[][..], Vec::as_slice);
+                let synced = lines.iter().any(|line| line["Start"].is_i64());
+                let provider = result["ProviderName"].as_str().unwrap_or("Unknown");
+                let title = format!("{provider} · {}", if synced { "Synced" } else { "Not synced" });
+                let preview = lines
+                    .iter()
+                    .filter_map(|line| line["Text"].as_str().filter(|text| !text.is_empty()))
+                    .take(8)
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                let id = id.to_owned();
+                let path = format!("Audio/{id}/RemoteSearch/Lyrics/{lyric_id}");
+                results = results.child(
+                    Self::file_row(title, preview).child(
+                        Button::new(("download-lyrics", n))
+                            .label("Download")
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                let path = path.clone();
+                                app.lyric_task(&id, cx, move |client| {
+                                    let saved = client.request("POST", &path, &[], None)?;
+                                    Ok(serde_json::from_value(saved).unwrap_or_default())
+                                });
+                            })),
+                    ),
+                );
+            }
+            view = view.child(if found.is_empty() {
+                results.child("No lyrics found")
+            } else {
+                results
+            });
+        }
+        view.children(self.loading.then(|| div().mt_3().child("Loading...")))
+            .child(
+                div()
+                    .mt_5()
+                    .children((data["Lyrics"]["OldInUse"] == true).then(|| {
+                        div()
+                            .mb_3()
+                            .child("The old lyrics are still in use. Delete them to use the new ones.")
+                    }))
+                    .children(lines.is_empty().then_some("No lyrics"))
+                    .children(lines.iter().map(|line| {
+                        div()
+                            .flex()
+                            .gap_4()
+                            .children(line["Start"].as_i64().map(|start| {
+                                div()
+                                    .w(px(64.))
+                                    .flex_none()
+                                    .opacity(0.7)
+                                    .child(timestamp(start as f64 / 1e7))
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(line["Text"].as_str().unwrap_or_default().to_owned()),
+                            )
+                    })),
+            )
+            .into_any_element()
+    }
+}

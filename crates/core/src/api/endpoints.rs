@@ -1274,6 +1274,14 @@ impl Client {
         }
     }
 
+    pub fn save_lyrics(&self, id: &str, file_name: &str, bytes: &[u8]) -> Result<Lyrics> {
+        let mut url = self.resolve(&format!("Audio/{id}/Lyrics"))?;
+        url.query_pairs_mut().append_pair("fileName", file_name);
+        let (_, mut response) = self.follow(&Method::POST, url, Some(("text/plain", bytes)), false, None)?;
+        check(&mut response)?;
+        serde_json::from_str(&read_text(&mut response)?).map_err(|e| Error::Unreadable(e.to_string()))
+    }
+
     pub fn display_preferences(&self, id: &str, client: &str) -> Result<DisplayPreferences> {
         self.get(
             &format!("DisplayPreferences/{id}"),

@@ -140,6 +140,24 @@ impl Desktop {
             )
     }
 
+    pub(super) fn file_row(title: String, detail: String) -> Div {
+        div()
+            .mb_2()
+            .p_3()
+            .flex()
+            .items_center()
+            .gap_3()
+            .rounded_md()
+            .bg(rgb(0x202020))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(title))
+                    .child(div().text_xs().opacity(0.7).truncate().child(detail)),
+            )
+    }
+
     pub(super) fn manage_actions(&self, items: &[Item], card: bool) -> Vec<(&'static str, IconName)> {
         let mut actions = Vec::new();
         if self.policy.is_administrator || self.policy.enable_collection_management {
@@ -206,6 +224,12 @@ impl Desktop {
         {
             actions.push(("Edit subtitles", IconName::Captions));
         }
+        if (self.policy.is_administrator || self.policy.enable_lyric_management)
+            && let [item] = items
+            && item.kind == "Audio"
+        {
+            actions.push(("Edit lyrics", IconName::MicVocal));
+        }
         if items.iter().all(|item| item.can_delete) {
             actions.push(("Delete", IconName::Trash));
         }
@@ -239,6 +263,7 @@ impl Desktop {
             "Delete" => self.media_dialog = Some(Dialog::Delete(items.to_vec())),
             "Edit metadata" => self.go(Page::Metadata(items[0].id.clone()), cx),
             "Edit subtitles" => self.go(Page::Subtitles(items[0].id.clone()), cx),
+            "Edit lyrics" => self.go(Page::Lyrics(items[0].id.clone()), cx),
             "Edit images" => self.go(Page::Images(items[0].id.clone()), cx),
             "Refresh metadata" => {
                 self.media_dialog = Some(Dialog::Refresh(Refresh {

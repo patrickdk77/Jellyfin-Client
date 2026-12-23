@@ -1335,7 +1335,7 @@ fn playback_stats(
     lines
 }
 
-fn timestamp(seconds: f64) -> String {
+pub(super) fn timestamp(seconds: f64) -> String {
     let s = seconds as u64;
     if s >= 3600 {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)

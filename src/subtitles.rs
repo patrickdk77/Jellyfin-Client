@@ -38,23 +38,6 @@ impl Desktop {
         if data.is_null() {
             return view.children(self.loading.then_some("Loading...")).into_any_element();
         }
-        let row = |title: String, detail: String| {
-            div()
-                .mb_2()
-                .p_3()
-                .flex()
-                .items_center()
-                .gap_3()
-                .rounded_md()
-                .bg(rgb(0x202020))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().child(title))
-                        .child(div().text_xs().opacity(0.7).truncate().child(detail)),
-                )
-        };
         let mut empty = true;
         for stream in data["Item"]["MediaStreams"].as_array().into_iter().flatten() {
             if stream["Type"] != "Subtitle" {
@@ -63,7 +46,7 @@ impl Desktop {
             empty = false;
             let title = stream["DisplayTitle"].as_str().unwrap_or("Unknown").to_owned();
             let file = stream["Path"].as_str().filter(|_| stream["IsExternal"] == true);
-            let mut line = row(title, file.unwrap_or("Embedded").to_owned());
+            let mut line = Self::file_row(title, file.unwrap_or("Embedded").to_owned());
             if let Some(file) = file.filter(|_| self.policy.is_administrator) {
                 let confirm = edits.get("Delete").and_then(Value::as_str) == Some(file);
                 let (id, file) = (id.to_owned(), file.to_owned());
@@ -204,7 +187,7 @@ impl Desktop {
                 }
                 let id = id.to_owned();
                 results = results.child(
-                    row(text("Name").unwrap_or_else(|| "Unknown".into()), details.join(" · ")).child(
+                    Self::file_row(text("Name").unwrap_or_else(|| "Unknown".into()), details.join(" · ")).child(
                         Button::new(("download-subtitle", n))
                             .label("Download")
                             .on_click(cx.listener(move |app, _, _, cx| {

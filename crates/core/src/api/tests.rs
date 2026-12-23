@@ -211,6 +211,19 @@ fn profile_changes_use_the_signed_in_user() {
 }
 
 #[test]
+fn lyrics_are_uploaded_as_text() {
+    let (base, log) = fake_server(|_, _| reply("200 OK", r#"{"Lyrics":[{"Text":"One","Start":10000000}]}"#));
+    let lyrics = signed_in(&base)
+        .save_lyrics("song", "a b.lrc", b"[00:01.00]One")
+        .unwrap();
+    assert_eq!(lyrics.lyrics[0].start, Some(10_000_000));
+    let requests = log.lock().unwrap();
+    assert!(requests[0].starts_with("POST /stable/Audio/song/Lyrics?fileName=a+b.lrc HTTP"));
+    assert!(requests[0].to_lowercase().contains("content-type: text/plain"));
+    assert!(requests[0].ends_with("[00:01.00]One"));
+}
+
+#[test]
 fn watched_changes_target_the_selected_item() {
     let (base, log) = fake_server(|line, _| reply("200 OK", &json!({"Played": line.starts_with("POST ")}).to_string()));
     let client = signed_in(&base);

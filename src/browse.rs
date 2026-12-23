@@ -11,6 +11,7 @@ pub enum Page {
     Metadata(String),
     Images(String),
     Subtitles(String),
+    Lyrics(String),
     SyncPlay,
     LiveTv,
     Guide(i64),
@@ -248,7 +249,12 @@ impl Page {
             Self::Home => "home",
             Self::Favorites => "favorites",
             Self::Playlists => "playlists",
-            Self::Admin(_) | Self::Editor(..) | Self::Metadata(_) | Self::Images(_) | Self::Subtitles(_) => "admin",
+            Self::Admin(_)
+            | Self::Editor(..)
+            | Self::Metadata(_)
+            | Self::Images(_)
+            | Self::Subtitles(_)
+            | Self::Lyrics(_) => "admin",
             Self::SyncPlay => "syncplay",
             Self::LiveTv => "live-tv",
             Self::Timers(_) => "recording-schedule",
@@ -573,6 +579,11 @@ impl Page {
                 let language = language.filter(|l| !l.is_empty()).unwrap_or_else(|| "eng".into());
                 content.admin_edits.insert("Language".into(), language.into());
                 content.server_data = serde_json::json!({"Item": item, "Cultures": cultures});
+            }
+            Self::Lyrics(id) => {
+                let user = [("userId".into(), "{userId}".into())];
+                let item = client.request("GET", &format!("Items/{id}"), &user, None)?;
+                content.server_data = serde_json::json!({"Item": item, "Lyrics": client.lyrics(id)?});
             }
             Self::Admin(section) => {
                 content.server_data = client.admin_section(section)?;
