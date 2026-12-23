@@ -26,6 +26,7 @@ fn icon(id: &'static str, glyph: &'static str) -> Stateful<Div> {
             "previous" => "‹",
             "next" => "›",
             "search" => "🔍",
+            "fullscreen" => "⛶",
             _ => glyph,
         }
     };
@@ -413,6 +414,7 @@ impl Desktop {
         page
     }
     fn library(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut index_bar = None;
         let mut view = div()
             .id(("body", self.generation.load(std::sync::atomic::Ordering::Relaxed)))
             .size_full()
@@ -420,6 +422,75 @@ impl Desktop {
             .restrict_scroll_to_axis()
             .px_8()
             .pb_8();
+        if let Page::Library(_, _, options) = &self.page {
+            let mut sorts = div().flex().flex_wrap().items_center().gap_1().pt_3().child("Sort by");
+            for (i, &(label, _)) in browse::SORTS.iter().enumerate() {
+                sorts = sorts.child(
+                    button(("sort", i), label)
+                        .h_8()
+                        .px_2()
+                        .text_sm()
+                        .when(i == options.sort, |d| self.styles.accent(d.bg(rgb(0x007da5))))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Page::Library(_, _, options) = &mut app.page {
+                                options.sort = i;
+                                app.offset = 0;
+                                app.reload(cx);
+                            }
+                        })),
+                );
+            }
+            view = view.child(
+                sorts.child(
+                    button(
+                        "direction",
+                        if options.descending {
+                            "↓ Descending"
+                        } else {
+                            "↑ Ascending"
+                        },
+                    )
+                    .h_8()
+                    .px_2()
+                    .text_sm()
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        if let Page::Library(_, _, options) = &mut app.page {
+                            options.descending = !options.descending;
+                            app.offset = 0;
+                            app.reload(cx);
+                        }
+                    })),
+                ),
+            );
+            let mut bar = div()
+                .id("alphabet")
+                .w_12()
+                .h_full()
+                .flex_shrink_0()
+                .overflow_y_scroll()
+                .py_1();
+            for (i, letter) in [None, Some('#')].into_iter().chain(('A'..='Z').map(Some)).enumerate() {
+                let label = letter.map_or_else(|| "All".to_owned(), |c| c.to_string());
+                bar = bar.child(
+                    button(("letter", i), label)
+                        .w_9()
+                        .px_0()
+                        .h_6()
+                        .text_sm()
+                        .rounded_full()
+                        .bg(transparent_black())
+                        .when(options.letter == letter, |d| self.styles.accent(d.bg(rgb(0x007da5))))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Page::Library(_, _, options) = &mut app.page {
+                                options.letter = letter;
+                                app.offset = 0;
+                                app.reload(cx);
+                            }
+                        })),
+                );
+            }
+            index_bar = Some(bar);
+        }
         if self.page == Page::Home {
             view = view.child(self.plugins.slot("home", None, cx))
         }
@@ -446,7 +517,7 @@ impl Desktop {
             let library = home && index == 0;
             let wide = library || matches!(name.as_str(), "Continue Watching" | "Next Up" | "Episodes");
             let scale = window.rem_size() / px(16.);
-            let area = f32::from(window.viewport_size().width) / scale - 64.;
+            let area = f32::from(window.viewport_size().width) / scale - if index_bar.is_some() { 112. } else { 64. };
             let cols = (area / if wide { 255. } else { 164. }).floor().max(1.);
             let width = ((area + 14.) / cols - 14.).floor();
             let mut row = div().id(("row", index)).flex().gap(rems(0.875)).py_2().when_else(
@@ -542,7 +613,7 @@ impl Desktop {
                     })
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if library {
-                            app.go(Page::Library(id.clone(), title.clone()), cx)
+                            app.go(Page::Library(id.clone(), title.clone(), Default::default()), cx)
                         } else {
                             app.open(id.clone(), cx)
                         }
@@ -600,7 +671,9 @@ impl Desktop {
         let epoch = self.generation.load(std::sync::atomic::Ordering::Relaxed);
         div()
             .size_full()
-            .child(view)
+            .flex()
+            .child(view.flex_1().min_w_0())
+            .children(index_bar)
             .on_children_prepainted(move |_, _, _| {
                 let mut batch = requests.borrow_mut();
                 let Requests {
@@ -661,6 +734,9 @@ impl Render for Desktop {
                 if let Some(video) = &mut app.video {
                     video.key(&event.keystroke.key, window);
                     cx.notify()
+                } else if event.keystroke.key == "f11" || (event.keystroke.key == "escape" && window.is_fullscreen()) {
+                    window.toggle_fullscreen();
+                    cx.notify();
                 } else if event.keystroke.key == "escape" && !app.history.is_empty() {
                     app.back(cx)
                 }
@@ -678,7 +754,7 @@ impl Render for Desktop {
             if self.client.is_some() {
                 let width = window.viewport_size().width / window.rem_size() * 16.;
                 let compact = width < 830.;
-                let stacked = width < 570.;
+                let stacked = width < 660.;
                 let mut header = div()
                     .flex()
                     .items_center()
@@ -747,6 +823,17 @@ impl Render for Desktop {
                                 app.go(Page::Search(String::new()), cx);
                                 app.search.read(cx).focus_handle(cx).focus(window, cx);
                             })),
+                    )
+                    .child(
+                        icon(
+                            "fullscreen",
+                            if window.is_fullscreen() { "\u{e73f}" } else { "\u{e740}" },
+                        )
+                        .when(self.styles.elegant || compact, |d| d.size_8().text_base())
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            window.toggle_fullscreen();
+                            cx.notify();
+                        })),
                     )
                     .child(
                         button("logout", "Sign Out")

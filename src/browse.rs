@@ -5,11 +5,46 @@ pub enum Page {
     Home,
     Favorites,
     Search(String),
-    Library(String, String),
+    Library(String, String, LibraryOptions),
     Details(String),
     Themes,
     Plugins,
     Custom(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LibraryOptions {
+    pub sort: usize,
+    pub descending: bool,
+    pub letter: Option<char>,
+}
+
+pub const SORTS: &[(&str, &str)] = &[
+    ("Title", "SortName"),
+    ("Date added", "DateCreated"),
+    ("Release date", "PremiereDate"),
+    ("Rating", "CommunityRating"),
+    ("Runtime", "Runtime"),
+    ("Last played", "DatePlayed"),
+];
+
+impl LibraryOptions {
+    fn query(&self, id: &str, start: usize) -> ItemsQuery {
+        let mut query = ItemsQuery {
+            parent_id: Some(id.to_owned()),
+            sort_by: vec![SORTS[self.sort].1.into()],
+            descending: self.descending,
+            start,
+            limit: Some(60),
+            ..Default::default()
+        };
+        match self.letter {
+            Some('#') => query.name_less_than = Some("A".into()),
+            Some(letter) => query.name_starts_with = Some(letter.to_string()),
+            None => {}
+        }
+        query
+    }
 }
 
 #[derive(Clone, Default)]
@@ -125,8 +160,8 @@ impl Page {
                     ..Default::default()
                 };
                 let title = match self {
-                    Self::Library(id, name) => {
-                        query.parent_id = Some(id.clone());
+                    Self::Library(id, name, options) => {
+                        query = options.query(id, start);
                         name.clone()
                     }
                     Self::Search(term) => {
@@ -190,6 +225,25 @@ pub fn artwork(client: &Client, item: &Item, wide: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_filter_applies_across_pages() {
+        let mut options = LibraryOptions {
+            sort: 1,
+            descending: true,
+            letter: Some('A'),
+        };
+        let page = options.query("anime", 60);
+        assert_eq!(page.parent_id.as_deref(), Some("anime"));
+        assert_eq!(page.start, 60);
+        assert_eq!(page.sort_by, ["DateCreated"]);
+        assert!(page.descending);
+        assert_eq!(page.name_starts_with.as_deref(), Some("A"));
+        options.letter = Some('#');
+        assert_eq!(options.query("anime", 0).name_less_than.as_deref(), Some("A"));
+        options.letter = None;
+        assert_eq!(options.query("anime", 0).name_starts_with, None);
+    }
 
     #[test]
     fn portrait_uses_series_poster_and_wide_uses_episode_still() {
