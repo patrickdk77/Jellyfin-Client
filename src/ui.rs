@@ -3455,6 +3455,7 @@ impl Render for Desktop {
                     (Page::Editor(editor, name), _) => self.admin_editor(editor, name, window, cx),
                     (Page::Metadata(id), _) => self.metadata_editor(id, window, cx),
                     (Page::Images(id), _) => self.image_editor(id, cx),
+                    (Page::Subtitles(id), _) => self.subtitle_editor(id, cx),
                     (Page::Admin(section), _) => self.admin(section, window, cx),
                     (Page::Timers(series), _) => self.schedule(*series, cx),
                     (Page::Guide(time), _) => self.guide(*time, cx),

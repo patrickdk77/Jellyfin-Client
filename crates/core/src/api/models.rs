@@ -51,6 +51,7 @@ model! {
         is_administrator: bool,
         enable_content_deletion: bool,
         enable_collection_management: bool,
+        enable_subtitle_management: bool,
         enable_content_downloading: bool,
         enable_live_tv_access: bool,
         enable_live_tv_management: bool,

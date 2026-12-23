@@ -6,7 +6,6 @@ use gpui_kit::{
 };
 use jfc_core::api::{Error, ImageKind, ImageOptions};
 use serde_json::Value;
-use std::sync::atomic::Ordering;
 
 const KINDS: &[(ImageKind, &str)] = &[
     (ImageKind::Primary, "Primary"),
@@ -31,28 +30,11 @@ impl Desktop {
         cx: &mut Context<Self>,
         run: impl FnOnce(&Client) -> jfc_core::api::Result<()> + Send + 'static,
     ) {
-        if self.loading {
-            return;
-        }
-        self.loading = true;
-        self.notice.clear();
         let path = format!("Items/{id}/{list}");
-        let generation = self.generation.load(Ordering::Relaxed);
-        self.run_task(
-            cx,
-            move |client| Ok(run(&client).and_then(|()| client.request("GET", &path, &query, None))),
-            move |app, result, _| {
-                let current = app.generation.load(Ordering::Relaxed) == generation;
-                if current {
-                    app.loading = false;
-                }
-                match result {
-                    Ok(value) if current => app.content.server_data[list] = value,
-                    Ok(_) => {}
-                    Err(e) => app.notice = e.to_string(),
-                }
-            },
-        );
+        self.page_task(list, cx, move |client| {
+            run(client)?;
+            client.request("GET", &path, &query, None)
+        });
     }
 
     fn find_images(&mut self, id: &str, start: u64, cx: &mut Context<Self>) {
@@ -76,26 +58,7 @@ impl Desktop {
     pub(super) fn image_editor(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
         let data = &self.content.server_data;
         let edits = &self.content.admin_edits;
-        let mut view = div()
-            .id(("image-editor", self.generation.load(Ordering::Relaxed)))
-            .size_full()
-            .overflow_y_scroll()
-            .p_6()
-            .child(
-                div()
-                    .flex()
-                    .gap_4()
-                    .items_center()
-                    .mb_4()
-                    .child(button("back", "Back").on_click(cx.listener(|app, _, _, cx| app.back(cx))))
-                    .child(
-                        div()
-                            .text_xl()
-                            .flex_1()
-                            .truncate()
-                            .child(data["Item"]["Name"].as_str().unwrap_or_default().to_owned()),
-                    ),
-            );
+        let mut view = self.item_page("image-editor", cx);
         if data.is_null() {
             return view.children(self.loading.then_some("Loading...")).into_any_element();
         }
@@ -255,39 +218,14 @@ impl Desktop {
                 ))
                 .child(
                     button("upload-image", "Upload").on_click(cx.listener(move |app, _, _, cx| {
-                        let picker = cx.prompt_for_paths(PathPromptOptions {
-                            files: true,
-                            directories: false,
-                            multiple: false,
-                            prompt: Some("Choose image".into()),
-                        });
                         let (id, kind) = (upload_id.clone(), kind.clone());
-                        let generation = app.generation.load(Ordering::Relaxed);
-                        cx.spawn(async move |this, cx| {
-                            let selection = picker.await;
-                            let _ = this.update(cx, |app, cx| {
-                                if app.generation.load(Ordering::Relaxed) != generation {
-                                    return;
-                                }
-                                match selection {
-                                    Ok(Ok(Some(mut paths))) if !paths.is_empty() => {
-                                        let path = paths.remove(0);
-                                        let item = id.clone();
-                                        app.image_task(&id, "Images", Vec::new(), cx, move |client| {
-                                            let bytes =
-                                                std::fs::read(path).map_err(|e| Error::Refused(e.to_string()))?;
-                                            client.set_item_image(&item, &kind, &bytes)
-                                        });
-                                    }
-                                    Ok(Ok(_)) => {}
-                                    _ => {
-                                        app.notice = "Could not open the file picker".into();
-                                        cx.notify();
-                                    }
-                                }
+                        app.pick_file("Choose image", cx, move |app, path, cx| {
+                            let item = id.clone();
+                            app.image_task(&id, "Images", Vec::new(), cx, move |client| {
+                                let bytes = std::fs::read(path).map_err(|e| Error::Refused(e.to_string()))?;
+                                client.set_item_image(&item, &kind, &bytes)
                             });
-                        })
-                        .detach();
+                        });
                     })),
                 ),
         );

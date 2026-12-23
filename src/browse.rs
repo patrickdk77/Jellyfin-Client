@@ -10,6 +10,7 @@ pub enum Page {
     Editor(jfc_core::api::AdminEditor, String),
     Metadata(String),
     Images(String),
+    Subtitles(String),
     SyncPlay,
     LiveTv,
     Guide(i64),
@@ -247,7 +248,7 @@ impl Page {
             Self::Home => "home",
             Self::Favorites => "favorites",
             Self::Playlists => "playlists",
-            Self::Admin(_) | Self::Editor(..) | Self::Metadata(_) | Self::Images(_) => "admin",
+            Self::Admin(_) | Self::Editor(..) | Self::Metadata(_) | Self::Images(_) | Self::Subtitles(_) => "admin",
             Self::SyncPlay => "syncplay",
             Self::LiveTv => "live-tv",
             Self::Timers(_) => "recording-schedule",
@@ -563,6 +564,15 @@ impl Page {
                 let images = client.request("GET", &format!("Items/{id}/Images"), &[], None)?;
                 let providers = client.request("GET", &format!("Items/{id}/RemoteImages/Providers"), &[], None)?;
                 content.server_data = serde_json::json!({"Item": item, "Images": images, "Providers": providers});
+            }
+            Self::Subtitles(id) => {
+                let user = [("userId".into(), "{userId}".into())];
+                let item = client.request("GET", &format!("Items/{id}"), &user, None)?;
+                let cultures = client.request("GET", "Localization/Cultures", &[], None)?;
+                let language = client.me()?.configuration.subtitle_language_preference;
+                let language = language.filter(|l| !l.is_empty()).unwrap_or_else(|| "eng".into());
+                content.admin_edits.insert("Language".into(), language.into());
+                content.server_data = serde_json::json!({"Item": item, "Cultures": cultures});
             }
             Self::Admin(section) => {
                 content.server_data = client.admin_section(section)?;

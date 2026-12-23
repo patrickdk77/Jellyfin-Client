@@ -17,6 +17,7 @@ mod player;
 mod plugins;
 mod remote;
 mod styles;
+mod subtitles;
 mod syncplay;
 mod ui;
 #[cfg(any(windows, target_os = "linux"))]

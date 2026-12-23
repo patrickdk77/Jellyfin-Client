@@ -121,26 +121,7 @@ impl Desktop {
         let item = &self.content.server_data["Item"];
         let editor = &self.content.server_data["Editor"];
         let edits = &self.content.admin_edits;
-        let mut view = div()
-            .id(("metadata-editor", generation))
-            .size_full()
-            .overflow_y_scroll()
-            .p_6()
-            .child(
-                div()
-                    .flex()
-                    .gap_4()
-                    .items_center()
-                    .mb_4()
-                    .child(button("back", "Back").on_click(cx.listener(|app, _, _, cx| app.back(cx))))
-                    .child(
-                        div()
-                            .text_xl()
-                            .flex_1()
-                            .truncate()
-                            .child(item["Name"].as_str().unwrap_or_default().to_owned()),
-                    ),
-            );
+        let mut view = self.item_page("metadata-editor", cx);
         if item.is_null() {
             return view.children(self.loading.then_some("Loading...")).into_any_element();
         }

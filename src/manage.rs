@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 use jfc_core::api::ExternalId;
 use serde_json::{Value, json};
+use std::sync::atomic::Ordering;
 
 pub(super) struct Refresh {
     items: Vec<Item>,
@@ -52,6 +53,91 @@ impl Desktop {
         })
         .detach();
         cx.notify();
+    }
+
+    pub(super) fn page_task(
+        &mut self,
+        key: &'static str,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&Client) -> jfc_core::api::Result<Value> + Send + 'static,
+    ) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        self.notice.clear();
+        let generation = self.generation.load(Ordering::Relaxed);
+        self.run_task(
+            cx,
+            move |client| Ok(run(&client)),
+            move |app, result, _| {
+                let current = app.generation.load(Ordering::Relaxed) == generation;
+                if current {
+                    app.loading = false;
+                }
+                match result {
+                    Ok(value) if current => app.content.server_data[key] = value,
+                    Ok(_) => {}
+                    Err(e) => app.notice = e.to_string(),
+                }
+            },
+        );
+    }
+
+    pub(super) fn pick_file(
+        &self,
+        prompt: &'static str,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, std::path::PathBuf, &mut Context<Self>) + 'static,
+    ) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        let generation = self.generation.load(Ordering::Relaxed);
+        cx.spawn(async move |this, cx| {
+            let selection = picker.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.generation.load(Ordering::Relaxed) != generation {
+                    return;
+                }
+                match selection {
+                    Ok(Ok(Some(mut paths))) if !paths.is_empty() => done(app, paths.remove(0), cx),
+                    Ok(Ok(_)) => {}
+                    _ => {
+                        app.notice = "Could not open the file picker".into();
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn item_page(&self, id: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id((id, self.generation.load(Ordering::Relaxed)))
+            .size_full()
+            .overflow_y_scroll()
+            .p_6()
+            .child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .items_center()
+                    .mb_4()
+                    .child(button("back", "Back").on_click(cx.listener(|app, _, _, cx| app.back(cx))))
+                    .child(
+                        div().text_xl().flex_1().truncate().child(
+                            self.content.server_data["Item"]["Name"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned(),
+                        ),
+                    ),
+            )
     }
 
     pub(super) fn manage_actions(&self, items: &[Item], card: bool) -> Vec<(&'static str, IconName)> {
@@ -110,6 +196,16 @@ impl Desktop {
                 actions.push(("Refresh metadata", IconName::RefreshCw));
             }
         }
+        if (self.policy.is_administrator || self.policy.enable_subtitle_management)
+            && let [item] = items
+            && matches!(
+                item.kind.as_str(),
+                "Movie" | "Episode" | "Video" | "MusicVideo" | "Trailer"
+            )
+            && item.location_type.as_deref() != Some("Virtual")
+        {
+            actions.push(("Edit subtitles", IconName::Captions));
+        }
         if items.iter().all(|item| item.can_delete) {
             actions.push(("Delete", IconName::Trash));
         }
@@ -142,6 +238,7 @@ impl Desktop {
         match label {
             "Delete" => self.media_dialog = Some(Dialog::Delete(items.to_vec())),
             "Edit metadata" => self.go(Page::Metadata(items[0].id.clone()), cx),
+            "Edit subtitles" => self.go(Page::Subtitles(items[0].id.clone()), cx),
             "Edit images" => self.go(Page::Images(items[0].id.clone()), cx),
             "Refresh metadata" => {
                 self.media_dialog = Some(Dialog::Refresh(Refresh {
