@@ -115,6 +115,20 @@ fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
         let episodes = match item.kind.as_str() {
             "Playlist" => client.playlist_items(&item.id),
             "MusicAlbum" => client.album_tracks(&item.id),
+            "MusicArtist" => client
+                .items(&jfc_core::api::ItemsQuery {
+                    artist_ids: vec![item.id.clone()],
+                    types: vec!["Audio".into()],
+                    recursive: true,
+                    sort_by: vec![
+                        "Album".into(),
+                        "ParentIndexNumber".into(),
+                        "IndexNumber".into(),
+                        "SortName".into(),
+                    ],
+                    ..Default::default()
+                })
+                .map(|page| page.items),
             "Series" => client.episodes(&item.id, None),
             "Season" => {
                 let series = match item.series_id.as_ref() {
