@@ -2527,6 +2527,72 @@ impl Render for Desktop {
                                 )
                                 .child(
                                     Self::media_selector(
+                                        "Video quality",
+                                        std::iter::once((None, "Automatic".into()))
+                                            .chain(
+                                                [1, 2, 4, 8, 10, 15, 20, 40, 60, 80, 120]
+                                                    .into_iter()
+                                                    .map(|rate| (Some(rate * 1_000_000), format!("{rate} Mbps"))),
+                                            )
+                                            .collect(),
+                                        settings.playback.max_bitrate,
+                                        |app, rate| app.store.update(|s| s.playback.max_bitrate = rate),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Video decoding",
+                                        vec![(false, "GPU (automatic)".into()), (true, "CPU".into())],
+                                        settings.playback.hwdec == "no",
+                                        |app, cpu| {
+                                            app.store.update(|s| {
+                                                s.playback.hwdec = if cpu { "no" } else { "auto-safe" }.into()
+                                            })
+                                        },
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Cinema mode",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.playback.cinema_mode,
+                                        |app, enabled| app.store.update(|s| s.playback.cinema_mode = enabled),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Subtitle size",
+                                        [24., 32., 38., 45., 54., 64., 72., 90.]
+                                            .into_iter()
+                                            .map(|size| (size, format!("{size}")))
+                                            .collect(),
+                                        settings.playback.subtitle_style.size,
+                                        |app, size| app.store.update(|s| s.playback.subtitle_style.size = size),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Override styled subtitles",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.playback.subtitle_style.override_styled,
+                                        |app, enabled| {
+                                            app.store
+                                                .update(|s| s.playback.subtitle_style.override_styled = enabled)
+                                        },
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
                                         "Autoplay next episode",
                                         vec![(true, "On".into()), (false, "Off".into())],
                                         settings.playback.auto_play_next,

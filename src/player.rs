@@ -434,14 +434,10 @@ impl Video {
             "down" => self.player.set_volume(state.volume - 5.),
             "left" | "j" => self.player.seek_by(-settings.playback.seek_back),
             "right" | "l" => self.player.seek_by(settings.playback.seek_forward),
-            "Audio" | "Subtitle" => {
-                self.menu = if self.menu == Some(key) {
-                    None
-                } else if key == "Audio" {
-                    Some("Audio")
-                } else {
-                    Some("Subtitle")
-                }
+            "Audio" | "Subtitle" | "Chapters" | "Speed" | "Queue" => {
+                self.menu = ["Audio", "Subtitle", "Chapters", "Speed", "Queue"]
+                    .into_iter()
+                    .find(|v| *v == key && self.menu != Some(*v));
             }
             "skip" => {
                 self.player.accept_skip();
@@ -682,14 +678,88 @@ impl Video {
         if let Some(kind) = self.menu
             && let Some(now) = self.session.as_ref().and_then(PlaybackSession::now_playing)
         {
-            let audio = kind == "Audio";
-            let selected = if audio {
-                now.audio_stream_index
-            } else {
-                Some(now.subtitle_stream_index)
-            };
+            enum Choice {
+                Track(i32),
+                Seek(f64),
+                Speed(f64),
+                Queue(u64),
+                Shuffle,
+                Repeat,
+            }
+            let mut choices = Vec::new();
+            match kind {
+                "Speed" => {
+                    for rate in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {
+                        choices.push((
+                            Choice::Speed(rate),
+                            format!("{rate}×"),
+                            (state.rate - rate).abs() < 0.001,
+                        ));
+                    }
+                }
+                "Chapters" => {
+                    let chapters: Vec<_> = if !now.item.chapters.is_empty() {
+                        now.item
+                            .chapters
+                            .iter()
+                            .map(|c| (c.start_position_ticks as f64 / 10_000_000., &c.name))
+                            .collect()
+                    } else {
+                        state.chapters.iter().map(|c| (c.time, &c.title)).collect()
+                    };
+                    let current = chapters.iter().rposition(|(t, _)| *t <= state.position);
+                    for (i, (time, name)) in chapters.into_iter().enumerate() {
+                        let title = if name.is_empty() {
+                            format!("Chapter {}", i + 1)
+                        } else {
+                            name.clone()
+                        };
+                        choices.push((
+                            Choice::Seek(time),
+                            format!("{}   {title}", timestamp(time)),
+                            current == Some(i),
+                        ));
+                    }
+                }
+                "Queue" => {
+                    let queue = self.session.as_ref().unwrap().queue();
+                    choices.push((Choice::Shuffle, "Shuffle".into(), queue.is_shuffled()));
+                    choices.push((
+                        Choice::Repeat,
+                        format!("Repeat: {:?}", queue.repeat),
+                        queue.repeat != jfc_core::queue::Repeat::Off,
+                    ));
+                    for entry in queue.entries() {
+                        choices.push((
+                            Choice::Queue(entry.id),
+                            entry.item.name.clone(),
+                            entry.id == now.entry_id,
+                        ));
+                    }
+                }
+                _ => {
+                    let selected = if kind == "Audio" {
+                        now.audio_stream_index
+                    } else {
+                        Some(now.subtitle_stream_index)
+                    };
+                    if kind == "Subtitle" {
+                        choices.push((Choice::Track(NO_SUBTITLE), "Off".into(), selected == Some(NO_SUBTITLE)));
+                    }
+                    for stream in now.source.media_streams.iter().filter(|s| s.kind == kind) {
+                        let title = stream
+                            .display_title
+                            .clone()
+                            .or_else(|| stream.title.clone())
+                            .unwrap_or_else(|| {
+                                format!("{} {}", stream.language.as_deref().unwrap_or(kind), stream.index)
+                            });
+                        choices.push((Choice::Track(stream.index), title, selected == Some(stream.index)));
+                    }
+                }
+            }
             let mut menu = div()
-                .id("tracks")
+                .id(SharedString::from(format!("player-{kind}")))
                 .w(rems(21.875))
                 .max_w_full()
                 .max_h(rems(15.625))
@@ -697,20 +767,10 @@ impl Video {
                 .p_2()
                 .rounded_lg()
                 .bg(rgba(0x0c1017f5));
-            let streams = now.source.media_streams.iter().filter(|s| s.kind == kind).map(|s| {
-                (
-                    s.index,
-                    s.display_title
-                        .clone()
-                        .or_else(|| s.title.clone())
-                        .unwrap_or_else(|| format!("{} {}", s.language.as_deref().unwrap_or(kind), s.index)),
-                )
-            });
-            for (index, label) in (!audio)
-                .then_some((NO_SUBTITLE, "Off".into()))
-                .into_iter()
-                .chain(streams)
-            {
+            if choices.is_empty() {
+                menu = menu.child(format!("No {} available", kind.to_lowercase()));
+            }
+            for (index, (choice, label, selected)) in choices.into_iter().enumerate() {
                 menu = menu.child(
                     div()
                         .id(("track", index as u32))
@@ -718,19 +778,34 @@ impl Video {
                         .px_3()
                         .py_2()
                         .cursor_pointer()
-                        .when(selected == Some(index), |s| s.text_color(rgb(0x00a4dc)))
+                        .when(selected, |s| s.text_color(rgb(0x00a4dc)))
                         .hover(|s| s.bg(rgba(0xffffff20)))
                         .child(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(video) = this.video.as_mut()
                                 && let Some(s) = &video.session
                             {
-                                if audio {
-                                    s.select_audio(index)
-                                } else {
-                                    s.select_subtitle(index)
+                                use jfc_core::queue::Repeat;
+                                match choice {
+                                    Choice::Track(n) if kind == "Audio" => s.select_audio(n),
+                                    Choice::Track(n) => s.select_subtitle(n),
+                                    Choice::Seek(time) => video.player.seek(time),
+                                    Choice::Speed(rate) => video.player.set_rate(rate),
+                                    Choice::Queue(id) => s.edit_queue(|q| {
+                                        q.jump(id);
+                                    }),
+                                    Choice::Shuffle => s.edit_queue(|q| q.shuffle(!q.is_shuffled())),
+                                    Choice::Repeat => s.edit_queue(|q| {
+                                        q.repeat = match q.repeat {
+                                            Repeat::Off => Repeat::All,
+                                            Repeat::All => Repeat::One,
+                                            Repeat::One => Repeat::Off,
+                                        }
+                                    }),
                                 }
-                                video.menu = None;
+                                if !matches!(choice, Choice::Shuffle | Choice::Repeat) {
+                                    video.menu = None;
+                                }
                                 video.active = Instant::now();
                                 cx.notify();
                             }
@@ -867,6 +942,9 @@ impl Video {
                     .child(Slider::new(&self.volume).accessibility_label("Volume")),
             )
             .child(div().w_12().text_center().child(format!("{:.0}%", state.volume)))
+            .child(self.button("Speed", IconName::Gauge, "Playback speed", cx))
+            .child(self.button("Chapters", IconName::BookOpen, "Chapters", cx))
+            .child(self.button("Queue", IconName::ListVideo, "Play queue", cx))
             .child(self.button("Audio", IconName::AudioLines, "Audio", cx))
             .child(self.button("Subtitle", IconName::Captions, "Subtitles", cx))
             .child(self.button(
