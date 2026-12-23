@@ -14,6 +14,7 @@ mod lyrics;
 mod manage;
 mod media;
 mod metadata;
+mod photos;
 mod player;
 mod plugins;
 mod remote;
@@ -107,6 +108,7 @@ struct Desktop {
     media_dialog: Option<media::Dialog>,
     download: Option<media::Download>,
     video: Option<Video>,
+    photos: Option<photos::Photos>,
     theme_song: Option<(String, Player, Relay)>,
     home_sync: Option<Task<()>>,
     home_serial: usize,
@@ -354,6 +356,7 @@ impl Desktop {
             media_dialog: None,
             download: None,
             video: None,
+            photos: None,
             theme_song: None,
             home_sync: None,
             home_serial: 0,
@@ -570,6 +573,7 @@ impl Desktop {
     }
 
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.close_photos(cx);
         if page == Page::Home {
             self.history.clear()
         } else if self.page != page {
@@ -581,6 +585,7 @@ impl Desktop {
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
+        self.close_photos(cx);
         (self.page, self.offset) = self.history.pop().unwrap_or((Page::Home, 0));
         self.reload(cx);
     }
@@ -638,6 +643,7 @@ impl Desktop {
         self.media_dialog = None;
         if self.client.is_none() {
             self.download = None;
+            self.close_photos(cx);
         }
         self.selected_source = None;
         self.selected_audio = None;
@@ -955,6 +961,7 @@ impl Desktop {
     ) {
         let Some(client) = self.client.clone() else { return };
         self.theme_song = None;
+        self.close_photos(cx);
         if self.video.is_none() {
             match Video::new(window, self.store.clone(), cx) {
                 Ok(video) => self.video = Some(video),

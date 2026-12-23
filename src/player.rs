@@ -53,15 +53,43 @@ impl Drop for Surface {
 }
 
 #[cfg(target_os = "android")]
-struct ScreenOn;
+pub(super) struct Awake;
 
 #[cfg(target_os = "android")]
-impl Drop for ScreenOn {
+impl Drop for Awake {
     fn drop(&mut self) {
         if let Some(app) = gpui_mobile::android::jni::android_app() {
             app.set_window_flags(WindowManagerFlags::empty(), WindowManagerFlags::KEEP_SCREEN_ON);
         }
     }
+}
+
+#[cfg(not(target_os = "android"))]
+pub(super) type Awake = flume::Sender<()>;
+
+#[cfg(not(target_os = "android"))]
+pub(super) fn stay_awake(display: bool) -> Awake {
+    let (tx, rx) = flume::bounded(0);
+    std::thread::spawn(move || {
+        let mut options = keepawake::Builder::default();
+        options
+            .display(display)
+            .idle(true)
+            .reason("Playing media")
+            .app_name("Jellyfin Client")
+            .app_reverse_domain("io.github.thororen1234.jellyfin-client");
+        let _guard = options.create().or_else(|_| options.display(false).create());
+        let _ = rx.recv();
+    });
+    tx
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn stay_awake(_: bool) -> Awake {
+    if let Some(app) = gpui_mobile::android::jni::android_app() {
+        app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
+    }
+    Awake
 }
 
 #[cfg(target_os = "linux")]
@@ -231,9 +259,9 @@ pub struct Video {
     seeked: bool,
     paused: bool,
     #[cfg(not(target_os = "android"))]
-    awake: Option<(bool, flume::Sender<()>)>,
+    awake: Option<(bool, Awake)>,
     #[cfg(target_os = "android")]
-    awake: Option<ScreenOn>,
+    awake: Option<Awake>,
     controls: Option<MediaControls>,
     control_events: flume::Receiver<MediaControlEvent>,
     reported: Option<(Instant, bool)>,
@@ -722,30 +750,11 @@ impl Video {
         let awake = (state.loaded && !state.paused).then_some(self.track.is_none());
         #[cfg(not(target_os = "android"))]
         if self.awake.as_ref().map(|(display, _)| *display) != awake {
-            self.awake = awake.map(|display| {
-                let (tx, rx) = flume::bounded::<()>(0);
-                std::thread::spawn(move || {
-                    let mut options = keepawake::Builder::default();
-                    options
-                        .display(display)
-                        .idle(true)
-                        .reason("Playing media")
-                        .app_name("Jellyfin Client")
-                        .app_reverse_domain("io.github.thororen1234.jellyfin-client");
-                    let _guard = options.create().or_else(|_| options.display(false).create());
-                    let _ = rx.recv();
-                });
-                (display, tx)
-            });
+            self.awake = awake.map(|display| (display, stay_awake(display)));
         }
         #[cfg(target_os = "android")]
         if self.awake.is_some() != (awake == Some(true)) {
-            self.awake = (awake == Some(true)).then(|| {
-                if let Some(app) = gpui_mobile::android::jni::android_app() {
-                    app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
-                }
-                ScreenOn
-            });
+            self.awake = (awake == Some(true)).then(|| stay_awake(true));
         }
         #[cfg(windows)]
         {

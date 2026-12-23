@@ -132,6 +132,15 @@ fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
                     ..Default::default()
                 })
                 .map(|page| page.items),
+            "PhotoAlbum" | "Folder" => client
+                .items(&jfc_core::api::ItemsQuery {
+                    parent_id: Some(item.id.clone()),
+                    filters: vec!["IsNotFolder".into()],
+                    recursive: true,
+                    sort_by: vec!["SortName".into()],
+                    ..Default::default()
+                })
+                .map(|page| page.items),
             "Series" => client.episodes(&item.id, None),
             "Season" => {
                 let series = match item.series_id.as_ref() {
@@ -502,7 +511,14 @@ impl Desktop {
                     return;
                 }
                 match result {
-                    Ok(Dialog::Queue(items)) => app.play_queue(items, options, window, cx),
+                    Ok(Dialog::Queue(items)) if items[0].kind == "Photo" => {
+                        let id = items[0].id.clone();
+                        app.open_photos(items, &id, true, window, cx);
+                    }
+                    Ok(Dialog::Queue(mut items)) => {
+                        items.retain(|item| item.kind != "Photo");
+                        app.play_queue(items, options, window, cx);
+                    }
                     Ok(dialog) => app.media_dialog = Some(dialog),
                     Err(e) => app.notice = e,
                 }

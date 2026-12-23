@@ -314,7 +314,7 @@ impl Desktop {
             .ok()
     }
 
-    fn change_flag(&mut self, id: String, favorite: bool, value: bool, cx: &mut Context<Self>) {
+    pub(super) fn change_flag(&mut self, id: String, favorite: bool, value: bool, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         let target = id.clone();
         let profile = self.cache_dir.clone();
@@ -338,6 +338,7 @@ impl Desktop {
                             .item
                             .iter_mut()
                             .chain(content.rows.iter_mut().flat_map(|(_, items)| items))
+                            .chain(app.photos.iter_mut().flat_map(|photos| &mut photos.items))
                         {
                             if item.id == id {
                                 item.user_data = data.clone();
@@ -1001,7 +1002,16 @@ impl Desktop {
                 )),
             );
         }
-        if matches!(item.kind.as_str(), "Series" | "Season" | "Playlist" | "MusicAlbum") {
+        if item.kind == "Photo" {
+            let media = item.clone();
+            actions = actions.child(action("View", IconName::Image, "View").on_click(cx.listener(
+                move |app, _, window, cx| app.open_photos(vec![media.clone()], &media.id, false, window, cx),
+            )));
+        }
+        if matches!(
+            item.kind.as_str(),
+            "Series" | "Season" | "Playlist" | "MusicAlbum" | "PhotoAlbum"
+        ) {
             for (label, icon) in [("Play All", IconName::Play), ("Shuffle", IconName::Shuffle)] {
                 let media = item.clone();
                 actions = actions.child(
@@ -1815,6 +1825,7 @@ impl Desktop {
             for (n, item) in items.iter().enumerate() {
                 let id = item.id.clone();
                 let title = item.name.clone();
+                let photo = item.kind == "Photo";
                 let kind = item.collection_type.clone().unwrap_or_default();
                 let (caption, sub) = if live {
                     (
@@ -1884,7 +1895,7 @@ impl Desktop {
                     .map(|link| link.url.clone());
                 let square = matches!(
                     item.kind.as_str(),
-                    "Audio" | "MusicAlbum" | "MusicArtist" | "Genre" | "MusicGenre"
+                    "Audio" | "MusicAlbum" | "MusicArtist" | "Genre" | "MusicGenre" | "Photo" | "PhotoAlbum"
                 );
                 let facet = match item.kind.as_str() {
                     "Genre" | "MusicGenre" => Some(0),
@@ -2012,6 +2023,8 @@ impl Desktop {
                             cx.open_url(url)
                         } else if extras && let Page::Details(parent) = &app.page {
                             app.go(Page::Extras(parent.clone(), title.clone()), cx)
+                        } else if photo && let Some((_, items)) = app.content.rows.get(index) {
+                            app.open_photos(items.clone(), &id, false, window, cx)
                         } else {
                             app.open(id.clone(), cx)
                         }
@@ -2106,6 +2119,9 @@ impl Render for Desktop {
                     }
                     cx.stop_propagation();
                     cx.notify()
+                } else if app.photos.is_some() {
+                    cx.stop_propagation();
+                    app.photo_key(&event.keystroke.key, window, cx);
                 } else if event.keystroke.key == "f11" || (event.keystroke.key == "escape" && window.is_fullscreen()) {
                     window.toggle_fullscreen();
                     cx.notify();
@@ -3737,6 +3753,7 @@ impl Render for Desktop {
         let bar = self.video.as_ref().filter(|v| v.minimized).map(|v| v.bar(window, cx));
         let root = root
             .children(bar)
+            .children(self.photo_view(window, cx))
             .children(self.media_overlay(window, cx))
             .children(self.plugins.dialog(cx));
         #[cfg(target_os = "android")]

@@ -172,7 +172,9 @@ impl Desktop {
     }
 
     pub(super) fn steering(&self) -> bool {
-        self.steer && self.video.as_ref().is_none_or(|v| v.minimized || v.controls_visible)
+        self.steer
+            && self.video.as_ref().is_none_or(|v| v.minimized || v.controls_visible)
+            && self.photos.as_ref().is_none_or(|p| p.controls)
     }
 
     fn step(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -188,7 +190,9 @@ impl Desktop {
         let target = match current {
             Some(current) => next(&stops, &current, key),
             None => {
-                let from = if self.watching() {
+                let from = if self.photos.is_some() {
+                    point(view.width / 2., px(0.))
+                } else if self.watching() {
                     point(view.width / 2., view.height * 0.9)
                 } else {
                     window.mouse_position()
@@ -338,6 +342,33 @@ impl Desktop {
             cx.notify();
             return;
         }
+        if self.photos.is_some() {
+            match key {
+                "left" | "right" | "enter" if !steering => {
+                    self.photo_key(if key == "enter" { "space" } else { key }, window, cx);
+                }
+                "up" | "down" if !steering => {
+                    self.steer = false;
+                    self.show_photo_controls(cx);
+                    cx.on_next_frame(window, |_, window, cx| {
+                        cx.on_next_frame(window, |app, window, cx| app.step("up", window, cx));
+                    });
+                }
+                "up" | "down" | "left" | "right" | "enter" => {
+                    if key == "enter" {
+                        self.click(window, cx);
+                    } else {
+                        self.step(key, window, cx);
+                    }
+                    self.show_photo_controls(cx);
+                }
+                "escape" if steering => self.steer = false,
+                _ => return forward(window, cx),
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let on_seek_bar = steering
             && self.watching()
             && self
@@ -363,6 +394,18 @@ impl Desktop {
     }
 
     fn run(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.photos.is_some()
+            && let Some(key) = match name {
+                "Play or pause" => Some("space"),
+                "Stop" => Some("escape"),
+                "Rewind" | "Previous" => Some("left"),
+                "Fast forward" | "Next" => Some("right"),
+                "Playback info" => Some("info"),
+                _ => None,
+            }
+        {
+            return self.photo_key(key, window, cx);
+        }
         let Some(video) = &mut self.video else {
             return self.shortcut(name, window, cx);
         };
