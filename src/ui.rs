@@ -1437,7 +1437,7 @@ impl Desktop {
             for (n, item) in items.iter().enumerate() {
                 let id = item.id.clone();
                 let title = item.name.clone();
-                let (caption, sub, links) = if item.kind == "Episode" {
+                let (caption, sub) = if item.kind == "Episode" {
                     let series = item.series_name.as_deref().unwrap_or_default();
                     let mut lines = settings
                         .ui
@@ -1458,22 +1458,37 @@ impl Desktop {
                             item.index_number.unwrap_or_default(),
                         )
                     });
-                    if first.trim().is_empty() {
+                    if first.0.trim().is_empty() {
                         std::mem::swap(&mut first, &mut second);
-                        lines.swap(0, 1);
                     }
-                    if first.trim().is_empty() {
-                        first = title.clone();
+                    if first.0.trim().is_empty() {
+                        first.0 = title.clone();
                     }
-                    (
-                        first,
-                        (!second.trim().is_empty()).then_some(second),
-                        lines.map(|line| !series.is_empty() && line.contains("{series}")),
-                    )
-                } else if home && name.starts_with("Latest ") && item.kind == "Series" {
-                    (title.clone(), Some("Updated".into()), [false; 2])
+                    (first, (!second.0.trim().is_empty()).then_some(second))
                 } else {
-                    (title.clone(), item.production_year.map(|v| v.to_string()), [false; 2])
+                    let years = if item.kind == "Series" {
+                        browse::series_caption(item, home && name.starts_with("Latest ") && !settings.ui.hide_updated)
+                    } else {
+                        item.production_year.map(|v| v.to_string())
+                    };
+                    ((title.clone(), Vec::new()), years.map(|y| (y, Vec::new())))
+                };
+                let weak = cx.weak_entity();
+                let caption_text = |(text, links): (String, Vec<std::ops::Range<usize>>), line: usize| {
+                    let Some(series) = item
+                        .series_id
+                        .clone()
+                        .filter(|id| !links.is_empty() && !id.is_empty() && id != &item.id)
+                    else {
+                        return text.into_any_element();
+                    };
+                    let app = weak.clone();
+                    InteractiveText::new(("series-caption", line), StyledText::new(text))
+                        .on_click(links, move |_, _, cx| {
+                            cx.stop_propagation();
+                            let _ = app.update(cx, |app, cx| app.open(series.clone(), cx));
+                        })
+                        .into_any_element()
                 };
                 let picture = self.picture(item, wide, Some((index, n, cx)));
                 let path = if wide {
@@ -1524,7 +1539,7 @@ impl Desktop {
                         div()
                             .when(list, |d| d.flex_1().min_w_0())
                             .child({
-                                let label = self.styles.apply(
+                                self.styles.apply(
                                     div()
                                         .mt_1()
                                         .when_else(
@@ -1532,27 +1547,20 @@ impl Desktop {
                                             |d| d.text_lg().font_weight(FontWeight::MEDIUM),
                                             |d| d.text_ellipsis(),
                                         )
-                                        .child(caption),
+                                        .child(caption_text(caption, 0)),
                                     "card > cardBox > cardText",
-                                );
-                                if links[0] {
-                                    Self::series_link(label, item, false, cx)
-                                } else {
-                                    label.into_any_element()
-                                }
+                                )
                             })
                             .when_some(sub, |el, subtitle| {
-                                let year_caption = item.kind != "Episode"
-                                    && item.production_year.is_some_and(|year| year.to_string() == subtitle);
                                 let label = self.styles.apply(
                                     div()
                                         .text_sm()
                                         .text_ellipsis()
                                         .text_color(rgb(0xa9a9a9))
-                                        .child(subtitle),
+                                        .child(caption_text(subtitle, 1)),
                                     "card > cardBox > cardText cardText-secondary",
                                 );
-                                let label = if year_caption {
+                                el.child(if item.kind != "Episode" {
                                     match settings.ui.year_alignment.as_str() {
                                         "Center" => label.text_center(),
                                         "Right" => label.text_right(),
@@ -1560,12 +1568,7 @@ impl Desktop {
                                     }
                                 } else {
                                     label
-                                };
-                                if links[1] {
-                                    el.child(Self::series_link(label, item, true, cx))
-                                } else {
-                                    el.child(label)
-                                }
+                                })
                             })
                             .when(list, |d| {
                                 d.when_some(item.overview.clone(), |d, text| {
@@ -2150,7 +2153,7 @@ impl Render for Desktop {
                                 menu
                             });
                         let example = patterns
-                            .map(|pattern| browse::episode_label(&pattern, "Ghost Hunt", "Example Series", 2, 3));
+                            .map(|pattern| browse::episode_label(&pattern, "Ghost Hunt", "Example Series", 2, 3).0);
                         let app = cx.weak_entity();
                         let hidden = settings.ui.hidden_episode_info.clone();
                         let example_date = jiff::civil::date(2026, 4, 17);
@@ -2223,6 +2226,16 @@ impl Render for Desktop {
                                             .justify_between()
                                             .child(div().text_sm().opacity(0.8).child("Cards per row"))
                                             .child(layout),
+                                    )
+                                    .child(
+                                        Self::media_selector(
+                                            "Latest shows",
+                                            vec![(false, "Updated · Years".into()), (true, "Years only".into())],
+                                            settings.ui.hide_updated,
+                                            |app, hide| app.store.update(|s| s.ui.hide_updated = hide),
+                                            cx,
+                                        )
+                                        .justify_between(),
                                     )
                                     .child(
                                         Self::media_selector(

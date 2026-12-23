@@ -79,20 +79,33 @@ pub fn end_time(now: &jiff::Zoned, duration: f64, position: f64) -> Option<Strin
     Some(format!("Ends at {}", end.strftime("%-I:%M %p")))
 }
 
-pub fn episode_label(mut pattern: &str, title: &str, series: &str, season: i32, episode: i32) -> String {
+pub fn episode_label(
+    mut pattern: &str,
+    title: &str,
+    series: &str,
+    season: i32,
+    episode: i32,
+) -> (String, Vec<std::ops::Range<usize>>) {
     use std::fmt::Write;
 
     let mut text = String::new();
+    let mut links = Vec::new();
     while let Some((prefix, rest)) = pattern.split_once('{') {
         text.push_str(prefix);
         let Some((field, tail)) = rest.split_once('}') else {
             text.push('{');
             text.push_str(rest);
-            return text;
+            return (text, links);
         };
         match field {
             "title" => text.push_str(title),
-            "series" => text.push_str(series),
+            "series" => {
+                let start = text.len();
+                text.push_str(series);
+                if !series.trim().is_empty() {
+                    links.push(start..text.len());
+                }
+            }
             "season" => write!(text, "{season}").unwrap(),
             "episode" => write!(text, "{episode}").unwrap(),
             "season:02" => write!(text, "{season:02}").unwrap(),
@@ -102,7 +115,28 @@ pub fn episode_label(mut pattern: &str, title: &str, series: &str, season: i32, 
         pattern = tail;
     }
     text.push_str(pattern);
-    text
+    (text, links)
+}
+
+pub fn series_caption(item: &Item, updated: bool) -> Option<String> {
+    let years = release_date(item, "%Y").map(|start| {
+        let end = item
+            .end_date
+            .as_deref()
+            .and_then(|v| v.get(..10))
+            .and_then(|v| v.parse::<jiff::civil::Date>().ok())
+            .map(|v| v.year().to_string());
+        match end {
+            Some(end) if end > start => format!("{start} - {end}"),
+            None if item.status.as_deref() == Some("Continuing") => format!("{start} - Present"),
+            _ => start,
+        }
+    });
+    if updated {
+        Some(years.map_or_else(|| "Updated".to_owned(), |years| format!("Updated · {years}")))
+    } else {
+        years
+    }
 }
 
 impl LibraryOptions {
@@ -532,6 +566,20 @@ mod tests {
     }
 
     #[test]
+    fn series_years_can_hide_the_update_label() {
+        let mut item = Item::default();
+        assert_eq!(series_caption(&item, false), None);
+        item.production_year = Some(2020);
+        assert_eq!(series_caption(&item, true).as_deref(), Some("Updated · 2020"));
+        item.status = Some("Continuing".into());
+        assert_eq!(series_caption(&item, false).as_deref(), Some("2020 - Present"));
+        item.end_date = Some("2024-02-09T00:00:00Z".into());
+        assert_eq!(series_caption(&item, true).as_deref(), Some("Updated · 2020 - 2024"));
+        item.end_date = Some("2020-12-09".into());
+        assert_eq!(series_caption(&item, false).as_deref(), Some("2020"));
+    }
+
+    #[test]
     fn metadata_uses_calendar_date_and_remaining_runtime() {
         let mut item: Item = serde_json::from_str(r#"{"PremiereDate":"2026-04-17T00:00:00Z"}"#).unwrap();
         for (format, expected) in DATE_FORMATS.iter().zip([
@@ -554,11 +602,15 @@ mod tests {
 
     #[test]
     fn episode_labels_allow_custom_order_and_literal_title_text() {
-        let label = |pattern| episode_label(pattern, "Ghost Hunt", "Example", 2, 3);
+        let label = |pattern| episode_label(pattern, "Ghost Hunt", "Example", 2, 3).0;
         assert_eq!(label(EPISODE_PRESETS[0].1[0]), "S2 E3 · Ghost Hunt");
         assert_eq!(label("{series} / {episode:02} / {season:02}"), "Example / 03 / 02");
+        let (text, links) = episode_label("{title} · S{season} E{episode} · {series} / {series}", "春", "春", 2, 3);
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].start, "春 · S2 E3 · ".len());
+        assert!(links.iter().all(|r| &text[r.clone()] == "春"));
         assert_eq!(label(""), "");
-        assert_eq!(episode_label("{title}", "{episode}", "", 1, 2), "{episode}");
+        assert_eq!(episode_label("{title}", "{episode}", "", 1, 2).0, "{episode}");
         assert_eq!(label("{unknown} {"), "{unknown} {");
     }
 
