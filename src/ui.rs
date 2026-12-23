@@ -1,11 +1,33 @@
 use super::*;
 use gpui_kit::component::{
-    button::Button,
+    button::{Button, ButtonVariants},
     input::Input,
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
 };
 use jfc_core::api::{ImageKind, ImageOptions};
-use jfc_core::store::{EpisodeArtwork, OriginalTitle};
+use jfc_core::store::{EpisodeArtwork, OriginalTitle, Placement, SubtitleMode};
+
+use gpui_kit::assets::IconName;
+
+const SHORTCUTS: &[(&str, IconName, Placement)] = &[
+    ("Home", IconName::House, Placement::Text),
+    ("Favorites", IconName::Star, Placement::Text),
+    ("Themes", IconName::Palette, Placement::Text),
+    ("Plugins", IconName::Puzzle, Placement::Text),
+    ("Settings", IconName::Settings, Placement::Text),
+    ("Client Settings", IconName::MonitorCog, Placement::Menu),
+    ("Fullscreen", IconName::Maximize, Placement::BesideAvatar),
+    ("Search", IconName::Search, Placement::BesideAvatar),
+];
+
+fn placement(ui: &jfc_core::store::Ui, label: &str, default: Placement) -> Placement {
+    match (label, ui.header.get(label).copied().unwrap_or(default)) {
+        ("Home", Placement::Menu | Placement::Hidden | Placement::BesideAvatar) | ("Settings", Placement::Hidden) => {
+            Placement::Icon
+        }
+        (_, value) => value,
+    }
+}
 
 pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
@@ -67,6 +89,57 @@ fn brand(window: &mut Window, cx: &mut App, name: &str) -> Div {
 }
 
 impl Desktop {
+    fn shortcut(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match label {
+            "Home" => self.go(Page::Home, cx),
+            "Favorites" => self.go(Page::Favorites, cx),
+            "Themes" => self.go(Page::Themes, cx),
+            "Plugins" => self.go(Page::Plugins, cx),
+            "Settings" | "Client Settings" | "Profile" => {
+                self.section = match label {
+                    "Profile" => SettingsSection::Profile,
+                    "Client Settings" => SettingsSection::Header,
+                    _ => SettingsSection::Playback,
+                };
+                self.go(Page::Settings, cx);
+            }
+            "Search" => {
+                if !matches!(self.page, Page::Search(_)) {
+                    self.go(Page::Search(self.search.read(cx).value().trim().to_owned()), cx);
+                }
+                self.search.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            "Fullscreen" => {
+                window.toggle_fullscreen();
+                cx.notify();
+            }
+            "Select Server" | "Sign Out" => {
+                self.plugins.session(None);
+                let logout = label == "Sign Out";
+                if let Some(client) = self.client.take()
+                    && logout
+                {
+                    cx.background_spawn(async move {
+                        let _ = client.logout();
+                    })
+                    .detach();
+                }
+                self.store.update(|s| {
+                    let id = s.active_server.take();
+                    if logout {
+                        s.servers.retain(|v| Some(&v.id) != id.as_ref());
+                    }
+                });
+                self.avatar = None;
+                self.libraries.clear();
+                self.search.update(cx, |field, cx| field.set_value("", window, cx));
+                self.go(Page::Home, cx);
+            }
+            "Exit Application" => cx.quit(),
+            _ => {}
+        }
+    }
+
     fn library_profile(&self) -> &str {
         self.cache_dir.file_name().and_then(|s| s.to_str()).unwrap_or_default()
     }
@@ -298,11 +371,15 @@ impl Desktop {
                     .justify_center()
                     .cursor_pointer()
                     .bg(rgba(0x101010dc))
-                    .text_color(rgb(if favorite { 0xff5465 } else { 0xffffff }))
+                    .text_color(rgb(if favorite { 0xffcf57 } else { 0xffffff }))
                     .invisible()
                     .group_hover("media-card", |s| s.visible())
                     .hover(|s| s.bg(rgb(0x383838)))
-                    .child(if favorite { "♥" } else { "♡" })
+                    .child(svg().size_4().path(if favorite {
+                        "icons/star-fill.svg"
+                    } else {
+                        "icons/star.svg"
+                    }))
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(if favorite {
                             "Remove from favorites"
@@ -385,7 +462,7 @@ impl Desktop {
         label: &'static str,
         choices: Vec<(T, String)>,
         current: T,
-        select: fn(&mut Desktop, T),
+        select: impl Fn(&mut Desktop, T) + Copy + 'static,
         cx: &Context<Self>,
     ) -> Div {
         let name = choices
@@ -403,7 +480,7 @@ impl Desktop {
         }
         let app = cx.weak_entity();
         row.child(
-            Button::new(label)
+            Button::new(format!("selector-{label}"))
                 .label(name)
                 .max_w(rems(31.))
                 .min_w_0()
@@ -573,7 +650,6 @@ impl Desktop {
                                     media_source_id: source.clone(),
                                     audio_stream_index: app.selected_audio,
                                     subtitle_stream_index: app.selected_subtitle,
-                                    ..Default::default()
                                 },
                                 window,
                                 cx,
@@ -641,10 +717,12 @@ impl Desktop {
                     label,
                     choices,
                     current,
-                    if audio {
-                        |app, index| app.selected_audio = index
-                    } else {
-                        |app, index| app.selected_subtitle = index
+                    move |app, index| {
+                        if audio {
+                            app.selected_audio = index;
+                        } else {
+                            app.selected_subtitle = index;
+                        }
                     },
                     cx,
                 ));
@@ -666,7 +744,11 @@ impl Desktop {
                 true,
                 item.user_data.is_favorite,
                 "Favorite",
-                "icons/heart.svg",
+                if item.user_data.is_favorite {
+                    "icons/star-fill.svg"
+                } else {
+                    "icons/star.svg"
+                },
                 if item.user_data.is_favorite {
                     "Remove from favorites"
                 } else {
@@ -678,7 +760,7 @@ impl Desktop {
             actions = actions.child(
                 action(label, icon, tip)
                     .when(active, |b| {
-                        b.text_color(rgb(if favorite { 0xff5465 } else { 0x00b4ed }))
+                        b.text_color(rgb(if favorite { 0xffcf57 } else { 0x00b4ed }))
                     })
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.change_flag(id.clone(), favorite, !active, cx);
@@ -701,7 +783,10 @@ impl Desktop {
                 .dropdown_menu(move |menu, _, _| {
                     let target = app.clone();
                     let menu = menu.item(PopupMenuItem::new("Settings").on_click(move |_, _, cx| {
-                        let _ = target.update(cx, |app, cx| app.go(Page::Settings, cx));
+                        let _ = target.update(cx, |app, cx| {
+                            app.section = SettingsSection::Details;
+                            app.go(Page::Settings, cx)
+                        });
                     }));
                     if episode {
                         Self::metadata_menu(menu.separator(), app.clone(), &hidden)
@@ -1036,11 +1121,21 @@ impl Desktop {
         }
         let rows = std::mem::take(&mut self.content.rows);
         let settings = self.store.get();
+        let previous_rows = self.shelves.len();
         self.shelves.resize_with(rows.len(), ScrollHandle::new);
         for (index, (name, items)) in rows.iter().enumerate() {
             let home = self.page == Page::Home;
             let library = home && index == 0;
-            let wide = library || matches!(name.as_str(), "Continue Watching" | "Next Up" | "Episodes");
+            let season_row =
+                name.starts_with("More from ") && self.content.item.as_ref().is_some_and(|item| item.kind == "Episode");
+            let wide = library || season_row || matches!(name.as_str(), "Continue Watching" | "Next Up" | "Episodes");
+            if season_row
+                && index >= previous_rows
+                && let Some(current) = self.content.item.as_ref()
+                && let Some(position) = items.iter().position(|ep| ep.id == current.id)
+            {
+                self.shelves[index].scroll_to_item(position);
+            }
             let scale = window.rem_size() / px(16.);
             let area = f32::from(window.viewport_size().width) / scale - if index_bar.is_some() { 112. } else { 64. };
             let list = name == "Episodes" && settings.ui.episode_list;
@@ -1055,7 +1150,7 @@ impl Desktop {
             let width = ((area + 14.) / cols - 14.).floor();
             let image_width = if list { (area * 0.34).clamp(80., 320.) } else { width };
             let mut row = div().id(("row", index)).flex().gap(rems(0.875)).py_2().when_else(
-                home,
+                home || season_row,
                 |d| {
                     d.overflow_x_scroll()
                         .restrict_scroll_to_axis()
@@ -1211,7 +1306,7 @@ impl Desktop {
                     "sectionTitle",
                 ),
             );
-            if home && items.len() > cols as usize {
+            if (home || season_row) && items.len() > cols as usize {
                 for (id, glyph, direction) in [("previous", "\u{e76b}", 1.), ("next", "\u{e76c}", -1.)] {
                     let handle = self.shelves[index].clone();
                     heading = heading.child(icon(id, glyph).h_8().on_click(cx.listener(move |_, _, _, cx| {
@@ -1344,7 +1439,25 @@ impl Render for Desktop {
                     .flatten()
                     .filter_map(|id| self.libraries.iter().find(|(key, _)| key == id))
                     .collect::<Vec<_>>();
-                let stacked = width < 770. || (!pins.is_empty() && width < 990. + 180. * pins.len() as f32);
+                let shortcuts: Vec<_> = SHORTCUTS
+                    .iter()
+                    .map(|&(label, glyph, default)| (label, glyph, placement(&settings.ui, label, default)))
+                    .collect();
+                let right_count = shortcuts
+                    .iter()
+                    .filter(|(label, _, pos)| {
+                        *pos == Placement::BesideAvatar || (*label == "Settings" && *pos == Placement::Menu)
+                    })
+                    .count();
+                let center_width: usize = shortcuts
+                    .iter()
+                    .map(|(label, _, pos)| match pos {
+                        Placement::Text => 48 + label.len() * 9,
+                        Placement::Icon => 56,
+                        _ => 0,
+                    })
+                    .sum();
+                let stacked = width < (center_width + 180 * pins.len() + 2 * (100 + 48 * right_count).max(210)) as f32;
                 let mut header = div()
                     .flex()
                     .items_center()
@@ -1361,121 +1474,164 @@ impl Render for Desktop {
                     .when(!self.history.is_empty(), |d| {
                         d.child(icon("back", "\u{e72b}").on_click(cx.listener(|app, _, _, cx| app.back(cx))))
                     })
-                    .when(!compact, |d| {
-                        d.child(
-                            brand(
-                                window,
-                                cx,
-                                settings
-                                    .active()
-                                    .map(|s| s.name.trim())
-                                    .filter(|n| !n.is_empty())
-                                    .unwrap_or("Jellyfin"),
-                            )
-                            .id("brand-home")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|app, _, _, cx| app.go(Page::Home, cx))),
+                    .child(
+                        brand(
+                            window,
+                            cx,
+                            settings
+                                .active()
+                                .map(|s| s.name.trim())
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or("Jellyfin"),
                         )
-                    });
+                        .id("brand-home")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|app, _, _, cx| app.go(Page::Home, cx))),
+                    );
                 let mut tabs = div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .when(stacked, |d| d.w_full().flex_wrap().justify_center());
-                let mut pages = vec![
-                    ("Home".to_owned(), Page::Home),
-                    ("Favorites".to_owned(), Page::Favorites),
-                ];
-                pages.extend(pins.into_iter().map(|(id, name)| {
-                    (
-                        name.clone(),
-                        Page::Library(id.clone(), name.clone(), Default::default()),
-                    )
-                }));
-                pages.extend([
-                    ("Themes".to_owned(), Page::Themes),
-                    ("Plugins".to_owned(), Page::Plugins),
-                    ("Settings".to_owned(), Page::Settings),
-                ]);
-                for (i, (label, page)) in pages.into_iter().enumerate() {
-                    let active = self.page == page
-                        || matches!((&self.page, &page), (Page::Library(a, ..), Page::Library(b, ..)) if a == b);
-                    tabs = tabs.child(
-                        self.styles
-                            .apply(
-                                button(("tab", i), label)
-                                    .max_w(rems(11.))
-                                    .truncate()
-                                    .px_3()
-                                    .bg(transparent_black())
-                                    .when(active, |d| d.bg(rgb(0x404040)).text_color(white()))
-                                    .when(self.styles.elegant, |d| {
-                                        d.rounded_full()
-                                            .border_0()
-                                            .h_8()
-                                            .text_sm()
-                                            .px_5()
-                                            .bg(rgb(if active { 0xe0e6ed } else { 0x101726 }))
-                                            .text_color(rgb(if active { 0x121926 } else { 0xe0e6ed }))
-                                    }),
-                                if active {
-                                    "skinHeader > headerTabs > emby-tabs > emby-tab-button emby-tab-button-active"
-                                } else {
-                                    "skinHeader > headerTabs > emby-tabs > emby-tab-button"
-                                },
-                            )
-                            .when(active, |d| self.styles.accent(d))
-                            .when(compact, |d| d.px_2().text_sm())
-                            .on_click(cx.listener(move |app, _, _, cx| app.go(page.clone(), cx))),
-                    );
-                }
-                let right = div()
+                let mut right = div()
                     .flex_1()
                     .min_w_0()
                     .items_center()
                     .justify_end()
                     .flex()
-                    .gap_2()
-                    .child(
-                        icon("search", "\u{e721}")
-                            .when(self.styles.elegant || compact, |d| d.size_8().text_base())
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                if !matches!(app.page, Page::Search(_)) {
-                                    app.go(Page::Search(app.search.read(cx).value().trim().to_owned()), cx);
-                                }
-                                app.search.read(cx).focus_handle(cx).focus(window, cx);
-                            })),
-                    )
-                    .child(
-                        icon(
-                            "fullscreen",
-                            if window.is_fullscreen() { "\u{e73f}" } else { "\u{e740}" },
+                    .gap_1()
+                    .when(stacked, |d| d.flex_none().max_w(relative(0.8)).flex_wrap());
+                let style_tab = |tab: Stateful<Div>, active: bool| {
+                    self.styles
+                        .apply(
+                            tab.max_w(rems(11.))
+                                .truncate()
+                                .px_3()
+                                .bg(transparent_black())
+                                .when(active, |d| d.bg(rgb(0x404040)).text_color(white()))
+                                .when(self.styles.elegant, |d| {
+                                    d.rounded_full()
+                                        .border_0()
+                                        .h_8()
+                                        .text_sm()
+                                        .px_5()
+                                        .bg(rgb(if active { 0xe0e6ed } else { 0x101726 }))
+                                        .text_color(rgb(if active { 0x121926 } else { 0xe0e6ed }))
+                                }),
+                            if active {
+                                "skinHeader > headerTabs > emby-tabs > emby-tab-button emby-tab-button-active"
+                            } else {
+                                "skinHeader > headerTabs > emby-tabs > emby-tab-button"
+                            },
                         )
-                        .when(self.styles.elegant || compact, |d| d.size_8().text_base())
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.toggle_fullscreen();
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        button("logout", "Sign Out")
-                            .when(self.styles.elegant || compact, |d| d.h_8().text_sm().px_2())
-                            .bg(transparent_black())
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.plugins.session(None);
-                                if let Some(client) = app.client.take() {
-                                    cx.background_spawn(async move {
-                                        let _ = client.logout();
-                                    })
-                                    .detach()
-                                }
-                                app.store.update(|s| {
-                                    let id = s.active_server.take();
-                                    s.servers.retain(|v| Some(&v.id) != id.as_ref())
-                                });
-                                app.go(Page::Home, cx);
-                            })),
+                        .when(active, |d| self.styles.accent(d))
+                        .when(compact, |d| d.px_2().text_sm())
+                };
+                let mut entries = vec![Some(("Profile", IconName::CircleUser))];
+                for &(label, glyph, pos) in &shortcuts {
+                    if label == "Themes" {
+                        for (i, (id, name)) in pins.iter().enumerate() {
+                            let active = matches!(&self.page, Page::Library(key, ..) if key == id);
+                            let page = Page::Library(id.clone(), name.clone(), Default::default());
+                            tabs = tabs.child(
+                                style_tab(button(("library-tab", i), name.clone()), active)
+                                    .on_click(cx.listener(move |app, _, _, cx| app.go(page.clone(), cx))),
+                            );
+                        }
+                    }
+                    if pos == Placement::Menu {
+                        entries.push(Some((label, glyph)));
+                    }
+                    if pos == Placement::BesideAvatar || (label == "Settings" && pos == Placement::Menu) {
+                        right = right.child(
+                            button(label, "")
+                                .size_9()
+                                .px_0()
+                                .rounded_full()
+                                .bg(transparent_black())
+                                .child(svg().path(glyph.path()).size_5())
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                                })
+                                .on_click(cx.listener(move |app, _, window, cx| app.shortcut(label, window, cx))),
+                        );
+                    }
+                    if !matches!(pos, Placement::Text | Placement::Icon) {
+                        continue;
+                    }
+                    let active = match self.page {
+                        Page::Home => label == "Home",
+                        Page::Favorites => label == "Favorites",
+                        Page::Themes => label == "Themes",
+                        Page::Plugins => label == "Plugins",
+                        Page::Settings => label == "Settings",
+                        Page::Search(_) => label == "Search",
+                        _ => false,
+                    };
+                    let tab = if pos == Placement::Icon {
+                        button(label, "")
+                            .child(svg().path(glyph.path()).size_5())
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                            })
+                    } else {
+                        button(label, label)
+                    };
+                    tabs = tabs.child(
+                        style_tab(tab, active)
+                            .on_click(cx.listener(move |app, _, window, cx| app.shortcut(label, window, cx))),
                     );
+                }
+                entries.extend([
+                    None,
+                    Some(("Select Server", IconName::Server)),
+                    Some(("Sign Out", IconName::LogOut)),
+                    None,
+                    Some(("Exit Application", IconName::Power)),
+                ]);
+                let target = cx.weak_entity();
+                let username = settings.active().map(|s| s.user_name.clone()).unwrap_or_default();
+                let avatar = self.avatar.clone().and_then(|url| self.artwork(url));
+                let face = match avatar {
+                    Some(image) => img(image)
+                        .size_9()
+                        .rounded_full()
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element(),
+                    None => div()
+                        .size_9()
+                        .rounded_full()
+                        .bg(rgb(0x405166))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(username.chars().next().unwrap_or('?').to_uppercase().to_string())
+                        .into_any_element(),
+                };
+                right = right.child(
+                    Button::new("account")
+                        .ghost()
+                        .size_10()
+                        .p_0()
+                        .rounded_full()
+                        .tooltip(username)
+                        .child(face)
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for entry in &entries {
+                                if let Some((label, glyph)) = *entry {
+                                    let target = target.clone();
+                                    menu = menu.item(PopupMenuItem::new(label).icon(glyph).on_click(
+                                        move |_, window, cx| {
+                                            let _ = target.update(cx, |app, cx| app.shortcut(label, window, cx));
+                                        },
+                                    ));
+                                } else {
+                                    menu = menu.separator();
+                                }
+                            }
+                            menu
+                        }),
+                );
                 header = if stacked {
                     header
                         .flex_col()
@@ -1580,6 +1736,16 @@ impl Render for Desktop {
                         .mb_5()
                         .child(brand(window, cx, "Jellyfin")),
                 );
+                for (i, server) in self.store.get().servers.iter().enumerate() {
+                    let server = server.clone();
+                    form = form.child(
+                        button(("server", i), format!("{} · {}", server.name, server.user_name))
+                            .truncate()
+                            .on_click(
+                                cx.listener(move |app, _, window, cx| app.login(Some(server.clone()), window, cx)),
+                            ),
+                    );
+                }
                 for (label, input) in [
                     ("Server", &self.address),
                     ("Username", &self.username),
@@ -1618,8 +1784,21 @@ impl Render for Desktop {
                     .child(self.styles.apply(form.flex_shrink_0(), "readOnlyContent loginPage"))
                     .into_any_element()
             } else {
-                match self.page {
-                    Page::Settings => {
+                use SettingsSection::*;
+                let in_settings = self.page == Page::Settings;
+                let narrow = window.viewport_size().width / window.rem_size() < 43.;
+                let sidebar_width = if in_settings && !narrow { 12. } else { 0. };
+                let view = match (&self.page, self.section) {
+                    (Page::Themes, _) | (Page::Settings, Themes) => self.styles.view(window, cx),
+                    (Page::Plugins, _) | (Page::Settings, Plugins) => div()
+                        .id("plugins-page")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .px_8()
+                        .py_4()
+                        .child(self.plugins.view(window, sidebar_width, cx))
+                        .into_any_element(),
+                    (Page::Settings, section) => {
                         let settings = self.store.get();
                         let columns = settings.ui.media_columns;
                         let selected = match columns {
@@ -1730,168 +1909,262 @@ impl Render for Desktop {
                         let app = cx.weak_entity();
                         let hidden = settings.ui.hidden_episode_info.clone();
                         let example_date = jiff::civil::date(2026, 4, 17);
-                        let mut panel = div()
-                            .w_full()
-                            .max_w(rems(42.))
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(div().text_2xl().mb_3().child("Details"))
-                            .child(
-                                Self::media_selector(
-                                    "Actions",
-                                    vec![(true, "Icons".into()), (false, "Text".into())],
-                                    settings.ui.action_icons,
-                                    |app, icons| app.store.update(|s| s.ui.action_icons = icons),
-                                    cx,
+                        let panel = div().w_full().max_w(rems(42.)).flex().flex_col().gap_2();
+                        let panel = match section {
+                            Details => panel
+                                .child(div().text_2xl().mb_3().child("Details"))
+                                .child(
+                                    Self::media_selector(
+                                        "Actions",
+                                        vec![(true, "Icons".into()), (false, "Text".into())],
+                                        settings.ui.action_icons,
+                                        |app, icons| app.store.update(|s| s.ui.action_icons = icons),
+                                        cx,
+                                    )
+                                    .justify_between(),
                                 )
-                                .justify_between(),
-                            )
-                            .child(
-                                Self::media_selector(
-                                    "Original title",
-                                    vec![
-                                        (OriginalTitle::Original, "Original".into()),
-                                        (OriginalTitle::Romaji, "Romaji".into()),
-                                        (OriginalTitle::Both, "Original and romaji".into()),
-                                        (OriginalTitle::Hidden, "Hidden".into()),
-                                    ],
-                                    settings.ui.original_title,
-                                    |app, mode| app.store.update(|s| s.ui.original_title = mode),
-                                    cx,
+                                .child(
+                                    Self::media_selector(
+                                        "Original title",
+                                        vec![
+                                            (OriginalTitle::Original, "Original".into()),
+                                            (OriginalTitle::Romaji, "Romaji".into()),
+                                            (OriginalTitle::Both, "Original and romaji".into()),
+                                            (OriginalTitle::Hidden, "Hidden".into()),
+                                        ],
+                                        settings.ui.original_title,
+                                        |app, mode| app.store.update(|s| s.ui.original_title = mode),
+                                        cx,
+                                    )
+                                    .justify_between(),
                                 )
-                                .justify_between(),
-                            )
-                            .child(
-                                Self::media_selector(
-                                    "Date format",
-                                    browse::DATE_FORMATS
-                                        .iter()
-                                        .map(|&format| (format.to_owned(), example_date.strftime(format).to_string()))
-                                        .collect(),
-                                    settings.ui.date_format.clone(),
-                                    |app, format| app.store.update(|s| s.ui.date_format = format),
-                                    cx,
+                                .child(
+                                    Self::media_selector(
+                                        "Date format",
+                                        browse::DATE_FORMATS
+                                            .iter()
+                                            .map(|&format| {
+                                                (format.to_owned(), example_date.strftime(format).to_string())
+                                            })
+                                            .collect(),
+                                        settings.ui.date_format.clone(),
+                                        |app, format| app.store.update(|s| s.ui.date_format = format),
+                                        cx,
+                                    )
+                                    .justify_between(),
                                 )
-                                .justify_between(),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child("Episode metadata")
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child("Episode metadata")
+                                        .child(
+                                            Button::new("metadata")
+                                                .label("Visible fields")
+                                                .dropdown_caret(true)
+                                                .dropdown_menu(move |menu, _, _| {
+                                                    Self::metadata_menu(menu, app.clone(), &hidden)
+                                                }),
+                                        ),
+                                ),
+                            Media => {
+                                panel
+                                    .child(div().text_2xl().mb_3().child("My Media"))
                                     .child(
-                                        Button::new("metadata")
-                                            .label("Visible fields")
-                                            .dropdown_caret(true)
-                                            .dropdown_menu(move |menu, _, _| {
-                                                Self::metadata_menu(menu, app.clone(), &hidden)
-                                            }),
-                                    ),
-                            )
-                            .child(div().text_2xl().my_3().child("My Media"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child("Cards per row")
-                                    .child(layout),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child("Episode layout")
-                                    .child(layouts),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .justify_between()
-                                    .child("Episode artwork")
-                                    .child(artwork),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .justify_between()
-                                    .child("Quick play")
-                                    .child(quick_play),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child("Episode format")
-                                    .child(presets),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .opacity(0.75)
-                                    .child("{series}   {title}   {season}   {episode}   {season:02}   {episode:02}"),
-                            )
-                            .child(Input::new(&self.episode_lines[0]))
-                            .child(Input::new(&self.episode_lines[1]))
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .bg(rgba(0xffffff0c))
-                                    .child(example[0].clone())
-                                    .child(div().text_sm().opacity(0.75).child(example[1].clone())),
-                            )
-                            .child(div().mt_5().mb_1().text_lg().child("Pin to header"));
-                        if self.loading {
-                            panel = panel.child("Loading...");
-                        }
-                        for (i, (id, name)) in self.libraries.iter().enumerate() {
-                            let pinned = settings
-                                .ui
-                                .pinned_libraries
-                                .get(self.library_profile())
-                                .is_some_and(|pins| pins.contains(id));
-                            let id = id.clone();
-                            panel = panel.child(
-                                button(("pin", i), name.clone())
-                                    .justify_between()
-                                    .child(if pinned { "✓" } else { "+" })
-                                    .when(pinned, |d| self.styles.accent(d.bg(rgb(0x007da5))))
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.store.update(|s| {
-                                            let pins =
-                                                s.ui.pinned_libraries
-                                                    .entry(app.library_profile().to_owned())
-                                                    .or_default();
-                                            if pins.contains(&id) {
-                                                pins.retain(|v| v != &id);
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child("Cards per row")
+                                            .child(layout),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child("Episode layout")
+                                            .child(layouts),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_between()
+                                            .child("Episode artwork")
+                                            .child(artwork),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_between()
+                                            .child("Quick play")
+                                            .child(quick_play),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child("Episode format")
+                                            .child(presets),
+                                    )
+                                    .child(div().text_sm().opacity(0.75).child(
+                                        "{series}   {title}   {season}   {episode}   {season:02}   {episode:02}",
+                                    ))
+                                    .child(Input::new(&self.episode_lines[0]))
+                                    .child(Input::new(&self.episode_lines[1]))
+                                    .child(
+                                        div()
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_md()
+                                            .bg(rgba(0xffffff0c))
+                                            .child(example[0].clone())
+                                            .child(div().text_sm().opacity(0.75).child(example[1].clone())),
+                                    )
+                            }
+                            Profile => {
+                                let mut profile = panel.child(div().text_2xl().mb_3().child("Profile"));
+                                if let Some(server) = settings.active() {
+                                    if let Some(image) = self.avatar.clone().and_then(|url| self.artwork(url)) {
+                                        profile = profile
+                                            .child(img(image).size_24().rounded_full().object_fit(ObjectFit::Cover));
+                                    }
+                                    profile = profile
+                                        .child(div().text_xl().child(server.user_name.clone()))
+                                        .child(server.name.clone())
+                                        .child(div().text_sm().opacity(0.75).child(server.address.clone()));
+                                }
+                                profile
+                            }
+                            Playback => panel
+                                .child(div().text_2xl().mb_3().child("Playback"))
+                                .child(
+                                    Self::media_selector(
+                                        "Autoplay next episode",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.playback.auto_play_next,
+                                        |app, v| app.store.update(|s| s.playback.auto_play_next = v),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Subtitles",
+                                        vec![
+                                            (SubtitleMode::Default, "Default".into()),
+                                            (SubtitleMode::Always, "Always".into()),
+                                            (SubtitleMode::OnlyForced, "Forced only".into()),
+                                            (SubtitleMode::Smart, "Smart".into()),
+                                            (SubtitleMode::None, "Off".into()),
+                                        ],
+                                        settings.playback.subtitle_mode,
+                                        |app, v| app.store.update(|s| s.playback.subtitle_mode = v),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                ),
+                            Header => {
+                                let mut panel = panel.child(div().text_2xl().mb_3().child("Header"));
+                                for &(label, glyph, default) in SHORTCUTS {
+                                    let selected = placement(&settings.ui, label, default);
+                                    let options = [
+                                        (Placement::Text, "Text"),
+                                        (Placement::Icon, "Icon"),
+                                        (Placement::BesideAvatar, "Beside avatar"),
+                                        (
+                                            Placement::Menu,
+                                            if label == "Settings" {
+                                                "Menu + gear"
                                             } else {
-                                                pins.push(id.clone());
-                                            }
-                                        });
-                                        cx.notify();
-                                    })),
-                            );
-                        }
+                                                "User menu"
+                                            },
+                                        ),
+                                        (Placement::Hidden, "Hidden"),
+                                    ];
+                                    let choices = options
+                                        .into_iter()
+                                        .filter(|(pos, _)| match label {
+                                            "Home" => matches!(pos, Placement::Text | Placement::Icon),
+                                            "Settings" => *pos != Placement::Hidden,
+                                            _ => true,
+                                        })
+                                        .map(|(pos, name)| (pos, name.to_owned()))
+                                        .collect();
+                                    panel = panel.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .child(svg().path(glyph.path()).size_4())
+                                            .child(
+                                                Self::media_selector(
+                                                    label,
+                                                    choices,
+                                                    selected,
+                                                    move |app, value| {
+                                                        app.store.update(|s| {
+                                                            s.ui.header.insert(label.into(), value);
+                                                        });
+                                                    },
+                                                    cx,
+                                                )
+                                                .flex_1()
+                                                .justify_between(),
+                                            ),
+                                    );
+                                }
+                                panel = panel.child(div().mt_5().mb_1().text_lg().child("Pin to header"));
+                                if self.loading {
+                                    panel = panel.child("Loading...");
+                                }
+                                for (i, (id, name)) in self.libraries.iter().enumerate() {
+                                    let pinned = settings
+                                        .ui
+                                        .pinned_libraries
+                                        .get(self.library_profile())
+                                        .is_some_and(|pins| pins.contains(id));
+                                    let id = id.clone();
+                                    panel = panel.child(
+                                        button(("pin", i), name.clone())
+                                            .justify_between()
+                                            .child(if pinned { "✓" } else { "+" })
+                                            .when(pinned, |d| self.styles.accent(d.bg(rgb(0x007da5))))
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                app.store.update(|s| {
+                                                    let pins =
+                                                        s.ui.pinned_libraries
+                                                            .entry(app.library_profile().to_owned())
+                                                            .or_default();
+                                                    if pins.contains(&id) {
+                                                        pins.retain(|v| v != &id);
+                                                    } else {
+                                                        pins.push(id.clone());
+                                                    }
+                                                });
+                                                cx.notify();
+                                            })),
+                                    );
+                                }
+                                panel
+                            }
+                            Themes | Plugins => unreachable!(),
+                        };
                         div()
-                            .id("settings")
+                            .id(("settings", section as usize))
                             .size_full()
                             .overflow_y_scroll()
                             .p_8()
                             .child(div().flex().justify_center().child(panel))
                             .into_any_element()
                     }
-                    Page::Themes => self.styles.view(window, cx),
-                    Page::Custom(ref route) => div()
+                    (Page::Custom(route), _) => div()
                         .id("custom-page")
                         .size_full()
                         .overflow_y_scroll()
@@ -1899,19 +2172,76 @@ impl Render for Desktop {
                         .py_4()
                         .child(self.plugins.slot(&format!("page/{route}"), None, cx))
                         .into_any_element(),
-                    Page::Plugins => div()
-                        .id("plugins-page")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .px_8()
-                        .py_4()
-                        .child(self.plugins.view(window, cx))
-                        .into_any_element(),
                     _ => self.library(window, cx),
+                };
+                if in_settings {
+                    let mut nav = div()
+                        .id("sections")
+                        .flex()
+                        .gap_1()
+                        .p_3()
+                        .flex_shrink_0()
+                        .bg(rgba(0x80808012))
+                        .when(narrow, |d| d.w_full().overflow_x_scroll())
+                        .when(!narrow, |d| d.flex_col().w(rems(sidebar_width)).overflow_y_scroll());
+                    for (section, label) in [
+                        (Profile, "Profile"),
+                        (Header, "Header"),
+                        (Playback, "Playback"),
+                        (Details, "Details"),
+                        (Media, "My Media"),
+                        (Themes, "Themes"),
+                        (Plugins, "Plugins"),
+                    ] {
+                        nav = nav.child(
+                            button(("section", section as usize), label)
+                                .flex_shrink_0()
+                                .justify_start()
+                                .bg(if self.section == section {
+                                    rgba(0x88888844)
+                                } else {
+                                    rgba(0)
+                                })
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.section = section;
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    div()
+                        .size_full()
+                        .flex()
+                        .when(narrow, |d| d.flex_col())
+                        .child(nav)
+                        .child(div().flex_1().min_w_0().min_h_0().child(view))
+                        .into_any_element()
+                } else {
+                    view
                 }
             };
             root = root.child(div().flex_1().min_h_0().child(content));
         }
         root.children(self.plugins.dialog(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AssetSource, ClientAssets, Placement, SHORTCUTS, placement};
+
+    #[test]
+    fn required_tabs_stay_accessible() {
+        let mut ui = jfc_core::store::Ui::default();
+        for &(label, icon, default) in SHORTCUTS {
+            assert!(ClientAssets.load(&icon.path()).unwrap().is_some(), "{label}");
+            assert_eq!(placement(&ui, label, default), default);
+            ui.header.insert(label.to_owned(), Placement::Hidden);
+            let expected = if matches!(label, "Home" | "Settings") {
+                Placement::Icon
+            } else {
+                Placement::Hidden
+            };
+            assert_eq!(placement(&ui, label, default), expected);
+        }
     }
 }

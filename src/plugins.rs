@@ -452,7 +452,7 @@ impl Plugins {
         }
     }
 
-    pub fn view(&mut self, window: &mut Window, cx: &mut Context<Desktop>) -> AnyElement {
+    pub fn view(&mut self, window: &mut Window, sidebar_width: f32, cx: &mut Context<Desktop>) -> AnyElement {
         let mut list = div()
             .flex()
             .flex_col()
@@ -508,7 +508,7 @@ impl Plugins {
             }
         }
         list = list.child(links);
-        let columns = ((window.viewport_size().width / window.rem_size() * 16. - 52.) / 280.)
+        let columns = (((window.viewport_size().width / window.rem_size() - sidebar_width) * 16. - 52.) / 280.)
             .floor()
             .clamp(1., 4.) as u16;
         let mut grid = div().grid().grid_cols(columns).gap_3().w_full();

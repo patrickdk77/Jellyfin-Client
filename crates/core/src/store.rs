@@ -179,6 +179,15 @@ pub enum OriginalTitle {
     Hidden,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Placement {
+    Text,
+    Icon,
+    BesideAvatar,
+    Menu,
+    Hidden,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ui {
@@ -186,6 +195,7 @@ pub struct Ui {
     pub episode_list: bool,
     pub episode_artwork: EpisodeArtwork,
     pub resume_quick_play: bool,
+    pub header: BTreeMap<String, Placement>,
     pub action_icons: bool,
     pub original_title: OriginalTitle,
     pub date_format: String,
@@ -210,6 +220,7 @@ impl Default for Ui {
             episode_list: false,
             episode_artwork: EpisodeArtwork::Still,
             resume_quick_play: true,
+            header: BTreeMap::new(),
             action_icons: true,
             original_title: OriginalTitle::Original,
             date_format: "%m/%d/%Y".into(),
@@ -505,6 +516,10 @@ mod tests {
             store.update(|s| s.playback.volume = f64::from(n));
         }
         store.update(|s| s.themes.enabled = vec!["b".into(), "a".into()]);
+        store.update(|s| {
+            s.ui.header.insert("Settings".into(), Placement::Icon);
+            s.ui.header.insert("Plugins".into(), Placement::Menu);
+        });
         let before = store.get();
         drop(store);
         let after = open(dir.path());

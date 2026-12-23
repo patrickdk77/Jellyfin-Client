@@ -56,11 +56,23 @@ struct Requests {
     pending: std::collections::HashSet<String>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum SettingsSection {
+    Profile,
+    Playback,
+    Header,
+    Details,
+    Media,
+    Themes,
+    Plugins,
+}
+
 struct Desktop {
     store: Store,
     styles: Styles,
     plugins: Plugins,
     client: Option<Client>,
+    avatar: Option<String>,
     video: Option<Video>,
     address: Entity<InputState>,
     username: Entity<InputState>,
@@ -75,6 +87,7 @@ struct Desktop {
     downloading: bool,
     #[cfg(windows)]
     installer: Option<update::Installer>,
+    section: SettingsSection,
     page: Page,
     history: Vec<(Page, usize)>,
     offset: usize,
@@ -235,6 +248,7 @@ impl Desktop {
             plugins: Plugins::new(store.dir()),
             store,
             client: None,
+            avatar: None,
             video: None,
             address: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -256,6 +270,7 @@ impl Desktop {
             downloading: false,
             #[cfg(windows)]
             installer: None,
+            section: SettingsSection::Header,
             page: Page::Home,
             history: vec![],
             offset: 0,
@@ -308,15 +323,17 @@ impl Desktop {
         let task = cx.background_spawn(async move {
             if let Some(server) = saved {
                 let client = Client::new(&server.address, &device)?;
-                client.restore(Session {
+                let user = client.restore(Session {
                     user_id: server.user_id.clone(),
                     user_name: server.user_name.clone(),
                     token: server.token.0.clone(),
                 })?;
-                return jfc_core::api::Result::Ok((client, server));
+                let avatar = client.user_image_url(&user);
+                return jfc_core::api::Result::Ok((client, server, avatar));
             }
             let (client, info) = Client::connect(&address, &device)?;
             let user = client.login(&user, &password)?;
+            let avatar = client.user_image_url(&user);
             let session = client.session().unwrap();
             let server = Server {
                 id: info.id,
@@ -326,14 +343,15 @@ impl Desktop {
                 user_name: user.name,
                 token: Secret(session.token.clone()),
             };
-            Ok((client, server))
+            Ok((client, server, avatar))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
                 app.loading = false;
                 match result {
-                    Ok((client, server)) => {
+                    Ok((client, server, avatar)) => {
+                        app.avatar = avatar;
                         app.cache_dir = Arc::new(cache::directory(
                             app.store.dir(),
                             &server.id,
@@ -505,8 +523,27 @@ impl Desktop {
     }
 }
 
+gpui_kit::assets::icon_assets!(HeaderIcons, [House, Puzzle, LogOut, Power, Server, MonitorCog]);
+
+struct ClientAssets;
+
+impl AssetSource for ClientAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        match HeaderIcons.load(path)? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => gpui_kit::assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(HeaderIcons.list(path)?);
+        Ok(paths)
+    }
+}
+
 fn main() {
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
+    gpui_kit::application().with_assets(ClientAssets).run(|cx| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         let store = Store::open().expect("Open settings");

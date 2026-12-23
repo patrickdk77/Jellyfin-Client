@@ -202,6 +202,24 @@ impl Page {
                 if !publish(&content) {
                     return Ok(content);
                 }
+                if item.kind == "Episode"
+                    && let (Some(series), Some(season)) = (item.series_id.as_deref(), item.season_id.as_deref())
+                    && !series.is_empty()
+                    && !season.is_empty()
+                    && let Ok(episodes) = client.episodes(series, Some(season))
+                    && !episodes.is_empty()
+                {
+                    let name = item
+                        .season_name
+                        .clone()
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            item.parent_index_number
+                                .map_or_else(|| "this season".into(), |n| format!("Season {n}"))
+                        });
+                    content.rows.push((format!("More from {name}"), episodes));
+                    return Ok(content);
+                }
                 let (title, items) = match item.kind.as_str() {
                     "Series" => ("Seasons", client.seasons(id)?),
                     "Season" => {
@@ -360,9 +378,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn episode_details_load_the_same_season() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "test").unwrap();
+        client.set_session(Some(jfc_core::api::Session {
+            user_id: "viewer".into(),
+            user_name: "viewer".into(),
+            token: "test".into(),
+        }));
+        let server = std::thread::spawn(move || {
+            for (path, body) in [
+                (
+                    "/Items/e?",
+                    r#"{"Id":"e","Type":"Episode","SeriesId":"show","SeasonId":"s2","ParentIndexNumber":2,"OriginalTitle":"カタカナ"}"#,
+                ),
+                (
+                    "/Shows/show/Episodes?",
+                    r#"{"Items":[{"Id":"a"},{"Id":"e"},{"Id":"b"}]}"#,
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(&stream).lines();
+                let request = lines.next().unwrap().unwrap();
+                assert!(request.contains(path), "{request}");
+                if path.contains("Episodes") {
+                    assert!(request.contains("seasonId=s2"));
+                }
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let result = Page::Details("e".into()).load(&client, 0, |_| true).unwrap();
+        server.join().unwrap();
+        assert_eq!(result.romaji.as_deref(), Some("katakana"));
+        assert_eq!(result.rows[0].0, "More from Season 2");
+        assert_eq!(result.rows[0].1[1].id, "e");
+    }
+
+    #[test]
     fn metadata_uses_calendar_date_and_remaining_runtime() {
-        let mut item = Item::default();
-        item.premiere_date = Some("2026-04-17T00:00:00Z".into());
+        let mut item: Item = serde_json::from_str(r#"{"PremiereDate":"2026-04-17T00:00:00Z"}"#).unwrap();
         for (format, expected) in DATE_FORMATS.iter().zip([
             "04/17/2026",
             "17/04/2026",
