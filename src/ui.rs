@@ -169,6 +169,7 @@ impl Desktop {
                 self.home.libraries.clear();
                 self.search.update(cx, |field, cx| field.set_value("", window, cx));
                 self.go(Page::Home, cx);
+                self.find_servers(cx);
             }
             "Exit Application" => window.remove_window(),
             _ => {}
@@ -2568,6 +2569,28 @@ impl Render for Desktop {
                             .child(div().text_sm().text_color(rgb(0xcacaca)).child(label))
                             .child(Input::new(input)),
                     );
+                    if label != "Server" {
+                        continue;
+                    }
+                    let saved = &self.store.get().servers;
+                    for (i, server) in self.found.iter().enumerate() {
+                        if saved.iter().any(|known| known.id == server.id) {
+                            continue;
+                        }
+                        let address = server.address.clone();
+                        form = form.child(
+                            button(("found", i), server.name.clone())
+                                .flex_col()
+                                .h_auto()
+                                .py_2()
+                                .child(div().text_sm().text_color(rgb(0xcacaca)).child(address.clone()))
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.address
+                                        .update(cx, |input, cx| input.set_value(address.clone(), window, cx));
+                                    app.username.read(cx).focus_handle(cx).focus(window, cx);
+                                })),
+                        );
+                    }
                 }
                 if let Some(code) = &self.quick_code {
                     form = form

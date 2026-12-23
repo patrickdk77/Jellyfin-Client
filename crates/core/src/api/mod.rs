@@ -6,8 +6,9 @@ mod relay;
 mod socket;
 
 use std::fmt;
+use std::net::UdpSocket;
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
 use serde::de::DeserializeOwned;
@@ -30,6 +31,32 @@ const MAX_BODY: u64 = 128 << 20;
 #[expect(deprecated)]
 pub(crate) static CRYPTO: LazyLock<Arc<rustls::crypto::CryptoProvider>> =
     LazyLock::new(|| Arc::new(rustls::crypto::ring::default_provider()));
+
+pub fn find_servers(target: &str, wait: Duration) -> std::io::Result<Vec<FoundServer>> {
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    socket.set_broadcast(true)?;
+    socket.send_to(b"who is JellyfinServer?", target)?;
+    let end = Instant::now() + wait;
+    let mut found = Vec::<FoundServer>::new();
+    let mut data = [0; 4096];
+    while let Some(left) = end
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+    {
+        socket.set_read_timeout(Some(left))?;
+        let Ok((length, _)) = socket.recv_from(&mut data) else {
+            break;
+        };
+        if let Ok(server) = serde_json::from_slice::<FoundServer>(&data[..length])
+            && !server.id.is_empty()
+            && address_candidates(&server.address).is_ok()
+            && found.iter().all(|known| known.id != server.id)
+        {
+            found.push(server);
+        }
+    }
+    Ok(found)
+}
 
 pub fn tls_config() -> TlsConfig {
     TlsConfig::builder()

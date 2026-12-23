@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, UdpSocket};
 use std::sync::Mutex;
 use std::thread;
 
@@ -168,6 +168,31 @@ fn identify_and_refresh_requests() {
     assert!(requests[3].starts_with(
         "POST /stable/Items/film/Refresh?metadataRefreshMode=FullRefresh&imageRefreshMode=FullRefresh&replaceAllMetadata=false&replaceAllImages=true&regenerateTrickplay=false "
     ));
+}
+
+#[test]
+fn servers_on_the_network() {
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let target = server.local_addr().unwrap().to_string();
+    let answers = thread::spawn(move || {
+        let mut data = [0; 64];
+        let (length, from) = server.recv_from(&mut data).unwrap();
+        for answer in [
+            r#"{"Address":"http://10.0.0.2:8096","Id":"a","Name":"Attic","EndpointAddress":null}"#,
+            r#"{"Address":"http://10.0.0.2:8096","Id":"a","Name":"Attic"}"#,
+            r#"{"Address":"","Id":"b","Name":"No address"}"#,
+            "not json",
+            r#"{"Address":"https://media.lan/jf","Id":"c","Name":"Cellar"}"#,
+        ] {
+            server.send_to(answer.as_bytes(), from).unwrap();
+        }
+        data[..length].to_vec()
+    });
+    let found = find_servers(&target, Duration::from_millis(500)).unwrap();
+    assert_eq!(answers.join().unwrap(), b"who is JellyfinServer?");
+    let names: Vec<_> = found.iter().map(|server| server.name.as_str()).collect();
+    assert_eq!(names, ["Attic", "Cellar"]);
+    assert_eq!(found[1].address, "https://media.lan/jf");
 }
 
 #[test]

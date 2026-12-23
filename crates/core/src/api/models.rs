@@ -37,6 +37,11 @@ model! {
         local_address: String,
         startup_wizard_completed: Option<bool>,
     }
+    FoundServer {
+        address: String,
+        id: String,
+        name: String,
+    }
     User {
         id: String,
         name: String,

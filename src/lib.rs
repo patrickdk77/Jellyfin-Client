@@ -36,7 +36,7 @@ use gpui_kit::{
     *,
 };
 use jfc_core::{
-    api::{Client, Item, Relay, Session},
+    api::{Client, FoundServer, Item, Relay, Session},
     mpv::{AudioDevice, Load, Player, PlayerOptions},
     session::{LastPlayed, PlayOptions},
     store::{Secret, Server, Store},
@@ -146,6 +146,8 @@ struct Desktop {
     content: Content,
     loading: bool,
     quick_code: Option<String>,
+    found: Vec<FoundServer>,
+    finding: Option<Task<()>>,
     request: Option<Task<()>>,
     reported: Option<flume::Receiver<()>>,
     scan_task: Option<Task<()>>,
@@ -410,6 +412,8 @@ impl Desktop {
             content: Content::default(),
             loading: false,
             quick_code: None,
+            found: Vec::new(),
+            finding: None,
             request: None,
             reported: None,
             scan_task: None,
@@ -448,8 +452,36 @@ impl Desktop {
         }
         if active.is_some() {
             app.login(active, false, window, cx)
+        } else {
+            app.find_servers(cx)
         }
         app
+    }
+
+    fn find_servers(&mut self, cx: &mut Context<Self>) {
+        self.finding = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let answers = cx
+                    .background_spawn(async {
+                        jfc_core::api::find_servers("255.255.255.255:7359", Duration::from_secs(2)).unwrap_or_default()
+                    })
+                    .await;
+                let searching = this.update(cx, |app, cx| {
+                    for server in answers {
+                        match app.found.iter_mut().find(|known| known.id == server.id) {
+                            Some(known) => *known = server,
+                            None => app.found.push(server),
+                        }
+                    }
+                    cx.notify();
+                    app.client.is_none()
+                });
+                if !searching.unwrap_or(false) {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(10)).await;
+            }
+        }));
     }
 
     fn login(&mut self, saved: Option<Server>, quick: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -551,7 +583,10 @@ impl Desktop {
                         app.client = Some(client);
                         app.go(Page::Home, cx);
                     }
-                    Err(e) => app.notice = e.to_string(),
+                    Err(e) => {
+                        app.notice = e.to_string();
+                        app.find_servers(cx);
+                    }
                 }
                 cx.notify();
             });
