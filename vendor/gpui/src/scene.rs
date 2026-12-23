@@ -1180,6 +1180,9 @@ pub struct PaintSurface {
     pub color_matrix: [f32; 20],
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     pub opacity: f32,
+    /// The image to draw. `None` makes this a backdrop filter.
+    #[cfg(target_os = "linux")]
+    pub frame: Option<std::sync::Arc<crate::DmaBufFrame>>,
 }
 
 impl From<PaintSurface> for Primitive {

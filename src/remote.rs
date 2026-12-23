@@ -103,6 +103,7 @@ impl Desktop {
                                 audio_stream_index: play.audio_stream_index,
                                 subtitle_stream_index: play.subtitle_stream_index,
                                 sync_entry: None,
+                                paused: false,
                             },
                             window,
                             cx,

@@ -91,13 +91,13 @@ pub struct EventLogMessage {
 }
 
 macro_rules! api {
-    ($($name:ident: fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
-        pub struct Api {
+    ($api:ident; $($name:ident: fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
+        pub struct $api {
             $(pub $name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*
         }
 
-        impl Api {
-            unsafe fn read(library: &Library) -> Result<Self, libloading::Error> {
+        impl $api {
+            pub unsafe fn read(library: &Library) -> Result<Self, libloading::Error> {
                 unsafe { Ok(Self { $($name: *library.get(concat!(stringify!($name), "\0").as_bytes())?,)* }) }
             }
         }
@@ -108,6 +108,7 @@ macro_rules! api {
 pub struct RenderParam(pub c_int, pub *mut c_void);
 
 api! {
+    Api;
     mpv_render_context_create: fn(*mut *mut c_void,*mut Handle,*mut RenderParam)->c_int;
     mpv_render_context_set_update_callback: fn(*mut c_void,Option<unsafe extern "C" fn(*mut c_void)>,*mut c_void);
     mpv_render_context_update: fn(*mut c_void)->u64;

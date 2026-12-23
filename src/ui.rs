@@ -831,6 +831,7 @@ impl Desktop {
                                     audio_stream_index: app.selected_audio,
                                     subtitle_stream_index: app.selected_subtitle,
                                     sync_entry: None,
+                                    paused: false,
                                 },
                                 window,
                                 cx,
