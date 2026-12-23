@@ -27,10 +27,12 @@ jfc-plugins = { path = "crates/plugins" }
 keepawake = "0.6.1"
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 base64 = "0.22"
 minisign-verify = "0.3.2"
 semver = "1"
+
+[target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
 

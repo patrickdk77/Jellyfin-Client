@@ -1,23 +1,30 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use minisign_verify::{PublicKey, Signature};
 use semver::Version;
-use std::{
-    error::Error,
-    fs,
-    io::{Read, Write},
-    os::windows::fs::OpenOptionsExt,
-    process::Command,
-    time::Duration,
-};
+use std::{error::Error, io::Write, process::Command, time::Duration};
+#[cfg(windows)]
+use std::{fs, io::Read, os::windows::fs::OpenOptionsExt};
 
+#[cfg(windows)]
 pub struct Installer {
     _lock: fs::File,
     path: tempfile::TempPath,
 }
 
+#[cfg(target_os = "linux")]
+pub struct Installer(Vec<u8>);
+
+#[cfg(windows)]
+const TARGET: (&str, &str, &str) = ("latest.json", "windows-x86_64", "x64-setup.exe");
+#[cfg(target_os = "linux")]
+const TARGET: (&str, &str, &str) = ("latest-linux.json", "linux-x86_64", "amd64.deb");
+#[cfg(target_os = "linux")]
+pub const INSTALLED: &str = "/usr/lib/jellyfin-client/jellyfin-client";
+
 const RELEASES: &str = "https://github.com/thororen1234/Jellyfin-Client/releases";
 pub const KEY: Option<&str> = option_env!("JFC_UPDATE_PUBLIC_KEY");
 
+#[derive(Clone)]
 pub struct Update {
     pub version: Version,
     url: String,
@@ -35,8 +42,12 @@ fn agent() -> ureq::Agent {
 
 impl Update {
     pub fn check() -> Result<Option<Self>, Box<dyn Error>> {
+        #[cfg(target_os = "linux")]
+        if std::env::current_exe()? != std::path::Path::new(INSTALLED) {
+            return Ok(None);
+        }
         let data = agent()
-            .get(format!("{RELEASES}/latest/download/latest.json"))
+            .get(format!("{RELEASES}/latest/download/{}", TARGET.0))
             .call()?
             .body_mut()
             .with_config()
@@ -49,10 +60,10 @@ impl Update {
     fn parse(data: &[u8]) -> Result<Self, Box<dyn Error>> {
         let manifest: serde_json::Value = serde_json::from_slice(data)?;
         let version = Version::parse(manifest["version"].as_str().ok_or("Missing version")?)?;
-        let platform = &manifest["platforms"]["windows-x86_64"];
-        let url = format!("{RELEASES}/download/v{version}/Jellyfin-Client-{version}-x64-setup.exe");
+        let platform = &manifest["platforms"][TARGET.1];
+        let url = format!("{RELEASES}/download/v{version}/Jellyfin-Client-{version}-{}", TARGET.2);
         if platform["url"] != url || !version.pre.is_empty() || !version.build.is_empty() {
-            return Err("Invalid Windows release".into());
+            return Err("Invalid release".into());
         }
         Ok(Self {
             version,
@@ -71,6 +82,20 @@ impl Update {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn download(&self) -> Result<Installer, Box<dyn Error>> {
+        let bytes = agent()
+            .get(&self.url)
+            .call()?
+            .body_mut()
+            .with_config()
+            .limit(256 * 1024 * 1024)
+            .read_to_vec()?;
+        self.verify(&bytes, KEY.ok_or("Missing update key")?)?;
+        Ok(Installer(bytes))
+    }
+
+    #[cfg(windows)]
     pub fn download(&self) -> Result<Installer, Box<dyn Error>> {
         let mut response = agent().get(&self.url).call()?;
         let mut file = tempfile::Builder::new()
@@ -90,6 +115,28 @@ impl Update {
 }
 
 impl Installer {
+    #[cfg(target_os = "linux")]
+    pub fn install(&self) -> std::io::Result<()> {
+        let script = r#"set -e
+            dir=$(mktemp -d)
+            trap 'rm -rf "$dir"' EXIT
+            chmod 755 "$dir"
+            cat > "$dir/jellyfin-client.deb"
+            DEBIAN_FRONTEND=noninteractive apt-get install -y "$dir/jellyfin-client.deb""#;
+        let mut child = Command::new("pkexec")
+            .args(["/bin/sh", "-c", script])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| std::io::Error::other(format!("pkexec: {e}")))?;
+        let sent = child.stdin.take().unwrap().write_all(&self.0);
+        match child.wait()?.code() {
+            Some(0) => sent,
+            Some(126) => Err(std::io::Error::other("The password was not entered")),
+            _ => Err(std::io::Error::other("The package could not be installed")),
+        }
+    }
+
+    #[cfg(windows)]
     pub fn install(&self) -> std::io::Result<()> {
         Command::new(self.path.as_os_str())
             .arg("/S")
@@ -104,13 +151,13 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires a signed Windows installer"]
+    #[ignore = "requires a signed release"]
     fn signed_release() {
         let dir = std::env::var("JFC_VERIFY_RELEASE").unwrap();
         let dir = std::path::Path::new(&dir);
-        let update = Update::parse(&fs::read(dir.join("latest.json")).unwrap()).unwrap();
+        let update = Update::parse(&std::fs::read(dir.join(TARGET.0)).unwrap()).unwrap();
         assert_eq!(update.version.to_string(), env!("CARGO_PKG_VERSION"));
-        let mut bytes = fs::read(dir.join(update.url.rsplit('/').next().unwrap())).unwrap();
+        let mut bytes = std::fs::read(dir.join(update.url.rsplit('/').next().unwrap())).unwrap();
         update.verify(&bytes, KEY.unwrap()).unwrap();
         bytes[0] ^= 1;
         assert!(update.verify(&bytes, KEY.unwrap()).is_err());

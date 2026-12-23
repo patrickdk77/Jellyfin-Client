@@ -11,11 +11,11 @@ Download the latest version from [Releases](https://github.com/thororen1234/Jell
 | Platform | File | Notes |
 | --- | --- | --- |
 | Windows x64 | `-x64-setup.exe` | Offers updates in the app |
-| Ubuntu 24.04 x64 | `-amd64.deb` | `sudo apt install ./Jellyfin-Client-*-amd64.deb` |
+| Ubuntu 24.04 x64 | `-amd64.deb` | `sudo apt install ./Jellyfin-Client-*-amd64.deb`, then offers updates in the app |
 | macOS | `-macOS-arm64.zip` or `-macOS-x86_64.zip` | Not notarized, so Gatekeeper may block it |
 | Android or Android TV 8 or later | `JellyfinClient-release.apk` | The server must serve Jellyfin Web |
 
-libmpv is included in the desktop packages. On Linux, macOS and Android, install a new version over the old one to update.
+libmpv is included in the desktop packages. On macOS and Android, install a new version over the old one to update.
 
 ## Features
 

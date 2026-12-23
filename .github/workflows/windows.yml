@@ -103,6 +103,7 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     env:
+      JFC_UPDATE_PUBLIC_KEY: ${{ vars.JFC_UPDATE_PUBLIC_KEY }}
       JELLYFIN_CLIENT_DIR: ${{ github.workspace }}/target/test-profile
     steps:
       - uses: actions/checkout@v7
@@ -128,6 +129,28 @@ jobs:
         run: |
           cargo build --locked --release
           bash installer/package.sh
+      - uses: pnpm/action-setup@v6
+        if: runner.os == 'Linux' && github.ref_type == 'tag'
+        with:
+          version: 10
+      - name: Sign Linux update
+        if: runner.os == 'Linux' && github.ref_type == 'tag'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          name=Jellyfin-Client-$version-amd64.deb
+          pnpm dlx @tauri-apps/cli@2.13.1 signer sign --app-version "$version" "target/dist/$name"
+          jq -n --arg version "$version" --rawfile signature "target/dist/$name.sig" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/$name" \
+            '{version: $version, platforms: {"linux-x86_64": {signature: ($signature | rtrimstr("\n")), url: $url}}}' \
+            > target/dist/latest-linux.json
+      - name: Verify signed package
+        if: runner.os == 'Linux' && github.ref_type == 'tag'
+        env:
+          JFC_VERIFY_RELEASE: ${{ github.workspace }}/target/dist
+        run: cargo test --locked --release -p jellyfin-client update::tests::signed_release -- --exact --ignored
       - name: Package Apple silicon client
         if: matrix.arch == 'arm64'
         run: |
@@ -154,4 +177,4 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*.exe dist/*.exe.sig dist/latest.json dist/release/*.apk dist/*.deb dist/*.zip
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*.exe dist/*.exe.sig dist/latest.json dist/release/*.apk dist/*.deb dist/*.deb.sig dist/latest-linux.json dist/*.zip

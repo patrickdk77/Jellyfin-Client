@@ -13,7 +13,7 @@ mod remote;
 mod styles;
 mod syncplay;
 mod ui;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod update;
 
 use browse::{Content, Page};
@@ -100,11 +100,11 @@ struct Desktop {
     episode_lines: [Entity<InputState>; 2],
     focus: FocusHandle,
     notice: String,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     update: Option<update::Update>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     downloading: bool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     installer: Option<update::Installer>,
     section: SettingsSection,
     audio_devices: Vec<AudioDevice>,
@@ -335,11 +335,11 @@ impl Desktop {
             episode_lines,
             focus: cx.focus_handle(),
             notice: String::new(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             update: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             downloading: false,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             installer: None,
             section: SettingsSection::Header,
             audio_devices: Vec::new(),
@@ -366,7 +366,7 @@ impl Desktop {
             requests: Default::default(),
             generation,
         };
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if update::KEY.is_some_and(|key| !key.is_empty()) {
             let check = cx.background_spawn(async { update::Update::check().ok().flatten() });
             cx.spawn(async move |this, cx| {

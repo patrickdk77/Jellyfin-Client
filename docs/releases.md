@@ -24,7 +24,7 @@ Keep the same signing key across releases. Installed clients trust the public ke
 
 Set the package version in the root Cargo.toml, update Cargo.lock and commit both. Push the commit and a matching stable tag such as `v0.1.0`. The workflow runs the tests, builds the installer, signs it with the version in the trusted comment and verifies the resulting files before publishing a GitHub release. Manual runs on a branch build a test artifact without publishing.
 
-The app checks [latest.json](https://github.com/thororen1234/Jellyfin-Client/releases/latest/download/latest.json) at startup. Release assets must be publicly readable. It offers newer stable versions outside playback. Download verifies the installer before Restart and install becomes available. The installer waits for the old process to exit and relaunches the client.
+At startup the Windows app checks [latest.json](https://github.com/thororen1234/Jellyfin-Client/releases/latest/download/latest.json) and the Linux app checks `latest-linux.json` next to it. Linux only checks when it runs from the installed package. Release assets must be publicly readable. A newer stable version shows a download arrow in the header. The download is verified before the arrow changes to restart and install. On Windows the installer waits for the old process to exit and relaunches the client. On Linux pkexec asks for the password, apt installs the package and the client restarts.
 
 ## Local package
 

@@ -2018,6 +2018,8 @@ impl Render for Desktop {
                         *pos == Placement::BesideAvatar || (*label == "Settings" && *pos == Placement::Menu)
                     })
                     .count();
+                #[cfg(any(windows, target_os = "linux"))]
+                let right_count = right_count + usize::from(self.update.is_some());
                 let center_width: usize = shortcuts
                     .iter()
                     .map(|(label, _, pos)| match pos {
@@ -2105,6 +2107,80 @@ impl Render for Desktop {
                 }
                 if self.policy.is_administrator {
                     entries.push(Some(("Admin Panel", IconName::Server)));
+                }
+                #[cfg(any(windows, target_os = "linux"))]
+                if let Some(version) = self.update.as_ref().map(|update| update.version.to_string()) {
+                    let (glyph, tip) = if self.downloading {
+                        (IconName::LoaderCircle, format!("Updating to {version}"))
+                    } else if self.installer.is_some() {
+                        (IconName::RotateCw, format!("Restart and install {version}"))
+                    } else {
+                        (IconName::Download, format!("Download {version}"))
+                    };
+                    right = right.child(
+                        button("update", "")
+                            .size_9()
+                            .px_0()
+                            .rounded_full()
+                            .bg(transparent_black())
+                            .child(Icon::new(glyph).size_5())
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                            })
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                if app.downloading {
+                                    return;
+                                }
+                                if let Some(installer) = app.installer.take() {
+                                    if let Err(e) = app.store.flush() {
+                                        app.notice = e.to_string();
+                                        app.installer = Some(installer);
+                                        return cx.notify();
+                                    }
+                                    app.downloading = true;
+                                    let task = cx.background_spawn(async move {
+                                        let result = installer.install().map_err(|e| e.to_string());
+                                        (installer, result)
+                                    });
+                                    cx.spawn(async move |this, cx| {
+                                        let (installer, result) = task.await;
+                                        let _ = this.update(cx, |app, cx| {
+                                            app.downloading = false;
+                                            app.installer = Some(installer);
+                                            match result {
+                                                #[cfg(windows)]
+                                                Ok(()) => cx.quit(),
+                                                #[cfg(target_os = "linux")]
+                                                Ok(()) => {
+                                                    cx.set_restart_path(super::update::INSTALLED.into());
+                                                    cx.restart()
+                                                }
+                                                Err(e) => app.notice = format!("Update failed. {e}"),
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                } else if let Some(update) = app.update.clone() {
+                                    app.downloading = true;
+                                    let task = cx
+                                        .background_spawn(async move { update.download().map_err(|e| e.to_string()) });
+                                    cx.spawn(async move |this, cx| {
+                                        let result = task.await;
+                                        let _ = this.update(cx, |app, cx| {
+                                            app.downloading = false;
+                                            match result {
+                                                Ok(installer) => app.installer = Some(installer),
+                                                Err(e) => app.notice = format!("Update failed. {e}"),
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                }
+                                cx.notify();
+                            })),
+                    );
                 }
                 for &(label, glyph, pos) in &shortcuts {
                     if label == "Themes" {
@@ -2230,63 +2306,6 @@ impl Render for Desktop {
                         |d, c| d.bg(c),
                     ),
                 );
-            }
-            #[cfg(windows)]
-            if let Some(update) = &self.update {
-                let label = if self.installer.is_some() {
-                    "Restart and install"
-                } else {
-                    "Download"
-                };
-                root = root.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .py_2()
-                        .child(format!("Jellyfin Client {}", update.version))
-                        .child(button("update", label).on_click(cx.listener(|app, _, _, cx| {
-                            if let Some(installer) = &app.installer {
-                                match app.store.flush().and_then(|_| installer.install()) {
-                                    Ok(()) => cx.quit(),
-                                    Err(e) => {
-                                        app.notice = e.to_string();
-                                        cx.notify()
-                                    }
-                                }
-                            } else if !app.downloading
-                                && let Some(update) = app.update.take()
-                            {
-                                app.downloading = true;
-                                let task = cx.background_spawn(async move {
-                                    let result = update.download().map_err(|e| e.to_string());
-                                    (update, result)
-                                });
-                                cx.spawn(async move |this, cx| {
-                                    let (update, result) = task.await;
-                                    let _ = this.update(cx, |app, cx| {
-                                        app.downloading = false;
-                                        app.update = Some(update);
-                                        match result {
-                                            Ok(path) => app.installer = Some(path),
-                                            Err(e) => app.notice = format!("Update failed. {e}"),
-                                        }
-                                        cx.notify();
-                                    });
-                                })
-                                .detach();
-                                cx.notify();
-                            }
-                        })))
-                        .child(button("later", "Later").on_click(cx.listener(|app, _, _, cx| {
-                            app.update = None;
-                            app.installer = None;
-                            cx.notify();
-                        }))),
-                );
-            } else if self.downloading {
-                root = root.child(div().p_3().child("Downloading update..."));
             }
             if let Some(group) = &self.group
                 && self.page != Page::SyncPlay
