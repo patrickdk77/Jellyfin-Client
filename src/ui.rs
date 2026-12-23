@@ -724,27 +724,42 @@ impl Desktop {
             for (n, item) in items.iter().enumerate() {
                 let id = item.id.clone();
                 let title = item.name.clone();
-                let mut caption = if item.kind == "Episode" {
-                    format!(
-                        "S{} E{} · {}",
-                        item.parent_index_number.unwrap_or_default(),
-                        item.index_number.unwrap_or_default(),
-                        title
+                let (caption, sub, links) = if item.kind == "Episode" {
+                    let series = item.series_name.as_deref().unwrap_or_default();
+                    let mut lines = settings
+                        .ui
+                        .episode_format
+                        .as_ref()
+                        .map_or(browse::EPISODE_PRESETS[0].1, |lines| {
+                            lines.each_ref().map(String::as_str)
+                        });
+                    if !wide && settings.ui.episode_format.is_none() && !series.is_empty() {
+                        lines.swap(0, 1);
+                    }
+                    let [mut first, mut second] = lines.map(|pattern| {
+                        browse::episode_label(
+                            pattern,
+                            &title,
+                            series,
+                            item.parent_index_number.unwrap_or_default(),
+                            item.index_number.unwrap_or_default(),
+                        )
+                    });
+                    if first.trim().is_empty() {
+                        std::mem::swap(&mut first, &mut second);
+                        lines.swap(0, 1);
+                    }
+                    if first.trim().is_empty() {
+                        first = title.clone();
+                    }
+                    (
+                        first,
+                        (!second.trim().is_empty()).then_some(second),
+                        lines.map(|line| !series.is_empty() && line.contains("{series}")),
                     )
                 } else {
-                    title.clone()
+                    (title.clone(), item.production_year.map(|v| v.to_string()), [false; 2])
                 };
-                let mut sub = if item.kind == "Episode" {
-                    item.series_name.clone()
-                } else {
-                    item.production_year.map(|v| v.to_string())
-                };
-                if !wide
-                    && item.kind == "Episode"
-                    && let Some(series) = &mut sub
-                {
-                    std::mem::swap(&mut caption, series);
-                }
                 let picture = self.picture(item, wide, Some(cx));
                 let path = if wide {
                     "card overflowBackdropCard"
@@ -814,7 +829,7 @@ impl Desktop {
                                         .child(caption),
                                     "card > cardBox > cardText",
                                 );
-                                if !wide && item.kind == "Episode" && sub.is_some() {
+                                if links[0] {
                                     Self::series_link(label, item, false, cx)
                                 } else {
                                     label.into_any_element()
@@ -829,7 +844,7 @@ impl Desktop {
                                         .child(subtitle),
                                     "card > cardBox > cardText cardText-secondary",
                                 );
-                                if wide && item.kind == "Episode" {
+                                if links[1] {
                                     el.child(Self::series_link(label, item, true, cx))
                                 } else {
                                     el.child(label)
@@ -1304,6 +1319,38 @@ impl Render for Desktop {
                                     })),
                             );
                         }
+                        let patterns = self
+                            .episode_lines
+                            .each_ref()
+                            .map(|line| line.read(cx).value().to_string());
+                        let selected = browse::EPISODE_PRESETS
+                            .iter()
+                            .position(|(_, preset)| patterns == *preset);
+                        let app = cx.weak_entity();
+                        let presets = Button::new("episode-preset")
+                            .label(selected.map_or("Custom", |i| browse::EPISODE_PRESETS[i].0))
+                            .dropdown_caret(true)
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for (i, &(name, patterns)) in browse::EPISODE_PRESETS.iter().enumerate() {
+                                    let app = app.clone();
+                                    menu = menu.item(PopupMenuItem::new(name).checked(selected == Some(i)).on_click(
+                                        move |_, window, cx| {
+                                            let _ = app.update(cx, |app, cx| {
+                                                for (field, pattern) in app.episode_lines.iter().zip(patterns) {
+                                                    field.update(cx, |input, cx| input.set_value(pattern, window, cx));
+                                                }
+                                                app.store.update(|s| {
+                                                    s.ui.episode_format = (i != 0).then(|| patterns.map(str::to_owned))
+                                                });
+                                                cx.notify();
+                                            });
+                                        },
+                                    ));
+                                }
+                                menu
+                            });
+                        let example = patterns
+                            .map(|pattern| browse::episode_label(&pattern, "Ghost Hunt", "Example Series", 2, 3));
                         let mut panel = div()
                             .w_full()
                             .max_w(rems(42.))
@@ -1326,6 +1373,31 @@ impl Render for Desktop {
                                     .justify_between()
                                     .child("Episode layout")
                                     .child(layouts),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child("Episode format")
+                                    .child(presets),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .opacity(0.75)
+                                    .child("{series}   {title}   {season}   {episode}   {season:02}   {episode:02}"),
+                            )
+                            .child(Input::new(&self.episode_lines[0]))
+                            .child(Input::new(&self.episode_lines[1]))
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(rgba(0xffffff0c))
+                                    .child(example[0].clone())
+                                    .child(div().text_sm().opacity(0.75).child(example[1].clone())),
                             )
                             .child(div().mt_5().mb_1().text_lg().child("Pin to header"));
                         if self.loading {

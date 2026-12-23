@@ -66,6 +66,7 @@ struct Desktop {
     username: Entity<InputState>,
     password: Entity<InputState>,
     search: Entity<InputState>,
+    episode_lines: [Entity<InputState>; 2],
     focus: FocusHandle,
     notice: String,
     #[cfg(windows)]
@@ -97,6 +98,27 @@ impl Desktop {
         let active = settings.active().cloned();
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search movies, shows, music"));
+        let episode_lines = std::array::from_fn(|i| {
+            let value = settings
+                .ui
+                .episode_format
+                .as_ref()
+                .map_or(browse::EPISODE_PRESETS[0].1[i], |lines| &lines[i]);
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(value.to_owned()));
+            cx.subscribe(&input, |app, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let lines = app
+                        .episode_lines
+                        .each_ref()
+                        .map(|line| line.read(cx).value().to_string());
+                    app.store
+                        .update(|s| s.ui.episode_format = (lines != browse::EPISODE_PRESETS[0].1).then_some(lines));
+                    cx.notify();
+                }
+            })
+            .detach();
+            input
+        });
         cx.subscribe_in(&password, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.login(None, window, cx)
@@ -215,6 +237,7 @@ impl Desktop {
             }),
             password,
             search,
+            episode_lines,
             focus: cx.focus_handle(),
             notice: String::new(),
             #[cfg(windows)]

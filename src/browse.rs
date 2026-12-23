@@ -29,6 +29,42 @@ pub const SORTS: &[(&str, &str)] = &[
     ("Last played", "DatePlayed"),
 ];
 
+pub const EPISODE_PRESETS: &[(&str, [&str; 2])] = &[
+    ("Default", ["S{season} E{episode} · {title}", "{series}"]),
+    ("Padded", ["S{season:02}E{episode:02} · {title}", "{series}"]),
+    ("Compact", ["{season}x{episode:02} · {title}", "{series}"]),
+    ("Title first", ["{title}", "{series} · S{season} E{episode}"]),
+    ("Series first", ["{series}", "S{season} E{episode} · {title}"]),
+    ("Episode number", ["E{episode} · {title}", "{series}"]),
+    ("Title only", ["{title}", ""]),
+];
+
+pub fn episode_label(mut pattern: &str, title: &str, series: &str, season: i32, episode: i32) -> String {
+    use std::fmt::Write;
+
+    let mut text = String::new();
+    while let Some((prefix, rest)) = pattern.split_once('{') {
+        text.push_str(prefix);
+        let Some((field, tail)) = rest.split_once('}') else {
+            text.push('{');
+            text.push_str(rest);
+            return text;
+        };
+        match field {
+            "title" => text.push_str(title),
+            "series" => text.push_str(series),
+            "season" => write!(text, "{season}").unwrap(),
+            "episode" => write!(text, "{episode}").unwrap(),
+            "season:02" => write!(text, "{season:02}").unwrap(),
+            "episode:02" => write!(text, "{episode:02}").unwrap(),
+            _ => write!(text, "{{{field}}}").unwrap(),
+        }
+        pattern = tail;
+    }
+    text.push_str(pattern);
+    text
+}
+
 impl LibraryOptions {
     fn query(&self, id: &str, start: usize) -> ItemsQuery {
         let mut query = ItemsQuery {
@@ -270,6 +306,16 @@ pub fn artwork(client: &Client, item: &Item, wide: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn episode_labels_allow_custom_order_and_literal_title_text() {
+        let label = |pattern| episode_label(pattern, "Ghost Hunt", "Example", 2, 3);
+        assert_eq!(label(EPISODE_PRESETS[0].1[0]), "S2 E3 · Ghost Hunt");
+        assert_eq!(label("{series} / {episode:02} / {season:02}"), "Example / 03 / 02");
+        assert_eq!(label(""), "");
+        assert_eq!(episode_label("{title}", "{episode}", "", 1, 2), "{episode}");
+        assert_eq!(label("{unknown} {"), "{unknown} {");
+    }
 
     #[test]
     fn overview_preserves_line_breaks_and_readable_text() {
