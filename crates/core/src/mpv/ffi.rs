@@ -264,6 +264,10 @@ fn candidates() -> Vec<PathBuf> {
         .into_iter()
         .collect();
     let mut files = Vec::new();
+    #[cfg(target_os = "macos")]
+    if let Some(contents) = folders.first().and_then(|dir| dir.parent()) {
+        files.push(contents.join("Frameworks/libmpv.2.dylib"));
+    }
     if let Some(chosen) = env::var_os("JELLYFIN_CLIENT_MPV").map(PathBuf::from) {
         if chosen.is_file() {
             files.push(chosen)
