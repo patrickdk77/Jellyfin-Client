@@ -18,17 +18,19 @@ Use a recent stable Rust MSVC toolchain, Visual Studio C++ build tools and a Win
 
 ## Linux and macOS
 
-On Ubuntu 24.04 x64, install the downloaded Debian package with `sudo apt install ./Jellyfin-Client-*-amd64.deb`. It depends on the system libmpv package. X11 and Wayland are supported.
+On Ubuntu 24.04 x64, install the downloaded Debian package with `sudo apt install ./Jellyfin-Client-*-amd64.deb`. It includes libmpv and uses apt to install its runtime dependencies. X11 and Wayland are supported.
 
-On macOS, install [mpv](https://formulae.brew.sh/formula/mpv) with `brew install mpv`. Extract the macOS ZIP for your processor (`arm64` for Apple silicon or `x86_64` for Intel) and move Jellyfin Client.app to Applications. The app is ad hoc signed and has no Apple notarization. Gatekeeper may block it.
+On macOS, extract the ZIP for your processor (`arm64` for Apple silicon or `x86_64` for Intel) and move Jellyfin Client.app to Applications. The app includes libmpv and its libraries from [IINA 1.5.2](https://github.com/iina/iina/releases/tag/v1.5.2). The app is ad hoc signed and has no Apple notarization. Gatekeeper may block it.
 
-Linux and macOS use software video rendering up to 1920 by 1080. The Windows updater and Direct3D backdrop blur are Windows only. Install new packages manually on Linux and macOS. Set `JELLYFIN_CLIENT_MPV` to override the library path.
+Linux and macOS use embedded video up to 1920 by 1080. Decoding can use the GPU. Frame conversion and scaling still use the CPU. Linux requests 10-bit output when the display surface supports it. Install new packages manually on Linux and macOS. For source builds, install system libmpv or set `JELLYFIN_CLIENT_MPV` to the library file.
 
 ## Desktop controls
 
 Sign in with your Jellyfin server address and account. Home shows libraries, Continue Watching, Next Up and recent additions. Choose a title for playback or its seasons and episodes.
 
-Space pauses or resumes. Left and Right seek. Up and Down change volume. M toggles mute and F toggles fullscreen. Escape closes the track menu, leaves fullscreen or returns to browsing.
+F11 toggles fullscreen throughout the app. In a library, use the letters on the right to filter by title. Select All to clear the filter. For movies and episodes with multiple versions, select a version before Play or Resume.
+
+Space pauses or resumes. Left and Right seek. Up and Down change volume. M toggles mute and F toggles fullscreen. Escape closes the track menu, leaves fullscreen or returns to browsing. Click Decoder in the player to switch between automatic GPU decoding with CPU fallback and CPU-only decoding. The client remembers your choice.
 
 ## Themes
 

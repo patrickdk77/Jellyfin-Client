@@ -45,7 +45,7 @@ cargo test --locked -p jellyfin-client update::tests::signed_release -- --exact 
 
 ## Linux and macOS
 
-From the repository root, use a recent stable Rust toolchain and install the platform dependencies listed in the desktop job in [the workflow](../.github/workflows/windows.yml). On macOS install the Xcode command line tools and Homebrew mpv. On Ubuntu install the listed development packages and libmpv2.
+From the repository root, use a recent stable Rust toolchain and install the platform dependencies listed in the desktop job in [the workflow](../.github/workflows/windows.yml). On macOS install the Xcode command line tools. On Ubuntu install the listed development packages and libmpv2.
 
 ```sh
 cargo test --locked --workspace
@@ -54,7 +54,7 @@ cargo build --locked --release
 bash installer/package.sh
 ```
 
-The package script writes a Debian package or an ad hoc signed macOS application ZIP for the host architecture to `target/dist`. Both use system libmpv. The workflow tests Linux and Intel macOS natively and cross-compiles the Apple silicon package on Intel macOS. Pushes to `ci/desktop-*` branches produce test artifacts only. Tagged releases wait for every platform.
+The package script writes a Debian package or an ad hoc signed macOS application ZIP for the host architecture to `target/dist`. Packaging needs network access. Linux extracts libmpv from the apt package and carries over its dependencies. macOS verifies a pinned IINA disk image, extracts the playback libraries and signs them for the target architecture. The workflow tests Linux and Intel macOS natively and cross-compiles the Apple silicon package on Intel macOS. Pushes to `ci/desktop-*` branches produce test artifacts only. Tagged releases wait for every platform.
 
 ## Android
 
