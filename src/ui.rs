@@ -381,7 +381,7 @@ impl Desktop {
                 (
                     "favorite",
                     favorite,
-                    if favorite { IconName::StarFill } else { IconName::Star },
+                    Icon::new(if favorite { IconName::StarFill } else { IconName::Star }),
                     if favorite {
                         "Remove from favorites"
                     } else {
@@ -391,7 +391,9 @@ impl Desktop {
                 (
                     "watched",
                     played,
-                    IconName::Check,
+                    Icon::default().data(
+                        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 12L10 18L20 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+                    ),
                     if played { "Mark unwatched" } else { "Mark watched" },
                 ),
             ] {
@@ -411,7 +413,7 @@ impl Desktop {
                             rgb(0xffffff)
                         })
                         .hover(|d| d.bg(rgba(0xffffff29)))
-                        .child(Icon::new(glyph).size_4())
+                        .child(glyph.size_4())
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             cx.stop_propagation();
@@ -474,7 +476,7 @@ impl Desktop {
                                 .rounded_full()
                                 .size_8()
                                 .p_0()
-                                .icon(IconName::EllipsisVertical)
+                                .child(Icon::new(IconName::EllipsisVertical).size_4())
                                 .dropdown_menu(move |menu, _, _| {
                                     Self::media_menu(menu, app.clone(), Some((row, column)), folder, selected)
                                 }),
