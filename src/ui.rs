@@ -892,9 +892,7 @@ impl Render for Desktop {
                                 button(label, label)
                                     .px_3()
                                     .bg(transparent_black())
-                                    .when(active, |d| {
-                                        d.text_color(rgb(0x00b4ef)).border_b_2().border_color(rgb(0x00a4dc))
-                                    })
+                                    .when(active, |d| d.bg(rgb(0x404040)).text_color(white()))
                                     .when(self.styles.elegant, |d| {
                                         d.rounded_full()
                                             .border_0()
