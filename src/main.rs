@@ -73,6 +73,7 @@ struct Desktop {
     plugins: Plugins,
     client: Option<Client>,
     avatar: Option<String>,
+    saving_profile: bool,
     video: Option<Video>,
     address: Entity<InputState>,
     username: Entity<InputState>,
@@ -249,6 +250,7 @@ impl Desktop {
             store,
             client: None,
             avatar: None,
+            saving_profile: false,
             video: None,
             address: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -352,6 +354,7 @@ impl Desktop {
                 match result {
                     Ok((client, server, avatar)) => {
                         app.avatar = avatar;
+                        app.saving_profile = false;
                         app.cache_dir = Arc::new(cache::directory(
                             app.store.dir(),
                             &server.id,

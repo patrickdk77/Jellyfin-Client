@@ -510,6 +510,7 @@ impl Desktop {
             "Age rating",
             "Rating",
             "Genres",
+            "Description",
             "Provider links",
         ] {
             let visible = !hidden.iter().any(|s| s == name);
@@ -906,10 +907,20 @@ impl Desktop {
             .when(!selectors.is_empty(), |d| {
                 d.child(div().mt_4().flex().flex_col().gap_2().children(selectors))
             })
-            .child(self.styles.apply(
-                div().mt_3().child(item.overview.clone().unwrap_or_default()),
-                "#itemDetailPage > detailPageContent > overview",
-            ))
+            .when(show("Description"), |d| {
+                let overview = item.overview.as_deref().map(str::trim).filter(|text| !text.is_empty());
+                d.when(episode || overview.is_some(), |d| {
+                    d.child(
+                        self.styles.apply(
+                            div()
+                                .mt_4()
+                                .w_full()
+                                .child(overview.unwrap_or("No episode description available").to_owned()),
+                            "#itemDetailPage > detailPageContent > overview",
+                        ),
+                    )
+                })
+            })
             .child(
                 div()
                     .mt_2()
@@ -2029,10 +2040,117 @@ impl Render for Desktop {
                                         .child(server.name.clone())
                                         .child(div().text_sm().opacity(0.75).child(server.address.clone()));
                                 }
-                                profile
+                                let inputs = window.use_keyed_state("profile-passwords", cx, |window, cx| {
+                                    ["Current password", "New password", "Confirm new password"].map(|label| {
+                                        cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(label))
+                                    })
+                                });
+                                let fields = inputs.read(cx).clone();
+                                profile.child(button("avatar-upload","Change avatar").mt_2().on_click(cx.listener(|app, _, _, cx| {
+                                    if app.saving_profile { return; }
+                                    let Some(client) = app.client.clone() else { return };
+                                    let account = app.cache_dir.clone();
+                                    let picker = cx.prompt_for_paths(PathPromptOptions { files:true, directories:false, multiple:false, prompt:Some("Choose avatar".into()) });
+                                    app.saving_profile = true;
+                                    cx.notify();
+                                    cx.spawn(async move |this, cx| {
+                                        let selection = picker.await;
+                                        let task = cx.background_spawn(async move {
+                                            let path = match selection {
+                                                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
+                                                Ok(Ok(_)) => return Ok(None),
+                                                _ => return Err("Could not open the file picker".to_string()),
+                                            };
+                                            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+                                            client.set_avatar(&bytes).map_err(|e| e.to_string())?;
+                                            let url = client.me().ok().and_then(|user| client.user_image_url(&user));
+                                            Ok(Some((url, art_image(bytes))))
+                                        });
+                                        let result = task.await;
+                                        let _ = this.update(cx, |app, cx| {
+                                            if app.client.is_none() || !Arc::ptr_eq(&account, &app.cache_dir) { return; }
+                                            app.saving_profile = false;
+                                            match result {
+                                                Ok(Some((url, image))) => {
+                                                    let key = url.unwrap_or_else(|| "profile-avatar".into());
+                                                    app.images.insert(key.clone(), image);
+                                                    app.avatar = Some(key);
+                                                    app.notice = "Avatar updated".into();
+                                                }
+                                                Ok(None) => {}
+                                                Err(e) => app.notice = e,
+                                            }
+                                            cx.notify();
+                                        });
+                                    }).detach();
+                                })))
+                                .child(div().mt_5().mb_1().text_lg().child("Change password"))
+                                .children(fields.iter().map(Input::new))
+                                .child(button("change-password", if self.saving_profile { "Saving..." } else { "Update password" })
+                                    .on_click(cx.listener(move |app, _, window, cx| {
+                                        if app.saving_profile { return; }
+                                        let Some(client) = app.client.clone() else { return };
+                                        let [current, new, confirm] = fields.each_ref().map(|f| f.read(cx).value().to_string());
+                                        if new.is_empty() || new != confirm {
+                                            app.notice = if new.is_empty() { "Enter a new password" } else { "New passwords do not match" }.into();
+                                            cx.notify();
+                                            return;
+                                        }
+                                        for field in &fields { field.update(cx, |input, cx| input.set_value("", window, cx)); }
+                                        let account = app.cache_dir.clone();
+                                        app.saving_profile = true;
+                                        cx.notify();
+                                        let task = cx.background_spawn(async move { client.change_password(&current, &new) });
+                                        cx.spawn(async move |this, cx| {
+                                            let result = task.await;
+                                            let _ = this.update(cx, |app, cx| {
+                                                if app.client.is_none() || !Arc::ptr_eq(&account, &app.cache_dir) { return; }
+                                                app.saving_profile = false;
+                                                app.notice = match result {
+                                                    Ok(()) => "Password updated".into(),
+                                                    Err(jfc_core::api::Error::Forbidden) => "Check your current password or account permissions".into(),
+                                                    Err(_) => "Password update failed. Check your connection and password.".into(),
+                                                };
+                                                cx.notify();
+                                            });
+                                        }).detach();
+                                    })))
                             }
                             Playback => panel
                                 .child(div().text_2xl().mb_3().child("Playback"))
+                                .children(
+                                    [
+                                        ("Audio language", &settings.playback.audio_language),
+                                        ("Subtitle language", &settings.playback.subtitle_language),
+                                    ]
+                                    .map(|(label, current)| {
+                                        let mut choices = vec![(String::new(), "Server default".to_string())];
+                                        choices.extend(
+                                            jfc_core::session::LANGUAGES
+                                                .iter()
+                                                .map(|(name, codes)| (codes[0].to_string(), name.to_string())),
+                                        );
+                                        if !choices.iter().any(|(code, _)| code == current) {
+                                            choices.push((current.clone(), current.clone()));
+                                        }
+                                        Self::media_selector(
+                                            label,
+                                            choices,
+                                            current.clone(),
+                                            move |app, value| {
+                                                app.store.update(|s| {
+                                                    if label == "Audio language" {
+                                                        s.playback.audio_language = value;
+                                                    } else {
+                                                        s.playback.subtitle_language = value;
+                                                    }
+                                                })
+                                            },
+                                            cx,
+                                        )
+                                        .justify_between()
+                                    }),
+                                )
                                 .child(
                                     Self::media_selector(
                                         "Autoplay next episode",

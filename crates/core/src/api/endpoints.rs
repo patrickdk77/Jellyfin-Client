@@ -501,6 +501,37 @@ impl Client {
         Ok(url.into())
     }
 
+    pub fn change_password(&self, current: &str, new: &str) -> Result<()> {
+        if new.is_empty() {
+            return Err(Error::Refused("Enter a new password".into()));
+        }
+        self.call(
+            Method::POST,
+            "Users/Password",
+            &[("userId", &self.user_id()?)],
+            Some(&json!({"CurrentPw":current,"NewPw":new,"ResetPassword":false})),
+        )
+        .map(drop)
+    }
+
+    pub fn set_avatar(&self, bytes: &[u8]) -> Result<()> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "image/png"
+        } else if bytes.starts_with(b"\xff\xd8\xff") {
+            "image/jpeg"
+        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            "image/webp"
+        } else {
+            return Err(Error::Refused("Choose a PNG, JPEG or WebP image".into()));
+        };
+        let mut url = self.resolve("UserImage")?;
+        url.query_pairs_mut().append_pair("userId", &self.user_id()?);
+        let body = STANDARD.encode(bytes);
+        let (_, mut response) = self.follow(&Method::POST, url, Some((mime, body.as_bytes())), false, None)?;
+        check(&mut response)
+    }
+
     pub fn user_image_url(&self, user: &User) -> Option<String> {
         let mut url = self.resolve("UserImage").ok()?;
         url.query_pairs_mut()

@@ -209,6 +209,15 @@ impl Page {
                     && let Ok(episodes) = client.episodes(series, Some(season))
                     && !episodes.is_empty()
                 {
+                    if item.overview.as_deref().is_none_or(|text| text.trim().is_empty())
+                        && let Some(overview) = episodes
+                            .iter()
+                            .find(|ep| ep.id == item.id)
+                            .and_then(|ep| ep.overview.clone())
+                    {
+                        item.overview = Some(overview_text(overview));
+                        content.item = Some(item.clone());
+                    }
                     let name = item
                         .season_name
                         .clone()
@@ -395,7 +404,7 @@ mod tests {
                 ),
                 (
                     "/Shows/show/Episodes?",
-                    r#"{"Items":[{"Id":"a"},{"Id":"e"},{"Id":"b"}]}"#,
+                    r#"{"Items":[{"Id":"a"},{"Id":"e","Overview":"First<br>Second"},{"Id":"b"}]}"#,
                 ),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
@@ -417,6 +426,7 @@ mod tests {
         let result = Page::Details("e".into()).load(&client, 0, |_| true).unwrap();
         server.join().unwrap();
         assert_eq!(result.romaji.as_deref(), Some("katakana"));
+        assert_eq!(result.item.unwrap().overview.as_deref(), Some("First\nSecond"));
         assert_eq!(result.rows[0].0, "More from Season 2");
         assert_eq!(result.rows[0].1[1].id, "e");
     }

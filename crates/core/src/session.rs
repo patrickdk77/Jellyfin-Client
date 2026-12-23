@@ -18,39 +18,39 @@ use crate::store::{Playback, Store, SubtitleMode};
 const REPORT_INTERVAL: Duration = Duration::from_secs(10);
 pub const NO_SUBTITLE: i32 = -1;
 
-const LANGUAGES: &[&[&str]] = &[
-    &["ar", "ara"],
-    &["cs", "cze", "ces"],
-    &["da", "dan"],
-    &["de", "ger", "deu"],
-    &["el", "gre", "ell"],
-    &["en", "eng"],
-    &["es", "spa"],
-    &["fa", "per", "fas"],
-    &["fi", "fin"],
-    &["fr", "fre", "fra"],
-    &["he", "heb"],
-    &["hi", "hin"],
-    &["hu", "hun"],
-    &["id", "ind"],
-    &["is", "ice", "isl"],
-    &["it", "ita"],
-    &["ja", "jpn"],
-    &["ko", "kor"],
-    &["ms", "may", "msa"],
-    &["nl", "dut", "nld"],
-    &["no", "nor", "nb", "nob"],
-    &["pl", "pol"],
-    &["pt", "por"],
-    &["ro", "rum", "ron"],
-    &["ru", "rus"],
-    &["sk", "slo", "slk"],
-    &["sv", "swe"],
-    &["th", "tha"],
-    &["tr", "tur"],
-    &["uk", "ukr"],
-    &["vi", "vie"],
-    &["zh", "chi", "zho"],
+pub const LANGUAGES: &[(&str, &[&str])] = &[
+    ("Arabic", &["ar", "ara"]),
+    ("Chinese", &["zh", "chi", "zho"]),
+    ("Czech", &["cs", "cze", "ces"]),
+    ("Danish", &["da", "dan"]),
+    ("Dutch", &["nl", "dut", "nld"]),
+    ("English", &["en", "eng"]),
+    ("Finnish", &["fi", "fin"]),
+    ("French", &["fr", "fre", "fra"]),
+    ("German", &["de", "ger", "deu"]),
+    ("Greek", &["el", "gre", "ell"]),
+    ("Hebrew", &["he", "heb"]),
+    ("Hindi", &["hi", "hin"]),
+    ("Hungarian", &["hu", "hun"]),
+    ("Icelandic", &["is", "ice", "isl"]),
+    ("Indonesian", &["id", "ind"]),
+    ("Italian", &["it", "ita"]),
+    ("Japanese", &["ja", "jpn"]),
+    ("Korean", &["ko", "kor"]),
+    ("Malay", &["ms", "may", "msa"]),
+    ("Norwegian", &["no", "nor", "nb", "nob"]),
+    ("Persian", &["fa", "per", "fas"]),
+    ("Polish", &["pl", "pol"]),
+    ("Portuguese", &["pt", "por"]),
+    ("Romanian", &["ro", "rum", "ron"]),
+    ("Russian", &["ru", "rus"]),
+    ("Slovak", &["sk", "slo", "slk"]),
+    ("Spanish", &["es", "spa"]),
+    ("Swedish", &["sv", "swe"]),
+    ("Thai", &["th", "tha"]),
+    ("Turkish", &["tr", "tur"]),
+    ("Ukrainian", &["uk", "ukr"]),
+    ("Vietnamese", &["vi", "vie"]),
 ];
 
 pub trait Backend: Send + Sync {
@@ -779,8 +779,8 @@ fn embedded_track(source: &MediaSource, kind: &str, index: i32) -> Option<TrackC
 fn same_language(a: &str, b: &str) -> bool {
     let known = |code: &str| {
         let code = code.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
-        let group = LANGUAGES.iter().find(|group| group.contains(&code.as_str()));
-        group.map_or(code, |group| group[0].to_owned())
+        let group = LANGUAGES.iter().find(|(_, group)| group.contains(&code.as_str()));
+        group.map_or(code, |(_, group)| group[0].to_owned())
     };
     !a.is_empty() && known(a) == known(b)
 }
@@ -813,6 +813,9 @@ fn choose_tracks(
     };
     let understood = streams("Audio").any(|s| Some(s.index) == audio && spoken(wanted, &s.language));
     let subtitle = match playback.subtitle_mode {
+        SubtitleMode::Default if !wanted.is_empty() => matching(false)
+            .or_else(|| matching(true))
+            .or(source.default_subtitle_stream_index),
         SubtitleMode::Default => source.default_subtitle_stream_index,
         SubtitleMode::None => None,
         SubtitleMode::OnlyForced => matching(true),

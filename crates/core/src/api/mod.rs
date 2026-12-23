@@ -278,7 +278,7 @@ impl Client {
         &self,
         method: &Method,
         url: &Url,
-        body: Option<&[u8]>,
+        body: Option<(&str, &[u8])>,
         auth: bool,
         relayed: Option<&str>,
     ) -> Result<Response<ureq::Body>> {
@@ -306,12 +306,14 @@ impl Client {
             };
             self.inner.agent.run(config.build())
         } else {
-            if body.is_some() {
-                request = request.header(header::CONTENT_TYPE, "application/json");
+            if let Some((mime, _)) = body {
+                request = request.header(header::CONTENT_TYPE, mime);
             }
-            self.inner
-                .agent
-                .run(request.body(body.unwrap_or_default()).map_err(invalid)?)
+            self.inner.agent.run(
+                request
+                    .body(body.map(|(_, bytes)| bytes).unwrap_or_default())
+                    .map_err(invalid)?,
+            )
         };
         result.map_err(|error| Error::Unreachable {
             host: host_of(url),
@@ -328,7 +330,7 @@ impl Client {
         &self,
         method: &Method,
         mut url: Url,
-        body: Option<&[u8]>,
+        body: Option<(&str, &[u8])>,
         leave: bool,
         relayed: Option<&str>,
     ) -> Result<(Url, Response<ureq::Body>)> {
@@ -387,7 +389,13 @@ impl Client {
             url.query_pairs_mut().extend_pairs(query);
         }
         let body = body.map(Value::to_string);
-        let (_, mut response) = self.follow(&method, url, body.as_deref().map(str::as_bytes), false, None)?;
+        let (_, mut response) = self.follow(
+            &method,
+            url,
+            body.as_deref().map(|text| ("application/json", text.as_bytes())),
+            false,
+            None,
+        )?;
         check(&mut response)?;
         read_text(&mut response)
     }

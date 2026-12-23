@@ -292,6 +292,8 @@ fn tracks_follow_the_preferred_languages() {
         choose_tracks(&source, &playback, None, None)
     };
     assert_eq!(choose("", "", SubtitleMode::Default), (Some(1), 4));
+    assert_eq!(choose("de", "de", SubtitleMode::Default), (Some(2), 5));
+    assert_eq!(choose("ja", "ja", SubtitleMode::Default), (Some(1), 4));
     assert_eq!(choose("de", "de-DE", SubtitleMode::Smart), (Some(2), 3));
     assert_eq!(choose("en", "ger", SubtitleMode::Smart), (Some(1), 5));
     assert_eq!(choose("jpn", "ger", SubtitleMode::OnlyForced), (Some(1), 3));
