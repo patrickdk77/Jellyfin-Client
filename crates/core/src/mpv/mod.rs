@@ -346,6 +346,7 @@ struct Shared {
     state: ArcSwap<State>,
     skipper: Mutex<Skipper>,
     listeners: Mutex<Vec<Sender<Event>>>,
+    chosen_tracks: Mutex<[TrackChoice; 2]>,
     subtitle_files: Mutex<Vec<SubtitleFile>>,
     secrets: Mutex<Vec<String>>,
     answers: Mutex<HashMap<u64, Sender<Value>>>,
@@ -515,6 +516,7 @@ impl Player {
             state: ArcSwap::from_pointee(state),
             skipper: Mutex::default(),
             listeners: Mutex::default(),
+            chosen_tracks: Mutex::default(),
             subtitle_files: Mutex::default(),
             secrets: Mutex::default(),
             answers: Mutex::default(),
@@ -569,6 +571,7 @@ impl Player {
             skipper.reset();
             skipper.set(load.segments);
         }
+        *lock(&shared.chosen_tracks) = [load.audio, load.subtitle];
         *lock(&shared.subtitle_files) = load.subtitle_files;
         *lock(&shared.secrets) = load.headers.iter().map(|(_, value)| value.clone()).collect();
         let start = load.start.max(0.0);
@@ -592,11 +595,15 @@ impl Player {
             .collect();
         core.set("http-header-fields", &json!(headers));
         core.set("pause", &json!(load.paused));
-        let options = json!({
+        let mut options = json!({
             "start": format!("{start:.3}"),
             "aid": load.audio.value(),
             "sid": load.subtitle.value(),
         });
+        if load.url.contains(".m3u8") {
+            // FFmpeg goes to the HLS segment after the wanted time. Converted video has segments of 3 seconds.
+            options["hr-seek-demuxer-offset"] = json!("3");
+        }
         core.command_node(
             id,
             &json!({ "name": "loadfile", "url": load.url, "flags": "replace", "options": options }),
@@ -789,6 +796,12 @@ impl EventLoop {
                 }
                 ffi::EVENT_FILE_LOADED if self.active => {
                     self.shared.update(|state| state.loaded = true);
+                    // mpv ignores aid and sid from loadfile when the file before had other tracks.
+                    for (name, track) in ["aid", "sid"].into_iter().zip(*lock(&self.shared.chosen_tracks)) {
+                        if let TrackChoice::Id(id) = track {
+                            self.core.set(name, &json!(id));
+                        }
+                    }
                     for file in std::mem::take(&mut *lock(&self.shared.subtitle_files)) {
                         let flag = if file.selected { "select" } else { "auto" };
                         self.core
