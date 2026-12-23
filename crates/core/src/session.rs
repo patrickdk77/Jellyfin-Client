@@ -295,6 +295,15 @@ impl PlaybackSession {
         self.send(Command::Shutdown(done));
         finished.recv_timeout(timeout).is_ok()
     }
+
+    pub fn shutdown_in_background(self, timeout: Duration) -> Receiver<()> {
+        let (done, finished) = flume::bounded(0);
+        thread::spawn(move || {
+            self.shutdown(timeout);
+            drop(done);
+        });
+        finished
+    }
 }
 
 struct Current {

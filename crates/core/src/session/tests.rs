@@ -98,6 +98,10 @@ struct Setup {
 }
 
 fn setup() -> Setup {
+    setup_with(answer)
+}
+
+fn setup_with(answer: impl Fn(&str, &str) -> String + Send + 'static) -> Setup {
     let (base, log) = fake_server(answer);
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_at(dir.path().to_owned()).unwrap();
@@ -264,6 +268,27 @@ fn reports_and_continues_with_the_next_episode() {
     assert!(s.events.iter().any(|event| matches!(event, SessionEvent::Stopped)));
     assert_eq!(s.loads(), 2);
     assert!(s.session.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+fn a_background_shutdown_ends_when_the_server_has_the_position() {
+    let saved = Arc::new(Mutex::new(String::new()));
+    let server = saved.clone();
+    let s = setup_with(move |line, text| {
+        if line.contains("Sessions/Playing/Stopped") {
+            thread::sleep(Duration::from_millis(300));
+            *server.lock().unwrap() = text.to_owned();
+        }
+        answer(line, text)
+    });
+    s.session.play(vec![episode("e1")], 0, PlayOptions::default());
+    until("load", || s.loads() == 1);
+    s.player.emit(Event::Started { id: 1 });
+    until("start report", || s.sent("Sessions/Playing ").len() == 1);
+    s.player.state.lock().unwrap().position = 42.0;
+    let ended = s.session.shutdown_in_background(Duration::from_secs(5));
+    assert!(ended.recv().is_err());
+    assert!(saved.lock().unwrap().contains(r#""PositionTicks":420000000"#));
 }
 
 #[test]
