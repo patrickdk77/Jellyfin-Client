@@ -82,6 +82,7 @@ pub struct Video {
     completed: bool,
     seeked: bool,
     paused: bool,
+    awake: Option<(bool, flume::Sender<()>)>,
 }
 
 impl Video {
@@ -177,6 +178,7 @@ impl Video {
             completed: false,
             seeked: false,
             paused: false,
+            awake: None,
         })
     }
 
@@ -403,6 +405,24 @@ impl Video {
             self.active = Instant::now();
         }
         let state = self.player.state();
+        let awake = (state.loaded && !state.paused).then_some(self.track.is_none());
+        if self.awake.as_ref().map(|(display, _)| *display) != awake {
+            self.awake = awake.map(|display| {
+                let (tx, rx) = flume::bounded::<()>(0);
+                std::thread::spawn(move || {
+                    let mut options = keepawake::Builder::default();
+                    options
+                        .display(display)
+                        .idle(true)
+                        .reason("Playing media")
+                        .app_name("Jellyfin Client")
+                        .app_reverse_domain("io.github.thororen1234.jellyfin-client");
+                    let _guard = options.create().or_else(|_| options.display(false).create());
+                    let _ = rx.recv();
+                });
+                (display, tx)
+            });
+        }
         if !self.adjusting_volume
             && state.loaded
             && (self.volume.read(cx).value().start() - state.volume as f32).abs() >= 0.5
