@@ -462,8 +462,8 @@ impl Plugins {
                     .flex()
                     .gap_3()
                     .child(
-                        button("Open folder", "plugins-folder").on_click(cx.listener(|app, _, _, _| {
-                            let _ = std::process::Command::new("explorer.exe").arg(&app.plugins.dir).spawn();
+                        button("Open folder", "plugins-folder").on_click(cx.listener(|app, _, _, cx| {
+                            cx.open_with_system(&app.plugins.dir);
                         })),
                     )
                     .child(
@@ -475,7 +475,7 @@ impl Plugins {
                                 .unwrap();
                             match jfc_plugins::create_plugin(dir, &id, &id) {
                                 Ok(path) => {
-                                    let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+                                    cx.open_with_system(&path);
                                     app.plugins.scan();
                                 }
                                 Err(e) => app.notice = e.to_string(),

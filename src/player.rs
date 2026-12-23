@@ -7,23 +7,27 @@ use jfc_core::{
     store::Store,
 };
 use jfc_plugins::{Engine, Event, PlayerCommand};
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::ClientToScreen,
     UI::WindowsAndMessaging::*,
 };
 
+#[cfg(windows)]
 struct Surface {
     host: HWND,
     top: HWND,
 }
 
+#[cfg(windows)]
 impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
@@ -33,7 +37,12 @@ impl Drop for Surface {
 }
 
 pub struct Video {
+    #[cfg(windows)]
     surface: Surface,
+    #[cfg(not(windows))]
+    surface: jfc_core::mpv::SoftwareVideo,
+    #[cfg(not(windows))]
+    frame: Option<Arc<RenderImage>>,
     store: Store,
     pub player: Arc<Player>,
     pub session: Option<PlaybackSession>,
@@ -59,38 +68,49 @@ pub struct Video {
 
 impl Video {
     pub fn new(window: &Window, store: Store) -> Result<Self, String> {
-        let handle = HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?;
-        let RawWindowHandle::Win32(h) = handle.as_raw() else {
-            return Err("Playback requires Windows".into());
-        };
-        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-        let host = unsafe {
-            CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                class.as_ptr(),
-                std::ptr::null(),
-                WS_POPUP | WS_CLIPCHILDREN,
-                0,
-                0,
-                10,
-                10,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
+        let options = PlayerOptions::from_settings(&store.get().playback, store.dir());
+        #[cfg(windows)]
+        let (surface, player) = {
+            let handle = HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?;
+            let RawWindowHandle::Win32(h) = handle.as_raw() else {
+                return Err("Playback requires Windows".into());
+            };
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let host = unsafe {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    class.as_ptr(),
+                    std::ptr::null(),
+                    WS_POPUP | WS_CLIPCHILDREN,
+                    0,
+                    0,
+                    10,
+                    10,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            if host.is_null() {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            let surface = Surface {
+                host,
+                top: h.hwnd.get() as HWND,
+            };
+            (
+                surface,
+                Player::new(Some(host as isize), options).map_err(|e| e.to_string())?,
             )
         };
-        if host.is_null() {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        let surface = Surface {
-            host,
-            top: h.hwnd.get() as HWND,
-        };
-        let options = PlayerOptions::from_settings(&store.get().playback, store.dir());
-        let player = Arc::new(Player::new(Some(host as isize), options).map_err(|e| e.to_string())?);
+        #[cfg(not(windows))]
+        let (surface, player) = jfc_core::mpv::SoftwareVideo::new(options).map_err(|e| e.to_string())?;
+        let player = Arc::new(player);
         Ok(Self {
             surface,
+            #[cfg(not(windows))]
+            frame: None,
             store,
             playback: player.events(),
             player,
@@ -266,6 +286,10 @@ impl Video {
             }
         }
         if self.closing {
+            #[cfg(not(windows))]
+            if let Some(old) = self.frame.take() {
+                let _ = window.drop_image(old);
+            }
             if window.is_fullscreen() != self.fullscreen {
                 window.toggle_fullscreen();
             }
@@ -296,8 +320,25 @@ impl Video {
             cx.notify();
         }
         self.controls_visible = visible;
-        let Surface { host, top } = self.surface;
+        #[cfg(not(windows))]
+        {
+            let viewport = window.viewport_size();
+            let scale = window.scale_factor();
+            if let Some((width, height, bytes)) = self.surface.frame(
+                (f32::from(viewport.width) * scale) as u32,
+                (f32::from(viewport.height) * scale) as u32,
+            ) && let Some(pixels) = ::image::RgbaImage::from_raw(width, height, bytes)
+            {
+                let frame = Arc::new(RenderImage::new([::image::Frame::new(pixels)]));
+                if let Some(old) = self.frame.replace(frame) {
+                    let _ = window.drop_image(old);
+                }
+                cx.notify();
+            }
+        }
+        #[cfg(windows)]
         unsafe {
+            let Surface { host, top } = self.surface;
             if IsIconic(top) != 0 || IsWindowVisible(top) == 0 {
                 ShowWindow(host, SW_HIDE);
             } else {
@@ -405,6 +446,18 @@ impl Video {
             .text_color(rgb(0xffffff))
             .text_sm()
             .bg(rgba(0x00000001));
+        #[cfg(not(windows))]
+        {
+            view = view.relative().bg(black()).when_some(self.frame.clone(), |d, frame| {
+                d.child(
+                    img(frame)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+            });
+        }
         if self.controls_visible {
             let status = if !state.loaded {
                 "Loading".into()

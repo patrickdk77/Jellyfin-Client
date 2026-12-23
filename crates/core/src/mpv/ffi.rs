@@ -104,7 +104,15 @@ macro_rules! api {
     };
 }
 
+#[repr(C)]
+pub struct RenderParam(pub c_int, pub *mut c_void);
+
 api! {
+    mpv_render_context_create: fn(*mut *mut c_void,*mut Handle,*mut RenderParam)->c_int;
+    mpv_render_context_set_update_callback: fn(*mut c_void,Option<unsafe extern "C" fn(*mut c_void)>,*mut c_void);
+    mpv_render_context_update: fn(*mut c_void)->u64;
+    mpv_render_context_render: fn(*mut c_void,*mut RenderParam)->c_int;
+    mpv_render_context_free: fn(*mut c_void);
     mpv_client_api_version: fn() -> c_ulong;
     mpv_error_string: fn(c_int) -> *const c_char;
     mpv_create: fn() -> *mut Handle;
@@ -273,6 +281,9 @@ fn candidates() -> Vec<PathBuf> {
                 "/usr/lib64",
                 "/usr/lib/x86_64-linux-gnu",
                 "/opt/homebrew/lib",
+                "/usr/local/lib",
+                "/usr/lib/aarch64-linux-gnu",
+                "/lib/x86_64-linux-gnu",
             ]
             .map(PathBuf::from),
         );

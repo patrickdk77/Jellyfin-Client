@@ -6,6 +6,7 @@ mod player;
 mod plugins;
 mod styles;
 mod ui;
+#[cfg(windows)]
 mod update;
 
 use browse::{Content, Page};
@@ -67,8 +68,11 @@ struct Desktop {
     search: Entity<InputState>,
     focus: FocusHandle,
     notice: String,
+    #[cfg(windows)]
     update: Option<update::Update>,
+    #[cfg(windows)]
     downloading: bool,
+    #[cfg(windows)]
     installer: Option<update::Installer>,
     page: Page,
     history: Vec<(Page, usize)>,
@@ -160,7 +164,11 @@ impl Desktop {
                             app.reload(cx);
                             app.notice = video.error.unwrap_or_default();
                         }
-                        delay = if app.video.is_some() { 33 } else { 100 };
+                        delay = if app.video.is_some() {
+                            if cfg!(windows) { 33 } else { 16 }
+                        } else {
+                            100
+                        };
                     })
                     .is_err()
                 {
@@ -188,8 +196,11 @@ impl Desktop {
             search,
             focus: cx.focus_handle(),
             notice: String::new(),
+            #[cfg(windows)]
             update: None,
+            #[cfg(windows)]
             downloading: false,
+            #[cfg(windows)]
             installer: None,
             page: Page::Home,
             history: vec![],
@@ -205,6 +216,7 @@ impl Desktop {
             requests: Default::default(),
             generation,
         };
+        #[cfg(windows)]
         if update::KEY.is_some_and(|key| !key.is_empty()) {
             let check = cx.background_spawn(async { update::Update::check().ok().flatten() });
             cx.spawn(async move |this, cx| {
@@ -438,9 +450,19 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         gpui_kit::open_window(
             WindowOptions {
+                app_id: Some("jellyfin-client".into()),
+                icon: Some(Arc::new(
+                    ::image::load_from_memory(include_bytes!("../assets/jellyfin.png"))
+                        .expect("Jellyfin icon")
+                        .into_rgba8(),
+                )),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(620.), px(460.))),
-                window_background: WindowBackgroundAppearance::Transparent,
+                window_background: if cfg!(windows) {
+                    WindowBackgroundAppearance::Transparent
+                } else {
+                    WindowBackgroundAppearance::Opaque
+                },
                 titlebar: Some(TitlebarOptions {
                     title: Some("Jellyfin Client".into()),
                     ..Default::default()

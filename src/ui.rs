@@ -18,8 +18,19 @@ pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
 }
 
 fn icon(id: &'static str, glyph: &'static str) -> Stateful<Div> {
-    button(id, glyph)
-        .font_family("Segoe MDL2 Assets")
+    let symbol = if cfg!(windows) {
+        glyph
+    } else {
+        match id {
+            "back" => "←",
+            "previous" => "‹",
+            "next" => "›",
+            "search" => "🔍",
+            _ => glyph,
+        }
+    };
+    button(id, symbol)
+        .when(cfg!(windows), |d| d.font_family("Segoe MDL2 Assets"))
         .text_lg()
         .rounded_full()
         .w_10()
@@ -28,7 +39,7 @@ fn icon(id: &'static str, glyph: &'static str) -> Stateful<Div> {
 }
 
 fn brand() -> Div {
-    let logo=Image::from_bytes(ImageFormat::Svg,br##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><defs><linearGradient id="a" x2="1" y2="1"><stop stop-color="#aa5cc3"/><stop offset="1" stop-color="#00a4dc"/></linearGradient></defs><path fill="url(#a)" fill-rule="evenodd" d="M24 2C19 2 0 37 2 41S46 45 46 41 29 2 24 2ZM24 11Q32 21 39 37Q24 39 9 37Q16 21 24 11ZM24 20Q29 26 31 32H17Q19 26 24 20Z"/></svg>"##.to_vec());
+    let logo = Image::from_bytes(ImageFormat::Svg, include_bytes!("../assets/jellyfin.svg").to_vec());
     div()
         .flex()
         .items_center()
@@ -627,7 +638,7 @@ impl Render for Desktop {
             .size_full()
             .flex()
             .flex_col()
-            .font_family("Segoe UI")
+            .when(cfg!(windows), |d| d.font_family("Segoe UI"))
             .text_color(rgb(0xf6f6f6))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
@@ -776,6 +787,7 @@ impl Render for Desktop {
                     ),
                 );
             }
+            #[cfg(windows)]
             if let Some(update) = &self.update {
                 let label = if self.installer.is_some() {
                     "Restart and install"

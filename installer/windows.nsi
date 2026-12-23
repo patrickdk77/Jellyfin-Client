@@ -9,6 +9,8 @@ InstallDir "$LOCALAPPDATA\Programs\Jellyfin Client"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\JellyfinClient"
+!define MUI_ICON "..\assets\jellyfin.ico"
+!define MUI_UNICON "..\assets\jellyfin.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\jellyfin-client.exe"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES

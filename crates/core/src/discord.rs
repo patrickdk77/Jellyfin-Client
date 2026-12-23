@@ -123,7 +123,10 @@ fn socket_paths() -> Vec<PathBuf> {
         .unwrap_or_else(|| "/tmp".into());
     ["", "app/com.discordapp.Discord", "snap.discord"]
         .iter()
-        .flat_map(|folder| (0..10).map(|n| PathBuf::from(&base).join(folder).join(format!("discord-ipc-{n}"))))
+        .flat_map(|folder| {
+            let dir = PathBuf::from(&base).join(folder);
+            (0..10).map(move |n| dir.join(format!("discord-ipc-{n}")))
+        })
         .collect()
 }
 
