@@ -327,6 +327,22 @@ impl Client {
         self.page("Items", query)
     }
 
+    pub fn library_filters(&self, id: &str) -> Result<[Vec<String>; 4]> {
+        let filters: Value = self.get("Items/Filters", &[("parentId", id), ("userId", &self.user_id()?)])?;
+        Ok(["Genres", "Years", "OfficialRatings", "Tags"].map(|key| {
+            filters[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|value| match value {
+                    Value::String(text) => Some(text.clone()),
+                    Value::Number(year) => Some(year.to_string()),
+                    _ => None,
+                })
+                .collect()
+        }))
+    }
+
     pub fn item(&self, id: &str) -> Result<Item> {
         self.get(&format!("Items/{id}"), &[("userId", &self.user_id()?)])
     }
@@ -508,6 +524,16 @@ impl Client {
         let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
         self.call(Method::POST, &format!("Playlists/{playlist_id}/Items"), &query, None)
             .map(drop)
+    }
+
+    pub fn move_playlist_entry(&self, playlist: &str, entry: &str, index: usize) -> Result<()> {
+        self.call(
+            Method::POST,
+            &format!("Playlists/{playlist}/Items/{entry}/Move/{index}"),
+            &[],
+            None,
+        )
+        .map(drop)
     }
 
     pub fn remove_from_playlist(&self, playlist_id: &str, entry_ids: &[String]) -> Result<()> {

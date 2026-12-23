@@ -94,6 +94,28 @@ fn item_collections_use_the_signed_in_user_and_cache_legacy_membership() {
 }
 
 #[test]
+fn filters_and_playlist_edits_use_library_and_entry_ids() {
+    let (base, log) = fake_server(|line, _| {
+        if line.contains("/Items/Filters?") {
+            return reply(
+                "200 OK",
+                r#"{"Genres":["Drama"],"Years":[2024],"OfficialRatings":["PG"],"Tags":["Anime"]}"#,
+            );
+        }
+        reply("204 No Content", "")
+    });
+    let client = signed_in(&base);
+    let filters = client.library_filters("shows").unwrap();
+    assert_eq!(filters, ["Drama", "2024", "PG", "Anime"].map(|v| vec![v.to_string()]));
+    client.move_playlist_entry("list", "entry", 2).unwrap();
+    client.remove_from_playlist("list", &["entry".into()]).unwrap();
+    let requests = log.lock().unwrap();
+    assert!(requests[0].contains("parentId=shows"));
+    assert!(requests[1].starts_with("POST /stable/Playlists/list/Items/entry/Move/2 "));
+    assert!(requests[2].starts_with("DELETE /stable/Playlists/list/Items?entryIds=entry "));
+}
+
+#[test]
 fn profile_changes_use_the_signed_in_user() {
     let (base, log) = fake_server(|_, _| reply("204 No Content", ""));
     let client = signed_in(&base);

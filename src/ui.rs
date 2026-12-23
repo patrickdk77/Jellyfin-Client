@@ -348,10 +348,11 @@ impl Desktop {
             );
         }
         if let Some((row, column, cx)) = card
-            && matches!(
-                item.kind.as_str(),
-                "Season" | "Episode" | "Series" | "Movie" | "Playlist"
-            )
+            && (item.playlist_item_id.is_some()
+                || matches!(
+                    item.kind.as_str(),
+                    "Season" | "Episode" | "Series" | "Movie" | "Playlist"
+                ))
         {
             if matches!(item.kind.as_str(), "Episode" | "Movie") && !item.is_folder {
                 let id = item.id.clone();
@@ -460,6 +461,14 @@ impl Desktop {
             }
             let app = cx.weak_entity();
             let folder = matches!(item.kind.as_str(), "Season" | "Series" | "Playlist");
+            let entry = self
+                .content
+                .item
+                .as_ref()
+                .filter(|v| v.kind == "Playlist")
+                .zip(item.playlist_item_id.as_ref())
+                .map(|(p, e)| (p.id.clone(), e.clone()));
+            let stream_info = matches!(item.kind.as_str(), "Movie" | "Episode");
             let selected = self.selected_items.iter().any(|m| m.id == item.id);
             if selected {
                 frame = frame.child(
@@ -498,7 +507,67 @@ impl Desktop {
                                 .p_0()
                                 .child(Icon::new(IconName::EllipsisVertical).size_4())
                                 .dropdown_menu(move |menu, _, _| {
-                                    Self::media_menu(menu, app.clone(), Some((row, column)), folder, selected, false)
+                                    let mut menu = Self::media_menu(
+                                        menu,
+                                        app.clone(),
+                                        Some((row, column)),
+                                        folder,
+                                        selected,
+                                        false,
+                                        stream_info,
+                                    );
+                                    if let Some((playlist, entry)) = &entry {
+                                        menu = menu.separator();
+                                        for (label, direction) in
+                                            [("Move up", -1), ("Move down", 1), ("Remove from playlist", 0)]
+                                        {
+                                            if column == 0 && direction < 0 {
+                                                continue;
+                                            }
+                                            let app = app.clone();
+                                            let playlist = playlist.clone();
+                                            let entry = entry.clone();
+                                            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                                let _ = app.update(cx, |app, cx| {
+                                                    if let Some(client) = app.client.clone()
+                                                        && let Some((_, items)) = app.content.rows.get(row)
+                                                    {
+                                                        let index = column.saturating_add_signed(direction);
+                                                        if index >= items.len() {
+                                                            return;
+                                                        }
+                                                        let playlist = playlist.clone();
+                                                        let entry = entry.clone();
+                                                        let page = app.page.clone();
+                                                        let profile = app.cache_dir.clone();
+                                                        let task = cx.background_spawn(async move {
+                                                            if direction == 0 {
+                                                                client.remove_from_playlist(&playlist, &[entry])
+                                                            } else {
+                                                                client.move_playlist_entry(&playlist, &entry, index)
+                                                            }
+                                                        });
+                                                        cx.spawn(async move |this, cx| {
+                                                            let result = task.await;
+                                                            let _ = this.update(cx, |app, cx| {
+                                                                if app.page == page
+                                                                    && Arc::ptr_eq(&profile, &app.cache_dir)
+                                                                {
+                                                                    match result {
+                                                                        Ok(()) => app.reload(cx),
+                                                                        Err(e) => app.notice = e.to_string(),
+                                                                    }
+                                                                    cx.notify();
+                                                                }
+                                                            });
+                                                        })
+                                                        .detach();
+                                                    }
+                                                });
+                                            }));
+                                        }
+                                    }
+                                    menu
                                 }),
                         ),
                 ),
@@ -545,7 +614,7 @@ impl Desktop {
             .apply(frame, "card > cardBox > cardScalable > cardImageContainer")
     }
 
-    fn media_selector<T: Clone + PartialEq + 'static>(
+    pub(super) fn media_selector<T: Clone + PartialEq + 'static>(
         label: &'static str,
         choices: Vec<(T, String)>,
         current: T,
@@ -887,7 +956,8 @@ impl Desktop {
                         .dropdown_menu(move |menu, _, _| {
                             let target = app.clone();
                             let menu = if playable {
-                                Self::media_menu(menu, app.clone(), None, folder, is_selected, episode).separator()
+                                Self::media_menu(menu, app.clone(), None, folder, is_selected, episode, !folder)
+                                    .separator()
                             } else {
                                 menu
                             };
@@ -1234,7 +1304,11 @@ impl Desktop {
                 (
                     "Filter",
                     IconName::Funnel,
-                    browse::FILTERS.iter().map(|v| v.0).collect::<Vec<_>>(),
+                    browse::FILTERS
+                        .iter()
+                        .map(|v| v.0)
+                        .chain(["More filters"])
+                        .collect::<Vec<_>>(),
                     options.filter,
                 ),
                 (
@@ -1264,7 +1338,10 @@ impl Desktop {
                     Button::new(name)
                         .icon(icon)
                         .tooltip(name)
-                        .when(name == "Filter" && selected != 0, |b| b.label(choices[selected]))
+                        .when(
+                            name == "Filter" && (selected != 0 || options.facets.iter().any(|v| !v.is_empty())),
+                            |b| b.label(if selected == 0 { "Filtered" } else { choices[selected] }),
+                        )
                         .dropdown_menu(move |mut menu, _, _| {
                             for (i, &label) in choices.iter().enumerate() {
                                 let direction = name == "Sort" && i >= browse::SORTS.len();
@@ -1283,6 +1360,37 @@ impl Desktop {
                                             return;
                                         }
                                         let _ = app.update(cx, |app, cx| {
+                                            if label == "More filters"
+                                                && let Page::Library(id, _, options) = &app.page
+                                                && let Some(client) = app.client.clone()
+                                            {
+                                                let id = id.clone();
+                                                let facets = options.facets.clone();
+                                                let generation =
+                                                    app.generation.load(std::sync::atomic::Ordering::Relaxed);
+                                                let task =
+                                                    cx.background_spawn(async move { client.library_filters(&id) });
+                                                cx.spawn(async move |this, cx| {
+                                                    let result = task.await;
+                                                    let _ = this.update(cx, |app, cx| {
+                                                        if generation
+                                                            != app.generation.load(std::sync::atomic::Ordering::Relaxed)
+                                                        {
+                                                            return;
+                                                        }
+                                                        match result {
+                                                            Ok(options) => {
+                                                                app.media_dialog =
+                                                                    Some(media::Dialog::Filters(options, facets))
+                                                            }
+                                                            Err(e) => app.notice = e.to_string(),
+                                                        }
+                                                        cx.notify();
+                                                    });
+                                                })
+                                                .detach();
+                                                return;
+                                            }
                                             if let Page::Library(_, _, options) = &mut app.page {
                                                 match name {
                                                     "View" => {

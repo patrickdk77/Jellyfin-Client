@@ -16,6 +16,7 @@ use std::{
 
 pub(super) enum Dialog {
     Info(Box<Item>),
+    Filters([Vec<String>; 4], [String; 4]),
     Queue(Vec<Item>),
     Playlists(Vec<String>, Vec<Item>),
 }
@@ -219,6 +220,7 @@ impl Desktop {
         folder: bool,
         selected: bool,
         episode: bool,
+        stream_info: bool,
     ) -> PopupMenu {
         for (label, icon) in [
             (if folder { "Play All" } else { "Play" }, IconName::Play),
@@ -230,7 +232,8 @@ impl Desktop {
             ("Copy Stream URL", IconName::Copy),
             ("Media Info", IconName::Info),
         ] {
-            if (folder && matches!(label, "Copy Stream URL" | "Media Info"))
+            if (folder && label == "Copy Stream URL")
+                || (!stream_info && label == "Media Info")
                 || (!folder && label == "Shuffle")
                 || (at.is_none() && label == "Play all from here" && !episode)
             {
@@ -518,6 +521,47 @@ impl Desktop {
             .bg(rgb(0x222326))
             .p_5();
         match self.media_dialog.as_ref()? {
+            Dialog::Filters(options, current) => {
+                panel = panel.child(div().text_xl().child("Library filters"));
+                for (index, label) in ["Genre", "Year", "Age rating", "Tag"].into_iter().enumerate() {
+                    if options[index].is_empty() {
+                        continue;
+                    }
+                    let choices = std::iter::once((String::new(), "All".into()))
+                        .chain(options[index].iter().map(|v| (v.clone(), v.clone())))
+                        .collect();
+                    panel = panel.child(
+                        Self::media_selector(
+                            label,
+                            choices,
+                            current[index].clone(),
+                            move |app, value| {
+                                if let Some(Dialog::Filters(_, selected)) = &mut app.media_dialog {
+                                    selected[index] = value;
+                                }
+                            },
+                            cx,
+                        )
+                        .justify_between(),
+                    );
+                }
+                panel = panel.child(div().flex().gap_2().children(["Apply", "Clear filters"].map(|label| {
+                    button(label, label).on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(Dialog::Filters(_, selected)) = app.media_dialog.take()
+                            && let Page::Library(_, _, options) = &mut app.page
+                        {
+                            if label == "Apply" {
+                                options.facets = selected;
+                            } else {
+                                options.facets = Default::default();
+                                options.filter = 0;
+                            }
+                            app.offset = 0;
+                            app.reload(cx);
+                        }
+                    }))
+                })));
+            }
             Dialog::Info(item) => {
                 panel = panel
                     .w(rems(68.))

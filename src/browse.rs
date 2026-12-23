@@ -18,6 +18,7 @@ pub enum Page {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LibraryOptions {
     pub filter: usize,
+    pub facets: [String; 4],
     pub list: bool,
     pub sort: usize,
     pub descending: bool,
@@ -151,6 +152,19 @@ impl LibraryOptions {
         };
         if self.filter != 0 {
             query.filters.push(FILTERS[self.filter].1.into());
+        }
+        let [genre, year, rating, tag] = &self.facets;
+        if !genre.is_empty() {
+            query.genres.push(genre.clone());
+        }
+        if let Ok(year) = year.parse() {
+            query.years.push(year);
+        }
+        if !rating.is_empty() {
+            query.official_ratings.push(rating.clone());
+        }
+        if !tag.is_empty() {
+            query.tags.push(tag.clone());
         }
         match self.letter {
             Some('#') => query.name_less_than = Some("A".into()),
@@ -657,12 +671,17 @@ mod tests {
             descending: true,
             letter: Some('A'),
             filter: 1,
+            facets: ["Drama", "2024", "PG", "Anime"].map(str::to_owned),
             ..Default::default()
         };
         let page = options.query("anime", 60);
         assert_eq!(page.parent_id.as_deref(), Some("anime"));
         assert_eq!(page.start, 60);
         assert_eq!(page.filters, ["IsUnplayed"]);
+        assert_eq!(page.years, [2024]);
+        assert_eq!(page.genres, ["Drama"]);
+        assert_eq!(page.tags, ["Anime"]);
+        assert_eq!(page.official_ratings, ["PG"]);
         assert_eq!(page.limit, Some(100));
         assert_eq!(page.sort_by, ["DateCreated"]);
         assert!(page.descending);
