@@ -146,6 +146,7 @@ pub struct PlaybackRequest {
     pub subtitle_stream_index: Option<i32>,
     pub max_bitrate: Option<u64>,
     pub transcode: BTreeSet<String>,
+    pub max_size: Option<(i32, i32)>,
     pub force_transcode: bool,
 }
 
@@ -163,7 +164,7 @@ pub struct ExternalSubtitle {
     pub language: String,
 }
 
-pub fn device_profile(max_bitrate: Option<u64>, transcode: &BTreeSet<String>) -> Value {
+pub fn device_profile(max_bitrate: Option<u64>, max_size: Option<(i32, i32)>, transcode: &BTreeSet<String>) -> Value {
     let mut video = json!({ "Type": "Video" });
     let codecs: Vec<_> = ["hevc", "av1"].into_iter().filter(|c| transcode.contains(*c)).collect();
     if !codecs.is_empty() {
@@ -190,13 +191,24 @@ pub fn device_profile(max_bitrate: Option<u64>, transcode: &BTreeSet<String>) ->
         })
     })
     .collect();
+    let never_sent_as_a_file = ["mov_text", "dvdsub", "dvbsub"];
     let subtitles: Vec<_> = [
         "srt", "subrip", "ass", "ssa", "vtt", "webvtt", "sub", "microdvd", "smi", "ttml", "mov_text", "pgs", "pgssub",
         "dvdsub", "dvbsub", "xsub",
     ]
     .iter()
-    .flat_map(|format| ["Embed", "External"].map(|method| json!({ "Format": format, "Method": method })))
+    .flat_map(|format| ["Embed", "External"].map(|method| (*format, method)))
+    .filter(|(format, method)| *method == "Embed" || max_size.is_none() || !never_sent_as_a_file.contains(format))
+    .map(|(format, method)| json!({ "Format": format, "Method": method }))
     .collect();
+    let size_limit = max_size.map(|(width, height)| {
+        let conditions = [("Width", width), ("Height", height)].map(|(property, pixels)| {
+            json!({
+                "Condition": "LessThanEqual", "Property": property, "Value": pixels.to_string(), "IsRequired": false
+            })
+        });
+        json!({ "Type": "Video", "Conditions": conditions })
+    });
     json!({
         "Name": "mpv",
         "MaxStreamingBitrate": max_bitrate.unwrap_or(1_000_000_000),
@@ -217,7 +229,7 @@ pub fn device_profile(max_bitrate: Option<u64>, transcode: &BTreeSet<String>) ->
             { "Type": "Photo", "Container": "jpeg" }
         ],
         "ContainerProfiles": [],
-        "CodecProfiles": limits,
+        "CodecProfiles": limits.into_iter().chain(size_limit).collect::<Vec<_>>(),
         "SubtitleProfiles": subtitles
     })
 }
@@ -738,7 +750,7 @@ impl Client {
             "AllowVideoStreamCopy": !request.force_transcode,
             "AllowAudioStreamCopy": !request.force_transcode,
             "AutoOpenLiveStream": true,
-            "DeviceProfile": device_profile(request.max_bitrate, &request.transcode),
+            "DeviceProfile": device_profile(request.max_bitrate, request.max_size, &request.transcode),
         });
         self.post(
             &format!("Items/{item_id}/PlaybackInfo"),
@@ -800,7 +812,12 @@ impl Client {
         source
             .media_streams
             .iter()
-            .filter(|s| s.kind == "Subtitle" && (s.is_external || s.delivery_method.as_deref() == Some("External")))
+            .filter(|s| s.kind == "Subtitle")
+            .filter(|s| match s.delivery_method.as_deref() {
+                Some("External") => true,
+                Some("Encode") => false,
+                _ => s.is_external,
+            })
             .filter_map(|s| {
                 let format = match s.codec.as_str() {
                     "subrip" | "" => "srt",
@@ -840,6 +857,10 @@ impl Client {
             .map(drop)
     }
 
+    pub fn sessions(&self) -> Result<Vec<SessionInfo>> {
+        self.get("Sessions", &[("deviceId", self.device_id())])
+    }
+
     pub fn stop_transcode(&self, play_session_id: &str) -> Result<()> {
         let query = [("deviceId", self.device_id()), ("playSessionId", play_session_id)];
         self.call(Method::DELETE, "Videos/ActiveEncodings", &query, None)
@@ -868,7 +889,7 @@ impl Client {
             ],
             "SupportsMediaControl": true,
             "SupportsPersistentIdentifier": true,
-            "DeviceProfile": device_profile(None, &BTreeSet::new()),
+            "DeviceProfile": device_profile(None, None, &BTreeSet::new()),
         });
         self.call(Method::POST, "Sessions/Capabilities/Full", &[], Some(&body))
             .map(drop)

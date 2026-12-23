@@ -2,7 +2,7 @@ use super::{Error, Player, PlayerOptions, ffi::RenderParam};
 use flume::{Receiver, Sender};
 use std::{ffi::c_void, ptr, thread};
 
-enum Request {
+pub(super) enum Request {
     Frame,
     Resize(i32, i32),
     Stop,
@@ -14,7 +14,7 @@ pub struct SoftwareVideo {
     size: (i32, i32),
 }
 
-unsafe extern "C" fn wake(data: *mut c_void) {
+pub(super) unsafe extern "C" fn wake(data: *mut c_void) {
     let sender = unsafe { &*data.cast::<Sender<Request>>() };
     let _ = sender.send(Request::Frame);
 }
@@ -26,7 +26,10 @@ impl SoftwareVideo {
         }
         options.extra.push(("vo".into(), "libmpv".into()));
         let player = Player::new(None, options)?;
-        let owner = player.clone();
+        Ok((Self::attach(player.clone())?, player))
+    }
+
+    pub fn attach(owner: Player) -> Result<Self, Error> {
         let (requests, inbox) = flume::unbounded();
         let callbacks = requests.clone();
         let (output, frames) = flume::bounded(1);
@@ -108,14 +111,11 @@ impl SoftwareVideo {
             })
             .map_err(|e| Error::Setup(e.to_string()))?;
         result.recv().map_err(|e| Error::Setup(e.to_string()))??;
-        Ok((
-            Self {
-                requests,
-                frames,
-                size: (0, 0),
-            },
-            player,
-        ))
+        Ok(Self {
+            requests,
+            frames,
+            size: (0, 0),
+        })
     }
 
     pub fn frame(&mut self, width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {

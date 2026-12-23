@@ -1,9 +1,14 @@
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
+#[cfg(not(windows))]
+use jfc_core::mpv::SoftwareVideo;
+#[cfg(target_os = "linux")]
+use jfc_core::mpv::{DmaBuf, Error, GpuVideo};
 use jfc_core::{
-    api::{Client, Item, TrickplayTile},
+    api::{Client, Item, SessionInfo, TranscodingInfo, TrickplayTile},
     mpv::{Event as MpvEvent, Player, PlayerOptions},
-    session::{NO_SUBTITLE, NowPlaying, PlayOptions, PlaybackSession, SessionEvent},
+    quality::{self, Quality},
+    session::{LastPlayed, NO_SUBTITLE, NowPlaying, PlayOptions, PlaybackSession, SessionEvent},
     skip::Segment,
     store::Store,
 };
@@ -14,7 +19,10 @@ use serde_json::{Value, json};
 use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection,
 };
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -42,6 +50,113 @@ impl Drop for Surface {
     }
 }
 
+#[cfg(target_os = "linux")]
+static SOFTWARE_ONLY: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+struct GpuSurface {
+    video: GpuVideo,
+    frame: Option<Arc<DmaBufFrame>>,
+    error: Option<String>,
+    _frames: Task<()>,
+}
+
+#[cfg(target_os = "linux")]
+impl GpuSurface {
+    fn new(window: &Window, options: PlayerOptions, cx: &mut Context<super::Desktop>) -> Result<(Self, Player), Error> {
+        let support = window
+            .gpu_specs()
+            .and_then(|specs| specs.dma_buf)
+            .ok_or_else(|| Error::Setup("the graphics driver cannot share video memory".into()))?;
+        let share = |buffer: DmaBuf| DmaBufFrame {
+            size: size((buffer.width as i32).into(), (buffer.height as i32).into()),
+            fd: buffer.fd,
+            stride: buffer.stride,
+            offset: buffer.offset,
+            modifier: buffer.modifier,
+            rgb10: buffer.rgb10,
+            import_error: Default::default(),
+        };
+        let (video, player, frames) = GpuVideo::new(
+            options,
+            support.render_node,
+            support.modifiers,
+            support.rgb10_modifiers,
+            share,
+        )?;
+        let task = cx.spawn(async move |this, cx| {
+            while let Ok(frame) = frames.recv_async().await {
+                let frame = frames.drain().last().unwrap_or(frame);
+                let shown = this.update(cx, |app, cx| {
+                    if let Some(gpu) = app.video.as_mut().and_then(|video| video.gpu.as_mut()) {
+                        match frame {
+                            Ok(frame) => gpu.frame = Some(frame),
+                            Err(Error::Setup(reason)) => gpu.error = Some(reason),
+                            Err(e) => gpu.error = Some(e.to_string()),
+                        }
+                        cx.notify();
+                    }
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        });
+        let surface = Self {
+            video,
+            frame: None,
+            error: None,
+            _frames: task,
+        };
+        Ok((surface, player))
+    }
+
+    fn error(&self) -> Option<&String> {
+        self.error.as_ref().or_else(|| self.frame.as_ref()?.import_error.get())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn use_software(reason: &str, from_now_on: bool) {
+    eprintln!("Video is drawn in software: {reason}");
+    if from_now_on {
+        SOFTWARE_ONLY.store(true, Ordering::Relaxed);
+    }
+}
+
+const ANSWER_LIFETIME: Duration = Duration::from_secs(5);
+const NOTICE_LIFETIME: Duration = Duration::from_secs(8);
+
+struct ServerStats {
+    answers: flume::Receiver<jfc_core::api::Result<Vec<SessionInfo>>>,
+    latest: Option<(Instant, Vec<SessionInfo>)>,
+}
+
+impl ServerStats {
+    fn new(client: Client) -> Self {
+        let (sender, answers) = flume::bounded(1);
+        std::thread::spawn(move || {
+            while !sender.is_disconnected() && sender.send(client.sessions()).is_ok() {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+        Self { answers, latest: None }
+    }
+
+    fn update(&mut self) {
+        if let Some(Ok(sessions)) = self.answers.try_iter().last() {
+            self.latest = Some((Instant::now(), sessions));
+        }
+    }
+
+    fn transcoding(&self, now: &NowPlaying) -> Option<&TranscodingInfo> {
+        let latest = self.latest.as_ref().filter(|(at, _)| at.elapsed() < ANSWER_LIFETIME);
+        let mut sessions = latest?.1.iter();
+        let session = sessions.find(|s| s.play_state.media_source_id.as_ref() == Some(&now.source.id))?;
+        session.transcoding_info.as_ref()
+    }
+}
+
 #[derive(Default)]
 struct TrackInfo {
     item: Option<Item>,
@@ -57,8 +172,10 @@ pub struct Video {
     track_request: Option<flume::Receiver<TrackInfo>>,
     #[cfg(windows)]
     surface: Surface,
+    #[cfg(target_os = "linux")]
+    gpu: Option<GpuSurface>,
     #[cfg(not(windows))]
-    surface: jfc_core::mpv::SoftwareVideo,
+    surface: Option<SoftwareVideo>,
     #[cfg(not(windows))]
     frame: Option<Arc<RenderImage>>,
     store: Store,
@@ -69,6 +186,8 @@ pub struct Video {
     events: Option<flume::Receiver<SessionEvent>>,
     playback: flume::Receiver<MpvEvent>,
     pub error: Option<String>,
+    pub versions: HashMap<String, String>,
+    notice: Option<(Instant, String)>,
     title: String,
     closing: bool,
     pub minimized: bool,
@@ -77,6 +196,7 @@ pub struct Video {
     controls_visible: bool,
     last_controls: Option<(Instant, Arc<jfc_core::mpv::State>)>,
     stats: bool,
+    server_stats: Option<ServerStats>,
     seek_hover: Option<f32>,
     preview: Option<TrickplayTile>,
     sheet: Option<(String, Option<Arc<Image>>)>,
@@ -141,8 +261,31 @@ impl Video {
             component::Theme::global_mut(cx).tokens.background = transparent_black().into();
             (surface, player)
         };
+        #[cfg(target_os = "linux")]
+        let gpu = if SOFTWARE_ONLY.load(Ordering::Relaxed) {
+            None
+        } else {
+            match GpuSurface::new(window, options.clone(), cx) {
+                Ok(gpu) => Some(gpu),
+                Err(Error::Setup(reason)) => {
+                    use_software(&reason, true);
+                    None
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        #[cfg(target_os = "linux")]
+        let (gpu, player) = gpu.unzip();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let player = None;
         #[cfg(not(windows))]
-        let (surface, player) = jfc_core::mpv::SoftwareVideo::new(options).map_err(|e| e.to_string())?;
+        let (surface, player) = match player {
+            Some(player) => (None, player),
+            None => {
+                let (surface, player) = SoftwareVideo::new(options).map_err(|e| e.to_string())?;
+                (Some(surface), player)
+            }
+        };
         let player = Arc::new(player);
         let (tx, control_events) = flume::unbounded();
         let controls = MediaControls::new(PlatformConfig {
@@ -185,6 +328,8 @@ impl Video {
             track_info: Default::default(),
             track_request: None,
             surface,
+            #[cfg(target_os = "linux")]
+            gpu,
             #[cfg(not(windows))]
             frame: None,
             store,
@@ -193,6 +338,8 @@ impl Video {
             session: None,
             events: None,
             error: None,
+            versions: HashMap::new(),
+            notice: None,
             title: String::new(),
             closing: false,
             minimized: false,
@@ -201,6 +348,7 @@ impl Video {
             controls_visible: true,
             last_controls: None,
             stats: false,
+            server_stats: None,
             seek_hover: None,
             preview: None,
             sheet: None,
@@ -227,10 +375,17 @@ impl Video {
         })
     }
 
-    pub fn play_queue(&mut self, client: Client, items: Vec<Item>, index: usize, options: PlayOptions) {
+    pub fn play_queue(
+        &mut self,
+        client: Client,
+        last: Arc<LastPlayed>,
+        items: Vec<Item>,
+        index: usize,
+        options: PlayOptions,
+    ) {
         let session = self
             .session
-            .get_or_insert_with(|| PlaybackSession::new(client, self.store.clone(), self.player.clone()));
+            .get_or_insert_with(|| PlaybackSession::new(client, self.store.clone(), self.player.clone(), last));
         self.events = Some(session.events());
         self.player.apply_settings(&self.store.get().playback);
         session.play(items, index, options);
@@ -422,11 +577,17 @@ impl Video {
                         self.skip = None;
                         self.player.set_subtitle_delay(0.);
                     }
-                    SessionEvent::Playing(_) => started = true,
+                    SessionEvent::Playing(now) => {
+                        started = true;
+                        if now.item.media_sources.len() > 1 {
+                            self.versions.insert(now.item.id.clone(), now.source.id.clone());
+                        }
+                    }
                     SessionEvent::Failed { message, .. } => {
                         self.error = Some(message);
                         self.closing = true;
                     }
+                    SessionEvent::Notice(message) => self.notice = Some((Instant::now(), message)),
                     SessionEvent::Stopped => self.closing = true,
                     _ => (),
                 }
@@ -507,6 +668,7 @@ impl Video {
                 window.toggle_fullscreen();
             }
             if let Some(session) = &self.session {
+                self.player.set_paused(true);
                 session.stop()
             }
             let state = self.player.state();
@@ -608,6 +770,14 @@ impl Video {
             cx.notify();
             self.track_request = None;
         }
+        if !self.stats {
+            self.server_stats = None;
+        } else if let Some(stats) = &mut self.server_stats {
+            stats.update();
+        } else {
+            self.server_stats = client.cloned().map(ServerStats::new);
+        }
+        self.notice.take_if(|(at, _)| at.elapsed() >= NOTICE_LIFETIME);
         if let Some(rx) = &self.sheet_request
             && let Ok(sheet) = rx.try_recv()
         {
@@ -667,6 +837,7 @@ impl Video {
         let visible = self.track.is_some()
             || self.adjusting_volume
             || self.menu.is_some()
+            || self.notice.is_some()
             || self.active.elapsed() < Duration::from_secs(3)
             || state.paused
             || state.buffering
@@ -687,11 +858,24 @@ impl Video {
         if !visible {
             self.seek_hover = None;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(gpu) = &mut self.gpu {
+            if gpu.error().is_some() {
+                self.continue_in_software();
+            } else {
+                let viewport = window.viewport_size();
+                let scale = window.scale_factor();
+                gpu.video.resize(
+                    (f32::from(viewport.width) * scale).round() as u32,
+                    (f32::from(viewport.height) * scale).round() as u32,
+                );
+            }
+        }
         #[cfg(not(windows))]
-        {
+        if let Some(surface) = &mut self.surface {
             let viewport = window.viewport_size();
             let scale = window.scale_factor();
-            if let Some((width, height, bytes)) = self.surface.frame(
+            if let Some((width, height, bytes)) = surface.frame(
                 (f32::from(viewport.width) * scale) as u32,
                 (f32::from(viewport.height) * scale) as u32,
             ) && let Some(pixels) = ::image::RgbaImage::from_raw(width, height, bytes)
@@ -758,6 +942,30 @@ impl Video {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn continue_in_software(&mut self) {
+        let Some(gpu) = self.gpu.take() else { return };
+        let is_unsupported = gpu.error.is_none() || gpu.frame.is_none();
+        use_software(gpu.error().map_or("", String::as_str), is_unsupported);
+        self.player.stop();
+        drop(gpu);
+        match SoftwareVideo::attach((*self.player).clone()) {
+            Ok(surface) => {
+                self.surface = Some(surface);
+                if self.store.get().playback.hwdec == "auto-safe" {
+                    self.player.set_hwdec("auto-copy");
+                }
+                if let Some(session) = &self.session {
+                    session.restart();
+                }
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                self.closing = true;
+            }
+        }
+    }
+
     pub fn key(&mut self, key: &str, window: &mut Window) {
         let state = self.player.state();
         let settings = self.store.get();
@@ -818,10 +1026,14 @@ impl Video {
                 let gpu = settings.playback.hwdec == "no";
                 self.store
                     .update(|s| s.playback.hwdec = if gpu { "auto-safe" } else { "no" }.into());
-                self.player.set_hwdec(match (gpu, cfg!(windows)) {
+                #[cfg(windows)]
+                let copies = false;
+                #[cfg(not(windows))]
+                let copies = self.surface.is_some();
+                self.player.set_hwdec(match (gpu, copies) {
                     (false, _) => "no",
-                    (true, true) => "auto-safe",
-                    (true, false) => "auto-copy",
+                    (true, false) => "auto-safe",
+                    (true, true) => "auto-copy",
                 });
             }
             "space" | "k" => self.player.set_paused(!state.paused),
@@ -830,10 +1042,12 @@ impl Video {
             "down" => self.player.set_volume(state.volume - 5.),
             "left" | "j" => self.player.seek_by(-settings.playback.seek_back),
             "right" | "l" => self.player.seek_by(settings.playback.seek_forward),
-            "Audio" | "Subtitle" | "Chapters" | "Speed" | "Queue" | "Aspect" => {
-                self.menu = ["Audio", "Subtitle", "Chapters", "Speed", "Queue", "Aspect"]
-                    .into_iter()
-                    .find(|v| *v == key && self.menu != Some(*v));
+            "Version" | "Quality" | "Audio" | "Subtitle" | "Chapters" | "Speed" | "Queue" | "Aspect" => {
+                self.menu = [
+                    "Version", "Quality", "Audio", "Subtitle", "Chapters", "Speed", "Queue", "Aspect",
+                ]
+                .into_iter()
+                .find(|v| *v == key && self.menu != Some(*v));
             }
             "skip" => {
                 self.player.accept_skip();
@@ -853,16 +1067,50 @@ impl Video {
     }
 }
 
-fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec<(&'static str, String)> {
+fn subtitle_conversion(now: &NowPlaying) -> Option<(String, String)> {
+    let index = now.subtitle_stream_index;
+    let mut streams = now.source.media_streams.iter();
+    let stream = streams.find(|s| s.kind == "Subtitle" && s.index == index)?;
+    let file = now.external_subtitles.iter().find(|file| file.index == index)?;
+    let [from, to] = [stream.codec.as_str(), file.url.rsplit('.').next()?].map(|format| match format {
+        "subrip" => "SRT".to_owned(),
+        "webvtt" => "VTT".to_owned(),
+        format => format.to_uppercase(),
+    });
+    (from != to).then_some((from, to))
+}
+
+fn words(name: &str) -> String {
+    let mut words = String::new();
+    for letter in name.chars() {
+        if letter.is_ascii_uppercase() && !words.is_empty() {
+            words.push(' ');
+            words.push(letter.to_ascii_lowercase());
+        } else {
+            words.push(letter);
+        }
+    }
+    words
+}
+
+fn playback_stats(
+    state: &jfc_core::mpv::State,
+    now: Option<&NowPlaying>,
+    transcoding: Option<&TranscodingInfo>,
+) -> Vec<(&'static str, String)> {
     use jfc_core::api::PlayMethod;
+    let converts = |now: &NowPlaying| now.method != PlayMethod::DirectPlay && now.source.transcoding_url.is_some();
+    let transcoding = transcoding.filter(|_| now.is_some_and(converts));
     let mut lines = vec![("Player", String::new())];
     let mut server = Vec::new();
     let mut query = Vec::new();
     if let Some(now) = now {
-        let method = match now.method {
-            PlayMethod::DirectPlay => "Direct play",
-            PlayMethod::DirectStream => "Direct stream",
-            PlayMethod::Transcode => "Transcoding",
+        let method = match (now.method, transcoding) {
+            (_, Some(info)) if info.is_video_direct => "Direct stream",
+            (_, Some(_)) => "Transcoding",
+            (PlayMethod::DirectPlay, _) => "Direct play",
+            (PlayMethod::DirectStream, _) => "Direct stream",
+            (PlayMethod::Transcode, _) => "Transcoding",
         };
         server.push(("Server", String::new()));
         server.push(("Method", method.into()));
@@ -882,10 +1130,13 @@ fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec
         ("sub", "Subtitles", None),
     ] {
         let Some(track) = state.tracks.iter().find(|t| t.selected && t.kind == kind) else {
-            if kind == "sub" && now.is_some() {
-                let burned = query
-                    .iter()
-                    .any(|(k, v)| k.eq_ignore_ascii_case("SubtitleMethod") && v.eq_ignore_ascii_case("Encode"));
+            if kind == "sub"
+                && let Some(now) = now
+            {
+                let burned = now.subtitle_stream_index != NO_SUBTITLE
+                    && query
+                        .iter()
+                        .any(|(k, v)| k.eq_ignore_ascii_case("SubtitleMethod") && v.eq_ignore_ascii_case("Encode"));
                 server.push((label, if burned { "Burned in" } else { "Off" }.into()));
             }
             continue;
@@ -900,7 +1151,16 @@ fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec
                 .map(|(_, v)| v.as_ref());
             let direct = now.method == PlayMethod::DirectPlay
                 || (now.method == PlayMethod::DirectStream && now.source.transcoding_url.is_none());
-            let copy = direct || target.is_some_and(|v| v.eq_ignore_ascii_case("copy"));
+            let answer = transcoding.and_then(|info| match kind {
+                "video" => Some((info.is_video_direct, &info.video_codec)),
+                "audio" => Some((info.is_audio_direct, &info.audio_codec)),
+                _ => None,
+            });
+            let copy = direct
+                || answer.map_or_else(
+                    || target.is_some_and(|v| v.eq_ignore_ascii_case("copy")),
+                    |(copied, _)| copied,
+                );
             let streams = now
                 .source
                 .media_streams
@@ -926,7 +1186,12 @@ fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec
                         "Unknown".into()
                     }
                 });
-            let desc = if kind == "sub" {
+            let desc = if kind == "sub"
+                && track.external
+                && let Some((from, to)) = subtitle_conversion(now)
+            {
+                format!("Transcoded, {from} to {to}")
+            } else if kind == "sub" {
                 format!(
                     "{} {}",
                     if track.external { "External" } else { "Embedded" },
@@ -934,6 +1199,8 @@ fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec
                 )
             } else if copy {
                 format!("Direct, {codec}")
+            } else if let Some((_, to)) = answer {
+                format!("Transcoded, {codec} to {}", to.to_uppercase())
             } else if target.is_some() {
                 format!("Transcoded, {codec} to {}", track.codec.to_uppercase())
             } else {
@@ -1015,7 +1282,8 @@ fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec
     if let Some(now) = now {
         let container = now.source.container.to_uppercase();
         if !container.is_empty() {
-            let value = match now.source.transcoding_container.as_ref() {
+            let out = transcoding.map(|info| &info.container);
+            let value = match out.or(now.source.transcoding_container.as_ref()) {
                 _ if now.method == PlayMethod::DirectPlay => format!("Direct, {container}"),
                 Some(out) if !out.is_empty() => format!("{container} to {}", out.to_uppercase()),
                 _ => container,
@@ -1024,6 +1292,16 @@ fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec
         }
         if let Some(rate) = now.source.bitrate {
             server.push(("Source bitrate", format!("{:.2} Mbps", rate as f64 / 1e6)));
+        }
+    }
+    if let Some(info) = transcoding {
+        let hardware = info.hardware_acceleration_type.as_deref().unwrap_or("none");
+        if !info.is_video_direct && hardware != "none" {
+            server.push(("Acceleration", hardware.to_owned()));
+        }
+        if !info.transcode_reasons.is_empty() {
+            let reasons: Vec<_> = info.transcode_reasons.iter().map(|reason| words(reason)).collect();
+            server.push(("Reasons", reasons.join(", ")));
         }
     }
     lines.extend(server);
@@ -1280,6 +1558,12 @@ impl Video {
             .into_any_element()
     }
 
+    fn original_label(&self, now: &NowPlaying) -> String {
+        let converts = self.session.as_ref().is_some_and(PlaybackSession::may_convert);
+        let limit = self.store.get().playback.max_bitrate.filter(|_| converts);
+        quality::original_label(&now.source, limit)
+    }
+
     pub fn view(
         &self,
         window: &mut Window,
@@ -1307,6 +1591,10 @@ impl Video {
                         .object_fit(ObjectFit::Contain),
                 )
             });
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(frame) = self.gpu.as_ref().and_then(|gpu| gpu.frame.clone()) {
+            view = view.child(surface(frame).absolute().inset_0().size_full());
         }
         if self.controls_visible {
             let status = if !state.loaded {
@@ -1406,6 +1694,19 @@ impl Video {
                 cx.notify();
             }
         })));
+        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        if let Some((_, message)) = &self.notice {
+            view = view.child(
+                div().flex().justify_end().p_4().child(
+                    div()
+                        .rounded_lg()
+                        .px_4()
+                        .py_3()
+                        .bg(rgba(0x0c1017f5))
+                        .child(message.clone()),
+                ),
+            );
+        }
         if self.sync.is_none()
             && let Some(skip) = &self.skip
         {
@@ -1509,8 +1810,11 @@ impl Video {
             );
         }
         if self.stats {
-            let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
-            let lines = playback_stats(&state, now.as_deref());
+            let transcoding = self
+                .server_stats
+                .as_ref()
+                .and_then(|stats| stats.transcoding(now.as_ref()?));
+            let lines = playback_stats(&state, now.as_deref(), transcoding);
             let mut panel = div()
                 .id("playback-stats")
                 .absolute()
@@ -1562,9 +1866,11 @@ impl Video {
             return view.into_any_element();
         }
         if let Some(kind) = self.menu
-            && let Some(now) = self.session.as_ref().and_then(PlaybackSession::now_playing)
+            && let Some(now) = &now
         {
             enum Choice {
+                Version(String),
+                Quality(Option<Quality>),
                 Track(i32),
                 Seek(f64),
                 Speed(f64),
@@ -1575,6 +1881,20 @@ impl Video {
             }
             let mut choices = Vec::new();
             match kind {
+                "Version" if self.sync.is_none() => {
+                    let sources = &now.item.media_sources;
+                    for (label, source) in quality::version_labels(sources).into_iter().zip(sources) {
+                        choices.push((Choice::Version(source.id.clone()), label, source.id == now.source.id));
+                    }
+                }
+                "Quality" if self.sync.is_none() => {
+                    choices.push((Choice::Quality(None), self.original_label(now), now.quality.is_none()));
+                    let limit = self.store.get().playback.max_bitrate;
+                    for step in self.session.as_ref().unwrap().qualities() {
+                        let selected = now.quality == Some(step);
+                        choices.push((Choice::Quality(Some(step)), step.label(limit), selected));
+                    }
+                }
                 "Speed" => {
                     for rate in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {
                         choices.push((
@@ -1721,6 +2041,8 @@ impl Video {
                             {
                                 use jfc_core::queue::Repeat;
                                 match choice {
+                                    Choice::Version(ref id) => s.select_version(id.clone()),
+                                    Choice::Quality(quality) => s.select_quality(quality),
                                     Choice::Track(n) if kind == "Audio" => s.select_audio(n),
                                     Choice::Track(n) => s.select_subtitle(n),
                                     Choice::Seek(time) => video.seek(time),
@@ -1753,6 +2075,19 @@ impl Video {
             view = view.child(div().flex().justify_end().px_4().child(menu));
         }
         let total = state.duration.unwrap_or_default();
+        let video = now
+            .as_ref()
+            .filter(|now| self.sync.is_none() && now.source.video().is_some());
+        let version = video.filter(|now| now.item.media_sources.len() > 1).map(|now| {
+            let label = quality::format_label(&now.source);
+            self.button("Version", IconName::Layers, format!("Version: {label}"), cx)
+        });
+        let quality = video.map(|now| {
+            let label = now
+                .quality
+                .map_or_else(|| self.original_label(now), |quality| quality.name.to_owned());
+            self.button("Quality", IconName::SlidersHorizontal, format!("Quality: {label}"), cx)
+        });
         let settings = self.store.get();
         let row = div()
             .flex()
@@ -1812,6 +2147,8 @@ impl Video {
             .when(self.track.is_none(), |d| {
                 d.child(self.button("Aspect", IconName::Proportions, "Aspect ratio", cx))
             })
+            .children(version)
+            .children(quality)
             .child(self.button("Audio", IconName::AudioLines, "Audio", cx))
             .child(self.button("Subtitle", IconName::Captions, "Subtitles", cx))
             .child(self.button(
@@ -1844,7 +2181,7 @@ impl Video {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, NO_SUBTITLE, NowPlaying, json, playback_stats};
+    use super::{ANSWER_LIFETIME, Arc, Instant, NO_SUBTITLE, NowPlaying, ServerStats, json, playback_stats};
 
     #[test]
     fn playback_stats_distinguish_source_and_selected_tracks() {
@@ -1852,6 +2189,7 @@ mod tests {
         let mut now = NowPlaying {
             entry_id: 1,
             sync_entry: None,
+            quality: None,
             item: Default::default(),
             source: serde_json::from_value(json!({
                 "Container":"mkv",
@@ -1882,7 +2220,7 @@ mod tests {
             audio_layout: Some("5.1".into()),
             ..Default::default()
         };
-        let direct = playback_stats(&state, Some(&now));
+        let direct = playback_stats(&state, Some(&now), None);
         assert!(direct.contains(&("Video", "AV1, 10-bit, SDR, 1.40 Mbps".into())));
         assert!(direct.contains(&("Audio", "AAC, 5.1, 326 kbps".into())));
         assert!(direct.contains(&("Audio", "Direct, AAC".into())));
@@ -1890,10 +2228,136 @@ mod tests {
         now.method = PlayMethod::Transcode;
         now.source.transcoding_url =
             Some("/stream?videoCodec=copy&AudioCodec=aac&SubtitleMethod=Encode&api_key=secret".into());
-        let mixed = playback_stats(&state, Some(&now));
+        let without_subtitle = playback_stats(&state, Some(&now), None);
+        assert!(without_subtitle.contains(&("Subtitles", "Off".into())));
+        now.subtitle_stream_index = 3;
+        let mixed = playback_stats(&state, Some(&now), None);
         assert!(mixed.contains(&("Video", "Direct, AV1".into())));
         assert!(mixed.contains(&("Audio", "Transcoded, AC3 to AAC".into())));
         assert!(mixed.contains(&("Subtitles", "Burned in".into())));
         assert!(!mixed.iter().any(|(_, value)| value.contains("secret")));
+    }
+
+    #[test]
+    fn playback_stats_follow_the_server() {
+        use jfc_core::api::PlayMethod;
+        let mut now = NowPlaying {
+            entry_id: 1,
+            sync_entry: None,
+            quality: None,
+            item: Default::default(),
+            source: serde_json::from_value(json!({
+                "Id": "s",
+                "Container": "mkv",
+                "TranscodingContainer": "ts",
+                "TranscodingUrl": "/videos/i/master.m3u8?VideoCodec=hevc,h264&AudioCodec=aac",
+                "MediaStreams": [
+                    {"Type": "Video", "Index": 0, "Codec": "hevc"},
+                    {"Type": "Audio", "Index": 1, "Codec": "truehd"},
+                    {"Type": "Subtitle", "Index": 2, "Codec": "subrip"},
+                    {"Type": "Subtitle", "Index": 3, "Codec": "mov_text"}
+                ]
+            }))
+            .unwrap(),
+            method: PlayMethod::Transcode,
+            play_session_id: String::new(),
+            audio_stream_index: Some(1),
+            subtitle_stream_index: 2,
+            external_subtitles: [(2, "subrip"), (3, "srt")]
+                .map(|(index, format)| jfc_core::api::ExternalSubtitle {
+                    index,
+                    url: format!("https://media.example.com/Videos/i/s/Subtitles/{index}/0/Stream.{format}"),
+                    title: String::new(),
+                    language: String::new(),
+                })
+                .into(),
+            fell_back: false,
+        };
+        let state = jfc_core::mpv::State {
+            tracks: Arc::new(
+                serde_json::from_value(json!([
+                    {"type": "video", "id": 1, "selected": true, "codec": "hevc"},
+                    {"type": "audio", "id": 1, "selected": true, "codec": "aac"},
+                    {"type": "sub", "id": 1, "selected": true, "external": true, "codec": "subrip"}
+                ]))
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        let stats = |info: serde_json::Value| ServerStats {
+            answers: flume::bounded(1).1,
+            latest: Some((
+                Instant::now(),
+                serde_json::from_value(json!([
+                    {"PlayState": {"MediaSourceId": "other"}, "TranscodingInfo": {"Container": "other"}},
+                    {"PlayState": {"MediaSourceId": "s"}, "TranscodingInfo": info}
+                ]))
+                .unwrap(),
+            )),
+        };
+        let server = |now: &NowPlaying, stats: &ServerStats| {
+            let mut lines = playback_stats(&state, Some(now), stats.transcoding(now));
+            lines.split_off(lines.iter().position(|(label, _)| *label == "Server").unwrap() + 1)
+        };
+        let remux = stats(json!({
+            "VideoCodec": "hevc", "IsVideoDirect": true, "AudioCodec": "aac", "IsAudioDirect": false,
+            "Container": "mp4", "HardwareAccelerationType": "vaapi", "TranscodeReasons": ["AudioCodecNotSupported"]
+        }));
+        let expected = [
+            ("Method", "Direct stream"),
+            ("Video", "Direct, HEVC"),
+            ("Audio", "Transcoded, TRUEHD to AAC"),
+            ("Subtitles", "External SUBRIP"),
+            ("Container", "MKV to MP4"),
+            ("Reasons", "Audio codec not supported"),
+        ];
+        assert_eq!(
+            server(&now, &remux),
+            expected.map(|(label, value)| (label, value.into()))
+        );
+
+        let without_answer = [
+            ("Method", "Transcoding"),
+            ("Video", "Transcoded, HEVC to HEVC"),
+            ("Audio", "Transcoded, TRUEHD to AAC"),
+            ("Subtitles", "External SUBRIP"),
+            ("Container", "MKV to TS"),
+        ]
+        .map(|(label, value)| (label, value.into()));
+        assert_eq!(server(&now, &stats(json!(null))), without_answer);
+        let mut old = stats(json!({"Container": "mp4"}));
+        old.latest.as_mut().unwrap().0 -= ANSWER_LIFETIME;
+        assert_eq!(server(&now, &old), without_answer);
+
+        now.subtitle_stream_index = 3;
+        let full = stats(json!({
+            "VideoCodec": "h264", "AudioCodec": "truehd", "IsAudioDirect": true, "Container": "ts",
+            "HardwareAccelerationType": "vaapi",
+            "TranscodeReasons": ["ContainerBitrateExceedsLimit", "VideoResolutionNotSupported"]
+        }));
+        let expected = [
+            ("Method", "Transcoding"),
+            ("Video", "Transcoded, HEVC to H264"),
+            ("Audio", "Direct, TRUEHD"),
+            ("Subtitles", "Transcoded, MOV_TEXT to SRT"),
+            ("Container", "MKV to TS"),
+            ("Acceleration", "vaapi"),
+            (
+                "Reasons",
+                "Container bitrate exceeds limit, Video resolution not supported",
+            ),
+        ];
+        assert_eq!(
+            server(&now, &full),
+            expected.map(|(label, value)| (label, value.into()))
+        );
+
+        now.method = PlayMethod::DirectPlay;
+        now.source.transcoding_url = None;
+        let direct = server(&now, &full);
+        assert!(direct.contains(&("Method", "Direct play".into())));
+        assert!(direct.contains(&("Video", "Direct, HEVC".into())));
+        assert!(direct.contains(&("Container", "Direct, MKV".into())));
+        assert_eq!(direct.len(), 5);
     }
 }

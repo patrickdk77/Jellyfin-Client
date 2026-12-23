@@ -102,11 +102,15 @@ fn setup() -> Setup {
 }
 
 fn setup_with(answer: impl Fn(&str, &str) -> String + Send + 'static) -> Setup {
+    setup_after(Default::default(), answer)
+}
+
+fn setup_after(last: Arc<LastPlayed>, answer: impl Fn(&str, &str) -> String + Send + 'static) -> Setup {
     let (base, log) = fake_server(answer);
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_at(dir.path().to_owned()).unwrap();
     let player = Arc::new(FakePlayer::default());
-    let session = PlaybackSession::new(signed_in(&base), store.clone(), player.clone());
+    let session = PlaybackSession::new(signed_in(&base), store.clone(), player.clone(), last);
     let events = session.events();
     Setup {
         session,
@@ -253,6 +257,32 @@ fn group_playback_keeps_the_server_queue_and_playlist_id() {
 }
 
 #[test]
+fn restart_keeps_the_position_the_pause_and_the_source() {
+    let s = setup();
+    s.session.restart();
+    s.session.play(vec![episode("e1")], 0, PlayOptions::default());
+    until("first load", || s.loads() == 1);
+    s.player.emit(Event::Started { id: 1 });
+    s.player.emit(Event::Position { id: 1, position: 42.0 });
+    until("start report", || s.sent("Sessions/Playing ").len() == 1);
+    s.player.state.lock().unwrap().paused = true;
+    s.player.stop();
+    s.player.emit(Event::Failed {
+        id: 2,
+        message: "stopped".into(),
+    });
+    s.session.restart();
+    until("second load", || s.loads() == 2);
+    s.player.emit(Event::Started { id: 3 });
+    until("progress report", || s.sent("Sessions/Playing/Progress").len() == 1);
+    assert_eq!(s.reported(), ["start"]);
+    let load = s.player.loads.lock().unwrap()[1].clone();
+    assert!(load.start == 42.0 && load.paused);
+    until("playing", || s.session.now_playing().is_some());
+    assert!(!s.session.now_playing().unwrap().fell_back);
+}
+
+#[test]
 fn reports_and_continues_with_the_next_episode() {
     let s = setup();
     s.session.play(vec![episode("e1")], 0, PlayOptions::default());
@@ -368,6 +398,648 @@ fn tracks_follow_the_preferred_languages() {
         choose_tracks(&source, &Playback::default(), Some(2), Some(5)),
         (Some(2), 5)
     );
+}
+
+fn two_versions(line: &str, text: &str) -> String {
+    if line.contains("/Users/Me") {
+        return reply("200 OK", r#"{"Policy":{"EnableVideoPlaybackTranscoding":true}}"#);
+    }
+    if line.contains("/Intros") {
+        return reply(
+            "200 OK",
+            r#"{"Items":[{"Id":"intro","MediaSources":[{"Id":"intro-4k"}]}]}"#,
+        );
+    }
+    if !line.contains("/PlaybackInfo") {
+        return answer(line, text);
+    }
+    let asked = body(text);
+    let item = line.split('/').nth(3).unwrap();
+    let id = |name: &str| format!("{item}-{name}");
+    let stream = |kind: &str, index: i32, codec: &str, language: &str| json!({ "Type": kind, "Index": index, "Codec": codec, "Language": language });
+    let sources = [
+        json!({ "Id": id("4k"), "Bitrate": 25_000_000, "MediaStreams": [
+            { "Type": "Video", "Index": 0, "Codec": "hevc", "Width": 3840, "Height": 2160 },
+            stream("Audio", 1, "truehd", "eng"), stream("Audio", 2, "ac3", "ger"),
+            stream("Subtitle", 3, "subrip", "eng"), stream("Subtitle", 4, "PGSSUB", "eng")
+        ] }),
+        json!({ "Id": id("hd"), "Bitrate": 8_000_000, "DefaultSubtitleStreamIndex": 4, "MediaStreams": [
+            { "Type": "Video", "Index": 0, "Codec": "h264", "Width": 1920, "Height": 1080 },
+            stream("Audio", 1, "aac", "ger"), stream("Audio", 2, "aac", "eng"),
+            stream("Subtitle", 3, "subrip", "ger"), stream("Subtitle", 4, "subrip", "eng"),
+            stream("Subtitle", 5, "PGSSUB", "eng")
+        ] }),
+    ];
+    let limit = asked["MaxStreamingBitrate"].as_i64().unwrap();
+    let mut sources: Vec<_> = sources
+        .into_iter()
+        .filter(|source| asked["MediaSourceId"].is_null() || asked["MediaSourceId"] == source["Id"])
+        .map(|mut source| {
+            let direct = source["Bitrate"].as_i64().unwrap() <= limit && asked["EnableDirectPlay"] == true;
+            source["SupportsDirectPlay"] = json!(direct);
+            source["DefaultAudioStreamIndex"] = json!(if direct { 1 } else { 2 });
+            if !direct {
+                source["TranscodingUrl"] = json!(format!("/Videos/{item}/master.m3u8"));
+            }
+            source
+        })
+        .collect();
+    sources.sort_by_key(|source| source["SupportsDirectPlay"] == false);
+    let code = sources.is_empty().then_some("NoCompatibleStream");
+    let info = json!({ "PlaySessionId": "x", "MediaSources": sources, "ErrorCode": code });
+    reply("200 OK", &info.to_string())
+}
+
+fn body(request: &str) -> serde_json::Value {
+    serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+}
+
+fn play_first(s: &Setup, items: Vec<Item>) {
+    s.session.play(items, 0, PlayOptions::default());
+    until("first load", || s.loads() == 1);
+    s.player.emit(Event::Started { id: 1 });
+    until("start report", || s.sent("Sessions/Playing ").len() == 1);
+}
+
+impl Setup {
+    fn step(&self, name: &str) -> Option<Quality> {
+        self.session.qualities().into_iter().find(|step| step.name == name)
+    }
+
+    fn reported(&self) -> Vec<&str> {
+        let log = self.log.lock().unwrap();
+        let lines = log.iter().map(|request| request.lines().next().unwrap());
+        lines
+            .filter_map(|line| match line.split(' ').nth(1).unwrap() {
+                path if path.ends_with("Sessions/Playing") => Some("start"),
+                path if path.ends_with("Sessions/Playing/Stopped") => Some("stop"),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn asked(&self) -> Vec<serde_json::Value> {
+        self.sent("/PlaybackInfo").iter().map(|request| body(request)).collect()
+    }
+
+    fn now(&self) -> Arc<NowPlaying> {
+        until("playing", || self.session.now_playing().is_some());
+        self.session.now_playing().unwrap()
+    }
+
+    fn notice(&self) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match self.events.recv_deadline(deadline).expect("a notice") {
+                SessionEvent::Notice(message) => return message,
+                SessionEvent::Failed { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn each_quality_sends_its_size_and_bitrate() {
+    let s = setup_with(two_versions);
+    play_first(&s, vec![episode("e1")]);
+    let first = &s.asked()[0];
+    assert!(first["MediaSourceId"].is_null() && first["MaxStreamingBitrate"] == 1_000_000_000);
+    assert_eq!(first["DeviceProfile"]["CodecProfiles"], json!([]));
+
+    for (at, (name, width, height, bitrate)) in [
+        ("1080p", "1920", "1080", 10_000_000),
+        ("720p", "1280", "720", 6_000_000),
+        ("480p", "854", "480", 3_000_000),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        s.session.select_quality(s.step(name));
+        until(name, || s.loads() == at + 2);
+        let asked = s.asked();
+        assert_eq!(asked.len(), at + 2, "one request for {name}");
+        let asked = asked.last().unwrap();
+        assert_eq!(asked["MediaSourceId"], "e1-4k");
+        assert_eq!(
+            (&asked["AudioStreamIndex"], &asked["SubtitleStreamIndex"]),
+            (&json!(1), &json!(-1))
+        );
+        assert_eq!(asked["MaxStreamingBitrate"], bitrate);
+        let profile = &asked["DeviceProfile"];
+        assert!(profile["MaxStreamingBitrate"] == bitrate && profile["MaxStaticBitrate"] == bitrate);
+        let limit = |property: &str, value: &str| json!({ "Condition": "LessThanEqual", "Property": property, "Value": value, "IsRequired": false });
+        let conditions = [limit("Width", width), limit("Height", height)];
+        assert_eq!(
+            profile["CodecProfiles"],
+            json!([{ "Type": "Video", "Conditions": conditions }])
+        );
+        assert_eq!(s.now().quality.unwrap().name, name);
+    }
+
+    s.store
+        .update(|settings| settings.playback.max_bitrate = Some(4_000_000));
+    s.session.select_quality(s.step("720p"));
+    until("limited", || s.loads() == 5);
+    assert_eq!(s.asked()[4]["MaxStreamingBitrate"], 4_000_000);
+    s.store.update(|settings| settings.playback.max_bitrate = None);
+    s.session.select_quality(None);
+    until("original", || s.loads() == 6);
+    let original = &s.asked()[5];
+    assert!(original["MediaSourceId"] == "e1-4k" && original["MaxStreamingBitrate"] == 1_000_000_000);
+    assert_eq!(original["DeviceProfile"]["CodecProfiles"], json!([]));
+    assert_eq!(s.now().method, PlayMethod::DirectPlay);
+}
+
+#[test]
+fn a_switch_keeps_the_position_the_pause_and_the_tracks() {
+    let s = setup_with(two_versions);
+    play_first(&s, vec![episode("e1")]);
+    s.session.select_subtitle(4);
+    until("subtitle", || s.now().subtitle_stream_index == 4);
+    let skip = Segment {
+        start: 50.0,
+        end: 60.0,
+        kind: "Plugin".into(),
+        ..Default::default()
+    };
+    s.session.set_plugin_segments("p", "e1", vec![skip]);
+    until("plugin segment", || {
+        s.player.segments.lock().unwrap().iter().any(|s| s.kind == "Plugin")
+    });
+    {
+        let mut state = s.player.state.lock().unwrap();
+        (state.position, state.paused) = (42.0, true);
+    }
+
+    s.session.select_version("e1-hd".into());
+    until("other version", || s.loads() == 2);
+    let load = s.player.loads.lock().unwrap()[1].clone();
+    assert!(load.url.contains("mediaSourceId=e1-hd") && load.start == 42.0 && load.paused);
+    assert_eq!((load.audio, load.subtitle), (TrackChoice::Id(2), TrackChoice::Id(3)));
+    let now = s.now();
+    assert_eq!((now.source.id.as_str(), now.item.media_sources.len()), ("e1-hd", 2));
+    assert_eq!((now.audio_stream_index, now.subtitle_stream_index), (Some(2), 5));
+    until("segments", || {
+        s.player.segments.lock().unwrap().iter().any(|s| s.kind == "Plugin")
+    });
+
+    s.player.state.lock().unwrap().paused = true;
+    s.session.select_quality(s.step("720p"));
+    until("quality", || s.loads() == 3);
+    let load = s.player.loads.lock().unwrap()[2].clone();
+    assert!(load.url.contains("master.m3u8") && load.start == 42.0 && load.paused);
+    let asked = s.asked().pop().unwrap();
+    assert_eq!(
+        (&asked["AudioStreamIndex"], &asked["SubtitleStreamIndex"]),
+        (&json!(2), &json!(5))
+    );
+
+    assert_eq!(s.reported(), ["start"]);
+    s.session.select_version("e1-hd".into());
+    s.session.select_version("other".into());
+    s.session.select_quality(s.now().quality);
+    s.session.next();
+    until("next", || s.session.queue().current().unwrap().item.id == "e2");
+    until("next load", || s.loads() == 4);
+}
+
+#[test]
+fn a_switch_is_the_same_play_for_the_server() {
+    let s = setup_with(two_versions);
+    play_first(&s, vec![episode("e1")]);
+    s.player.state.lock().unwrap().position = 42.0;
+    let progress = |count: usize| {
+        let asked = Instant::now();
+        until("progress report", || s.sent("Sessions/Playing/Progress").len() == count);
+        assert!(asked.elapsed() < REPORT_INTERVAL / 2);
+        let report = body(&s.sent("Sessions/Playing/Progress")[count - 1]);
+        assert_eq!(report["PositionTicks"], 420_000_000);
+        report
+    };
+
+    s.session.select_quality(s.step("720p"));
+    until("quality", || s.loads() == 2);
+    assert!(s.sent("ActiveEncodings").is_empty());
+    s.player.emit(Event::Started { id: 2 });
+    assert_eq!(progress(1)["PlayMethod"], "Transcode");
+
+    s.session.select_audio(2);
+    until("audio", || s.loads() == 3);
+    until("end of the first transcode", || s.sent("ActiveEncodings").len() == 1);
+    s.player.emit(Event::Failed {
+        id: 3,
+        message: "broken".into(),
+    });
+    until("first audio", || s.loads() == 4);
+    s.player.emit(Event::Started { id: 4 });
+    assert_eq!(progress(2)["AudioStreamIndex"], 1);
+
+    s.session.select_version("e1-hd".into());
+    until("version", || s.loads() == 5);
+    s.session.stop();
+    until("stop report", || !s.sent("Sessions/Playing/Stopped").is_empty());
+    let stopped = body(&s.sent("Sessions/Playing/Stopped")[0]);
+    assert!(stopped["PositionTicks"] == 420_000_000 && stopped["MediaSourceId"] == "e1-hd");
+    assert_eq!(s.reported(), ["start", "stop"]);
+}
+
+#[test]
+fn only_a_converted_stream_burns_subtitles_in() {
+    let s = setup_with(two_versions);
+    play_first(&s, vec![episode("e1")]);
+    s.session.select_quality(s.step("720p"));
+    until("quality", || s.loads() == 2);
+    let files: Vec<Vec<_>> = s
+        .asked()
+        .iter()
+        .map(|asked| {
+            let formats = asked["DeviceProfile"]["SubtitleProfiles"].as_array().unwrap();
+            let methods = |name: &str| formats.iter().filter(|f| f["Format"] == name).count();
+            ["srt", "pgssub", "mov_text", "dvdsub", "dvbsub"].map(methods).to_vec()
+        })
+        .collect();
+    assert_eq!(files, [[2, 2, 2, 2, 2], [2, 2, 1, 1, 1]]);
+}
+
+#[test]
+fn tracks_are_matched_by_language_then_codec_then_index() {
+    let stream = |index, codec: &str, language: Option<&str>, forced| MediaStream {
+        index,
+        kind: "Audio".into(),
+        codec: codec.into(),
+        language: language.map(str::to_owned),
+        is_forced: forced,
+        ..Default::default()
+    };
+    let source = |media_streams| MediaSource {
+        media_streams,
+        ..Default::default()
+    };
+    let old = source(vec![
+        stream(1, "aac", Some("eng"), false),
+        stream(2, "ac3", Some("ger"), false),
+        stream(3, "aac", None, false),
+        stream(4, "srt", Some("eng"), false),
+    ]);
+    let new = source(vec![
+        stream(1, "aac", Some("deu"), false),
+        stream(2, "ac3", Some("de"), false),
+        stream(3, "dts", Some("en"), false),
+        stream(4, "srt", Some("eng"), true),
+        stream(5, "ac3", Some("eng"), false),
+    ]);
+    let same = |old: &MediaSource, new: &MediaSource, index| same_track(old, new, "Audio", Some(index));
+    assert_eq!(same(&old, &new, 1), Some(3));
+    assert_eq!(same(&old, &new, 2), Some(2));
+    assert_eq!(same(&old, &new, 3), None);
+    assert_eq!(same(&old, &new, 4), Some(3));
+    assert_eq!(same(&new, &new, 5), Some(5));
+    assert_eq!(same(&old, &old, 3), Some(3));
+    let twins = source(vec![
+        stream(7, "aac", Some("eng"), false),
+        stream(1, "aac", Some("eng"), false),
+    ]);
+    assert_eq!(same(&old, &twins, 1), Some(1));
+    assert_eq!(same(&old, &source(Vec::new()), 1), None);
+    assert_eq!(same_track(&old, &new, "Audio", None), None);
+}
+
+#[test]
+fn a_refused_switch_keeps_the_old_playback() {
+    let s = setup_with(|line, text| {
+        if text.contains("CodecProfiles\":[{") {
+            return reply("200 OK", r#"{"ErrorCode":"NoCompatibleStream"}"#);
+        }
+        two_versions(line, text)
+    });
+    play_first(&s, vec![episode("e1")]);
+    let before = s.now();
+    s.session.select_quality(s.step("720p"));
+    let notice = s.notice();
+    assert!(
+        notice.starts_with("Could not switch.") && notice.contains("NoCompatibleStream"),
+        "{notice}"
+    );
+    assert!(Arc::ptr_eq(&before, &s.now()) && s.loads() == 1);
+    assert!(s.sent("Sessions/Playing/Stopped").is_empty());
+
+    s.session.select_version("e1-hd".into());
+    until("still able to switch", || s.loads() == 2);
+    assert_eq!((s.now().quality, s.now().subtitle_stream_index), (None, NO_SUBTITLE));
+}
+
+#[test]
+fn a_switch_that_does_not_start_goes_back() {
+    let s = setup_with(two_versions);
+    play_first(&s, vec![episode("e1")]);
+    s.player.state.lock().unwrap().position = 42.0;
+    s.session.select_quality(s.step("720p"));
+    until("first switch", || s.loads() == 2);
+    s.session.select_version("e1-hd".into());
+    until("second switch", || s.loads() == 3);
+    s.player.emit(Event::Failed {
+        id: 3,
+        message: "broken".into(),
+    });
+    assert_eq!(s.notice(), "Could not switch. The player could not play this: broken.");
+    until("old playback", || s.loads() == 4);
+    let now = s.now();
+    assert_eq!(
+        (now.source.id.as_str(), now.quality, now.fell_back),
+        ("e1-4k", None, false)
+    );
+    assert_eq!(s.player.loads.lock().unwrap()[3].start, 42.0);
+    assert_eq!(s.reported(), ["start"]);
+}
+
+#[test]
+fn the_position_is_saved_when_the_way_back_fails() {
+    let gone = Arc::new(AtomicBool::new(false));
+    let refuse = gone.clone();
+    let s = setup_with(move |line, text| {
+        if refuse.load(Ordering::Relaxed) && line.contains("/PlaybackInfo") {
+            return reply("200 OK", r#"{"ErrorCode":"NoCompatibleStream"}"#);
+        }
+        two_versions(line, text)
+    });
+    play_first(&s, vec![episode("e1")]);
+    s.player.state.lock().unwrap().position = 42.0;
+    s.session.select_quality(s.step("720p"));
+    until("switch", || s.loads() == 2);
+    gone.store(true, Ordering::Relaxed);
+    s.player.emit(Event::Failed {
+        id: 2,
+        message: "broken".into(),
+    });
+    let failed = |event| matches!(event, SessionEvent::Failed { .. });
+    assert!(s.events.iter().any(failed));
+    until("stop report", || s.reported() == ["start", "stop"]);
+    let stopped = body(&s.sent("Sessions/Playing/Stopped")[0]);
+    assert!(stopped["PositionTicks"] == 420_000_000 && stopped["Failed"] == false);
+}
+
+#[test]
+fn a_full_size_video_is_not_called_720p() {
+    let s = setup_with(two_versions);
+    play_first(&s, vec![episode("e1")]);
+    let show = |width, height| {
+        let track = Track {
+            kind: "video".into(),
+            demux_w: width,
+            demux_h: height,
+            ..Default::default()
+        };
+        s.player.state.lock().unwrap().tracks = Arc::new(vec![track]);
+        s.player.emit(Event::TracksChanged);
+    };
+    s.session.select_quality(s.step("720p"));
+    until("smaller", || s.loads() == 2);
+    show(1280, 720);
+    s.session.select_quality(s.step("480p"));
+    until("smallest", || s.loads() == 3);
+    show(3840, 2160);
+    assert_eq!(s.notice(), "The server sent the full-size video instead of 480p.");
+    assert_eq!(s.now().quality, None);
+}
+
+#[test]
+fn an_account_that_may_not_transcode_has_only_the_original() {
+    let s = setup_with(|line, text| {
+        if line.contains("/Users/Me") {
+            return reply("200 OK", r#"{"Policy":{"EnableVideoPlaybackTranscoding":false}}"#);
+        }
+        two_versions(line, text)
+    });
+    play_first(&s, vec![episode("e1")]);
+    until("account", || s.session.qualities().is_empty());
+    assert!(!quality::steps(&s.now().source, None).is_empty());
+}
+
+#[test]
+fn a_picked_version_belongs_to_its_item() {
+    let s = setup_with(two_versions);
+    s.store.update(|settings| settings.playback.cinema_mode = true);
+    let options = PlayOptions {
+        media_source_id: Some("e1-hd".into()),
+        ..Default::default()
+    };
+    let movie = |id| serde_json::from_value(json!({ "Id": id, "Type": "Movie", "MediaType": "Video" })).unwrap();
+    s.session.play(vec![movie("e1"), movie("e2")], 0, options);
+    until("intro", || s.loads() == 1);
+    assert_eq!(s.now().source.id, "intro-4k");
+    s.session.next();
+    until("episode", || s.loads() == 2);
+    assert_eq!(s.now().source.id, "e1-hd");
+    s.session.next();
+    until("next movie", || s.loads() == 3);
+    assert_eq!(s.now().source.id, "e2-4k");
+    s.session.previous();
+    until("back", || s.loads() == 4);
+    assert_eq!(s.now().source.id, "e1-hd");
+}
+
+#[test]
+fn the_next_item_keeps_the_quality_and_lists_its_versions() {
+    let s = setup_with(two_versions);
+    play_first(&s, vec![episode("e1"), episode("e2")]);
+    s.session.select_quality(s.step("1080p"));
+    until("quality", || s.loads() == 2);
+    s.session.next();
+    until("next", || s.loads() == 3);
+    let now = s.now();
+    assert_eq!((now.source.id.as_str(), now.quality.unwrap().name), ("e2-4k", "1080p"));
+    assert_eq!((now.audio_stream_index, now.item.media_sources.len()), (Some(1), 2));
+    let asked = s.asked().pop().unwrap();
+    assert_eq!(
+        (&asked["MediaSourceId"], &asked["AudioStreamIndex"]),
+        (&json!("e2-4k"), &json!(1))
+    );
+    assert_eq!(asked["MaxStreamingBitrate"], 10_000_000);
+
+    let before = s.asked().len();
+    s.session.restart();
+    until("restart", || s.loads() == 4);
+    let asked = s.asked();
+    assert_eq!(
+        (asked.len(), &asked[before]["MediaSourceId"]),
+        (before + 1, &json!("e2-4k"))
+    );
+}
+
+fn episode_sources(item: &str) -> serde_json::Value {
+    let versions: &[(&str, i32, &str, &str)] = match item {
+        "e1" => &[
+            ("4k", 3840, "eng ger", "eng ger"),
+            ("hd", 1920, "ger eng", "ger! ger eng"),
+        ],
+        "e2" => &[
+            ("4k", 3840, "eng ger", "eng ger ger!"),
+            ("hd", 1920, "eng ger", "eng ger! ger"),
+        ],
+        _ => &[("sd", 640, "eng", "eng ger!")],
+    };
+    let source = |(name, width, audio, subtitles): &(&str, i32, &str, &str)| {
+        let mut streams = vec![json!({ "Type": "Video", "Index": 0, "Width": width, "Height": width * 9 / 16 })];
+        for (kind, languages) in [("Audio", audio), ("Subtitle", subtitles)] {
+            for language in languages.split(' ') {
+                streams.push(json!({
+                    "Type": kind, "Index": streams.len(),
+                    "Language": language.trim_end_matches('!'), "IsForced": language.ends_with('!')
+                }));
+            }
+        }
+        json!({
+            "Id": format!("{item}-{name}"), "Name": format!("{item} {name}"), "SupportsDirectPlay": true,
+            "DefaultAudioStreamIndex": 1, "DefaultSubtitleStreamIndex": 1 + audio.split(' ').count(),
+            "MediaStreams": streams
+        })
+    };
+    versions.iter().map(source).collect()
+}
+
+fn episodes(line: &str, text: &str) -> String {
+    if !line.contains("/PlaybackInfo") {
+        return answer(line, text);
+    }
+    let mut sources = episode_sources(line.split('/').nth(3).unwrap());
+    let asked = &body(text)["MediaSourceId"];
+    let sources = sources.as_array_mut().unwrap();
+    sources.retain(|source| asked.is_null() || *asked == source["Id"]);
+    let info = json!({ "PlaySessionId": "x", "MediaSources": sources });
+    reply("200 OK", &info.to_string())
+}
+
+impl Setup {
+    fn playing(&self, load: usize) -> (String, Option<i32>, i32) {
+        until("load", || self.loads() == load);
+        let now = self.now();
+        (now.source.id.clone(), now.audio_stream_index, now.subtitle_stream_index)
+    }
+
+    fn choose(&self, audio: i32, subtitle: i32) {
+        self.session.select_audio(audio);
+        self.session.select_subtitle(subtitle);
+        until("tracks", || {
+            let now = self.now();
+            (now.audio_stream_index, now.subtitle_stream_index) == (Some(audio), subtitle)
+        });
+    }
+}
+
+fn tracks(source: &str, audio: i32, subtitle: i32) -> (String, Option<i32>, i32) {
+    (source.into(), Some(audio), subtitle)
+}
+
+#[test]
+fn the_next_episode_keeps_the_languages_and_the_version() {
+    for way in ["automatic", "button", "group", "by hand"] {
+        let last = Arc::<LastPlayed>::default();
+        let mut s = setup_after(last.clone(), episodes);
+        play_first(&s, vec![episode("e1"), episode("e2")]);
+        assert_eq!(s.playing(1), tracks("e1-4k", 1, 3));
+        s.session.select_version("e1-hd".into());
+        assert_eq!(s.playing(2), tracks("e1-hd", 2, 5));
+        s.choose(1, 4);
+        let mut loads = 3;
+        match way {
+            "automatic" => s.player.emit(Event::Ended { id: 2 }),
+            "button" => s.session.next(),
+            "group" => {
+                let options = PlayOptions {
+                    sync_entry: Some("entry".into()),
+                    ..Default::default()
+                };
+                s.session.play(vec![episode("e2")], 0, options);
+            }
+            _ => {
+                assert!(s.session.shutdown(Duration::from_secs(5)));
+                let mut item = episode("e2");
+                item.media_sources = serde_json::from_value(episode_sources("e2")).unwrap();
+                assert_eq!(last.version(&item).unwrap(), "e2-hd");
+                item.media_sources.pop();
+                assert_eq!(last.version(&item), None);
+                (s, loads) = (setup_after(last, episodes), 1);
+                s.session.play(vec![episode("e2")], 0, PlayOptions::default());
+            }
+        }
+        assert_eq!(s.playing(loads), tracks("e2-hd", 2, 5), "{way}");
+        let load = s.player.loads.lock().unwrap().pop().unwrap();
+        assert_eq!((load.audio, load.subtitle), (TrackChoice::Id(2), TrackChoice::Id(3)));
+    }
+}
+
+#[test]
+fn a_version_follows_in_both_directions() {
+    let s = setup_with(episodes);
+    play_first(&s, vec![episode("e1"), episode("e2")]);
+    s.session.next();
+    assert_eq!(s.playing(2).0, "e2-4k");
+    s.session.select_version("e2-hd".into());
+    assert_eq!(s.playing(3).0, "e2-hd");
+    s.session.previous();
+    assert_eq!(s.playing(4).0, "e1-hd");
+}
+
+#[test]
+fn what_the_next_episode_lacks_is_the_default() {
+    let s = setup_with(episodes);
+    play_first(&s, vec![episode("e1"), episode("e3")]);
+    s.choose(2, 4);
+    s.session.next();
+    assert_eq!(s.playing(2), tracks("e3-sd", 1, 2));
+}
+
+#[test]
+fn subtitles_stay_off_when_the_user_turned_them_off() {
+    let s = setup_with(episodes);
+    play_first(&s, vec![episode("e1"), episode("e3"), episode("e2")]);
+    s.choose(1, NO_SUBTITLE);
+    s.session.next();
+    assert_eq!(s.playing(2), tracks("e3-sd", 1, NO_SUBTITLE));
+    s.session.next();
+    assert_eq!(s.playing(3), tracks("e2-4k", 1, NO_SUBTITLE));
+
+    let s = setup_with(episodes);
+    s.store
+        .update(|settings| settings.playback.subtitle_mode = SubtitleMode::OnlyForced);
+    play_first(&s, vec![episode("e1"), episode("e2")]);
+    assert_eq!(s.playing(1), tracks("e1-4k", 1, NO_SUBTITLE));
+    s.session.next();
+    assert_eq!(s.playing(2), tracks("e2-4k", 1, 5));
+}
+
+#[test]
+fn another_series_and_a_choice_before_play_take_nothing_over() {
+    let s = setup_with(episodes);
+    let mut other = episode("e2");
+    other.series_id = Some("other".into());
+    play_first(&s, vec![episode("e1"), other]);
+    s.session.select_version("e1-hd".into());
+    assert_eq!(s.playing(2).0, "e1-hd");
+    s.choose(1, 4);
+    s.session.next();
+    assert_eq!(s.playing(3), tracks("e2-4k", 1, 3));
+
+    let s = setup_with(episodes);
+    play_first(&s, vec![episode("e1")]);
+    s.choose(2, 4);
+    let chosen = PlayOptions {
+        media_source_id: Some("e2-hd".into()),
+        audio_stream_index: Some(1),
+        subtitle_stream_index: Some(NO_SUBTITLE),
+        ..Default::default()
+    };
+    s.session.play(vec![episode("e2"), episode("e1")], 0, chosen);
+    assert_eq!(s.playing(2), tracks("e2-hd", 1, NO_SUBTITLE));
+    s.session.next();
+    assert_eq!(s.playing(3), tracks("e1-hd", 2, NO_SUBTITLE));
+    let only_audio = PlayOptions {
+        audio_stream_index: Some(2),
+        ..Default::default()
+    };
+    s.session.play(vec![episode("e2")], 0, only_audio);
+    assert_eq!(s.playing(4), tracks("e2-4k", 2, NO_SUBTITLE));
 }
 
 fn demo() -> Client {
@@ -512,7 +1184,12 @@ fn demo_server_plays() {
         ..Default::default()
     };
     let movie = client.items(&query).unwrap().items.remove(0);
-    let session = PlaybackSession::new(client.clone(), store.clone(), Arc::new(player.clone()));
+    let session = PlaybackSession::new(
+        client.clone(),
+        store.clone(),
+        Arc::new(player.clone()),
+        Default::default(),
+    );
     let start = (movie.duration().unwrap() * 0.3).floor();
     let mut positions = Vec::new();
     for max_bitrate in [None, Some(300_000)] {

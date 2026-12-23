@@ -16,6 +16,9 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+#[cfg(target_os = "linux")]
+mod dma_buf;
+
 const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
 
 const INSTANCE_TEXTURE_TEXEL_SIZE: u64 = 16;
@@ -204,6 +207,8 @@ struct WgpuResources {
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
     instance_data: InstanceData,
+    #[cfg(target_os = "linux")]
+    imported_frames: Vec<dma_buf::ImportedFrame>,
 }
 
 struct CachedTextureBindGroup {
@@ -1076,12 +1081,15 @@ impl WgpuRenderer {
     /// Returns `None` once GPU resources have been released by `destroy` or a pending
     /// device recovery.
     pub fn gpu_specs(&self) -> Option<GpuSpecs> {
-        let adapter_info = &self.core()?.adapter_info;
+        let core = self.core()?;
+        let adapter_info = &core.adapter_info;
         Some(GpuSpecs {
             is_software_emulated: adapter_info.device_type == wgpu::DeviceType::Cpu,
             device_name: adapter_info.name.clone(),
             driver_name: adapter_info.driver.clone(),
             driver_info: adapter_info.driver_info.clone(),
+            #[cfg(target_os = "linux")]
+            dma_buf: core.resources.dma_buf_support(),
         })
     }
 
@@ -1290,6 +1298,8 @@ impl WgpuRendererCore {
                 globals_buffer,
                 globals_bind_group,
                 instance_data,
+                #[cfg(target_os = "linux")]
+                imported_frames: Vec::new(),
             },
             atlas,
             gamma_offset,
@@ -1415,6 +1425,8 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&globals),
         );
         self.prepare_texture_bind_groups(scene);
+        #[cfg(target_os = "linux")]
+        let frame_surfaces = self.prepare_frame_surfaces(scene, &mut instance_offset)?;
         self.ensure_depth_texture(size);
         let depth_view = &self
             .depth_texture
@@ -1559,8 +1571,22 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
-                    // Surfaces are macOS-only for video playback and are not
-                    // implemented by the WGPU renderer.
+                    #[cfg(target_os = "linux")]
+                    PrimitiveBatch::Surfaces(range) => {
+                        for surface in &frame_surfaces {
+                            if range.contains(&surface.index) {
+                                pass.set_bind_group(2, &surface.imported.bind_group, &[]);
+                                self.draw_instances(
+                                    &surface.instances,
+                                    &self.resources().pipelines.poly_sprites,
+                                    0..1,
+                                    &mut pass,
+                                );
+                            }
+                        }
+                    }
+                    // Only macOS and Linux draw surfaces.
+                    #[cfg(not(target_os = "linux"))]
                     PrimitiveBatch::Surfaces(_surfaces) => {}
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
@@ -1571,6 +1597,9 @@ impl WgpuRendererCore {
             }
         }
 
+        #[cfg(target_os = "linux")]
+        self.submit(encoder.finish(), frame_surfaces);
+        #[cfg(not(target_os = "linux"))]
         self.resources()
             .queue
             .submit(std::iter::once(encoder.finish()));

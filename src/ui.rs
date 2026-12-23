@@ -831,6 +831,7 @@ impl Desktop {
                                     audio_stream_index: app.selected_audio,
                                     subtitle_stream_index: app.selected_subtitle,
                                     sync_entry: None,
+                                    paused: false,
                                 },
                                 window,
                                 cx,
@@ -1977,7 +1978,9 @@ impl Render for Desktop {
                     app.plugins.key(&event.keystroke);
                 }
                 if let Some(video) = app.video.as_mut().filter(|v| !v.minimized) {
-                    video.key(&event.keystroke.key, window);
+                    if event.keystroke.key != "i" || !event.is_held {
+                        video.key(&event.keystroke.key, window);
+                    }
                     cx.notify()
                 } else if event.keystroke.key == "f11" || (event.keystroke.key == "escape" && window.is_fullscreen()) {
                     window.toggle_fullscreen();

@@ -28,6 +28,10 @@ wuff = "0.2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+glow = "0.18"
+khronos-egl = { version = "6", features = ["dynamic"] }
+
 [dev-dependencies]
 tempfile = "3"
 

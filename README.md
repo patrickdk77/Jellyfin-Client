@@ -27,7 +27,7 @@ libmpv is included in the desktop packages. On macOS and Android, install a new 
 - [Themes](docs/themes.md) written in CSS, including existing Jellyfin themes
 - [Plugins](docs/plugins.md) written in TypeScript or JavaScript
 
-On Linux and macOS, video is limited to 1920 by 1080 and scaled on the CPU.
+On Linux, mpv draws video on the graphics card at the size of the window. This needs a Vulkan driver that can import DMA-BUFs. Without one, the client prints the reason and draws video as on macOS. On macOS, video is limited to 1920 by 1080 and scaled on the CPU.
 
 ## Player shortcuts
 

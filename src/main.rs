@@ -28,7 +28,7 @@ use gpui_kit::{
 use jfc_core::{
     api::{Client, Item, Relay, Session},
     mpv::{AudioDevice, Load, Player, PlayerOptions},
-    session::PlayOptions,
+    session::{LastPlayed, PlayOptions},
     store::{Secret, Server, Store},
 };
 use jfc_plugins::Event;
@@ -111,6 +111,7 @@ struct Desktop {
     page: Page,
     history: Vec<(Page, usize)>,
     offset: usize,
+    last_played: Arc<LastPlayed>,
     selected_source: Option<String>,
     selected_audio: Option<i32>,
     selected_subtitle: Option<i32>,
@@ -256,7 +257,7 @@ impl Desktop {
                                 cx.notify();
                             }
                         }
-                        if finished && let Some(video) = app.video.take() {
+                        if finished && let Some(mut video) = app.video.take() {
                             if video.sync.is_some() && video.error.is_some() {
                                 app.group = None;
                             }
@@ -265,6 +266,9 @@ impl Desktop {
                                 cx.notify();
                             } else {
                                 app.reload(cx);
+                                if let Page::Details(id) = &app.page {
+                                    app.selected_source = video.versions.remove(id);
+                                }
                             }
                             if let Some(error) = video.error {
                                 app.notice = error;
@@ -346,6 +350,7 @@ impl Desktop {
             page: Page::Home,
             history: vec![],
             offset: 0,
+            last_played: Default::default(),
             selected_source: None,
             selected_audio: None,
             selected_subtitle: None,
@@ -471,6 +476,7 @@ impl Desktop {
                         ));
                         app.images.clear();
                         app.libraries.clear();
+                        app.last_played = Default::default();
                         app.store.update(|s| {
                             s.servers.retain(|v| v.id != server.id);
                             s.active_server = Some(server.id.clone());
@@ -666,6 +672,11 @@ impl Desktop {
                                     app.play_theme_song(item, cx);
                                 }
                                 app.content = content;
+                                if app.selected_source.is_none()
+                                    && let Some(item) = &app.content.item
+                                {
+                                    app.selected_source = app.last_played.version(item);
+                                }
                                 if done && app.page == Page::Admin("Libraries") {
                                     app.library_scan(false, cx);
                                 }
@@ -792,7 +803,11 @@ impl Desktop {
             }
         }
         self.focus.focus(window, cx);
-        self.video.as_mut().unwrap().play_queue(client, items, index, options);
+        let last = self.last_played.clone();
+        self.video
+            .as_mut()
+            .unwrap()
+            .play_queue(client, last, items, index, options);
         cx.notify();
     }
 }
@@ -839,7 +854,9 @@ gpui_kit::assets::icon_assets!(
         Cpu,
         Proportions,
         Minus,
-        Plus
+        Plus,
+        Layers,
+        SlidersHorizontal
     ]
 );
 

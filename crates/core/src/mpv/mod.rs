@@ -1,5 +1,10 @@
+#[macro_use]
 mod ffi;
+#[cfg(target_os = "linux")]
+mod gpu;
 mod render;
+#[cfg(target_os = "linux")]
+pub use gpu::{DmaBuf, GpuVideo};
 pub use render::SoftwareVideo;
 
 use std::collections::HashMap;
@@ -611,6 +616,8 @@ impl Player {
                 volume: state.volume,
                 muted: state.muted,
                 rate: state.rate,
+                width: state.width,
+                height: state.height,
                 video_output: state.video_output.clone(),
                 ..Default::default()
             };
@@ -645,9 +652,10 @@ impl Player {
         let id = shared.requested.fetch_add(1, Ordering::SeqCst) + 1;
         lock(&shared.skipper).reset();
         shared.update(|state| {
-            let (volume, muted, rate) = (state.volume, state.muted, state.rate);
+            let (paused, volume, muted, rate) = (state.paused, state.volume, state.muted, state.rate);
             *state = State {
                 id,
+                paused,
                 volume,
                 muted,
                 rate,
@@ -922,6 +930,8 @@ impl EventLoop {
             "audio-delay" => shared.update(|state| state.audio_delay = number.unwrap_or_default()),
             "sub-delay" => shared.update(|state| state.subtitle_delay = number.unwrap_or_default()),
             "current-vo" => shared.update(|state| state.video_output = value.as_str().map(str::to_owned)),
+            "dwidth" => shared.update(|state| state.width = integer.unwrap_or_default()),
+            "dheight" => shared.update(|state| state.height = integer.unwrap_or_default()),
             _ if !self.active => {}
             "time-pos" => {
                 let Some(position) = number else { return };
@@ -966,8 +976,6 @@ impl EventLoop {
                 shared.update(|state| state.chapters = chapters.clone());
             }
             "chapter" => shared.update(|state| state.chapter = integer),
-            "dwidth" => shared.update(|state| state.width = integer.unwrap_or_default()),
-            "dheight" => shared.update(|state| state.height = integer.unwrap_or_default()),
             "container-fps" => shared.update(|state| state.fps = number),
             "video-bitrate" => shared.update(|state| state.video_bitrate = number.filter(|n| *n > 0.)),
             "audio-bitrate" => shared.update(|state| state.audio_bitrate = number.filter(|n| *n > 0.)),

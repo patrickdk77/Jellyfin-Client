@@ -3146,6 +3146,7 @@ name = "gpui_renderer_wgpu"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "ash",
  "bytemuck",
  "cosmic-text",
  "etagere 0.2.15",
@@ -3886,7 +3887,9 @@ dependencies = [
  "cssparser",
  "flume",
  "getrandom 0.3.4",
+ "glow",
  "jfc-secret",
+ "khronos-egl",
  "libloading",
  "rustls",
  "rustls-native-certs",
