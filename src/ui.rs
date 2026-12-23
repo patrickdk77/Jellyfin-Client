@@ -660,30 +660,49 @@ impl Desktop {
         if choices.len() == 1 {
             return row.child(div().min_w_0().truncate().child(name));
         }
+        row.child(Self::dropdown(
+            format!("selector-{label}"),
+            choices,
+            current,
+            select,
+            cx,
+        ))
+    }
+
+    pub(super) fn dropdown<T: Clone + PartialEq + 'static>(
+        id: String,
+        choices: Vec<(T, String)>,
+        current: T,
+        select: impl Fn(&mut Desktop, T) + Copy + 'static,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let name = choices
+            .iter()
+            .find(|(v, _)| *v == current)
+            .map(|(_, s)| s.clone())
+            .unwrap_or_default();
         let app = cx.weak_entity();
-        row.child(
-            Button::new(format!("selector-{label}"))
-                .label(name)
-                .max_w(rems(31.))
-                .min_w_0()
-                .dropdown_caret(true)
-                .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu.scrollable(true);
-                    for (value, label) in &choices {
-                        let app = app.clone();
-                        let value = value.clone();
-                        menu = menu.item(PopupMenuItem::new(label.clone()).checked(value == current).on_click(
-                            move |_, _, cx| {
-                                let _ = app.update(cx, |app, cx| {
-                                    select(app, value.clone());
-                                    cx.notify();
-                                });
-                            },
-                        ));
-                    }
-                    menu
-                }),
-        )
+        Button::new(id)
+            .label(name)
+            .max_w(rems(31.))
+            .min_w_0()
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.scrollable(true);
+                for (value, label) in &choices {
+                    let app = app.clone();
+                    let value = value.clone();
+                    menu = menu.item(PopupMenuItem::new(label.clone()).checked(value == current).on_click(
+                        move |_, _, cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                select(app, value.clone());
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
     }
 
     fn metadata_menu(mut menu: PopupMenu, app: WeakEntity<Self>, hidden: &[String]) -> PopupMenu {
@@ -3464,6 +3483,7 @@ impl Render for Desktop {
                     }
                     (Page::SyncPlay, _) => self.sync_picker(window, cx),
                     (Page::Editor(editor, name), _) => self.admin_editor(editor, name, window, cx),
+                    (Page::Metadata(id), _) => self.metadata_editor(id, window, cx),
                     (Page::Admin(section), _) => self.admin(section, window, cx),
                     (Page::Timers(series), _) => self.schedule(*series, cx),
                     (Page::Guide(time), _) => self.guide(*time, cx),

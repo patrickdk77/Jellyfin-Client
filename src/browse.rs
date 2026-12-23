@@ -8,6 +8,7 @@ pub enum Page {
     Playlists,
     Admin(&'static str),
     Editor(jfc_core::api::AdminEditor, String),
+    Metadata(String),
     SyncPlay,
     LiveTv,
     Guide(i64),
@@ -245,7 +246,7 @@ impl Page {
             Self::Home => "home",
             Self::Favorites => "favorites",
             Self::Playlists => "playlists",
-            Self::Admin(_) | Self::Editor(..) => "admin",
+            Self::Admin(_) | Self::Editor(..) | Self::Metadata(_) => "admin",
             Self::SyncPlay => "syncplay",
             Self::LiveTv => "live-tv",
             Self::Timers(_) => "recording-schedule",
@@ -532,6 +533,28 @@ impl Page {
                         .request("GET", "LiveTv/TunerHosts/Types", &[], None)
                         .unwrap_or_default();
                 }
+            }
+            Self::Metadata(id) => {
+                let item = client.request(
+                    "GET",
+                    &format!("Items/{id}"),
+                    &[("userId".into(), "{userId}".into())],
+                    None,
+                )?;
+                for key in ["LockedFields", "AirDays"] {
+                    let list = item[key].as_array().cloned().unwrap_or_default();
+                    content.admin_edits.insert(key.into(), list.into());
+                }
+                content
+                    .admin_edits
+                    .insert("LockData".into(), (item["LockData"] == true).into());
+                let mut people = item["People"].as_array().cloned().unwrap_or_default();
+                for (row, person) in people.iter_mut().enumerate() {
+                    person["Row"] = row.into();
+                }
+                content.admin_edits.insert("People".into(), people.into());
+                let editor = client.request("GET", &format!("Items/{id}/MetadataEditor"), &[], None)?;
+                content.server_data = serde_json::json!({"Item": item, "Editor": editor});
             }
             Self::Admin(section) => {
                 content.server_data = client.admin_section(section)?;

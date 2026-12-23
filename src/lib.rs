@@ -11,6 +11,7 @@ mod guide;
 mod keys;
 mod manage;
 mod media;
+mod metadata;
 mod player;
 mod plugins;
 mod remote;
@@ -568,7 +569,7 @@ impl Desktop {
                             app.notice = "Server power request accepted".into();
                             cx.notify();
                         }
-                        Ok(()) if matches!(app.page, Page::Editor(..)) => app.back(cx),
+                        Ok(()) if matches!(app.page, Page::Editor(..) | Page::Metadata(_)) => app.back(cx),
                         Ok(()) => app.reload(cx),
                         Err(e) => {
                             app.notice = e.to_string();
@@ -881,6 +882,7 @@ gpui_kit::assets::icon_assets!(
         FolderMinus,
         Trash,
         RefreshCw,
+        Pencil,
         FileSearch
     ]
 );

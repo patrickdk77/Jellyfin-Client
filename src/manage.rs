@@ -101,6 +101,9 @@ impl Desktop {
                     "Program" | "TvChannel" | "RemoteTrailer" | "UserView"
                 )
             }) {
+                if items.len() == 1 {
+                    actions.push(("Edit metadata", IconName::Pencil));
+                }
                 actions.push(("Refresh metadata", IconName::RefreshCw));
             }
         }
@@ -135,6 +138,7 @@ impl Desktop {
     pub(super) fn manage_action(&mut self, label: &str, items: &[Item], cx: &mut Context<Self>) -> bool {
         match label {
             "Delete" => self.media_dialog = Some(Dialog::Delete(items.to_vec())),
+            "Edit metadata" => self.go(Page::Metadata(items[0].id.clone()), cx),
             "Refresh metadata" => {
                 self.media_dialog = Some(Dialog::Refresh(Refresh {
                     items: items.to_vec(),
