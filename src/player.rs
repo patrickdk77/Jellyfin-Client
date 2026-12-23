@@ -952,7 +952,7 @@ impl Video {
     }
 
     fn chapters(&self) -> Vec<(f64, String)> {
-        match self.session.as_ref().and_then(PlaybackSession::now_playing) {
+        let mut chapters: Vec<_> = match self.session.as_ref().and_then(PlaybackSession::now_playing) {
             Some(now) if !now.item.chapters.is_empty() => now
                 .item
                 .chapters
@@ -966,7 +966,11 @@ impl Video {
                 .iter()
                 .map(|c| (c.time, c.title.clone()))
                 .collect(),
+        };
+        for (i, (_, name)) in chapters.iter_mut().enumerate().filter(|(_, (_, name))| name.is_empty()) {
+            *name = format!("Chapter {}", i + 1);
         }
+        chapters
     }
 
     #[cfg(target_os = "linux")]
@@ -1402,6 +1406,30 @@ impl Video {
         let width = window.viewport_size().width;
         let rem = window.rem_size();
         let dot = rem * 0.75;
+        let gap = rem * 0.1875;
+        let chapters = Some(self.chapters()).filter(|chapters| total > 0. && chapters.len() > 1);
+        let chapters = chapters.unwrap_or_default();
+        let chapter = |time: f64, window: &Window| {
+            let (_, name) = chapters.iter().rfind(|(start, _)| *start <= time)?;
+            let name = SharedString::from(name.replace('\n', " "));
+            let run = window.text_style().to_run(name.len());
+            let line = window.text_system().shape_line(name.clone(), rem * 0.875, &[run], None);
+            Some((name, (line.width + rem).min(rem * 24.)))
+        };
+        let is_free = self.track.is_none() && self.menu.is_none() && self.skip.is_none() && self.next.is_none();
+        let playing = chapter(state.position, window).filter(|_| is_free && self.seek_hover.is_none());
+        let marks: Vec<_> = chapters
+            .iter()
+            .filter(|(start, _)| (0. ..total).contains(start) && *start > 0.)
+            .map(|(start, _)| {
+                div()
+                    .absolute()
+                    .left(width * (start / total) as f32 - gap * 0.5)
+                    .w(gap)
+                    .h_1()
+                    .bg(rgb(0x090b10))
+            })
+            .collect();
         div()
             .id("seek")
             .relative()
@@ -1419,6 +1447,24 @@ impl Video {
                         .bg(rgb(0x00a4dc)),
                 ),
             )
+            .children(marks)
+            .when_some(playing, |d, (name, label)| {
+                let x = width * fraction as f32;
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_7()
+                        .left((x - label * 0.5).clamp(px(0.), (width - label).max(px(0.))))
+                        .w(label)
+                        .px_2()
+                        .py_1()
+                        .truncate()
+                        .text_center()
+                        .rounded_md()
+                        .bg(rgba(0x090b10ee))
+                        .child(name),
+                )
+            })
             .when(total > 0., |d| {
                 d.child(
                     div()
@@ -1452,7 +1498,13 @@ impl Video {
                             ),
                     )
                 });
-                let bubble = rem * if frame.is_some() { 16. } else { 5.5 };
+                let hovered = chapter(total * f64::from(ratio), window);
+                let label = hovered.as_ref().map_or(px(0.), |(_, label)| *label);
+                let bubble = if frame.is_some() {
+                    rem * 16.
+                } else {
+                    label.max(rem * 5.5)
+                };
                 let x = width * ratio;
                 d.child(
                     div()
@@ -1473,6 +1525,7 @@ impl Video {
                         .rounded_md()
                         .bg(rgba(0x090b10ee))
                         .children(frame)
+                        .children(hovered.map(|(name, _)| div().px_2().pt_1().truncate().child(name)))
                         .child(div().py_1().child(timestamp(total * f64::from(ratio)))),
                 )
             })
@@ -1942,14 +1995,9 @@ impl Video {
                     let chapters = self.chapters();
                     let current = chapters.iter().rposition(|(t, _)| *t <= state.position);
                     for (i, (time, name)) in chapters.into_iter().enumerate() {
-                        let title = if name.is_empty() {
-                            format!("Chapter {}", i + 1)
-                        } else {
-                            name
-                        };
                         choices.push((
                             Choice::Seek(time),
-                            format!("{}   {title}", timestamp(time)),
+                            format!("{}   {name}", timestamp(time)),
                             current == Some(i),
                         ));
                     }
