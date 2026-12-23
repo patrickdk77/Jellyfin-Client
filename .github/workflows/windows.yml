@@ -1,8 +1,9 @@
-name: Windows and Android release
+name: Desktop and Android release
 
 on:
   workflow_dispatch:
   push:
+    branches: ['ci/desktop-*']
     tags: ['v*']
 
 permissions:
@@ -89,9 +90,42 @@ jobs:
           path: android/build/outputs/apk/*/*.apk
           if-no-files-found: error
 
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    env:
+      JELLYFIN_CLIENT_DIR: ${{ github.workspace }}/target/test-profile
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmpv2 libfontconfig-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xinput-dev libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev libclang-dev
+      - name: Install libmpv
+        if: runner.os == 'macOS'
+        run: brew install mpv
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --workspace
+      - name: Verify video rendering
+        run: cargo test --locked -p jfc-core software_frames -- --ignored
+      - run: cargo build --locked --release
+      - run: bash installer/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.runner }}
+          path: target/dist/*
+          if-no-files-found: error
+
   publish:
     if: github.ref_type == 'tag'
-    needs: [build, android]
+    needs: [build, android, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -103,4 +137,4 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*.exe dist/*.exe.sig dist/latest.json dist/release/*.apk
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*.exe dist/*.exe.sig dist/latest.json dist/release/*.apk dist/*.deb dist/*.zip
