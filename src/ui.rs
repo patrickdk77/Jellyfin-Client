@@ -69,14 +69,14 @@ impl Desktop {
         self.cache_dir.file_name().and_then(|s| s.to_str()).unwrap_or_default()
     }
 
-    fn series_link(label: Div, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+    fn series_link(label: Div, item: &Item, secondary: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(id) = item.series_id.clone().filter(|id| !id.is_empty() && id != &item.id) else {
             return label.into_any_element();
         };
         label
             .id("series-link")
             .cursor_pointer()
-            .hover(|d| d.underline())
+            .hover(move |d| d.text_color(rgb(if secondary { 0xd3d3d3 } else { 0xffffff })))
             .on_click(cx.listener(move |app, _, _, cx| {
                 cx.stop_propagation();
                 app.open(id.clone(), cx);
@@ -428,7 +428,7 @@ impl Desktop {
             );
         } else {
             if let Some(name) = &item.series_name {
-                info = info.child(Self::series_link(div().child(name.clone()), &item, cx));
+                info = info.child(Self::series_link(div().child(name.clone()), &item, false, cx));
             }
             info = info.child(
                 self.styles.apply(
@@ -708,7 +708,7 @@ impl Desktop {
                             .styles
                             .apply(div().mt_1().text_ellipsis().child(caption), "card > cardBox > cardText");
                         if !wide && item.kind == "Episode" && sub.is_some() {
-                            Self::series_link(label, item, cx)
+                            Self::series_link(label, item, false, cx)
                         } else {
                             label.into_any_element()
                         }
@@ -723,7 +723,7 @@ impl Desktop {
                             "card > cardBox > cardText cardText-secondary",
                         );
                         if wide && item.kind == "Episode" {
-                            el.child(Self::series_link(label, item, cx))
+                            el.child(Self::series_link(label, item, true, cx))
                         } else {
                             el.child(label)
                         }
