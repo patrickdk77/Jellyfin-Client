@@ -1027,6 +1027,8 @@ gpui_kit::assets::icon_assets!(
         Plus,
         Layers,
         SlidersHorizontal,
+        ChevronFirst,
+        ChevronLast,
         FolderPlus,
         FolderMinus,
         Trash,
