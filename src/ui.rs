@@ -1169,7 +1169,14 @@ impl Desktop {
                         ),
                 );
             }
-            toolbar = toolbar.child(play);
+            let count = div()
+                .rounded_full()
+                .bg(rgba(0xffffff16))
+                .px_3()
+                .py_1()
+                .text_sm()
+                .child(format!("{range} of {}", number(total)));
+            toolbar = toolbar.child(count).child(div().flex_1()).child(play);
             for (name, icon, choices, selected) in [
                 (
                     "Filter",
@@ -1244,15 +1251,6 @@ impl Desktop {
                         }),
                 );
             }
-            toolbar = toolbar.child(div().flex_1()).child(
-                div()
-                    .rounded_full()
-                    .bg(rgba(0xffffff16))
-                    .px_3()
-                    .py_1()
-                    .text_sm()
-                    .child(format!("{range} of {}", number(total))),
-            );
             for (label, icon, enabled) in [
                 ("Previous", IconName::ChevronLeft, self.offset > 0),
                 ("Next", IconName::ChevronRight, self.content.more),
