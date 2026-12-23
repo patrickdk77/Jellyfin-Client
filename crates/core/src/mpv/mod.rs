@@ -219,6 +219,15 @@ fn subtitle_options(playback: &Playback) -> Vec<(String, String)> {
         ("sub-border-color", style.outline_color.clone()),
         ("sub-border-size", style.outline_size.to_string()),
         ("sub-back-color", style.background_color.clone()),
+        (
+            "sub-border-style",
+            if style.background_color.starts_with("#00") {
+                "outline-and-shadow"
+            } else {
+                "background-box"
+            }
+            .to_owned(),
+        ),
         ("sub-bold", if style.bold { "yes" } else { "no" }.to_owned()),
         ("sub-pos", style.position.to_string()),
         (

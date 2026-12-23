@@ -6,6 +6,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
 };
 use jfc_core::api::{ImageKind, ImageOptions};
+use jfc_core::skip::SkipMode;
 use jfc_core::store::{EpisodeArtwork, OriginalTitle, Placement, SubtitleMode};
 
 use gpui_kit::assets::IconName;
@@ -2469,6 +2470,7 @@ impl Render for Desktop {
                         let app = cx.weak_entity();
                         let hidden = settings.ui.hidden_episode_info.clone();
                         let example_date = jiff::civil::date(2026, 4, 17);
+                        let style = &settings.playback.subtitle_style;
                         let panel = div().w_full().max_w(rems(42.)).flex().flex_col().gap_2();
                         let panel = match section {
                             Details => panel
@@ -2865,32 +2867,6 @@ impl Render for Desktop {
                                 )
                                 .child(
                                     Self::media_selector(
-                                        "Subtitle size",
-                                        [24., 32., 38., 45., 54., 64., 72., 90.]
-                                            .into_iter()
-                                            .map(|size| (size, format!("{size}")))
-                                            .collect(),
-                                        settings.playback.subtitle_style.size,
-                                        |app, size| app.store.update(|s| s.playback.subtitle_style.size = size),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Override styled subtitles",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.playback.subtitle_style.override_styled,
-                                        |app, enabled| {
-                                            app.store
-                                                .update(|s| s.playback.subtitle_style.override_styled = enabled)
-                                        },
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
                                         "Allow remote playback control",
                                         vec![(true, "On".into()), (false, "Off".into())],
                                         settings.playback.remote_control,
@@ -2927,7 +2903,209 @@ impl Render for Desktop {
                                         cx,
                                     )
                                     .justify_between(),
-                                ),
+                                )
+                                .child(div().mt_5().mb_1().text_lg().child("Subtitle style"))
+                                .child(
+                                    Self::media_selector(
+                                        "Subtitle size",
+                                        [24., 32., 38., 45., 54., 64., 72., 90.]
+                                            .into_iter()
+                                            .map(|size| (size, format!("{size}")))
+                                            .collect(),
+                                        style.size,
+                                        |app, size| app.store.update(|s| s.playback.subtitle_style.size = size),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Override styled subtitles",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        style.override_styled,
+                                        |app, enabled| {
+                                            app.store
+                                                .update(|s| s.playback.subtitle_style.override_styled = enabled)
+                                        },
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Subtitle font",
+                                        ["sans-serif", "serif", "monospace", "cursive"]
+                                            .into_iter()
+                                            .filter(|font| *font != style.font)
+                                            .chain([style.font.as_str()])
+                                            .map(|font| (font.to_owned(), font.to_owned()))
+                                            .collect(),
+                                        style.font.clone(),
+                                        |app, font| app.store.update(|s| s.playback.subtitle_style.font = font),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .children(
+                                    [
+                                        ("Subtitle color", &style.color),
+                                        ("Outline color", &style.outline_color),
+                                        ("Background", &style.background_color),
+                                    ]
+                                    .map(|(label, current)| {
+                                        let mut choices = if label == "Background" {
+                                            vec![
+                                                ("#00000000", "None"),
+                                                ("#80000000", "Translucent black"),
+                                                ("#FF000000", "Black"),
+                                                ("#FFFFFFFF", "White"),
+                                            ]
+                                        } else {
+                                            vec![
+                                                ("#FFFFFFFF", "White"),
+                                                ("#FFC0C0C0", "Gray"),
+                                                ("#FF000000", "Black"),
+                                                ("#FFFFFF00", "Yellow"),
+                                                ("#FF00FF00", "Green"),
+                                                ("#FF00FFFF", "Cyan"),
+                                                ("#FF0000FF", "Blue"),
+                                                ("#FFFF00FF", "Magenta"),
+                                                ("#FFFF0000", "Red"),
+                                            ]
+                                        };
+                                        if !choices.iter().any(|(color, _)| color == current) {
+                                            choices.push((current, current));
+                                        }
+                                        Self::media_selector(
+                                            label,
+                                            choices
+                                                .into_iter()
+                                                .map(|(color, name)| (color.to_owned(), name.to_owned()))
+                                                .collect(),
+                                            current.clone(),
+                                            move |app, color| {
+                                                app.store.update(|s| {
+                                                    let style = &mut s.playback.subtitle_style;
+                                                    match label {
+                                                        "Subtitle color" => style.color = color,
+                                                        "Outline color" => style.outline_color = color,
+                                                        _ => style.background_color = color,
+                                                    }
+                                                })
+                                            },
+                                            cx,
+                                        )
+                                        .justify_between()
+                                    }),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Outline size",
+                                        [0., 1., 2., 3., 4., 5., 6.]
+                                            .into_iter()
+                                            .map(|size| {
+                                                (size, if size == 0. { "None".into() } else { size.to_string() })
+                                            })
+                                            .collect(),
+                                        style.outline_size,
+                                        |app, size| app.store.update(|s| s.playback.subtitle_style.outline_size = size),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Bold",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        style.bold,
+                                        |app, bold| app.store.update(|s| s.playback.subtitle_style.bold = bold),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Vertical position",
+                                        [
+                                            (100, "Bottom"),
+                                            (95, "95%"),
+                                            (90, "90%"),
+                                            (80, "80%"),
+                                            (50, "Middle"),
+                                            (10, "Top"),
+                                        ]
+                                        .map(|(position, name)| (position, name.to_owned()))
+                                        .to_vec(),
+                                        style.position,
+                                        |app, position| {
+                                            app.store.update(|s| s.playback.subtitle_style.position = position)
+                                        },
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(div().mt_5().mb_1().text_lg().child("Skip segments"))
+                                .children(["Intro", "Recap", "Outro"].map(|kind| {
+                                    Self::media_selector(
+                                        kind,
+                                        vec![
+                                            (SkipMode::Ask, "Show button".into()),
+                                            (SkipMode::Auto, "Skip".into()),
+                                            (SkipMode::Off, "Off".into()),
+                                        ],
+                                        settings.playback.skip.get(kind).copied().unwrap_or_default(),
+                                        move |app, mode| {
+                                            app.store.update(|s| {
+                                                s.playback.skip.insert(kind.into(), mode);
+                                            })
+                                        },
+                                        cx,
+                                    )
+                                    .justify_between()
+                                }))
+                                .child(div().mt_5().mb_1().text_lg().child("Audio"))
+                                .child(
+                                    Self::media_selector(
+                                        "Passthrough",
+                                        vec![
+                                            (String::new(), "Off".into()),
+                                            ("ac3,dts".into(), "Dolby Digital, DTS".into()),
+                                            ("ac3,eac3,dts-hd,truehd".into(), "All formats".into()),
+                                        ],
+                                        settings.playback.audio_passthrough.clone(),
+                                        |app, formats| app.store.update(|s| s.playback.audio_passthrough = formats),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(div().mt_5().mb_1().text_lg().child("Advanced"))
+                                .child(
+                                    Self::media_selector(
+                                        "Use mpv.conf",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.playback.use_mpv_config,
+                                        |app, enabled| app.store.update(|s| s.playback.use_mpv_config = enabled),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .when(settings.playback.use_mpv_config, |d| {
+                                    d.child(div().flex().justify_end().child(
+                                        button("mpv-folder", "Open mpv folder").on_click(cx.listener(
+                                            |app, _, _, cx| {
+                                                let dir = app.store.dir().join("mpv");
+                                                match std::fs::create_dir_all(&dir) {
+                                                    Ok(()) => cx.open_with_system(&dir),
+                                                    Err(e) => {
+                                                        app.notice =
+                                                            format!("{} could not be created: {e}", dir.display())
+                                                    }
+                                                }
+                                                cx.notify();
+                                            },
+                                        )),
+                                    ))
+                                }),
                             Header => {
                                 let mut panel = panel.child(div().text_2xl().mb_3().child("Header"));
                                 for &(label, glyph, default) in SHORTCUTS {
