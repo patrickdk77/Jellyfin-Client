@@ -351,6 +351,7 @@ impl Desktop {
             home_serial: 0,
             home: browse::Profile {
                 sections: settings.ui.home_sections.clone(),
+                playback: browse::playback_values(&settings.playback),
                 ..Default::default()
             },
             home_saved: Default::default(),
@@ -706,6 +707,7 @@ impl Desktop {
                                 {
                                     app.keep_home(browse::Profile {
                                         sections: sections.clone(),
+                                        playback: content.playback.clone().unwrap_or(app.home.playback.clone()),
                                         ..app.home.clone()
                                     });
                                 }
@@ -754,11 +756,29 @@ impl Desktop {
         if self.store.get().ui.home_sections != profile.sections {
             self.store.update(|s| s.ui.home_sections = profile.sections.clone());
         }
+        let shown = browse::playback_values(&self.store.get().playback);
+        if profile
+            .playback
+            .iter()
+            .any(|(name, value)| shown.get(name) != Some(value))
+        {
+            self.store
+                .update(|s| browse::keep_playback(&mut s.playback, &profile.playback));
+        }
         if !profile.libraries.is_empty() {
             let shown = profile.libraries.iter().filter(|library| library.my_media);
             self.libraries = shown.map(|v| (v.id.clone(), v.name.clone(), v.kind.clone())).collect();
         }
         self.home = profile;
+    }
+
+    fn share_playback(&mut self, before: &jfc_core::store::Settings, cx: &mut Context<Self>) {
+        let before = browse::playback_values(&before.playback);
+        let mut changed = browse::playback_values(&self.store.get().playback);
+        changed.retain(|name, value| before.get(name) != Some(value));
+        if !changed.is_empty() {
+            self.sync_home(Some(browse::ProfileEdit::Playback(changed)), cx);
+        }
     }
 
     fn sync_home(&mut self, edit: Option<browse::ProfileEdit>, cx: &mut Context<Self>) {

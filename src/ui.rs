@@ -755,7 +755,9 @@ impl Desktop {
                     menu = menu.item(PopupMenuItem::new(label.clone()).checked(value == current).on_click(
                         move |_, _, cx| {
                             let _ = app.update(cx, |app, cx| {
+                                let before = app.store.get();
                                 select(app, value.clone());
+                                app.share_playback(&before, cx);
                                 cx.notify();
                             });
                         },
@@ -3049,19 +3051,23 @@ impl Render for Desktop {
                                         ("Subtitle language", &settings.playback.subtitle_language),
                                     ]
                                     .map(|(label, current)| {
-                                        let mut choices = vec![(String::new(), "Server default".to_string())];
+                                        let languages = jfc_core::session::LANGUAGES;
+                                        let known =
+                                            languages.iter().find(|(_, codes)| codes.contains(&current.as_str()));
+                                        let current = known.map_or(current.clone(), |(_, codes)| codes[0].to_string());
+                                        let mut choices = vec![(String::new(), "Any language".to_string())];
                                         choices.extend(
-                                            jfc_core::session::LANGUAGES
+                                            languages
                                                 .iter()
                                                 .map(|(name, codes)| (codes[0].to_string(), name.to_string())),
                                         );
-                                        if !choices.iter().any(|(code, _)| code == current) {
+                                        if !choices.iter().any(|(code, _)| *code == current) {
                                             choices.push((current.clone(), current.clone()));
                                         }
                                         Self::media_selector(
                                             label,
                                             choices,
-                                            current.clone(),
+                                            current,
                                             move |app, value| {
                                                 app.store.update(|s| {
                                                     if label == "Audio language" {
@@ -3075,6 +3081,36 @@ impl Render for Desktop {
                                         )
                                         .justify_between()
                                     }),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Play default audio track regardless of language",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.playback.play_default_audio,
+                                        |app, v| app.store.update(|s| s.playback.play_default_audio = v),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Remember audio track",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.playback.remember_audio,
+                                        |app, v| app.store.update(|s| s.playback.remember_audio = v),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Remember subtitle track",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.playback.remember_subtitles,
+                                        |app, v| app.store.update(|s| s.playback.remember_subtitles = v),
+                                        cx,
+                                    )
+                                    .justify_between(),
                                 )
                                 .child(
                                     Self::media_selector(

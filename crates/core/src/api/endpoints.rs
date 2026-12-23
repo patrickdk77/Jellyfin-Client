@@ -338,6 +338,13 @@ impl Client {
             .map(drop)
     }
 
+    pub fn language_code(&self, language: &str) -> Result<String> {
+        let cultures: Vec<Value> = self.get("Localization/Cultures", &[])?;
+        let culture = cultures.iter().find(|c| c["TwoLetterISOLanguageName"] == language);
+        let code = culture.and_then(|c| c["ThreeLetterISOLanguageName"].as_str());
+        Ok(code.unwrap_or(language).to_owned())
+    }
+
     pub fn resume(&self, media_type: &str, limit: usize) -> Result<Vec<Item>> {
         let (user, limit) = (self.user_id()?, limit.to_string());
         let query = [

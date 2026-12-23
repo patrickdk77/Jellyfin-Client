@@ -65,6 +65,8 @@ model! {
         subtitle_language_preference: Option<String>,
         subtitle_mode: String,
         play_default_audio_track: bool,
+        remember_audio_selections: bool,
+        remember_subtitle_selections: bool,
         enable_next_episode_auto_play: bool,
         hide_played_in_latest: bool,
         latest_items_excludes: Vec<String>,
