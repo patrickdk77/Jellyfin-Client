@@ -1875,7 +1875,7 @@ impl Desktop {
                     "sectionTitle",
                 ),
             );
-            if (home || season_row || recommendations) && items.len() > cols as usize {
+            if !cfg!(target_os = "android") && (home || season_row || recommendations) && items.len() > cols as usize {
                 for (id, glyph, direction) in [("previous", "\u{e76b}", 1.), ("next", "\u{e76c}", -1.)] {
                     let handle = self.shelves[index].clone();
                     heading = heading.child(icon(id, glyph).h_8().on_click(cx.listener(move |_, _, _, cx| {
@@ -1981,11 +1981,13 @@ impl Render for Desktop {
                     if event.keystroke.key != "i" || !event.is_held {
                         video.key(&event.keystroke.key, window);
                     }
+                    cx.stop_propagation();
                     cx.notify()
                 } else if event.keystroke.key == "f11" || (event.keystroke.key == "escape" && window.is_fullscreen()) {
                     window.toggle_fullscreen();
                     cx.notify();
                 } else if event.keystroke.key == "escape" && !app.history.is_empty() {
+                    cx.stop_propagation();
                     app.back(cx)
                 }
             }));
@@ -3360,6 +3362,8 @@ impl Render for Desktop {
                                         )),
                                     ))
                                 }),
+                            #[cfg(target_os = "android")]
+                            Keys => panel.child(self.key_settings(cx)),
                             Header => {
                                 let mut panel = panel.child(div().text_2xl().mb_3().child("Header"));
                                 for &(label, glyph, default) in SHORTCUTS {
@@ -3488,6 +3492,8 @@ impl Render for Desktop {
                         (Media, "My Media"),
                         (Themes, "Themes"),
                         (Plugins, "Plugins"),
+                        #[cfg(target_os = "android")]
+                        (Keys, "Keys"),
                     ] {
                         nav = nav.child(
                             button(("section", section as usize), label)
@@ -3521,9 +3527,13 @@ impl Render for Desktop {
             root = root.child(div().flex_1().min_h_0().child(content));
         }
         let bar = self.video.as_ref().filter(|v| v.minimized).map(|v| v.bar(window, cx));
-        root.children(bar)
+        let root = root
+            .children(bar)
             .children(self.media_overlay(window, cx))
-            .children(self.plugins.dialog(cx))
+            .children(self.plugins.dialog(cx));
+        #[cfg(target_os = "android")]
+        let root = root.child(self.ring(cx));
+        root
     }
 }
 

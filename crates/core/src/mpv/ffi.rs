@@ -298,6 +298,9 @@ fn candidates() -> Vec<PathBuf> {
         .filter(|folder| folder.is_absolute())
         .flat_map(|folder| NAMES.iter().map(|name| folder.join(name)))
         .filter(|file| file.is_file());
+    if cfg!(target_os = "android") {
+        files.push(PathBuf::from("libmpv.so"));
+    }
     let own = found
         .clone()
         .take_while(|file| Some(file.parent()) == folders.first().map(|own| Some(own.as_path())));

@@ -26,6 +26,9 @@ sha2 = "0.10"
 thiserror = "2"
 url = "2"
 
+[target.'cfg(target_os = "android")'.dependencies]
+rquickjs = { version = "0.15", features = ["bindgen"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 

@@ -24,8 +24,18 @@ ureq = { version = "3.6", default-features = false, features = ["rustls-no-provi
 jfc-core = { path = "crates/core" }
 jfc-css = { path = "crates/css" }
 jfc-plugins = { path = "crates/plugins" }
-keepawake = "0.6.1"
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keepawake = "0.6.1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = "0.6.1"
+android_logger = "0.15"
+gpui-mobile = { path = "vendor/gpui-mobile", default-features = false }
+libloading = "0.8"
+log = "0.4"
+rustls-platform-verifier = "0.7"
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 base64 = "0.22"

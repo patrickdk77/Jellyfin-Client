@@ -127,6 +127,7 @@ impl Interactivity {
         button: MouseButton,
         listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) {
+        self.pressable |= button == MouseButton::Left;
         self.mouse_down_listeners
             .push(Box::new(move |event, phase, hitbox, window, cx| {
                 if phase == DispatchPhase::Bubble
@@ -162,6 +163,7 @@ impl Interactivity {
         &mut self,
         listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) {
+        self.pressable = true;
         self.mouse_down_listeners
             .push(Box::new(move |event, phase, hitbox, window, cx| {
                 if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
@@ -2252,6 +2254,7 @@ pub struct Interactivity {
         Box<dyn Fn(&dyn Any, &mut Window, &mut App) -> StyleRefinement>,
     )>,
     pub(crate) group_drag_over_styles: Vec<(TypeId, GroupStyle)>,
+    pub(crate) pressable: bool,
     pub(crate) mouse_down_listeners: Vec<MouseDownListener>,
     pub(crate) mouse_up_listeners: Vec<MouseUpListener>,
     pub(crate) mouse_pressure_listeners: Vec<MousePressureListener>,
@@ -2478,7 +2481,12 @@ impl Interactivity {
                         style.overflow_mask(bounds, window.rem_size()),
                         |window| {
                             let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                                Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                                let hitbox = window.insert_hitbox(bounds, self.hitbox_behavior);
+                                if let Some(inserted) = window.next_frame.hitboxes.last_mut() {
+                                    inserted.clickable = !self.click_listeners.is_empty()
+                                        || (self.pressable && self.tracked_focus_handle.is_some());
+                                }
+                                Some(hitbox)
                             } else {
                                 None
                             };
@@ -2496,11 +2504,21 @@ impl Interactivity {
                                     .set(hitbox.bounds.intersect(&hitbox.content_mask.bounds));
                             }
 
-                            let scroll_offset =
+                            let (scroll_offset, max) =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
+                            let scroller = window.scroller.clone();
+                            if let Some(offset) = &self.scroll_offset {
+                                window.scroller = Some(Rc::new(crate::Scroller {
+                                    bounds,
+                                    offset: offset.clone(),
+                                    max,
+                                    parent: scroller.clone(),
+                                }));
+                            }
                             let result = window.with_element_opacity(style.opacity, |window| {
                                 f(&style, scroll_offset, hitbox, window, cx)
                             });
+                            window.scroller = scroller;
                             (result, element_state)
                         },
                     )
@@ -2543,7 +2561,7 @@ impl Interactivity {
         style: &Style,
         window: &mut Window,
         _cx: &mut App,
-    ) -> Point<Pixels> {
+    ) -> (Point<Pixels>, Point<Pixels>) {
         fn round_to_two_decimals(pixels: Pixels) -> Pixels {
             const ROUNDING_FACTOR: f32 = 100.0;
             (pixels * ROUNDING_FACTOR).round() / ROUNDING_FACTOR
@@ -2604,9 +2622,9 @@ impl Interactivity {
                 scroll_handle_state.bounds = bounds;
             }
 
-            *scroll_offset
+            (*scroll_offset, scroll_max)
         } else {
-            Point::default()
+            Default::default()
         }
     }
 

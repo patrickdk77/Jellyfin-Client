@@ -1,8 +1,8 @@
 # Jellyfin Client
 
-A native [Jellyfin](https://jellyfin.org) client for Windows, Linux and macOS, built with Rust, GPUI and libmpv. Themes and plugins run in the client, so they work with any server.
+A native [Jellyfin](https://jellyfin.org) client for Windows, Linux, macOS, Android and Android TV, built with Rust, GPUI and libmpv. Themes and plugins run in the client, so they work with any server.
 
-There is also an app for Android and Android TV, which shows Jellyfin Web in a WebView. On a TV it works with a remote or gamepad, and the buttons can be changed under Keys in the menu.
+On a TV it works with a remote or gamepad, and the buttons can be changed under Keys in the settings.
 
 ## Install
 
@@ -13,9 +13,9 @@ Download the latest version from [Releases](https://github.com/thororen1234/Jell
 | Windows x64 | `-x64-setup.exe` | Offers updates in the app |
 | Ubuntu 24.04 x64 | `-amd64.deb` | `sudo apt install ./Jellyfin-Client-*-amd64.deb`, then offers updates in the app |
 | macOS | `-macOS-arm64.zip` or `-macOS-x86_64.zip` | Not notarized, so Gatekeeper may block it |
-| Android or Android TV 8 or later | `JellyfinClient-release.apk` | The server must serve Jellyfin Web |
+| Android or Android TV 8 or later | `JellyfinClient-release.apk` | ARM devices only |
 
-libmpv is included in the desktop packages. On macOS and Android, install a new version over the old one to update.
+libmpv is included. On macOS and Android, install a new version over the old one to update.
 
 ## Features
 
@@ -27,7 +27,7 @@ libmpv is included in the desktop packages. On macOS and Android, install a new 
 - [Themes](docs/themes.md) written in CSS, including existing Jellyfin themes
 - [Plugins](docs/plugins.md) written in TypeScript or JavaScript
 
-On Linux, mpv draws video on the graphics card at the size of the window. This needs a Vulkan driver that can import DMA-BUFs. Without one, the client prints the reason and draws video as on macOS. On macOS, video is limited to 1920 by 1080 and scaled on the CPU.
+On Linux, mpv draws video on the graphics card at the size of the window. This needs a Vulkan driver that can import DMA-BUFs. Without one, the client prints the reason and draws video as on macOS. On macOS and Android, video is limited to 1920 by 1080 and scaled on the CPU.
 
 ## Player shortcuts
 

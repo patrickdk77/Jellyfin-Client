@@ -2,10 +2,14 @@
 
 `gpui`, `gpui_renderer_d3d11` and `gpui_renderer_wgpu` 0.3.0 from crates.io, Apache-2.0, examples removed.
 
+`gpui-mobile` from [itsbalamurali/gpui-mobile](https://github.com/itsbalamurali/gpui-mobile) at `a6d4262a4d2b5cb75faf609b9e325e4df08f78c4`, used under Apache-2.0, screenshots removed. The activity in `android/src/main/java/dev/gpui/mobile` comes from the same commit.
+
 Modified for this project:
 
 - `backdrop_filter` style, with a blur and color matrix pass in the D3D11 renderer. The wgpu renderer ignores it.
 - 10-bit video output in the wgpu renderer.
 - `surface` on Linux, which draws an RGBA image from a DMA-BUF. The wgpu renderer imports the buffer through Vulkan. `gpu_specs` returns the render node and the format modifiers to allocate it with.
+- `Window::click_targets`, which lists what can be clicked and how to scroll to it, for remotes and gamepads.
+- In `gpui-mobile`, names for gamepad, media and color keys, triggers as keys, and volume keys left to Android.
 
 `git log -p vendor` shows the changes. `gpui` and `gpui_renderer_d3d11` start from the stock code.

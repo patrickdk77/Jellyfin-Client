@@ -1,0 +1,548 @@
+use super::*;
+use gpui_kit::component::WindowExt;
+use std::collections::BTreeMap;
+
+const ACTIONS: [(&str, &[&str]); 15] = [
+    ("Select", &["gamepad a"]),
+    ("Back", &["gamepad b"]),
+    (
+        "Play or pause",
+        &["gamepad x", "media play pause", "media play", "media pause", "headset"],
+    ),
+    ("Stop", &["media stop"]),
+    ("Rewind", &["gamepad l1", "media rewind"]),
+    ("Fast forward", &["gamepad r1", "media fast forward"]),
+    ("Previous", &["gamepad l2", "media previous"]),
+    ("Next", &["gamepad r2", "media next"]),
+    ("Subtitles", &["gamepad left stick", "captions"]),
+    ("Audio track", &["gamepad right stick", "media audio track"]),
+    ("Playback info", &["info"]),
+    ("Home", &["gamepad select"]),
+    ("Search", &["gamepad y", "search"]),
+    ("Settings", &["gamepad start", "menu"]),
+    ("Favorites", &[]),
+];
+
+fn action(keys: &BTreeMap<String, String>, key: &str) -> Option<&'static str> {
+    ACTIONS
+        .iter()
+        .find(|(name, defaults)| match keys.get(key) {
+            Some(bound) => bound == name,
+            None => defaults.contains(&key),
+        })
+        .map(|(name, _)| *name)
+}
+
+fn bound(keys: &BTreeMap<String, String>, name: &str) -> Vec<String> {
+    ACTIONS
+        .iter()
+        .flat_map(|(_, defaults)| defaults.iter().copied())
+        .chain(keys.keys().map(String::as_str))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .filter(|key| action(keys, key) == Some(name))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn stops(mut targets: Vec<ClickTarget>, viewport: Size<Pixels>) -> Vec<ClickTarget> {
+    targets.retain(|t| t.bounds.size.width < viewport.width * 0.9 || t.bounds.size.height < viewport.height * 0.5);
+    let cards: Vec<_> = targets
+        .iter()
+        .map(|t| t.bounds)
+        .filter(|b| b.size.width < b.size.height * 4.)
+        .collect();
+    targets.retain(|t| {
+        !cards
+            .iter()
+            .any(|card| *card != t.bounds && card.contains(&t.bounds.origin) && card.contains(&t.bounds.bottom_right()))
+    });
+    targets
+}
+
+fn next(stops: &[ClickTarget], current: &ClickTarget, key: &str) -> Option<ClickTarget> {
+    let from = current.bounds;
+    let gap = |low: Pixels, high: Pixels, other_low: Pixels, other_high: Pixels| {
+        f32::from((other_low - high).max(low - other_high)).max(0.)
+    };
+    let overlap = |a: Bounds<Pixels>, b: Bounds<Pixels>| a.bottom().min(b.bottom()) - a.top().max(b.top()) > px(1.);
+    let page = |t: &ClickTarget| {
+        std::iter::successors(t.scroller.as_ref(), |s| s.parent.as_ref())
+            .last()
+            .map(std::rc::Rc::as_ptr)
+    };
+    let sign = if matches!(key, "up" | "left") { -1. } else { 1. };
+    if matches!(key, "left" | "right") {
+        return stops
+            .iter()
+            .filter(|t| {
+                let to = t.bounds;
+                to != from
+                    && f32::from(to.center().x - from.center().x) * sign > 1.
+                    && overlap(from, to)
+                    && (gap(from.left(), from.right(), to.left(), to.right()) > 0.
+                        || from.contains(&to.center())
+                        || to.contains(&from.center()))
+            })
+            .min_by(|a, b| {
+                let far = |t: &ClickTarget| {
+                    let away = t.bounds.center() - from.center();
+                    gap(from.left(), from.right(), t.bounds.left(), t.bounds.right()) + f32::from(away.y).abs() * 0.1
+                };
+                far(a).total_cmp(&far(b))
+            })
+            .cloned();
+    }
+    let along = |t: &ClickTarget| gap(from.top(), from.bottom(), t.bounds.top(), t.bounds.bottom());
+    let ahead: Vec<_> = stops
+        .iter()
+        .filter(|t| f32::from(t.bounds.center().y - from.center().y) * sign > 1. && !overlap(from, t.bounds))
+        .collect();
+    let same: Vec<_> = ahead
+        .iter()
+        .copied()
+        .filter(|t| page(current).is_some() && page(t) == page(current))
+        .collect();
+    let ahead = if same.is_empty() {
+        ahead
+            .into_iter()
+            .filter(|t| page(current).is_none() || page(t).is_none())
+            .collect()
+    } else {
+        same
+    };
+    let row = ahead.iter().min_by(|a, b| along(a).total_cmp(&along(b)))?.bounds;
+    ahead
+        .into_iter()
+        .filter(|t| overlap(row, t.bounds))
+        .min_by(|a, b| {
+            let aside = |t: &ClickTarget| {
+                gap(from.left(), from.right(), t.bounds.left(), t.bounds.right()) * 3.
+                    + f32::from(t.bounds.center().x - from.center().x).abs() * 0.1
+            };
+            aside(a).total_cmp(&aside(b))
+        })
+        .cloned()
+}
+
+fn reveal(target: &ClickTarget, window: &mut Window) -> Point<Pixels> {
+    let mut bounds = target.bounds;
+    let mut visible = target.bounds;
+    let mut parent = target.scroller.as_deref();
+    while let Some(scroller) = parent {
+        let view = scroller.bounds;
+        let need = |low: Pixels, high: Pixels, view_low: Pixels, view_high: Pixels, margin: f32| {
+            let margin = ((view_high - view_low) * margin).min((view_high - view_low - high + low).max(px(0.)) / 2.);
+            (view_low + margin - low).max(px(0.)) + (view_high - margin - high).min(px(0.))
+        };
+        let mut offset = scroller.offset.borrow_mut();
+        let moved = point(
+            (offset.x + need(bounds.left(), bounds.right(), view.left(), view.right(), 0.04))
+                .clamp(-scroller.max.x, px(0.)),
+            (offset.y + need(bounds.top(), bounds.bottom(), view.top(), view.bottom(), 0.2))
+                .clamp(-scroller.max.y, px(0.)),
+        );
+        let shift = moved - *offset;
+        if shift != Point::default() {
+            *offset = moved;
+            window.refresh();
+        }
+        bounds.origin += shift;
+        visible.origin += shift;
+        visible = visible.intersect(&view);
+        parent = scroller.parent.as_deref();
+    }
+    if visible.is_empty() {
+        bounds.center()
+    } else {
+        visible.center()
+    }
+}
+
+impl Desktop {
+    pub(super) fn current(&self, window: &Window) -> Option<ClickTarget> {
+        let area = |t: &ClickTarget| f32::from(t.visible.size.width) * f32::from(t.visible.size.height);
+        stops(
+            window.click_targets(Some(window.mouse_position())),
+            window.viewport_size(),
+        )
+        .into_iter()
+        .filter(|t| !t.visible.is_empty())
+        .min_by(|a, b| area(a).total_cmp(&area(b)))
+    }
+
+    pub(super) fn steering(&self) -> bool {
+        self.steer && self.video.as_ref().is_none_or(|v| v.minimized || v.controls_visible)
+    }
+
+    fn step(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let view = window.viewport_size();
+        let mut stops = stops(window.click_targets(None), view);
+        let in_menu = self.watching() && self.video.as_ref().is_some_and(|v| v.menu.is_some());
+        if in_menu {
+            stops.retain(|t| t.scroller.is_some());
+        }
+        let current = self
+            .current(window)
+            .filter(|t| self.steering() && (!in_menu || t.scroller.is_some()));
+        let target = match current {
+            Some(current) => next(&stops, &current, key),
+            None => {
+                let from = if self.watching() {
+                    point(view.width / 2., view.height * 0.9)
+                } else {
+                    window.mouse_position()
+                };
+                let far = |t: &ClickTarget| {
+                    let away = t.visible.center() - from;
+                    (t.scroller.is_none(), f32::from(away.x).hypot(f32::from(away.y)))
+                };
+                stops.into_iter().filter(|t| !t.visible.is_empty()).min_by(|a, b| {
+                    let (a, b) = (far(a), far(b));
+                    a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+                })
+            }
+        };
+        self.steer = true;
+        if let Some(target) = target {
+            let position = reveal(&target, window);
+            window.defer(cx, move |window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            });
+        }
+        cx.notify();
+    }
+
+    fn click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.current(window) else { return };
+        let area = target.visible;
+        let inner = window.click_targets(None);
+        let position = [(0.5, 0.5), (0.5, 0.2), (0.2, 0.2), (0.2, 0.5), (0.5, 0.8)]
+            .map(|(x, y)| area.origin + point(area.size.width * x, area.size.height * y))
+            .into_iter()
+            .find(|at| {
+                !inner.iter().any(|t| {
+                    t.bounds != target.bounds
+                        && t.visible.contains(at)
+                        && target.bounds.contains(&t.bounds.origin)
+                        && target.bounds.contains(&t.bounds.bottom_right())
+                })
+            })
+            .unwrap_or(area.center());
+        window.defer(cx, move |window, cx| {
+            let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::default(), 1);
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count,
+                }),
+                cx,
+            );
+        });
+    }
+
+    pub(super) fn press(&mut self, stroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let pressed = stroke.key.as_str();
+        if let Some(name) = self.binding {
+            cx.stop_propagation();
+            cx.notify();
+            if pressed == "escape" {
+                self.binding = None;
+            } else if pressed.len() > 1 && !matches!(pressed, "up" | "down" | "left" | "right" | "enter" | "backspace")
+            {
+                self.binding = None;
+                self.store.update(|s| {
+                    let to = if action(&s.ui.keys, pressed) == Some(name) {
+                        ""
+                    } else {
+                        name
+                    };
+                    s.ui.keys.insert(pressed.to_owned(), to.to_owned());
+                });
+            }
+            return;
+        }
+        let named = action(&self.store.get().ui.keys, pressed);
+        let key = match named {
+            Some("Select") => "enter",
+            Some("Back") => "escape",
+            Some(name) => {
+                cx.stop_propagation();
+                self.run(name, window, cx);
+                cx.notify();
+                return;
+            }
+            None => pressed,
+        };
+        let forward = |window: &mut Window, cx: &mut Context<Self>| {
+            if named.is_some() {
+                cx.stop_propagation();
+                let keystroke = Keystroke {
+                    key: key.to_owned(),
+                    ..Default::default()
+                };
+                window.defer(cx, move |window, cx| {
+                    window.dispatch_keystroke(keystroke, cx);
+                });
+            }
+        };
+        if window.context_stack().iter().any(|c| c.contains("PopupMenu")) {
+            return forward(window, cx);
+        }
+        if window.has_focused_input(cx) {
+            match key {
+                "up" | "down" => self.focus.focus(window, cx),
+                "escape" => {
+                    cx.stop_propagation();
+                    return self.focus.focus(window, cx);
+                }
+                _ => return forward(window, cx),
+            }
+        }
+        let steering = self.steering();
+        if self.watching()
+            && !steering
+            && let Some(video) = &mut self.video
+        {
+            match key {
+                "enter" => video.key(if video.skip.is_some() { "skip" } else { "space" }, window),
+                "up" | "down" => {
+                    video.active = std::time::Instant::now();
+                    video.controls_visible = true;
+                    self.steer = false;
+                    cx.on_next_frame(window, |_, window, cx| {
+                        cx.on_next_frame(window, |app, window, cx| app.step("up", window, cx));
+                    });
+                }
+                _ => return forward(window, cx),
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        let on_seek_bar = steering
+            && self.watching()
+            && self
+                .current(window)
+                .is_some_and(|t| t.bounds.size.width > window.viewport_size().width * 0.9);
+        match key {
+            "left" | "right" | "enter" if on_seek_bar => {
+                if let Some(video) = &mut self.video {
+                    video.key(if key == "enter" { "space" } else { key }, window);
+                }
+            }
+            "up" | "down" | "left" | "right" => self.step(key, window, cx),
+            "enter" if steering => self.click(window, cx),
+            "enter" => self.step("down", window, cx),
+            "escape" if self.watching() && self.video.as_ref().is_some_and(|v| v.menu.is_none()) => self.steer = false,
+            _ => return forward(window, cx),
+        }
+        if let Some(video) = &mut self.video {
+            video.active = std::time::Instant::now();
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn run(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(video) = &mut self.video else {
+            return self.shortcut(name, window, cx);
+        };
+        video.key(
+            match name {
+                "Play or pause" => "space",
+                "Stop" => "stop",
+                "Rewind" => "left",
+                "Fast forward" => "right",
+                "Previous" => "previous",
+                "Next" => "next",
+                "Playback info" => "i",
+                "Subtitles" | "Audio track" => {
+                    self.steer = true;
+                    if name == "Subtitles" { "Subtitle" } else { "Audio" }
+                }
+                _ if video.minimized => return self.shortcut(name, window, cx),
+                _ => {
+                    video.key("stop", window);
+                    return self.shortcut(name, window, cx);
+                }
+            },
+            window,
+        );
+    }
+
+    pub(super) fn ring(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let app = cx.weak_entity();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, cx| {
+                let Some(app) = app.upgrade() else { return };
+                let app = app.read(cx);
+                if !app.steering() {
+                    return;
+                }
+                if let Some(target) = app.current(window) {
+                    let mut ring = outline(target.visible.dilate(px(2.)), rgb(0x00a4dc), BorderStyle::Solid);
+                    ring.border_widths = px(3.).into();
+                    ring.corner_radii = px(8.).into();
+                    window.paint_quad(ring);
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
+    pub(super) fn key_settings(&self, cx: &mut Context<Self>) -> Div {
+        let settings = self.store.get();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().text_2xl().mb_3().child("Keys"))
+            .children(ACTIONS.map(|(name, _)| {
+                let keys = bound(&settings.ui.keys, name);
+                div()
+                    .id(name)
+                    .flex()
+                    .justify_between()
+                    .gap_4()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(rgba(0xffffff10))
+                    .hover(|s| s.bg(rgba(0xffffff20)))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.binding = Some(name);
+                        cx.notify();
+                    }))
+                    .child(name)
+                    .child(if self.binding == Some(name) {
+                        "Press a button to add or remove it".into()
+                    } else if keys.is_empty() {
+                        "None".into()
+                    } else {
+                        keys.join(", ")
+                    })
+            }))
+            .child(
+                div()
+                    .id("reset-keys")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(rgba(0xffffff10))
+                    .hover(|s| s.bg(rgba(0xffffff20)))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.store.update(|s| s.ui.keys.clear());
+                        cx.notify();
+                    }))
+                    .child("Reset keys"),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{action, bound, next, stops};
+    use gpui_kit::{Bounds, ClickTarget, point, px, size};
+    use std::collections::BTreeMap;
+
+    fn target(x: f32, y: f32, width: f32, height: f32) -> ClickTarget {
+        let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        ClickTarget {
+            bounds,
+            visible: bounds,
+            scroller: None,
+        }
+    }
+
+    #[test]
+    fn arrows_move_between_neighbours() {
+        let all = [
+            target(0., 0., 100., 30.),
+            target(0., 60., 100., 150.),
+            target(120., 60., 100., 150.),
+            target(120., 260., 100., 150.),
+            target(0., 460., 600., 40.),
+            target(500., 465., 40., 30.),
+        ];
+        let go = |from: usize, key| {
+            next(&all, &all[from], key).map(|t| all.iter().position(|a| a.bounds == t.bounds).unwrap())
+        };
+        assert_eq!(go(0, "down"), Some(1));
+        assert_eq!(go(1, "right"), Some(2));
+        assert_eq!(go(2, "right"), None);
+        assert_eq!(go(1, "down"), Some(3));
+        assert_eq!(go(3, "up"), Some(2));
+        assert_eq!(go(3, "down"), Some(4));
+        assert_eq!(go(4, "right"), Some(5));
+        assert_eq!(go(5, "left"), Some(4));
+        assert_eq!(go(1, "up"), Some(0));
+    }
+
+    #[test]
+    fn down_goes_to_the_nearest_row() {
+        let all = [
+            target(600., 100., 280., 180.),
+            target(30., 400., 280., 180.),
+            target(840., 700., 40., 30.),
+        ];
+        assert_eq!(next(&all, &all[0], "down").unwrap().bounds, all[1].bounds);
+    }
+
+    #[test]
+    fn rows_may_touch() {
+        let all = [
+            target(896., 12., 40., 40.),
+            target(0., 464., 960., 24.),
+            target(444., 488., 40., 40.),
+            target(908., 488., 40., 40.),
+        ];
+        assert_eq!(next(&all, &all[0], "down").unwrap().bounds, all[1].bounds);
+        assert_eq!(next(&all, &all[1], "down").unwrap().bounds, all[2].bounds);
+        assert_eq!(next(&all, &all[3], "up").unwrap().bounds, all[1].bounds);
+    }
+
+    #[test]
+    fn buttons_inside_a_card_are_skipped() {
+        let view = size(px(1000.), px(600.));
+        let all = vec![
+            target(0., 0., 100., 150.),
+            target(40., 60., 20., 20.),
+            target(0., 200., 900., 40.),
+            target(800., 205., 30., 30.),
+            target(0., 0., 1000., 600.),
+        ];
+        assert_eq!(stops(all, view).len(), 3);
+    }
+
+    #[test]
+    fn a_custom_key_replaces_the_default() {
+        let mut keys = BTreeMap::new();
+        assert_eq!(action(&keys, "gamepad x"), Some("Play or pause"));
+        keys.insert("gamepad x".to_owned(), "Stop".to_owned());
+        assert_eq!(action(&keys, "gamepad x"), Some("Stop"));
+        assert_eq!(bound(&keys, "Stop"), ["gamepad x", "media stop"]);
+        keys.insert("gamepad x".to_owned(), String::new());
+        assert_eq!(action(&keys, "gamepad x"), None);
+    }
+}

@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+use android_activity::WindowManagerFlags;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 #[cfg(not(windows))]
@@ -46,6 +48,18 @@ impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
             DestroyWindow(self.host);
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+struct ScreenOn;
+
+#[cfg(target_os = "android")]
+impl Drop for ScreenOn {
+    fn drop(&mut self) {
+        if let Some(app) = gpui_mobile::android::jni::android_app() {
+            app.set_window_flags(WindowManagerFlags::empty(), WindowManagerFlags::KEEP_SCREEN_ON);
         }
     }
 }
@@ -192,8 +206,8 @@ pub struct Video {
     closing: bool,
     pub minimized: bool,
     fullscreen: bool,
-    active: Instant,
-    controls_visible: bool,
+    pub(super) active: Instant,
+    pub(super) controls_visible: bool,
     last_controls: Option<(Instant, Arc<jfc_core::mpv::State>)>,
     stats: bool,
     server_stats: Option<ServerStats>,
@@ -202,12 +216,12 @@ pub struct Video {
     sheet: Option<(String, Option<Arc<Image>>)>,
     sheet_request: Option<flume::Receiver<(String, Option<Arc<Image>>)>>,
     mouse: Point<Pixels>,
-    skip: Option<Segment>,
+    pub(super) skip: Option<Segment>,
     next: Option<Item>,
     next_dismissed: bool,
     unattended: u32,
     asking: bool,
-    menu: Option<&'static str>,
+    pub(super) menu: Option<&'static str>,
     fit: &'static str,
     started: Option<Arc<NowPlaying>>,
     change: Option<Event>,
@@ -216,7 +230,10 @@ pub struct Video {
     completed: bool,
     seeked: bool,
     paused: bool,
+    #[cfg(not(target_os = "android"))]
     awake: Option<(bool, flume::Sender<()>)>,
+    #[cfg(target_os = "android")]
+    awake: Option<ScreenOn>,
     controls: Option<MediaControls>,
     control_events: flume::Receiver<MediaControlEvent>,
     reported: Option<(Instant, bool)>,
@@ -703,6 +720,7 @@ impl Video {
             let _ = controls.set_volume(state.volume / 100.);
         }
         let awake = (state.loaded && !state.paused).then_some(self.track.is_none());
+        #[cfg(not(target_os = "android"))]
         if self.awake.as_ref().map(|(display, _)| *display) != awake {
             self.awake = awake.map(|display| {
                 let (tx, rx) = flume::bounded::<()>(0);
@@ -718,6 +736,15 @@ impl Video {
                     let _ = rx.recv();
                 });
                 (display, tx)
+            });
+        }
+        #[cfg(target_os = "android")]
+        if self.awake.is_some() != (awake == Some(true)) {
+            self.awake = (awake == Some(true)).then(|| {
+                if let Some(app) = gpui_mobile::android::jni::android_app() {
+                    app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
+                }
+                ScreenOn
             });
         }
         #[cfg(windows)]
@@ -1450,7 +1477,9 @@ impl Video {
                 )
             })
             .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, window, cx| {
-                if let Some(video) = app.video.as_mut() {
+                if !app.steer
+                    && let Some(video) = app.video.as_mut()
+                {
                     video.seek_hover = Some((event.position.x / window.viewport_size().width).clamp(0., 1.));
                     cx.notify();
                 }

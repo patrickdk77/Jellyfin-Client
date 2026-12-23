@@ -1,0 +1,933 @@
+mod admin;
+#[cfg(target_os = "android")]
+mod android;
+mod browse;
+mod cache;
+#[cfg(windows)]
+mod display;
+mod guide;
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod keys;
+mod media;
+mod player;
+mod plugins;
+mod remote;
+mod styles;
+mod syncplay;
+mod ui;
+#[cfg(any(windows, target_os = "linux"))]
+mod update;
+
+use browse::{Content, Page};
+use gpui_kit::{
+    component::{
+        Theme, ThemeMode,
+        input::{InputEvent, InputState},
+    },
+    prelude::*,
+    *,
+};
+use jfc_core::{
+    api::{Client, Item, Relay, Session},
+    mpv::{AudioDevice, Load, Player, PlayerOptions},
+    session::{LastPlayed, PlayOptions},
+    store::{Secret, Server, Store},
+};
+use jfc_plugins::Event;
+use player::Video;
+use plugins::Plugins;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use styles::Styles;
+
+const REPORT_WAIT: Duration = Duration::from_secs(5);
+
+fn art_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
+    let format = if bytes.starts_with(b"\x89PNG") {
+        ImageFormat::Png
+    } else if bytes.starts_with(b"\xff\xd8") {
+        ImageFormat::Jpeg
+    } else if bytes.get(8..12) == Some(b"WEBP") {
+        ImageFormat::Webp
+    } else {
+        return None;
+    };
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
+struct Artwork {
+    client: Client,
+    url: String,
+    dir: Arc<std::path::PathBuf>,
+    epoch: usize,
+}
+
+#[derive(Default)]
+struct Requests {
+    visible: Vec<String>,
+    nearby: Vec<String>,
+    pending: std::collections::HashSet<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SettingsSection {
+    Profile,
+    Playback,
+    Header,
+    Details,
+    Media,
+    Themes,
+    Plugins,
+    Home,
+    #[cfg(target_os = "android")]
+    Keys,
+}
+
+struct Desktop {
+    store: Store,
+    styles: Styles,
+    plugins: Plugins,
+    client: Option<Client>,
+    remote: Option<remote::Remote>,
+    group: Option<syncplay::Group>,
+    avatar: Option<String>,
+    policy: jfc_core::api::UserPolicy,
+    saving_profile: bool,
+    selected_items: Vec<Item>,
+    media_dialog: Option<media::Dialog>,
+    download: Option<media::Download>,
+    video: Option<Video>,
+    theme_song: Option<(String, Player, Relay)>,
+    address: Entity<InputState>,
+    username: Entity<InputState>,
+    password: Entity<InputState>,
+    search: Entity<InputState>,
+    episode_lines: [Entity<InputState>; 2],
+    focus: FocusHandle,
+    steer: bool,
+    #[cfg(any(target_os = "android", test))]
+    binding: Option<&'static str>,
+    notice: String,
+    #[cfg(any(windows, target_os = "linux"))]
+    update: Option<update::Update>,
+    #[cfg(any(windows, target_os = "linux"))]
+    downloading: bool,
+    #[cfg(any(windows, target_os = "linux"))]
+    installer: Option<update::Installer>,
+    section: SettingsSection,
+    audio_devices: Vec<AudioDevice>,
+    page: Page,
+    history: Vec<(Page, usize)>,
+    offset: usize,
+    last_played: Arc<LastPlayed>,
+    selected_source: Option<String>,
+    selected_audio: Option<i32>,
+    selected_subtitle: Option<i32>,
+    libraries: Vec<(String, String)>,
+    content: Content,
+    loading: bool,
+    quick_code: Option<String>,
+    request: Option<Task<()>>,
+    reported: Option<flume::Receiver<()>>,
+    scan_task: Option<Task<()>>,
+    scanning: bool,
+    scan_progress: Option<f32>,
+    shelves: Vec<ScrollHandle>,
+    cache_dir: Arc<std::path::PathBuf>,
+    images: HashMap<String, Option<Arc<Image>>>,
+    art: flume::Sender<Artwork>,
+    queued_art: flume::Receiver<Artwork>,
+    requests: std::rc::Rc<std::cell::RefCell<Requests>>,
+    generation: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Desktop {
+    fn new(store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = store.get();
+        let active = settings.active().cloned();
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search movies, shows, music"));
+        let episode_lines = std::array::from_fn(|i| {
+            let value = settings
+                .ui
+                .episode_format
+                .as_ref()
+                .map_or(browse::EPISODE_PRESETS[0].1[i], |lines| &lines[i]);
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(value.to_owned()));
+            cx.subscribe(&input, |app, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let lines = app
+                        .episode_lines
+                        .each_ref()
+                        .map(|line| line.read(cx).value().to_string());
+                    app.store
+                        .update(|s| s.ui.episode_format = (lines != browse::EPISODE_PRESETS[0].1).then_some(lines));
+                    cx.notify();
+                }
+            })
+            .detach();
+            input
+        });
+        cx.subscribe_in(&password, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.login(None, false, window, cx)
+            }
+        })
+        .detach();
+        cx.subscribe(&search, |this, field, event: &InputEvent, cx| {
+            let Page::Search(term) = &mut this.page else { return };
+            let value = field.read(cx).value().trim().to_owned();
+            match event {
+                InputEvent::Change if *term != value => {
+                    *term = value;
+                    this.offset = 0;
+                    if term.is_empty() {
+                        this.reload(cx);
+                        return;
+                    }
+                    this.request = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(180)).await;
+                        let _ = this.update(cx, |app, cx| app.reload(cx));
+                    }));
+                }
+                InputEvent::PressEnter { .. } => {
+                    *term = value;
+                    this.offset = 0;
+                    this.reload(cx);
+                }
+                _ => {}
+            }
+        })
+        .detach();
+        let generation = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (art, requests) = flume::bounded::<Artwork>(4);
+        let (tx, rx) = flume::bounded(12);
+        for _ in 0..4 {
+            let requests = requests.clone();
+            let tx = tx.clone();
+            let generation = generation.clone();
+            std::thread::spawn(move || {
+                while let Ok(Artwork {
+                    client,
+                    url,
+                    dir,
+                    epoch,
+                }) = requests.recv()
+                {
+                    if generation.load(std::sync::atomic::Ordering::Relaxed) != epoch {
+                        continue;
+                    }
+                    let image = cache::artwork(&dir, &client, &url);
+                    if tx.send((url, image, epoch)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        cx.spawn(async move |this, cx| {
+            while let Ok(first) = rx.recv_async().await {
+                if this
+                    .update(cx, |app, cx| {
+                        let current = app.generation.load(std::sync::atomic::Ordering::Relaxed);
+                        for (url, image, epoch) in std::iter::once(first).chain(rx.drain()) {
+                            if epoch == current {
+                                app.requests.borrow_mut().pending.remove(&url);
+                                app.images.insert(url, image);
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut delay = 100;
+            let mut watching = false;
+            let mut minute = jiff::Timestamp::now().as_second() / 60;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(delay)).await;
+                if this
+                    .update_in(cx, |app, window, cx| {
+                        let finished = app
+                            .video
+                            .as_mut()
+                            .is_some_and(|v| !v.tick(app.client.as_ref(), &app.cache_dir, window, cx));
+                        Plugins::tick(app, window, cx);
+                        app.remote_events(window, cx);
+                        let current = jiff::Timestamp::now().as_second() / 60;
+                        if current != minute {
+                            minute = current;
+                            if !app.watching() && (app.content.item.is_some() || matches!(app.page, Page::Guide(_))) {
+                                cx.notify();
+                            }
+                        }
+                        if finished && let Some(mut video) = app.video.take() {
+                            if video.sync.is_some() && video.error.is_some() {
+                                app.group = None;
+                            }
+                            app.reported = video.session.map(|session| session.shutdown_in_background(REPORT_WAIT));
+                            if video.minimized {
+                                cx.notify();
+                            } else {
+                                app.reload(cx);
+                                if let Page::Details(id) = &app.page {
+                                    app.selected_source = video.versions.remove(id);
+                                }
+                            }
+                            if let Some(error) = video.error {
+                                app.notice = error;
+                            }
+                        }
+                        app.sync_events(window, cx);
+                        if app.watching() && !watching {
+                            app.focus.focus(window, cx);
+                        }
+                        watching = app.watching();
+                        delay = if watching {
+                            if cfg!(windows) { 33 } else { 16 }
+                        } else {
+                            100
+                        };
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.on_release(|app, cx| {
+            let mut reports = Vec::from_iter(app.reported.take());
+            let video = app.video.take();
+            if let Some(video) = &video {
+                video.hide();
+                let session = video.session.clone();
+                reports.extend(session.map(|session| session.shutdown_in_background(REPORT_WAIT)));
+            }
+            cx.spawn(async move |cx| {
+                for reported in reports {
+                    let _ = reported.recv_async().await;
+                }
+                cx.update(|cx| cx.quit());
+                drop(video);
+            })
+            .detach();
+        })
+        .detach();
+        let mut app = Self {
+            styles: Styles::new(store.clone(), window, cx).expect("Open themes"),
+            plugins: Plugins::new(store.dir()),
+            store,
+            client: None,
+            remote: None,
+            group: None,
+            avatar: None,
+            policy: Default::default(),
+            saving_profile: false,
+            selected_items: Vec::new(),
+            media_dialog: None,
+            download: None,
+            video: None,
+            theme_song: None,
+            address: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("https://jellyfin.example.com")
+                    .default_value(active.as_ref().map(|s| s.address.clone()).unwrap_or_default())
+            }),
+            username: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(active.as_ref().map(|s| s.user_name.clone()).unwrap_or_default())
+            }),
+            password,
+            search,
+            episode_lines,
+            focus: cx.focus_handle(),
+            steer: false,
+            #[cfg(any(target_os = "android", test))]
+            binding: None,
+            notice: String::new(),
+            #[cfg(any(windows, target_os = "linux"))]
+            update: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            downloading: false,
+            #[cfg(any(windows, target_os = "linux"))]
+            installer: None,
+            section: SettingsSection::Header,
+            audio_devices: Vec::new(),
+            page: Page::Home,
+            history: vec![],
+            offset: 0,
+            last_played: Default::default(),
+            selected_source: None,
+            selected_audio: None,
+            selected_subtitle: None,
+            libraries: Vec::new(),
+            content: Content::default(),
+            loading: false,
+            quick_code: None,
+            request: None,
+            reported: None,
+            scan_task: None,
+            scanning: false,
+            scan_progress: None,
+            shelves: Vec::new(),
+            cache_dir: Default::default(),
+            images: HashMap::new(),
+            art,
+            queued_art: requests,
+            requests: Default::default(),
+            generation,
+        };
+        #[cfg(target_os = "android")]
+        {
+            let this = cx.weak_entity();
+            cx.intercept_keystrokes(move |event, window, cx| {
+                let _ = this.update(cx, |app, cx| app.press(&event.keystroke, window, cx));
+            })
+            .detach();
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        if update::KEY.is_some_and(|key| !key.is_empty()) {
+            let check = cx.background_spawn(async { update::Update::check().ok().flatten() });
+            cx.spawn(async move |this, cx| {
+                if let Some(update) = check.await {
+                    let _ = this.update(cx, |app, cx| {
+                        app.update = Some(update);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+        if active.is_some() {
+            app.login(active, false, window, cx)
+        }
+        app
+    }
+
+    fn login(&mut self, saved: Option<Server>, quick: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        let address = self.address.read(cx).value().trim().to_owned();
+        let user = self.username.read(cx).value().to_string();
+        let password = self.password.read(cx).value().to_string();
+        self.password.update(cx, |input, cx| input.set_value("", window, cx));
+        let device = self.store.get().device_id.clone();
+        self.loading = true;
+        self.notice.clear();
+        cx.notify();
+        let (codes, receiver) = flume::bounded(1);
+        self.quick_code = quick.then(String::new);
+        let task = cx.background_spawn(async move {
+            if let Some(server) = saved {
+                let client = Client::new(&server.address, &device)?;
+                let user = client.restore(Session {
+                    user_id: server.user_id.clone(),
+                    user_name: server.user_name.clone(),
+                    token: server.token.0.clone(),
+                })?;
+                let avatar = client.user_image_url(&user);
+                return jfc_core::api::Result::Ok((client, server, avatar, user.policy));
+            }
+            let (client, info) = Client::connect(&address, &device)?;
+            let user = if quick {
+                use jfc_core::api::Error;
+                if !client.quick_connect_enabled()? {
+                    return Err(Error::Refused("Quick Connect is disabled on this server".into()));
+                }
+                let pending = client.quick_connect_start()?;
+                if pending.secret.is_empty() || pending.code.is_empty() {
+                    return Err(Error::Unreadable("Missing Quick Connect code".into()));
+                }
+                let _ = codes.send(pending.code);
+                let start = std::time::Instant::now();
+                loop {
+                    std::thread::sleep(Duration::from_secs(3));
+                    if codes.is_disconnected() || start.elapsed() >= Duration::from_secs(300) {
+                        return Err(Error::Refused("Quick Connect expired".into()));
+                    }
+                    if client.quick_connect_poll(&pending.secret)?.authenticated && !codes.is_disconnected() {
+                        break client.quick_connect_login(&pending.secret)?;
+                    }
+                }
+            } else {
+                client.login(&user, &password)?
+            };
+            let avatar = client.user_image_url(&user);
+            let session = client.session().unwrap();
+            let server = Server {
+                id: info.id,
+                name: info.server_name,
+                address: client.base_url().to_string(),
+                user_id: user.id,
+                user_name: user.name,
+                token: Secret(session.token.clone()),
+            };
+            Ok((client, server, avatar, user.policy))
+        });
+        self.request = Some(cx.spawn(async move |this, cx| {
+            if let Ok(code) = receiver.recv_async().await {
+                let _ = this.update(cx, |app, cx| {
+                    app.quick_code = Some(code);
+                    cx.notify();
+                });
+            }
+            let result = task.await;
+            drop(receiver);
+            let _ = this.update(cx, |app, cx| {
+                app.quick_code = None;
+                app.loading = false;
+                match result {
+                    Ok((client, server, avatar, policy)) => {
+                        app.policy = policy;
+                        app.avatar = avatar;
+                        app.saving_profile = false;
+                        app.cache_dir = Arc::new(cache::directory(
+                            app.store.dir(),
+                            &server.id,
+                            &server.user_id,
+                            client.base_url().as_str(),
+                        ));
+                        app.images.clear();
+                        app.libraries.clear();
+                        app.last_played = Default::default();
+                        app.store.update(|s| {
+                            s.servers.retain(|v| v.id != server.id);
+                            s.active_server = Some(server.id.clone());
+                            s.servers.push(server);
+                        });
+                        app.plugins.session(Some(&client));
+                        if app.store.get().playback.remote_control {
+                            app.remote = Some(remote::Remote::new(client.clone()));
+                        }
+                        app.client = Some(client);
+                        app.go(Page::Home, cx);
+                    }
+                    Err(e) => app.notice = e.to_string(),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page == Page::Home {
+            self.history.clear()
+        } else if self.page != page {
+            self.history.push((self.page.clone(), self.offset))
+        }
+        self.page = page;
+        self.offset = 0;
+        self.reload(cx);
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        (self.page, self.offset) = self.history.pop().unwrap_or((Page::Home, 0));
+        self.reload(cx);
+    }
+
+    fn open(&mut self, id: String, cx: &mut Context<Self>) {
+        self.go(Page::Details(id), cx)
+    }
+
+    fn server_action(
+        &mut self,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(Client) -> jfc_core::api::Result<()> + Send + 'static,
+    ) {
+        let Some(client) = self.client.clone() else { return };
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        self.notice.clear();
+        cx.notify();
+        let (tx, rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send(run(client));
+        });
+        self.request = Some(cx.spawn(async move |this, cx| {
+            if let Ok(result) = rx.recv_async().await {
+                let _ = this.update(cx, |app, cx| {
+                    app.loading = false;
+                    match result {
+                        Ok(()) if matches!(app.page, Page::Editor(jfc_core::api::AdminEditor::Backup(_), _)) => {
+                            app.history.pop();
+                            app.page = Page::Admin("Backups");
+                            app.content = Content::default();
+                            cx.notify();
+                            app.notice = "Restore requested. The server will restart.".into();
+                        }
+                        Ok(()) if app.page == Page::Admin("Overview") => {
+                            app.notice = "Server power request accepted".into();
+                            cx.notify();
+                        }
+                        Ok(()) if matches!(app.page, Page::Editor(..)) => app.back(cx),
+                        Ok(()) => app.reload(cx),
+                        Err(e) => {
+                            app.notice = e.to_string();
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        }));
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.selected_items.clear();
+        self.media_dialog = None;
+        if self.client.is_none() {
+            self.download = None;
+        }
+        self.selected_source = None;
+        self.selected_audio = None;
+        self.selected_subtitle = None;
+        self.request = None;
+        if !matches!(self.page, Page::Details(_)) {
+            self.theme_song = None;
+        }
+        self.scan_task = None;
+        self.scanning = false;
+        self.scan_progress = None;
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.client.is_none()
+            || self.images.len() > 300
+            || self
+                .images
+                .values()
+                .flatten()
+                .map(|image| image.bytes.len())
+                .sum::<usize>()
+                > 64 * 1024 * 1024
+        {
+            self.images.clear();
+        } else {
+            self.images.retain(|url, image| image.is_some() && url.contains("tag="));
+        }
+        self.queued_art.drain();
+        self.requests = Default::default();
+        self.shelves.clear();
+        self.content = Content::default();
+        self.notice.clear();
+        self.loading = false;
+        cx.notify();
+        let page = self.page.clone();
+        self.plugins.engine.post(Event::Navigate {
+            route: page.route().into(),
+            item_id: match &page {
+                Page::Details(id) => Some(id.clone()),
+                _ => None,
+            },
+        });
+        let Some(client) = self.client.clone() else { return };
+        if let Page::Custom(route) = &page {
+            self.plugins.render_page(route);
+            return;
+        }
+        if matches!(page, Page::Themes | Page::Plugins)
+            || (page == Page::Settings && !self.libraries.is_empty())
+            || matches!(&page, Page::Search(term) if term.is_empty())
+        {
+            return;
+        }
+        let offset = self.offset;
+        let home = (page == Page::Home).then(|| self.cache_dir.clone());
+        let sections = self.store.get().ui.home_sections.clone();
+        let reported = self.reported.clone();
+        self.loading = true;
+        let (tx, rx) = flume::unbounded();
+        std::thread::spawn(move || {
+            let snapshot = home.as_ref().and_then(|dir| cache::home(dir));
+            let cached = snapshot.is_some();
+            if let Some(content) = snapshot
+                && tx.send((Ok(content), false)).is_err()
+            {
+                return;
+            }
+            if let Some(reported) = reported {
+                let _ = reported.recv();
+            }
+            let result = page.load(&client, offset, &sections, |content| {
+                if cached {
+                    !tx.is_disconnected()
+                } else {
+                    tx.send((Ok(content.clone()), false)).is_ok()
+                }
+            });
+            if tx.is_disconnected() {
+                return;
+            }
+            if let Some(dir) = home
+                && let Ok(content) = &result
+            {
+                cache::save_home(&dir, content);
+            }
+            let _ = tx.send((result, true));
+        });
+        self.request = Some(cx.spawn(async move |this, cx| {
+            while let Ok((result, done)) = rx.recv_async().await {
+                if this
+                    .update(cx, |app, cx| {
+                        app.loading = !done && app.page != Page::Home;
+                        match result {
+                            Ok(content) => {
+                                if matches!(app.page, Page::Home | Page::Settings)
+                                    && let Some((_, views)) = content.rows.first()
+                                {
+                                    app.libraries = views.iter().map(|v| (v.id.clone(), v.name.clone())).collect();
+                                }
+                                if app.content.item.is_none()
+                                    && let Some(item) = &content.item
+                                {
+                                    app.plugins.engine.post(Event::ItemView {
+                                        item: (*item.raw).clone(),
+                                    });
+                                    app.play_theme_song(item, cx);
+                                }
+                                app.content = content;
+                                if app.selected_source.is_none()
+                                    && let Some(item) = &app.content.item
+                                {
+                                    app.selected_source = app.last_played.version(item);
+                                }
+                                if done && app.page == Page::Admin("Libraries") {
+                                    app.library_scan(false, cx);
+                                }
+                            }
+                            Err(e) => app.notice = e.to_string(),
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn play_theme_song(&mut self, item: &Item, cx: &mut Context<Self>) {
+        let settings = self.store.get();
+        if !settings.ui.theme_songs
+            || self.video.is_some()
+            || !matches!(item.kind.as_str(), "Movie" | "Series" | "Season" | "Episode")
+        {
+            self.theme_song = None;
+            return;
+        }
+        let Some(client) = self.client.clone() else { return };
+        let (id, dir) = (item.id.clone(), self.store.dir().to_owned());
+        let current = self.theme_song.as_ref().map(|(song, ..)| song.clone());
+        let task = cx.background_spawn(async move {
+            let song = client.theme_songs(&id).ok()?.first()?.id.clone();
+            if Some(&song) == current.as_ref() {
+                return Some((song, None));
+            }
+            let relay = client.open_relay().ok()?;
+            let url = client
+                .base_url()
+                .join(&format!("Audio/{song}/stream?static=true"))
+                .ok()?;
+            let player = Player::new(
+                None,
+                PlayerOptions {
+                    volume: settings.ui.theme_song_volume,
+                    ..PlayerOptions::from_settings(&settings.playback, &dir)
+                },
+            )
+            .ok()?;
+            player.load(Load {
+                url: relay.url(url.as_str())?,
+                ..Default::default()
+            });
+            Some((song, Some((player, relay))))
+        });
+        let page = self.page.clone();
+        cx.spawn(async move |this, cx| {
+            let song = task.await;
+            let _ = this.update(cx, |app, _| {
+                if app.page != page || app.video.is_some() {
+                    return;
+                }
+                match song {
+                    Some((song, Some((player, relay)))) => app.theme_song = Some((song, player, relay)),
+                    Some(_) => {}
+                    None => app.theme_song = None,
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn load_audio_devices(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_spawn(async { Player::new(None, PlayerOptions::default())?.audio_devices() });
+        cx.spawn(async move |this, cx| {
+            let devices = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.audio_devices = devices.unwrap_or_default();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn watching(&self) -> bool {
+        self.video.as_ref().is_some_and(|v| !v.minimized)
+    }
+
+    fn play_queue(&mut self, items: Vec<Item>, options: PlayOptions, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(group) = &self.group {
+            if group.joined {
+                group.control.send(
+                    "SetNewQueue",
+                    serde_json::json!({
+                        "PlayingQueue":items.iter().map(|i|&i.id).collect::<Vec<_>>(),
+                        "PlayingItemPosition":0,
+                        "StartPositionTicks":(options.start*10_000_000.) as i64
+                    }),
+                );
+            } else {
+                self.notice = "Waiting for SyncPlay".into();
+                cx.notify();
+            }
+            return;
+        }
+        self.play_from(items, 0, options, window, cx);
+    }
+
+    fn play_from(
+        &mut self,
+        items: Vec<Item>,
+        index: usize,
+        options: PlayOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.clone() else { return };
+        self.theme_song = None;
+        if self.video.is_none() {
+            match Video::new(window, self.store.clone(), cx) {
+                Ok(video) => self.video = Some(video),
+                Err(err) => {
+                    self.notice = err;
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.focus.focus(window, cx);
+        let last = self.last_played.clone();
+        self.video
+            .as_mut()
+            .unwrap()
+            .play_queue(client, last, items, index, options);
+        cx.notify();
+    }
+}
+
+gpui_kit::assets::icon_assets!(
+    HeaderIcons,
+    [
+        House,
+        Puzzle,
+        LogOut,
+        Power,
+        Server,
+        MonitorCog,
+        Shuffle,
+        ListMusic,
+        ArrowDownAZ,
+        Funnel,
+        Grid2x2,
+        List,
+        ChevronLeft,
+        ChevronRight,
+        ListStart,
+        ListPlus,
+        SquareCheck,
+        Download,
+        Copy,
+        Info,
+        Pause,
+        SkipBack,
+        SkipForward,
+        Gauge,
+        Users,
+        Tv,
+        Globe,
+        BookOpen,
+        ListVideo,
+        RotateCcw,
+        AudioLines,
+        Captions,
+        Volume2,
+        VolumeX,
+        Minimize,
+        ChartColumn,
+        Cpu,
+        Proportions,
+        Minus,
+        Plus,
+        Layers,
+        SlidersHorizontal
+    ]
+);
+
+struct ClientAssets;
+
+impl AssetSource for ClientAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        match HeaderIcons.load(path)? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => gpui_kit::assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(HeaderIcons.list(path)?);
+        Ok(paths)
+    }
+}
+
+pub fn run(app: Application) {
+    app.with_assets(ClientAssets).run(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        let store = Store::open().expect("Open settings");
+        Theme::global_mut(cx).font_size = px(0.16 * f32::from(store.get().ui.scale.clamp(75, 200)));
+        cx.set_quit_mode(QuitMode::Explicit);
+        let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                app_id: Some("jellyfin-client".into()),
+                icon: Some(Arc::new(
+                    ::image::load_from_memory(include_bytes!("../assets/jellyfin.png"))
+                        .expect("Jellyfin icon")
+                        .into_rgba8(),
+                )),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(620.), px(460.))),
+                window_background: if cfg!(windows) {
+                    WindowBackgroundAppearance::Transparent
+                } else {
+                    WindowBackgroundAppearance::Opaque
+                },
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Jellyfin Client".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            cx,
+            move |window, cx| cx.new(|cx| Desktop::new(store, window, cx)),
+        )
+        .detach_and_log_err(cx);
+    });
+}

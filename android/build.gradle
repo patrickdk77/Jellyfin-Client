@@ -5,16 +5,18 @@ plugins {
 def releaseVersion = (file('../Cargo.toml').text =~ /(?m)^version = "([0-9.]+)"/)[0][1]
 def parts = releaseVersion.tokenize('.').collect { it.toInteger() }
 assert parts[1] < 1000 && parts[2] < 1000
+def abis = (findProperty('abis') ?: 'arm64-v8a,armeabi-v7a').tokenize(',')
 
 android {
     namespace 'io.github.thororen1234.jellyfin'
-    compileSdk 36
+    compileSdk 37
 
     defaultConfig {
         minSdk 26
         targetSdk 36
         versionCode parts[0] * 1000000 + parts[1] * 1000 + parts[2]
         versionName releaseVersion
+        ndk { abiFilters.addAll(abis) }
     }
 
     signingConfigs {
@@ -33,4 +35,25 @@ android {
             applicationIdSuffix '.debug'
         }
     }
+    packaging {
+        jniLibs.excludes.addAll('**/libgpui_mobile.so', '**/liboxc_sourcemap.so')
+    }
+    sourceSets {
+        main {
+            jniLibs.srcDir 'build/native'
+        }
+    }
+}
+
+tasks.register('buildNative', Exec) {
+    workingDir '..'
+    environment 'CARGO_PROFILE_RELEASE_STRIP', 'true'
+    commandLine(['cargo', 'ndk'] + abis.collectMany { ['-t', it] } + ['-P', '26', '-o', 'android/build/native',
+        'rustc', '--locked', '--release', '--lib', '--crate-type', 'cdylib'])
+}
+preBuild.dependsOn 'buildNative'
+
+dependencies {
+    implementation 'dev.jdtech.mpv:libmpv:1.1.0'
+    implementation 'org.rustls:rustls-platform-verifier:0.2.0'
 }

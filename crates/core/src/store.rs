@@ -243,6 +243,7 @@ pub struct Ui {
     pub theme_songs: bool,
     pub theme_song_volume: f64,
     pub window: Option<WindowBounds>,
+    pub keys: BTreeMap<String, String>,
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -273,6 +274,7 @@ impl Default for Ui {
             theme_songs: false,
             theme_song_volume: 30.0,
             window: None,
+            keys: BTreeMap::new(),
             other: Map::new(),
         }
     }

@@ -64,9 +64,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Install Android SDK 36
-        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"'
+      - name: Install build tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0"
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev
+          rustup update stable && rustup default stable
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          cargo install cargo-ndk --locked --version 4.1.2
+      - uses: Swatinem/rust-cache@v2
       - uses: gradle/actions/setup-gradle@v6
+      - name: Build native libraries
+        run: bash android/gradlew -p android buildNative
       - name: Build test APK
         if: github.ref_type != 'tag'
         run: bash android/gradlew -p android assembleDebug

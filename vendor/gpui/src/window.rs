@@ -856,6 +856,32 @@ pub struct Hitbox {
     pub content_mask: ContentMask<Pixels>,
     /// Flags that specify hitbox behavior.
     pub behavior: HitboxBehavior,
+    pub(crate) clickable: bool,
+    pub(crate) scroller: Option<Rc<Scroller>>,
+}
+
+/// A scroll container, as it was when its children were last laid out.
+#[derive(Debug)]
+pub struct Scroller {
+    /// The visible area of the container.
+    pub bounds: Bounds<Pixels>,
+    /// The scroll offset, zero or negative on both axes.
+    pub offset: Rc<RefCell<Point<Pixels>>>,
+    /// How far the container can scroll.
+    pub max: Point<Pixels>,
+    /// The scroll container around this one.
+    pub parent: Option<Rc<Scroller>>,
+}
+
+/// An element that reacts to clicks. See [`Window::click_targets`].
+#[derive(Clone, Debug)]
+pub struct ClickTarget {
+    /// The bounds of the element, including any part that is scrolled out of view.
+    pub bounds: Bounds<Pixels>,
+    /// The part of the bounds that is in view.
+    pub visible: Bounds<Pixels>,
+    /// The innermost scroll container around the element.
+    pub scroller: Option<Rc<Scroller>>,
 }
 
 impl Hitbox {
@@ -1551,6 +1577,7 @@ pub struct Window {
     pub(crate) rendered_frame: Frame,
     pub(crate) next_frame: Frame,
     next_hitbox_id: HitboxId,
+    pub(crate) scroller: Option<Rc<Scroller>>,
     native_views: Vec<std::rc::Weak<NativeViewState>>,
     next_native_view_id: u64,
     pub(crate) next_tooltip_id: TooltipId,
@@ -2756,6 +2783,7 @@ impl Window {
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame_callbacks,
             next_hitbox_id: HitboxId(0),
+            scroller: None,
             native_views: Vec::new(),
             next_native_view_id: 0,
             next_tooltip_id: TooltipId::default(),
@@ -6339,9 +6367,50 @@ impl Window {
             bounds,
             content_mask,
             behavior,
+            clickable: false,
+            scroller: self.scroller.clone(),
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
+    }
+
+    /// The elements that react to clicks and are not covered by something else, in paint order.
+    /// With a position, only the ones at that position.
+    pub fn click_targets(&self, at: Option<Point<Pixels>>) -> Vec<ClickTarget> {
+        let frame = if self.invalidator.not_drawing() {
+            &self.rendered_frame
+        } else {
+            &self.next_frame
+        };
+        let uncovered = |id: HitboxId, position| {
+            let hit = frame.hit_test(position);
+            hit.ids.iter().take(hit.hover_hitbox_count).any(|hit| *hit == id)
+        };
+        frame
+            .hitboxes
+            .iter()
+            .filter(|hitbox| hitbox.clickable && !hitbox.bounds.is_empty())
+            .filter(|hitbox| at.is_none_or(|at| hitbox.bounds.contains(&at)))
+            .filter_map(|hitbox| {
+                let visible = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+                let reachable = if visible.is_empty() {
+                    let mut outer = hitbox.scroller.as_ref()?;
+                    while let Some(parent) = &outer.parent {
+                        outer = parent;
+                    }
+                    frame.hitboxes.iter().any(|other| {
+                        other.bounds == outer.bounds && uncovered(other.id, outer.bounds.center())
+                    })
+                } else {
+                    uncovered(hitbox.id, visible.center())
+                };
+                reachable.then(|| ClickTarget {
+                    bounds: hitbox.bounds,
+                    visible,
+                    scroller: hitbox.scroller.clone(),
+                })
+            })
+            .collect()
     }
 
     /// Set a hitbox which will act as a control area of the platform window.
