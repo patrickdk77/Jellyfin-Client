@@ -3258,6 +3258,18 @@ impl Render for Desktop {
                                     )
                                     .justify_between(),
                                 )
+                                .when(cfg!(windows), |d| {
+                                    d.child(
+                                        Self::media_selector(
+                                            "Match refresh rate in fullscreen",
+                                            vec![(true, "On".into()), (false, "Off".into())],
+                                            settings.playback.match_refresh_rate,
+                                            |app, v| app.store.update(|s| s.playback.match_refresh_rate = v),
+                                            cx,
+                                        )
+                                        .justify_between(),
+                                    )
+                                })
                                 .child(
                                     Self::media_selector(
                                         "Cache size",

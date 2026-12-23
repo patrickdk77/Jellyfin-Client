@@ -30,6 +30,7 @@ struct Surface {
     host: HWND,
     top: HWND,
     background: component::theme::ThemeToken,
+    refresh: (Option<f64>, flume::Sender<Option<f64>>),
 }
 
 #[cfg(windows)]
@@ -134,6 +135,7 @@ impl Video {
                 host,
                 top: h.hwnd.get() as HWND,
                 background: component::Theme::global(cx).tokens.background,
+                refresh: (None, super::display::matcher(h.hwnd.get())),
             };
             let player = Player::new(Some(host as isize), options).map_err(|e| e.to_string())?;
             component::Theme::global_mut(cx).tokens.background = transparent_black().into();
@@ -555,6 +557,23 @@ impl Video {
                 });
                 (display, tx)
             });
+        }
+        #[cfg(windows)]
+        {
+            let (current, display) = &mut self.surface.refresh;
+            let wanted = if self.store.get().playback.match_refresh_rate
+                && self.track.is_none()
+                && !self.minimized
+                && window.is_fullscreen()
+            {
+                state.fps.filter(|_| state.loaded).or(*current)
+            } else {
+                None
+            };
+            if *current != wanted {
+                *current = wanted;
+                let _ = display.send(wanted);
+            }
         }
         if !self.adjusting_volume
             && state.loaded

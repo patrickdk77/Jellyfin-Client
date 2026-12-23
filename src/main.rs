@@ -3,6 +3,8 @@
 mod admin;
 mod browse;
 mod cache;
+#[cfg(windows)]
+mod display;
 mod guide;
 mod media;
 mod player;
