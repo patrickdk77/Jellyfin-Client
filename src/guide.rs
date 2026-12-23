@@ -21,12 +21,7 @@ impl Desktop {
             .overflow_y_scroll()
             .p_6()
             .child(
-                tools
-                    .child(button("refresh-dvr", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx))))
-                    .child(
-                        button("web-dvr", "Open in Jellyfin Web")
-                            .on_click(cx.listener(|app, _, _, cx| app.open_server_window("TV Guide", cx))),
-                    ),
+                tools.child(button("refresh-dvr", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx)))),
             );
         if self.loading {
             return view.child(div().mt_4().child("Loading...")).into_any_element();
@@ -127,10 +122,6 @@ impl Desktop {
                     .on_click(cx.listener(|app, _, _, cx| app.go(Page::Timers(false), cx))),
             );
         }
-        tools = tools.child(
-            button("dvr", "Open in Jellyfin Web")
-                .on_click(cx.listener(|app, _, _, cx| app.open_server_window("TV Guide", cx))),
-        );
         let mut view = div().id("guide").size_full().overflow_y_scroll().p_6().child(tools);
         if self.loading {
             view = view.child(div().py_3().child("Loading..."));

@@ -148,7 +148,6 @@ impl Desktop {
                 });
                 self.avatar = None;
                 self.policy = Default::default();
-                self.server_windows.clear();
                 self.libraries.clear();
                 self.search.update(cx, |field, cx| field.set_value("", window, cx));
                 self.go(Page::Home, cx);

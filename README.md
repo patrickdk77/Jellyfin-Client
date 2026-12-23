@@ -26,15 +26,13 @@ Use the profile menu to open Admin Panel, SyncPlay or Live TV. Availability depe
 - Live TV includes channel playback, a three-hour guide and recordings. Users with DVR access can schedule programs or series. Schedule lists upcoming recordings and series rules.
 - Enable Allow remote playback control under Settings > Playback to receive commands from other Jellyfin clients. This is off by default.
 
-The optional server windows use the current session and require Jellyfin Web under the server base URL. Windows also requires WebView2. Signing out, switching servers or closing the app closes these windows.
-
 ## Linux and macOS
 
 On Ubuntu 24.04 x64, install the downloaded Debian package with `sudo apt install ./Jellyfin-Client-*-amd64.deb`. It includes libmpv and uses apt to install its runtime dependencies. X11 and Wayland are supported.
 
 On macOS, extract the ZIP for your processor (`arm64` for Apple silicon or `x86_64` for Intel) and move Jellyfin Client.app to Applications. The app includes libmpv and its libraries from [IINA 1.5.2](https://github.com/iina/iina/releases/tag/v1.5.2). The app is ad hoc signed and has no Apple notarization. Gatekeeper may block it.
 
-Linux and macOS use embedded video up to 1920 by 1080. Decoding can use the GPU. Frame conversion and scaling still use the CPU. Linux requests 10-bit output when the display surface supports it. Install new packages manually on Linux and macOS. For Linux source builds, install `libwebkit2gtk-4.1-dev`. For source builds, install system libmpv or set `JELLYFIN_CLIENT_MPV` to the library file.
+Linux and macOS use embedded video up to 1920 by 1080. Decoding can use the GPU. Frame conversion and scaling still use the CPU. Linux requests 10-bit output when the display surface supports it. Install new packages manually on Linux and macOS. For source builds, install system libmpv or set `JELLYFIN_CLIENT_MPV` to the library file.
 
 ## Desktop controls
 

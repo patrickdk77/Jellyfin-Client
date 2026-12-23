@@ -8,7 +8,6 @@ mod media;
 mod player;
 mod plugins;
 mod remote;
-mod server_window;
 mod styles;
 mod syncplay;
 mod ui;
@@ -82,7 +81,6 @@ struct Desktop {
     group: Option<syncplay::Group>,
     avatar: Option<String>,
     policy: jfc_core::api::UserPolicy,
-    server_windows: HashMap<String, std::process::ChildStdin>,
     saving_profile: bool,
     selected_items: Vec<Item>,
     media_dialog: Option<media::Dialog>,
@@ -279,7 +277,6 @@ impl Desktop {
             group: None,
             avatar: None,
             policy: Default::default(),
-            server_windows: HashMap::new(),
             saving_profile: false,
             selected_items: Vec::new(),
             media_dialog: None,
@@ -740,12 +737,6 @@ impl AssetSource for ClientAssets {
 }
 
 fn main() {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--server-window")) {
-        if server_window::run().is_err() {
-            std::process::exit(1);
-        }
-        return;
-    }
     gpui_kit::application().with_assets(ClientAssets).run(|cx| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);

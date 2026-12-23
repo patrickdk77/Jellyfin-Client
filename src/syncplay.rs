@@ -251,12 +251,7 @@ impl Desktop {
             );
         }
         view = view.child(
-            tools
-                .child(button("refresh", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx))))
-                .child(
-                    button("web-sync", "Open in Jellyfin Web")
-                        .on_click(cx.listener(|app, _, _, cx| app.open_server_window("SyncPlay", cx))),
-                ),
+            tools.child(button("refresh", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx)))),
         );
         if let Some(groups) = self.content.server_data.as_array() {
             if groups.is_empty() {
