@@ -58,7 +58,6 @@ impl Desktop {
         for (event, result) in events.try_iter().take(32) {
             match event {
                 SocketEvent::SignedOut => {
-                    self.video = None;
                     self.shortcut("Select Server", window, cx);
                     self.notice = "Session expired".into();
                     break;
@@ -123,11 +122,7 @@ impl Desktop {
                             }
                         }
                         "NextTrack" => video.key("next", window),
-                        "PreviousTrack" => {
-                            if let Some(session) = &video.session {
-                                session.previous()
-                            }
-                        }
+                        "PreviousTrack" => video.key("previous", window),
                         "Rewind" => video.key("left", window),
                         "FastForward" => video.key("right", window),
                         _ => continue,
@@ -138,8 +133,8 @@ impl Desktop {
                     match cmd.name.as_str() {
                         "ToggleFullscreen" => window.toggle_fullscreen(),
                         "DisplayMessage" => self.notice = arg("Text").to_string(),
-                        "Back" if self.video.is_none() => self.back(cx),
-                        "GoHome" | "GoToSettings" | "GoToSearch" if self.video.is_none() => self.shortcut(
+                        "Back" if !self.watching() => self.back(cx),
+                        "GoHome" | "GoToSettings" | "GoToSearch" if !self.watching() => self.shortcut(
                             match cmd.name.as_str() {
                                 "GoHome" => "Home",
                                 "GoToSearch" => "Search",
@@ -148,7 +143,7 @@ impl Desktop {
                             window,
                             cx,
                         ),
-                        "DisplayContent" if self.video.is_none() && !arg("ItemId").is_empty() => {
+                        "DisplayContent" if !self.watching() && !arg("ItemId").is_empty() => {
                             self.open(arg("ItemId").into(), cx)
                         }
                         name => {

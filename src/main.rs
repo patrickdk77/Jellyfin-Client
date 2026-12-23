@@ -228,6 +228,7 @@ impl Desktop {
         .detach();
         cx.spawn_in(window, async move |this, cx| {
             let mut delay = 100;
+            let mut watching = false;
             let mut minute = jiff::Timestamp::now().as_second() / 60;
             loop {
                 cx.background_executor().timer(Duration::from_millis(delay)).await;
@@ -242,8 +243,7 @@ impl Desktop {
                         let current = jiff::Timestamp::now().as_second() / 60;
                         if current != minute {
                             minute = current;
-                            if app.video.is_none() && (app.content.item.is_some() || matches!(app.page, Page::Guide(_)))
-                            {
+                            if !app.watching() && (app.content.item.is_some() || matches!(app.page, Page::Guide(_))) {
                                 cx.notify();
                             }
                         }
@@ -251,11 +251,21 @@ impl Desktop {
                             if video.sync.is_some() && video.error.is_some() {
                                 app.group = None;
                             }
-                            app.reload(cx);
-                            app.notice = video.error.unwrap_or_default();
+                            if video.minimized {
+                                cx.notify();
+                            } else {
+                                app.reload(cx);
+                            }
+                            if let Some(error) = video.error {
+                                app.notice = error;
+                            }
                         }
                         app.sync_events(window, cx);
-                        delay = if app.video.is_some() {
+                        if app.watching() && !watching {
+                            app.focus.focus(window, cx);
+                        }
+                        watching = app.watching();
+                        delay = if watching {
                             if cfg!(windows) { 33 } else { 16 }
                         } else {
                             100
@@ -632,6 +642,10 @@ impl Desktop {
         }));
     }
 
+    fn watching(&self) -> bool {
+        self.video.as_ref().is_some_and(|v| !v.minimized)
+    }
+
     fn play_queue(&mut self, items: Vec<Item>, options: PlayOptions, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(group) = &self.group {
             if group.joined {
@@ -701,6 +715,7 @@ gpui_kit::assets::icon_assets!(
         Copy,
         Info,
         Pause,
+        SkipBack,
         SkipForward,
         Gauge,
         Users,

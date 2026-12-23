@@ -65,6 +65,7 @@ pub struct Video {
     pub error: Option<String>,
     title: String,
     closing: bool,
+    pub minimized: bool,
     fullscreen: bool,
     active: Instant,
     controls_visible: bool,
@@ -159,6 +160,7 @@ impl Video {
             error: None,
             title: String::new(),
             closing: false,
+            minimized: false,
             fullscreen: window.is_fullscreen(),
             active: Instant::now(),
             controls_visible: true,
@@ -316,6 +318,15 @@ impl Video {
                         self.track_request = None;
                         self.track_info = Default::default();
                         self.track = (item.media_type == "Audio").then_some(item);
+                        self.minimized &= self.track.is_some();
+                        #[cfg(windows)]
+                        {
+                            component::Theme::global_mut(cx).tokens.background = if self.track.is_some() {
+                                self.surface.background
+                            } else {
+                                transparent_black().into()
+                            };
+                        }
                         if let (Some(track), Some(client)) = (self.track.clone(), client.cloned()) {
                             let (tx, rx) = flume::bounded(1);
                             self.track_request = Some(rx);
@@ -372,7 +383,7 @@ impl Video {
             if let Some(old) = self.frame.take() {
                 let _ = window.drop_image(old);
             }
-            if window.is_fullscreen() != self.fullscreen {
+            if !self.minimized && window.is_fullscreen() != self.fullscreen {
                 window.toggle_fullscreen();
             }
             if let Some(session) = &self.session {
@@ -406,6 +417,7 @@ impl Video {
             cx.notify();
             self.track_request = None;
         }
+        let interval = Duration::from_millis(if self.minimized { 1000 } else { 100 });
         let visible = self.track.is_some()
             || self.adjusting_volume
             || self.menu.is_some()
@@ -419,7 +431,7 @@ impl Video {
                 && self.last_controls.as_ref().is_none_or(|(at, previous)| {
                     state.paused != previous.paused
                         || state.loaded != previous.loaded
-                        || (at.elapsed() >= Duration::from_millis(100) && !Arc::ptr_eq(previous, &state))
+                        || (at.elapsed() >= interval && !Arc::ptr_eq(previous, &state))
                 }))
         {
             self.last_controls = Some((Instant::now(), state));
@@ -452,7 +464,7 @@ impl Video {
         #[cfg(windows)]
         unsafe {
             let Surface { host, top, .. } = self.surface;
-            if IsIconic(top) != 0 || IsWindowVisible(top) == 0 {
+            if self.track.is_some() || IsIconic(top) != 0 || IsWindowVisible(top) == 0 {
                 ShowWindow(host, SW_HIDE);
             } else {
                 let mut r: RECT = std::mem::zeroed();
@@ -482,17 +494,19 @@ impl Video {
         match key {
             "escape" if self.menu.is_some() => self.menu = None,
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
-            "escape" | "stop" => {
+            "escape" | "back" if self.track.is_some() && self.sync.is_none() => self.minimized = true,
+            "escape" | "back" | "stop" => {
                 if let Some(sync) = &self.sync {
                     sync.send("Stop", Value::Null);
                 }
                 self.closing = true;
             }
-            "space" | "k" | "next" | "left" | "right" | "j" | "l" if self.sync.is_some() => {
+            "space" | "k" | "next" | "previous" | "left" | "right" | "j" | "l" if self.sync.is_some() => {
                 let sync = self.sync.as_ref().unwrap();
                 match key {
                     "space" | "k" => sync.send(if state.paused { "Unpause" } else { "Pause" }, Value::Null),
                     "next" => sync.send("NextItem", json!({"PlaylistItemId":sync.entry})),
+                    "previous" => sync.send("PreviousItem", json!({"PlaylistItemId":sync.entry})),
                     "left" | "j" => sync.seek(state.position - settings.playback.seek_back),
                     _ => sync.seek(state.position + settings.playback.seek_forward),
                 }
@@ -526,6 +540,11 @@ impl Video {
             "next" => {
                 if let Some(s) = &self.session {
                     s.next()
+                }
+            }
+            "previous" => {
+                if let Some(s) = &self.session {
+                    s.previous()
                 }
             }
             _ => (),
@@ -762,6 +781,185 @@ impl Video {
             .into_any_element()
     }
 
+    fn seek_bar(
+        &self,
+        state: &jfc_core::mpv::State,
+        window: &Window,
+        cx: &mut Context<super::Desktop>,
+    ) -> impl IntoElement + use<> {
+        let total = state.duration.unwrap_or_default();
+        let fraction = if total > 0. {
+            (state.position / total).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let width = window.viewport_size().width;
+        let rem = window.rem_size();
+        let dot = rem * 0.75;
+        div()
+            .id("seek")
+            .relative()
+            .w_full()
+            .h_6()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(
+                div().w_full().h_1().rounded_full().bg(rgba(0xffffff55)).child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .w(relative(fraction as f32))
+                        .bg(rgb(0x00a4dc)),
+                ),
+            )
+            .when(total > 0., |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .size(dot)
+                        .left((width * fraction as f32 - dot * 0.5).clamp(px(0.), (width - dot).max(px(0.))))
+                        .rounded_full()
+                        .bg(rgb(0x00b4ed)),
+                )
+            })
+            .when_some(self.seek_hover.filter(|_| total > 0.), |d, ratio| {
+                let bubble = rem * 5.5;
+                let x = width * ratio;
+                d.child(
+                    div()
+                        .absolute()
+                        .size(dot)
+                        .left((x - dot * 0.5).clamp(px(0.), (width - dot).max(px(0.))))
+                        .rounded_full()
+                        .bg(white()),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_7()
+                        .left((x - bubble * 0.5).clamp(px(0.), (width - bubble).max(px(0.))))
+                        .w(bubble)
+                        .py_1()
+                        .text_center()
+                        .rounded_md()
+                        .bg(rgba(0x090b10ee))
+                        .child(timestamp(total * f64::from(ratio))),
+                )
+            })
+            .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, window, cx| {
+                if let Some(video) = app.video.as_mut() {
+                    video.seek_hover = Some((event.position.x / window.viewport_size().width).clamp(0., 1.));
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
+                if !hovered && let Some(video) = app.video.as_mut() {
+                    video.seek_hover = None;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, _| {
+                if let Some(video) = &this.video
+                    && total > 0.
+                {
+                    let ratio = event.position().x / window.viewport_size().width;
+                    let time = total * f64::from(ratio.clamp(0., 1.));
+                    if let Some(sync) = &video.sync {
+                        sync.seek(time)
+                    } else {
+                        video.player.seek(time)
+                    }
+                }
+            }))
+    }
+
+    pub fn bar(&self, window: &Window, cx: &mut Context<super::Desktop>) -> AnyElement {
+        let state = self.player.state();
+        let track = self.track.as_ref();
+        div()
+            .flex_shrink_0()
+            .bg(rgb(0x101319))
+            .text_color(rgb(0xffffff))
+            .text_sm()
+            .child(self.seek_bar(&state, window, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_3()
+                    .pb_2()
+                    .child(
+                        div()
+                            .id("expand")
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .cursor_pointer()
+                            .when_some(self.track_info.cover.clone(), |d, cover| {
+                                d.child(
+                                    img(cover)
+                                        .size_10()
+                                        .flex_shrink_0()
+                                        .object_fit(ObjectFit::Cover)
+                                        .rounded_md(),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().truncate().child(self.title.clone()))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .opacity(0.7)
+                                            .child(track.map(|t| t.artists.join(", ")).unwrap_or_default()),
+                                    ),
+                            )
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                if let Some(video) = app.video.as_mut() {
+                                    video.minimized = false;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(self.button("previous", IconName::SkipBack, "Previous", cx))
+                    .child(self.button(
+                        "space",
+                        if state.paused { IconName::Play } else { IconName::Pause },
+                        if state.paused { "Play" } else { "Pause" },
+                        cx,
+                    ))
+                    .child(self.button("next", IconName::SkipForward, "Next", cx))
+                    .child(div().px_2().child(format!(
+                        "{} / {}",
+                        timestamp(state.position),
+                        timestamp(state.duration.unwrap_or_default())
+                    )))
+                    .child(self.button(
+                        "m",
+                        if state.muted {
+                            IconName::VolumeX
+                        } else {
+                            IconName::Volume2
+                        },
+                        if state.muted { "Unmute" } else { "Mute" },
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .w_24()
+                            .child(Slider::new(&self.volume).accessibility_label("Volume")),
+                    )
+                    .child(self.button("stop", IconName::Close, "Stop", cx)),
+            )
+            .into_any_element()
+    }
+
     pub fn view(
         &self,
         window: &Window,
@@ -805,7 +1003,7 @@ impl Video {
                     .gap_3()
                     .p_3()
                     .bg(rgba(0x090b10cc))
-                    .child(self.button("stop", IconName::ArrowLeft, "Back", cx))
+                    .child(self.button("back", IconName::ArrowLeft, "Back", cx))
                     .child(div().flex_1().truncate().text_lg().child(self.title.clone()))
                     .when(state.width > 0, |d| {
                         let label = if self.store.get().playback.hwdec == "no" {
@@ -1109,90 +1307,6 @@ impl Video {
             view = view.child(div().flex().justify_end().px_4().child(menu));
         }
         let total = state.duration.unwrap_or_default();
-        let fraction = if total > 0. {
-            (state.position / total).clamp(0., 1.)
-        } else {
-            0.
-        };
-        let width = window.viewport_size().width;
-        let rem = window.rem_size();
-        let dot = rem * 0.75;
-        let seek = div()
-            .id("seek")
-            .relative()
-            .w_full()
-            .h_6()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .child(
-                div().w_full().h_1().rounded_full().bg(rgba(0xffffff55)).child(
-                    div()
-                        .h_full()
-                        .rounded_full()
-                        .w(relative(fraction as f32))
-                        .bg(rgb(0x00a4dc)),
-                ),
-            )
-            .when(total > 0., |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .size(dot)
-                        .left((width * fraction as f32 - dot * 0.5).clamp(px(0.), (width - dot).max(px(0.))))
-                        .rounded_full()
-                        .bg(rgb(0x00b4ed)),
-                )
-            })
-            .when_some(self.seek_hover.filter(|_| total > 0.), |d, ratio| {
-                let bubble = rem * 5.5;
-                let x = width * ratio;
-                d.child(
-                    div()
-                        .absolute()
-                        .size(dot)
-                        .left((x - dot * 0.5).clamp(px(0.), (width - dot).max(px(0.))))
-                        .rounded_full()
-                        .bg(white()),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_7()
-                        .left((x - bubble * 0.5).clamp(px(0.), (width - bubble).max(px(0.))))
-                        .w(bubble)
-                        .py_1()
-                        .text_center()
-                        .rounded_md()
-                        .bg(rgba(0x090b10ee))
-                        .child(timestamp(total * f64::from(ratio))),
-                )
-            })
-            .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, window, cx| {
-                if let Some(video) = app.video.as_mut() {
-                    video.seek_hover = Some((event.position.x / window.viewport_size().width).clamp(0., 1.));
-                    cx.notify();
-                }
-            }))
-            .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
-                if !hovered && let Some(video) = app.video.as_mut() {
-                    video.seek_hover = None;
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, _| {
-                if let Some(video) = &this.video
-                    && total > 0.
-                {
-                    let ratio = event.position().x / window.viewport_size().width;
-                    let time = total * f64::from(ratio.clamp(0., 1.));
-                    if let Some(sync) = &video.sync {
-                        sync.seek(time)
-                    } else {
-                        video.player.seek(time)
-                    }
-                }
-            }));
         let settings = self.store.get();
         let row = div()
             .flex()
@@ -1200,6 +1314,7 @@ impl Video {
             .items_center()
             .px_3()
             .pb_3()
+            .child(self.button("previous", IconName::SkipBack, "Previous", cx))
             .child(self.button(
                 "space",
                 if state.paused { IconName::Play } else { IconName::Pause },
@@ -1264,10 +1379,16 @@ impl Video {
                 },
                 cx,
             ));
-        view.child(styles.apply(
-            div().bg(rgba(0x090b10dd)).child(slot).child(seek).child(row),
-            "videoOsdBottom",
-        ))
+        view.child(
+            styles.apply(
+                div()
+                    .bg(rgba(0x090b10dd))
+                    .child(slot)
+                    .child(self.seek_bar(&state, window, cx))
+                    .child(row),
+                "videoOsdBottom",
+            ),
+        )
         .into_any_element()
     }
 }

@@ -128,6 +128,9 @@ impl Desktop {
                 cx.notify();
             }
             "Select Server" | "Sign Out" => {
+                if let Some(video) = &mut self.video {
+                    video.key("stop", window);
+                }
                 self.group = None;
                 self.remote = None;
                 self.plugins.session(None);
@@ -1968,7 +1971,7 @@ impl Render for Desktop {
                 if app.client.is_some() && app.focus.is_focused(window) {
                     app.plugins.key(&event.keystroke);
                 }
-                if let Some(video) = &mut app.video {
+                if let Some(video) = app.video.as_mut().filter(|v| !v.minimized) {
                     video.key(&event.keystroke.key, window);
                     cx.notify()
                 } else if event.keystroke.key == "f11" || (event.keystroke.key == "escape" && window.is_fullscreen()) {
@@ -1978,7 +1981,7 @@ impl Render for Desktop {
                     app.back(cx)
                 }
             }));
-        if let Some(video) = &self.video {
+        if let Some(video) = self.video.as_ref().filter(|v| !v.minimized) {
             let now = video.session.as_ref().and_then(|session| session.now_playing());
             let slot = self.plugins.slot("player", now.as_ref().map(|n| &n.item), cx);
             root = root.child(video.view(window, cx, slot, &self.styles));
@@ -3081,7 +3084,9 @@ impl Render for Desktop {
             };
             root = root.child(div().flex_1().min_h_0().child(content));
         }
-        root.children(self.media_overlay(window, cx))
+        let bar = self.video.as_ref().filter(|v| v.minimized).map(|v| v.bar(window, cx));
+        root.children(bar)
+            .children(self.media_overlay(window, cx))
             .children(self.plugins.dialog(cx))
     }
 }
