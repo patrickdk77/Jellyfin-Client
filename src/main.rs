@@ -103,9 +103,28 @@ impl Desktop {
             }
         })
         .detach();
-        cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.go(Page::Search(this.search.read(cx).value().trim().to_owned()), cx)
+        cx.subscribe(&search, |this, field, event: &InputEvent, cx| {
+            let Page::Search(term) = &mut this.page else { return };
+            let value = field.read(cx).value().trim().to_owned();
+            match event {
+                InputEvent::Change if *term != value => {
+                    *term = value;
+                    this.offset = 0;
+                    if term.is_empty() {
+                        this.reload(cx);
+                        return;
+                    }
+                    this.request = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(180)).await;
+                        let _ = this.update(cx, |app, cx| app.reload(cx));
+                    }));
+                }
+                InputEvent::PressEnter { .. } => {
+                    *term = value;
+                    this.offset = 0;
+                    this.reload(cx);
+                }
+                _ => {}
             }
         })
         .detach();
@@ -363,7 +382,10 @@ impl Desktop {
             self.plugins.render_page(route);
             return;
         }
-        if matches!(page, Page::Themes | Page::Plugins) || (page == Page::Settings && !self.libraries.is_empty()) {
+        if matches!(page, Page::Themes | Page::Plugins)
+            || (page == Page::Settings && !self.libraries.is_empty())
+            || matches!(&page, Page::Search(term) if term.is_empty())
+        {
             return;
         }
         let offset = self.offset;

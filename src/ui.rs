@@ -602,10 +602,7 @@ impl Desktop {
                     .items_center()
                     .gap_2()
                     .py_4()
-                    .child(div().flex_1().child(Input::new(&self.search)))
-                    .child(button("submit", "Search").on_click(cx.listener(|app, _, _, cx| {
-                        app.go(Page::Search(app.search.read(cx).value().trim().to_owned()), cx)
-                    }))),
+                    .child(div().flex_1().child(Input::new(&self.search))),
             );
         }
         if let Some(item) = self.content.item.clone() {
@@ -971,7 +968,9 @@ impl Render for Desktop {
                         icon("search", "\u{e721}")
                             .when(self.styles.elegant || compact, |d| d.size_8().text_base())
                             .on_click(cx.listener(|app, _, window, cx| {
-                                app.go(Page::Search(String::new()), cx);
+                                if !matches!(app.page, Page::Search(_)) {
+                                    app.go(Page::Search(app.search.read(cx).value().trim().to_owned()), cx);
+                                }
                                 app.search.read(cx).focus_handle(cx).focus(window, cx);
                             })),
                     )
