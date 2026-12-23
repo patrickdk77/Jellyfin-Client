@@ -21,7 +21,9 @@ unsafe extern "C" fn wake(data: *mut c_void) {
 
 impl SoftwareVideo {
     pub fn new(mut options: PlayerOptions) -> Result<(Self, Player), Error> {
-        options.hwdec = "auto-copy".into();
+        if options.hwdec == "auto-safe" {
+            options.hwdec = "auto-copy".into();
+        }
         options.extra.push(("vo".into(), "libmpv".into()));
         let player = Player::new(None, options)?;
         let owner = player.clone();

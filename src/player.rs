@@ -371,6 +371,15 @@ impl Video {
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
             "escape" | "stop" => self.closing = true,
             "f" | "f11" => window.toggle_fullscreen(),
+            "decoder" => {
+                let gpu = settings.playback.hwdec == "no";
+                self.store.update(|s| s.playback.hwdec = if gpu { "auto-safe" } else { "no" }.into());
+                self.player.set_hwdec(match (gpu, cfg!(windows)) {
+                    (false, _) => "no",
+                    (true, true) => "auto-safe",
+                    (true, false) => "auto-copy",
+                });
+            }
             "space" | "k" => self.player.set_paused(!state.paused),
             "m" => self.player.set_muted(!state.muted),
             "up" => self.player.set_volume(state.volume + 5.),
@@ -475,6 +484,16 @@ impl Video {
                     .bg(rgba(0x090b10cc))
                     .child(self.button("stop", "← Back", cx))
                     .child(div().flex_1().truncate().text_lg().child(self.title.clone()))
+                    .when(state.width > 0, |d| {
+                        let label = if self.store.get().playback.hwdec == "no" {
+                            "Decoder: CPU".to_owned()
+                        } else if let Some(hw) = &state.hwdec {
+                            format!("Decoder: GPU ({hw})")
+                        } else {
+                            "Decoder: GPU auto (CPU fallback)".to_owned()
+                        };
+                        d.child(self.button("decoder", label, cx))
+                    })
                     .child(status),
             );
         }

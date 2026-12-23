@@ -616,6 +616,10 @@ impl Player {
         self.inner.core.set("pause", &json!(paused));
     }
 
+    pub fn set_hwdec(&self, mode: &str) {
+        self.inner.core.set("hwdec", &json!(mode));
+    }
+
     pub fn seek(&self, seconds: f64) {
         self.inner
             .core
