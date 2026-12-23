@@ -357,6 +357,16 @@ impl Serialize for Item {
     }
 }
 
+impl MediaSource {
+    pub fn is_direct(&self) -> bool {
+        self.supports_direct_play || self.transcoding_url.is_none()
+    }
+
+    pub fn video(&self) -> Option<&MediaStream> {
+        self.media_streams.iter().find(|s| s.kind == "Video")
+    }
+}
+
 impl Item {
     pub fn duration(&self) -> Option<f64> {
         self.run_time_ticks.map(|t| t as f64 / TICKS_PER_SECOND)
@@ -364,6 +374,10 @@ impl Item {
 
     pub fn resume_position(&self) -> f64 {
         self.user_data.playback_position_ticks as f64 / TICKS_PER_SECOND
+    }
+
+    pub fn video(&self) -> Option<&MediaStream> {
+        self.media_streams.iter().find(|s| s.kind == "Video")
     }
 }
 

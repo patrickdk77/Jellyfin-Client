@@ -256,7 +256,7 @@ impl Desktop {
                                 cx.notify();
                             }
                         }
-                        if finished && let Some(video) = app.video.take() {
+                        if finished && let Some(mut video) = app.video.take() {
                             if video.sync.is_some() && video.error.is_some() {
                                 app.group = None;
                             }
@@ -265,6 +265,9 @@ impl Desktop {
                                 cx.notify();
                             } else {
                                 app.reload(cx);
+                                if let Page::Details(id) = &app.page {
+                                    app.selected_source = video.versions.remove(id);
+                                }
                             }
                             if let Some(error) = video.error {
                                 app.notice = error;
@@ -839,7 +842,9 @@ gpui_kit::assets::icon_assets!(
         Cpu,
         Proportions,
         Minus,
-        Plus
+        Plus,
+        Layers,
+        SlidersHorizontal
     ]
 );
 
