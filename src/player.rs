@@ -329,7 +329,11 @@ impl Video {
                 (f32::from(viewport.height) * scale) as u32,
             ) && let Some(pixels) = ::image::RgbaImage::from_raw(width, height, bytes)
             {
-                let frame = Arc::new(RenderImage::new([::image::Frame::new(pixels)]));
+                let mut image = RenderImage::new([::image::Frame::new(pixels)]);
+                if cfg!(target_os = "linux") {
+                    image.id.0 |= RGB10_IMAGE;
+                }
+                let frame = Arc::new(image);
                 if let Some(old) = self.frame.replace(frame) {
                     let _ = window.drop_image(old);
                 }

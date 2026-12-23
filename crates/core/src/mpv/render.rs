@@ -72,14 +72,28 @@ impl SoftwareVideo {
                     let mut pixels = vec![0u8; stride * size[1] as usize];
                     let mut params = [
                         RenderParam(17, size.as_mut_ptr().cast()),
-                        RenderParam(18, c"bgr0".as_ptr().cast_mut().cast()),
+                        RenderParam(
+                            18,
+                            if cfg!(target_os = "linux") {
+                                c"x2bgr10le"
+                            } else {
+                                c"bgr0"
+                            }
+                            .as_ptr()
+                            .cast_mut()
+                            .cast(),
+                        ),
                         RenderParam(19, (&raw mut stride).cast()),
                         RenderParam(20, pixels.as_mut_ptr().cast()),
                         RenderParam(0, ptr::null_mut()),
                     ];
                     if unsafe { (api.mpv_render_context_render)(ctx, params.as_mut_ptr()) } >= 0 {
                         for pixel in pixels.as_chunks_mut::<4>().0 {
-                            pixel[3] = 255;
+                            if cfg!(target_os = "linux") {
+                                pixel[3] |= 0xc0;
+                            } else {
+                                pixel[3] = 255;
+                            }
                         }
                         if output.send((size[0] as u32, size[1] as u32, pixels)).is_err() {
                             break;
@@ -131,6 +145,45 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "requires libmpv"]
+    fn software_frames_preserve_ten_bit_gradient() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gradient.y4m");
+        let mut data = b"YUV4MPEG2 W1024 H32 F1:1 Ip A1:1 C420p10 XYSCSS=420P10\nFRAME\n".to_vec();
+        for _ in 0..32 {
+            data.extend((0u16..1024).flat_map(u16::to_le_bytes));
+        }
+        data.extend([512u16; 16384].into_iter().flat_map(u16::to_le_bytes));
+        std::fs::write(&path, data).unwrap();
+        let (mut video, player) = SoftwareVideo::new(PlayerOptions {
+            hwdec: "no".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        player.load(Load {
+            url: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(8) {
+            if let Some((_, _, frame)) = video.frame(1024, 32) {
+                let levels: std::collections::HashSet<_> = frame[..4096]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| u32::from_le_bytes(*p) & 1023)
+                    .collect();
+                if levels.len() > 256 {
+                    return;
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("No frame retained more than 256 red levels");
+    }
+
+    #[test]
     #[ignore = "requires libmpv"]
     fn software_frames() {
         let dir = tempfile::tempdir().unwrap();
@@ -154,9 +207,16 @@ mod tests {
             if let Some((w, h, frame)) = video.frame(128, 64) {
                 assert_eq!((w, h, frame.len()), (128, 64, 128 * 64 * 4));
                 let pixel = &frame[128 * 32 * 4..][..4];
-                assert_eq!(pixel[3], 255);
-                dark |= (30..90).contains(&pixel[0]);
-                light |= pixel[0] > 140;
+                let red = if cfg!(target_os = "linux") {
+                    let packed = u32::from_le_bytes(pixel.try_into().unwrap());
+                    assert_eq!(packed >> 30, 3);
+                    (packed >> 2) as u8
+                } else {
+                    assert_eq!(pixel[3], 255);
+                    pixel[0]
+                };
+                dark |= (30..90).contains(&red);
+                light |= red > 140;
                 if dark && light {
                     break;
                 }

@@ -32,6 +32,9 @@ impl AssetSource for () {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ImageId(pub usize);
 
+#[doc(hidden)]
+pub const RGB10_IMAGE: usize = 1 << (usize::BITS - 1);
+
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
 #[expect(missing_docs)]
 pub struct RenderImageParams {
