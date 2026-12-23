@@ -1,7 +1,7 @@
 use super::*;
 use gpui_kit::component::{
     Icon,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     input::Input,
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
 };
@@ -43,6 +43,14 @@ pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
         .cursor_pointer()
         .hover(|s| s.bg(rgb(0x404040)).text_color(white()))
         .child(label.into())
+}
+
+fn more_style(cx: &App) -> ButtonCustomVariant {
+    let highlight = rgba(0xffffff29).into();
+    ButtonCustomVariant::new(cx)
+        .foreground(white())
+        .hover(highlight)
+        .active(highlight)
 }
 
 fn icon(id: &'static str, glyph: &'static str) -> Stateful<Div> {
@@ -322,12 +330,13 @@ impl Desktop {
                             .items_center()
                             .justify_center()
                             .text_color(white())
-                            .text_xl()
                             .cursor_pointer()
                             .invisible()
                             .group_hover("media-card", |d| d.visible())
                             .hover(|d| d.bg(rgb(0x007da5)))
-                            .child("▶")
+                            .child(svg().size_6().text_color(white()).data(
+                                br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 4L22 12L7 20Z"/></svg>"#,
+                            ))
                             .tooltip(move |window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(if resume { "Resume" } else { "Play" })
                                     .build(window, cx)
@@ -461,7 +470,7 @@ impl Desktop {
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
                             Button::new("card-more")
-                                .ghost()
+                                .custom(more_style(cx))
                                 .rounded_full()
                                 .size_8()
                                 .p_0()
@@ -805,40 +814,42 @@ impl Desktop {
             );
         }
         let app = cx.weak_entity();
-        let hidden = ui.hidden_episode_info.clone();
         let folder = matches!(item.kind.as_str(), "Season" | "Series");
         let playable = matches!(item.kind.as_str(), "Movie" | "Episode") || folder;
         let is_selected = self.selected_items.iter().any(|m| m.id == item.id);
         actions = actions.child(
-            Button::new("detail-more")
-                .when_else(
-                    ui.action_icons,
-                    |b| {
-                        b.icon(gpui_kit::assets::IconName::EllipsisVertical)
-                            .rounded_full()
-                            .size_10()
-                    },
-                    |b| b.label("More"),
-                )
-                .dropdown_menu(move |menu, _, _| {
-                    let target = app.clone();
-                    let menu = if playable {
-                        Self::media_menu(menu, app.clone(), None, folder, is_selected).separator()
-                    } else {
-                        menu
-                    };
-                    let menu = menu.item(PopupMenuItem::new("Settings").on_click(move |_, _, cx| {
-                        let _ = target.update(cx, |app, cx| {
-                            app.section = SettingsSection::Details;
-                            app.go(Page::Settings, cx)
-                        });
-                    }));
-                    if episode {
-                        Self::metadata_menu(menu.separator(), app.clone(), &hidden)
-                    } else {
-                        menu
-                    }
-                }),
+            div()
+                .bg(rgba(0x0c1017aa))
+                .when_else(ui.action_icons, |d| d.rounded_full(), |d| d.rounded_md())
+                .child(
+                    Button::new("detail-more")
+                        .custom(more_style(cx))
+                        .when_else(
+                            ui.action_icons,
+                            |b| {
+                                b.icon(gpui_kit::assets::IconName::EllipsisVertical)
+                                    .rounded_full()
+                                    .size_10()
+                            },
+                            |b| b.label("More"),
+                        )
+                        .dropdown_menu(move |menu, _, _| {
+                            let target = app.clone();
+                            let menu = if playable {
+                                Self::media_menu(menu, app.clone(), None, folder, is_selected).separator()
+                            } else {
+                                menu
+                            };
+                            menu.item(PopupMenuItem::new("Settings").icon(IconName::Settings).on_click(
+                                move |_, _, cx| {
+                                    let _ = target.update(cx, |app, cx| {
+                                        app.section = SettingsSection::Details;
+                                        app.go(Page::Settings, cx)
+                                    });
+                                },
+                            ))
+                        }),
+                ),
         );
         let scale = window.rem_size() / px(16.);
         let wide = item.kind == "Episode";
@@ -1886,52 +1897,6 @@ impl Render for Desktop {
                                 }
                                 menu
                             });
-                        let mut layouts = div().flex().gap_1();
-                        for (label, list) in [("Grid", false), ("List", true)] {
-                            layouts = layouts.child(
-                                button(label, label)
-                                    .h_8()
-                                    .when(settings.ui.episode_list == list, |d| {
-                                        self.styles.accent(d.bg(rgb(0x007da5)))
-                                    })
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.store.update(|s| s.ui.episode_list = list);
-                                        cx.notify();
-                                    })),
-                            );
-                        }
-                        let mut artwork = div().flex().flex_wrap().gap_1();
-                        for (label, mode) in [
-                            ("Episode still", EpisodeArtwork::Still),
-                            ("Series backdrop", EpisodeArtwork::Backdrop),
-                            ("Series thumb", EpisodeArtwork::Thumb),
-                        ] {
-                            artwork = artwork.child(
-                                button(label, label)
-                                    .h_8()
-                                    .when(settings.ui.episode_artwork == mode, |d| {
-                                        self.styles.accent(d.bg(rgb(0x007da5)))
-                                    })
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.store.update(|s| s.ui.episode_artwork = mode);
-                                        cx.notify();
-                                    })),
-                            );
-                        }
-                        let mut quick_play = div().flex().flex_wrap().gap_1();
-                        for (label, resume) in [("Resume", true), ("Start from beginning", false)] {
-                            quick_play = quick_play.child(
-                                button(label, label)
-                                    .h_8()
-                                    .when(settings.ui.resume_quick_play == resume, |d| {
-                                        self.styles.accent(d.bg(rgb(0x007da5)))
-                                    })
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.store.update(|s| s.ui.resume_quick_play = resume);
-                                        cx.notify();
-                                    })),
-                            );
-                        }
                         let patterns = self
                             .episode_lines
                             .each_ref()
@@ -2034,41 +1999,49 @@ impl Render for Desktop {
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .child("Cards per row")
+                                            .child(div().text_sm().opacity(0.8).child("Cards per row"))
                                             .child(layout),
                                     )
                                     .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child("Episode layout")
-                                            .child(layouts),
+                                        Self::media_selector(
+                                            "Episode layout",
+                                            vec![(false, "Grid".into()), (true, "List".into())],
+                                            settings.ui.episode_list,
+                                            |app, list| app.store.update(|s| s.ui.episode_list = list),
+                                            cx,
+                                        )
+                                        .justify_between(),
+                                    )
+                                    .child(
+                                        Self::media_selector(
+                                            "Episode artwork",
+                                            vec![
+                                                (EpisodeArtwork::Still, "Episode still".into()),
+                                                (EpisodeArtwork::Backdrop, "Series backdrop".into()),
+                                                (EpisodeArtwork::Thumb, "Series thumb".into()),
+                                            ],
+                                            settings.ui.episode_artwork,
+                                            |app, art| app.store.update(|s| s.ui.episode_artwork = art),
+                                            cx,
+                                        )
+                                        .justify_between(),
+                                    )
+                                    .child(
+                                        Self::media_selector(
+                                            "Quick play",
+                                            vec![(true, "Resume".into()), (false, "Start from beginning".into())],
+                                            settings.ui.resume_quick_play,
+                                            |app, resume| app.store.update(|s| s.ui.resume_quick_play = resume),
+                                            cx,
+                                        )
+                                        .justify_between(),
                                     )
                                     .child(
                                         div()
                                             .flex()
-                                            .flex_wrap()
                                             .items_center()
                                             .justify_between()
-                                            .child("Episode artwork")
-                                            .child(artwork),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .justify_between()
-                                            .child("Quick play")
-                                            .child(quick_play),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child("Episode format")
+                                            .child(div().text_sm().opacity(0.8).child("Episode format"))
                                             .child(presets),
                                     )
                                     .child(div().text_sm().opacity(0.75).child(
