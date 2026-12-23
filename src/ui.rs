@@ -524,56 +524,67 @@ impl Desktop {
             .px_8()
             .pb_8();
         if let Page::Library(_, _, options) = &self.page {
-            let mut sorts = div().flex().flex_wrap().items_center().gap_1().pt_3().child("Sort by");
-            for (i, &(label, _)) in browse::SORTS.iter().enumerate() {
-                sorts = sorts.child(
-                    button(("sort", i), label)
-                        .h_8()
-                        .px_2()
-                        .text_sm()
-                        .when(i == options.sort, |d| self.styles.accent(d.bg(rgb(0x007da5))))
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if let Page::Library(_, _, options) = &mut app.page {
-                                options.sort = i;
-                                app.offset = 0;
-                                app.reload(cx);
-                            }
-                        })),
-                );
-            }
-            view = view.child(
-                sorts.child(
-                    button(
-                        "direction",
-                        if options.descending {
-                            "↓ Descending"
-                        } else {
-                            "↑ Ascending"
-                        },
-                    )
-                    .h_8()
-                    .px_2()
-                    .text_sm()
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        if let Page::Library(_, _, options) = &mut app.page {
-                            options.descending = !options.descending;
-                            app.offset = 0;
-                            app.reload(cx);
+            let dropdown = |id: &'static str,
+                            labels: Vec<&'static str>,
+                            selected: usize,
+                            set: fn(&mut browse::LibraryOptions, usize)| {
+                let app = cx.weak_entity();
+                Button::new(id)
+                    .label(labels[selected])
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (i, &label) in labels.iter().enumerate() {
+                            let app = app.clone();
+                            menu = menu.item(PopupMenuItem::new(label).checked(i == selected).on_click(
+                                move |_, _, cx| {
+                                    if i != selected {
+                                        let _ = app.update(cx, |app, cx| {
+                                            if let Page::Library(_, _, options) = &mut app.page {
+                                                set(options, i);
+                                                app.offset = 0;
+                                                app.reload(cx);
+                                            }
+                                        });
+                                    }
+                                },
+                            ));
                         }
-                    })),
-                ),
+                        menu
+                    })
+            };
+            view = view.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .pt_3()
+                    .child("Sort by")
+                    .child(dropdown(
+                        "sort",
+                        browse::SORTS.iter().map(|s| s.0).collect(),
+                        options.sort,
+                        |options, i| options.sort = i,
+                    ))
+                    .child(dropdown(
+                        "direction",
+                        vec!["↑ Ascending", "↓ Descending"],
+                        usize::from(options.descending),
+                        |options, i| options.descending = i == 1,
+                    )),
             );
             let mut bar = div()
-                .id("alphabet")
-                .w_12()
-                .h_full()
-                .flex_shrink_0()
-                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .min_h_full()
                 .py_1();
             for (i, letter) in [None, Some('#')].into_iter().chain(('A'..='Z').map(Some)).enumerate() {
                 let label = letter.map_or_else(|| "All".to_owned(), |c| c.to_string());
                 bar = bar.child(
                     button(("letter", i), label)
+                        .flex_shrink_0()
                         .w_9()
                         .px_0()
                         .h_6()
@@ -590,7 +601,15 @@ impl Desktop {
                         })),
                 );
             }
-            index_bar = Some(bar);
+            index_bar = Some(
+                div()
+                    .id("alphabet")
+                    .w_12()
+                    .h_full()
+                    .flex_shrink_0()
+                    .overflow_y_scroll()
+                    .child(bar),
+            );
         }
         if self.page == Page::Home {
             view = view.child(self.plugins.slot("home", None, cx))
