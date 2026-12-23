@@ -41,7 +41,12 @@ use plugins::Plugins;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use styles::Styles;
 
+type SavedWindow = jfc_core::store::WindowBounds;
+
 const REPORT_WAIT: Duration = Duration::from_secs(5);
+const BOUNDS_WAIT: Duration = Duration::from_millis(300);
+const MIN_WIDTH: f32 = 620.;
+const MIN_HEIGHT: f32 = 460.;
 
 fn art_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
     let format = if bytes.starts_with(b"\x89PNG") {
@@ -140,6 +145,8 @@ struct Desktop {
     queued_art: flume::Receiver<Artwork>,
     requests: std::rc::Rc<std::cell::RefCell<Requests>>,
     generation: Arc<std::sync::atomic::AtomicUsize>,
+    bounds: Option<(std::time::Instant, WindowBounds)>,
+    maximize: bool,
 }
 
 impl Desktop {
@@ -284,6 +291,7 @@ impl Desktop {
                             }
                         }
                         app.sync_events(window, cx);
+                        app.remember_window(window);
                         if app.watching() && !watching {
                             app.focus.focus(window, cx);
                         }
@@ -382,6 +390,8 @@ impl Desktop {
             queued_art: requests,
             requests: Default::default(),
             generation,
+            bounds: None,
+            maximize: settings.ui.window.is_some_and(|window| window.maximized),
         };
         #[cfg(target_os = "android")]
         {
@@ -514,6 +524,28 @@ impl Desktop {
                 cx.notify();
             });
         }));
+    }
+
+    fn remember_window(&mut self, window: &Window) {
+        let bounds = window.window_bounds();
+        if window.is_fullscreen() || self.bounds.is_none_or(|(_, last)| last != bounds) {
+            self.bounds = Some((std::time::Instant::now(), bounds));
+            return;
+        }
+        if self.bounds.is_none_or(|(at, _)| at.elapsed() < BOUNDS_WAIT) {
+            return;
+        }
+        // X11 ignores the maximized state of a window that is not on the screen yet.
+        if std::mem::take(&mut self.maximize) && !window.is_maximized() {
+            window.zoom_window();
+            self.bounds = None;
+            return;
+        }
+        let old = self.store.get().ui.window;
+        let new = saved_window(bounds, old);
+        if new != old {
+            self.store.update(|s| s.ui.window = new);
+        }
     }
 
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -902,6 +934,34 @@ impl AssetSource for ClientAssets {
     }
 }
 
+fn saved_window(bounds: WindowBounds, old: Option<SavedWindow>) -> Option<SavedWindow> {
+    match bounds {
+        WindowBounds::Windowed(bounds) => Some(SavedWindow {
+            x: bounds.origin.x.into(),
+            y: bounds.origin.y.into(),
+            width: bounds.size.width.into(),
+            height: bounds.size.height.into(),
+            maximized: false,
+        }),
+        WindowBounds::Maximized(_) => old.map(|old| SavedWindow { maximized: true, ..old }),
+        WindowBounds::Fullscreen(_) => old,
+    }
+}
+
+fn first_bounds(saved: Option<SavedWindow>, displays: &[Bounds<Pixels>], keep_place: bool) -> Option<WindowBounds> {
+    let saved = saved?;
+    let size = size(px(saved.width.max(MIN_WIDTH)), px(saved.height.max(MIN_HEIGHT)));
+    let mut bounds = Bounds::new(point(px(saved.x), px(saved.y)), size);
+    if !keep_place || !displays.iter().any(|display| display.contains(&bounds.center())) {
+        bounds = Bounds::centered_at(displays.first()?.center(), size);
+    }
+    Some(if saved.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    })
+}
+
 pub fn run(app: Application) {
     app.with_assets(ClientAssets).run(|cx| {
         gpui_kit::init(cx);
@@ -909,7 +969,10 @@ pub fn run(app: Application) {
         let store = Store::open().expect("Open settings");
         Theme::global_mut(cx).font_size = px(0.16 * f32::from(store.get().ui.scale.clamp(75, 200)));
         cx.set_quit_mode(QuitMode::Explicit);
-        let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+        let displays = cx.primary_display().into_iter().chain(cx.displays());
+        let displays: Vec<_> = displays.map(|display| display.bounds()).collect();
+        let bounds = first_bounds(store.get().ui.window, &displays, !cfg!(target_os = "linux"))
+            .unwrap_or_else(|| WindowBounds::centered(None, size(px(1180.), px(760.)), cx));
         gpui_kit::open_window(
             WindowOptions {
                 app_id: Some("jellyfin-client".into()),
@@ -918,8 +981,8 @@ pub fn run(app: Application) {
                         .expect("Jellyfin icon")
                         .into_rgba8(),
                 )),
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(620.), px(460.))),
+                window_bounds: Some(bounds),
+                window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
                 window_background: if cfg!(windows) {
                     WindowBackgroundAppearance::Transparent
                 } else {
@@ -936,4 +999,43 @@ pub fn run(app: Application) {
         )
         .detach_and_log_err(cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bounds, Pixels, WindowBounds, first_bounds, point, px, saved_window, size};
+
+    fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    #[test]
+    fn the_window_opens_as_it_was_closed() {
+        let displays = [bounds(0., 0., 1920., 1080.), bounds(1920., 0., 1280., 1024.)];
+        let first = WindowBounds::Windowed(bounds(2000., 50., 900., 700.));
+        let saved = saved_window(first, None);
+        assert_eq!(first_bounds(saved, &displays, true), Some(first));
+
+        let screen = bounds(1920., 0., 1280., 1024.);
+        let maximized = saved_window(WindowBounds::Maximized(screen), saved);
+        let expected = WindowBounds::Maximized(first.get_bounds());
+        assert_eq!(first_bounds(maximized, &displays, true), Some(expected));
+        assert_eq!(saved_window(WindowBounds::Fullscreen(screen), saved), saved);
+        assert_eq!(first_bounds(None, &displays, true), None);
+    }
+
+    #[test]
+    fn a_window_from_a_missing_display_is_centered() {
+        let display = [bounds(0., 0., 1920., 1080.)];
+        let saved = saved_window(WindowBounds::Windowed(bounds(2000., 50., 900., 700.)), None);
+        let expected = WindowBounds::Windowed(bounds(510., 190., 900., 700.));
+        assert_eq!(first_bounds(saved, &display, true), Some(expected));
+        let near = saved_window(WindowBounds::Windowed(bounds(10., 10., 900., 700.)), None);
+        assert_eq!(first_bounds(near, &display, false), Some(expected));
+        let tiny = saved_window(WindowBounds::Windowed(bounds(0., 0., 10., 10.)), None);
+        assert_eq!(
+            first_bounds(tiny, &display, true).unwrap().get_bounds().size,
+            size(px(620.), px(460.))
+        );
+    }
 }
