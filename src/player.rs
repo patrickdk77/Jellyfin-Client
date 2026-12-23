@@ -1,7 +1,7 @@
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_core::{
-    api::{Client, Item},
+    api::{Client, Item, TrickplayTile},
     mpv::{Event as MpvEvent, Player, PlayerOptions},
     session::{NO_SUBTITLE, NowPlaying, PlayOptions, PlaybackSession, SessionEvent},
     skip::Segment,
@@ -77,6 +77,9 @@ pub struct Video {
     last_controls: Option<(Instant, Arc<jfc_core::mpv::State>)>,
     stats: bool,
     seek_hover: Option<f32>,
+    preview: Option<TrickplayTile>,
+    sheet: Option<(String, Option<Arc<Image>>)>,
+    sheet_request: Option<flume::Receiver<(String, Option<Arc<Image>>)>>,
     mouse: Point<Pixels>,
     skip: Option<Segment>,
     menu: Option<&'static str>,
@@ -192,6 +195,9 @@ impl Video {
             last_controls: None,
             stats: false,
             seek_hover: None,
+            preview: None,
+            sheet: None,
+            sheet_request: None,
             mouse: window.mouse_position(),
             skip: None,
             menu: None,
@@ -466,6 +472,9 @@ impl Video {
             if let Some(old) = self.frame.take() {
                 let _ = window.drop_image(old);
             }
+            if let Some((_, Some(sheet))) = self.sheet.take() {
+                sheet.remove_asset(cx);
+            }
             if !self.minimized && window.is_fullscreen() != self.fullscreen {
                 window.toggle_fullscreen();
             }
@@ -552,6 +561,44 @@ impl Video {
             }
             cx.notify();
             self.track_request = None;
+        }
+        if let Some(rx) = &self.sheet_request
+            && let Ok(sheet) = rx.try_recv()
+        {
+            if let Some((_, Some(old))) = self.sheet.replace(sheet) {
+                old.remove_asset(cx);
+            }
+            cx.notify();
+            self.sheet_request = None;
+        }
+        let limit = (f32::from(window.rem_size() * 16.) * window.scale_factor()) as u32;
+        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        let preview = self.seek_hover.zip(client).zip(now).and_then(|((ratio, client), now)| {
+            let sizes = now.item.trickplay.get(&now.source.id)?.values();
+            let info = sizes
+                .clone()
+                .filter(|i| i.width >= limit)
+                .min_by_key(|i| i.width)
+                .or(sizes.max_by_key(|i| i.width))?;
+            let time = state.duration.unwrap_or_default() * f64::from(ratio);
+            client.trickplay_tile(&now.item.id, &now.source.id, info, time)
+        });
+        if self.preview != preview {
+            self.preview = preview;
+            cx.notify();
+        }
+        if let (Some(tile), Some(client)) = (&self.preview, client)
+            && self.sheet_request.is_none()
+            && self.sheet.as_ref().is_none_or(|(url, _)| *url != tile.url)
+        {
+            let (tx, rx) = flume::bounded(1);
+            self.sheet_request = Some(rx);
+            let (url, client, cache) = (tile.url.clone(), client.clone(), cache.clone());
+            cx.background_spawn(async move {
+                let sheet = super::cache::artwork(&cache, &client, &url);
+                let _ = tx.send((url, sheet));
+            })
+            .detach();
         }
         let interval = Duration::from_millis(if self.minimized { 1000 } else { 100 });
         let visible = self.track.is_some()
@@ -920,7 +967,7 @@ impl Video {
     fn seek_bar(
         &self,
         state: &jfc_core::mpv::State,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<super::Desktop>,
     ) -> impl IntoElement + use<> {
         let total = state.duration.unwrap_or_default();
@@ -960,7 +1007,29 @@ impl Video {
                 )
             })
             .when_some(self.seek_hover.filter(|_| total > 0.), |d, ratio| {
-                let bubble = rem * 5.5;
+                let frame = self.preview.as_ref().and_then(|tile| {
+                    let (_, sheet) = self.sheet.as_ref().filter(|(url, _)| *url == tile.url)?;
+                    let sheet = sheet.clone()?;
+                    let size = sheet.clone().get_render_image(window, cx)?.size(0);
+                    let scale = rem * 16. / tile.width as f32;
+                    Some(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(scale * tile.height as f32)
+                            .overflow_hidden()
+                            .child(
+                                img(sheet)
+                                    .absolute()
+                                    .left(scale * -(tile.x as f32))
+                                    .top(scale * -(tile.y as f32))
+                                    .w(scale * size.width.0 as f32)
+                                    .h(scale * size.height.0 as f32)
+                                    .object_fit(ObjectFit::Fill),
+                            ),
+                    )
+                });
+                let bubble = rem * if frame.is_some() { 16. } else { 5.5 };
                 let x = width * ratio;
                 d.child(
                     div()
@@ -976,11 +1045,12 @@ impl Video {
                         .bottom_7()
                         .left((x - bubble * 0.5).clamp(px(0.), (width - bubble).max(px(0.))))
                         .w(bubble)
-                        .py_1()
+                        .overflow_hidden()
                         .text_center()
                         .rounded_md()
                         .bg(rgba(0x090b10ee))
-                        .child(timestamp(total * f64::from(ratio))),
+                        .children(frame)
+                        .child(div().py_1().child(timestamp(total * f64::from(ratio)))),
                 )
             })
             .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, window, cx| {
@@ -1010,7 +1080,7 @@ impl Video {
             }))
     }
 
-    pub fn bar(&self, window: &Window, cx: &mut Context<super::Desktop>) -> AnyElement {
+    pub fn bar(&self, window: &mut Window, cx: &mut Context<super::Desktop>) -> AnyElement {
         let state = self.player.state();
         let track = self.track.as_ref();
         div()
@@ -1098,7 +1168,7 @@ impl Video {
 
     pub fn view(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<super::Desktop>,
         slot: AnyElement,
         styles: &super::styles::Styles,
