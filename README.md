@@ -1,8 +1,10 @@
 # Jellyfin Client
 
-The Windows client uses Rust, GPUI and libmpv. The Android client uses Jellyfin Web in Android System WebView.
+The Windows, Linux and macOS clients use Rust, GPUI and libmpv. The Android client uses Jellyfin Web in Android System WebView.
 
-Download the Windows x64 installer or Android APK from [Releases](https://github.com/thororen1234/Jellyfin-Client/releases). See [Windows releases](docs/releases.md) for packaging and update signing.
+Check [Releases](https://github.com/thororen1234/Jellyfin-Client/releases) for downloads. See [packaging and signing](docs/releases.md) for build instructions.
+
+The [Jellyfin icon](https://github.com/jellyfin/jellyfin-ux/blob/69a2b7b1237732a134dd501ff55b9404cf2d1601/branding/SVG/icon-transparent.svg) is by the Jellyfin contributors, licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The PNG, ICO, ICNS and Android vector conversions retain that license.
 
 ## Android
 
@@ -13,6 +15,16 @@ Playback depends on WebView codec support and server transcoding. The desktop pl
 ## Run on Windows
 
 Use a recent stable Rust MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. Run `cargo run` from the checkout. For playback, put `libmpv-2.dll` beside the executable or set `JELLYFIN_CLIENT_MPV` to its full path. The loader also checks the standard Jellyfin Media Player installation folder.
+
+## Linux and macOS
+
+On Ubuntu 24.04 x64, install the downloaded Debian package with `sudo apt install ./Jellyfin-Client-*-amd64.deb`. It depends on the system libmpv package. X11 and Wayland are supported.
+
+On macOS, install [mpv](https://formulae.brew.sh/formula/mpv) with `brew install mpv`. Extract the macOS ZIP for your processor (`arm64` for Apple silicon or `x86_64` for Intel) and move Jellyfin Client.app to Applications. The app is ad hoc signed and has no Apple notarization. Gatekeeper may block it.
+
+Linux and macOS use software video rendering up to 1920 by 1080. The Windows updater and Direct3D backdrop blur are Windows only. Install new packages manually on Linux and macOS. Set `JELLYFIN_CLIENT_MPV` to override the library path.
+
+## Desktop controls
 
 Sign in with your Jellyfin server address and account. Home shows libraries, Continue Watching, Next Up and recent additions. Choose a title for playback or its seasons and episodes.
 
@@ -42,7 +54,7 @@ See the [plugin guide](docs/plugins.md) for bundled features, permissions and a 
 
 Desktop saves a Home snapshot and artwork under `%APPDATA%\jellyfin-client\cache`, separated by server and account. Home can display a snapshot up to a day old while it refreshes. Artwork with an image tag expires after 30 days or when the tag changes. Untagged artwork expires after 15 minutes. The client periodically trims the image cache to about 512 MiB per account. Close the app and delete the cache folder to clear it.
 
-Settings, QuickCSS, themes and plugin folders live in `%APPDATA%\jellyfin-client`. Set `JELLYFIN_CLIENT_DIR` to a separate directory for testing.
+Settings, QuickCSS, themes and plugins live in `%APPDATA%\jellyfin-client` on Windows and `$XDG_CONFIG_HOME/jellyfin-client` or `~/.config/jellyfin-client` on Linux and macOS. On Linux and macOS, stored account tokens and plugin secrets are currently plain text. Set `JELLYFIN_CLIENT_DIR` to a separate directory for testing.
 
 ```powershell
 $env:JELLYFIN_CLIENT_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())

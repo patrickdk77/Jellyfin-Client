@@ -1,4 +1,4 @@
-# Windows and Android releases
+# Desktop and Android releases
 
 The [release workflow](../.github/workflows/windows.yml) builds an x64 NSIS installer. The installer includes libmpv and installs in `%LOCALAPPDATA%\Programs\Jellyfin Client`. It adds a Start menu shortcut and an entry in Installed apps. Uninstall leaves the profile in place.
 
@@ -42,6 +42,19 @@ The installer is in `target/dist`. Without `JFC_UPDATE_PUBLIC_KEY` at build time
 $env:JFC_VERIFY_RELEASE = (Resolve-Path target/dist).Path
 cargo test --locked -p jellyfin-client update::tests::signed_release -- --exact --ignored
 ```
+
+## Linux and macOS
+
+From the repository root, use a recent stable Rust toolchain and install the platform dependencies listed in the desktop job in [the workflow](../.github/workflows/windows.yml). On macOS install the Xcode command line tools and Homebrew mpv. On Ubuntu install the listed development packages and libmpv2.
+
+```sh
+cargo test --locked --workspace
+cargo test --locked -p jfc-core software_frames -- --ignored
+cargo build --locked --release
+bash installer/package.sh
+```
+
+The package script writes a Debian package or an ad hoc signed macOS application ZIP for the host architecture to `target/dist`. Both use system libmpv. The workflow builds each architecture on a native runner. Pushes to `ci/desktop-*` branches produce test artifacts only. Tagged releases wait for every platform.
 
 ## Android
 
