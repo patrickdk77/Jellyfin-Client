@@ -82,6 +82,10 @@ pub struct Video {
     sheet_request: Option<flume::Receiver<(String, Option<Arc<Image>>)>>,
     mouse: Point<Pixels>,
     skip: Option<Segment>,
+    next: Option<Item>,
+    next_dismissed: bool,
+    unattended: u32,
+    asking: bool,
     menu: Option<&'static str>,
     fit: &'static str,
     started: Option<Arc<NowPlaying>>,
@@ -201,6 +205,10 @@ impl Video {
             sheet_request: None,
             mouse: window.mouse_position(),
             skip: None,
+            next: None,
+            next_dismissed: false,
+            unattended: 0,
+            asking: false,
             menu: None,
             fit: "Auto",
             started: None,
@@ -356,6 +364,7 @@ impl Video {
         window: &mut Window,
         cx: &mut Context<super::Desktop>,
     ) -> bool {
+        let mut started = false;
         if let Some(events) = &self.events {
             for event in events.try_iter() {
                 match event {
@@ -365,6 +374,7 @@ impl Video {
                         self.track_info = Default::default();
                         self.track = (item.media_type == "Audio").then(|| item.clone());
                         self.minimized &= self.track.is_some();
+                        self.next_dismissed = false;
                         #[cfg(windows)]
                         {
                             component::Theme::global_mut(cx).tokens.background = if self.track.is_some() {
@@ -410,6 +420,7 @@ impl Video {
                         self.skip = None;
                         self.player.set_subtitle_delay(0.);
                     }
+                    SessionEvent::Playing(_) => started = true,
                     SessionEvent::Failed { message, .. } => {
                         self.error = Some(message);
                         self.closing = true;
@@ -429,10 +440,16 @@ impl Video {
                         sync.send("NextItem", json!({"PlaylistItemId":sync.entry}));
                     }
                     self.completed = true;
+                    self.unattended += 1;
                 }
                 MpvEvent::Closed => self.closing = true,
                 _ => (),
             }
+        }
+        let limit = self.store.get().playback.ask_after_episodes;
+        if started && limit > 0 && self.unattended >= limit && self.sync.is_none() {
+            self.asking = true;
+            self.player.set_paused(true);
         }
         for event in self.control_events.try_iter().collect::<Vec<_>>() {
             let state = self.player.state();
@@ -502,6 +519,7 @@ impl Video {
         if window.mouse_position() != self.mouse {
             self.mouse = window.mouse_position();
             self.active = Instant::now();
+            self.unattended = 0;
         }
         let state = self.player.state();
         if state.loaded
@@ -582,6 +600,23 @@ impl Video {
         }
         let limit = (f32::from(window.rem_size() * 16.) * window.scale_factor()) as u32;
         let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        let playback = &self.store.get().playback;
+        let ending = state.loaded && state.duration.is_some_and(|total| total - state.position <= 30.);
+        let next = now
+            .as_ref()
+            .filter(|now| {
+                ending
+                    && playback.next_episode_popup
+                    && playback.auto_play_next
+                    && !self.next_dismissed
+                    && self.sync.is_none()
+                    && now.item.kind == "Episode"
+            })
+            .and_then(|_| self.session.as_ref()?.up_next());
+        if self.next.as_ref().map(|item| &item.id) != next.as_ref().map(|item| &item.id) {
+            self.next = next;
+            cx.notify();
+        }
         let preview = self.seek_hover.zip(client).zip(now).and_then(|((ratio, client), now)| {
             let sizes = now.item.trickplay.get(&now.source.id)?.values();
             let info = sizes
@@ -619,7 +654,7 @@ impl Video {
             || !state.loaded
             || self.skip.is_some();
         if visible != self.controls_visible
-            || ((visible || self.stats)
+            || ((visible || self.stats || self.next.is_some())
                 && self.last_controls.as_ref().is_none_or(|(at, previous)| {
                     state.paused != previous.paused
                         || state.loaded != previous.loaded
@@ -708,6 +743,8 @@ impl Video {
         let state = self.player.state();
         let settings = self.store.get();
         self.active = Instant::now();
+        self.unattended = 0;
+        self.asking = false;
         let key = match key {
             "n" => "next",
             "p" => "previous",
@@ -1371,6 +1408,86 @@ impl Video {
                         )),
                     ),
                 ));
+        }
+        if let Some(next) = &self.next {
+            let left = (state.duration.unwrap_or_default() - state.position).max(0.);
+            let title = match (next.parent_index_number, next.index_number) {
+                (Some(season), Some(episode)) => format!("S{season:02}E{episode:02} - {}", next.name),
+                _ => next.name.clone(),
+            };
+            view = view.child(
+                div().flex().justify_end().p_4().child(
+                    div()
+                        .max_w(rems(26.))
+                        .rounded_lg()
+                        .bg(rgba(0x090b10eb))
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().opacity(0.8).child(format!("Next episode in {left:.0}s")))
+                        .child(div().truncate().text_lg().child(title))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(super::ui::button("play-next", "Play now").bg(rgb(0x007da9)).on_click(
+                                    cx.listener(|app, _, window, cx| {
+                                        if let Some(video) = app.video.as_mut() {
+                                            video.key("next", window);
+                                            cx.notify();
+                                        }
+                                    }),
+                                ))
+                                .child(super::ui::button("dismiss-next", "Hide").on_click(cx.listener(
+                                    |app, _, _, cx| {
+                                        if let Some(video) = app.video.as_mut() {
+                                            video.next_dismissed = true;
+                                            cx.notify();
+                                        }
+                                    },
+                                ))),
+                        ),
+                ),
+            );
+        }
+        if self.asking {
+            view = view.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgba(0x00000099))
+                    .occlude()
+                    .child(
+                        div()
+                            .rounded_lg()
+                            .bg(rgb(0x090b10))
+                            .p_6()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_4()
+                            .child(div().text_xl().child("Still watching?"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .children([("space", "Continue"), ("stop", "Stop")].map(|(key, label)| {
+                                        super::ui::button(key, label)
+                                            .when(key == "space", |d| d.bg(rgb(0x007da9)))
+                                            .on_click(cx.listener(move |app, _, window, cx| {
+                                                if let Some(video) = app.video.as_mut() {
+                                                    video.key(key, window);
+                                                    cx.notify();
+                                                }
+                                            }))
+                                    })),
+                            ),
+                    ),
+            );
         }
         if self.stats {
             let now = self.session.as_ref().and_then(PlaybackSession::now_playing);

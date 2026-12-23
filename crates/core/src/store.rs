@@ -127,6 +127,8 @@ pub struct Playback {
     pub muted: bool,
     pub remote_control: bool,
     pub auto_play_next: bool,
+    pub next_episode_popup: bool,
+    pub ask_after_episodes: u32,
     pub cinema_mode: bool,
     pub skip: BTreeMap<String, SkipMode>,
     #[serde(rename = "seek_backward")]
@@ -158,6 +160,8 @@ impl Default for Playback {
             muted: false,
             remote_control: false,
             auto_play_next: true,
+            next_episode_popup: true,
+            ask_after_episodes: 0,
             cinema_mode: false,
             skip: [
                 ("Intro", SkipMode::Ask),

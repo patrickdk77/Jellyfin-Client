@@ -2981,6 +2981,31 @@ impl Render for Desktop {
                                 )
                                 .child(
                                     Self::media_selector(
+                                        "Next episode popup",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.playback.next_episode_popup,
+                                        |app, v| app.store.update(|s| s.playback.next_episode_popup = v),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Ask if still watching",
+                                        vec![
+                                            (0, "Never".into()),
+                                            (2, "After 2 episodes".into()),
+                                            (3, "After 3 episodes".into()),
+                                            (5, "After 5 episodes".into()),
+                                        ],
+                                        settings.playback.ask_after_episodes,
+                                        |app, v| app.store.update(|s| s.playback.ask_after_episodes = v),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
                                         "Subtitles",
                                         vec![
                                             (SubtitleMode::Default, "Default".into()),

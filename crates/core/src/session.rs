@@ -246,6 +246,15 @@ impl PlaybackSession {
         self.shared.queue(|queue| queue.clone())
     }
 
+    pub fn up_next(&self) -> Option<Item> {
+        self.shared.queue(|queue| {
+            queue
+                .peek_next()
+                .filter(|_| queue.repeat != Repeat::One)
+                .map(|entry| entry.item.clone())
+        })
+    }
+
     pub fn edit_queue(&self, change: impl FnOnce(&mut Queue)) {
         let moved = self.shared.queue(|queue| {
             let before = queue.current().map(|entry| entry.id);
