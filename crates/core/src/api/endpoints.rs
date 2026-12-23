@@ -385,6 +385,48 @@ impl Client {
         self.page("Studios", query)
     }
 
+    pub fn item_collections(&self, id: &str) -> Result<Vec<Item>> {
+        let user = self.user_id()?;
+        if let Some(index) = self.inner.collections.load_full()
+            && index.user == user
+            && index.created.elapsed() < Duration::from_secs(900)
+        {
+            return Ok(index.items.get(id).cloned().unwrap_or_default());
+        }
+        match self.page(&format!("Items/{id}/Collections"), &ItemsQuery::default()) {
+            Ok(page) => return Ok(page.items),
+            Err(Error::NotFound) => {}
+            Err(err) => return Err(err),
+        }
+        let mut index = CollectionIndex {
+            user,
+            created: std::time::Instant::now(),
+            items: Default::default(),
+        };
+        for collection in self.collections(&ItemsQuery::default())?.items {
+            let children: ItemsPage = self.get(
+                "Items",
+                &[
+                    ("parentId", &collection.id),
+                    ("userId", &index.user),
+                    ("enableImages", "false"),
+                    ("enableUserData", "false"),
+                    ("enableTotalRecordCount", "false"),
+                ],
+            )?;
+            for child in children.items {
+                index
+                    .items
+                    .entry(child.id.clone())
+                    .or_default()
+                    .push(collection.clone());
+            }
+        }
+        let result = index.items.get(id).cloned().unwrap_or_default();
+        self.inner.collections.store(Some(Arc::new(index)));
+        Ok(result)
+    }
+
     pub fn collections(&self, query: &ItemsQuery) -> Result<ItemsPage> {
         self.items(&ItemsQuery {
             types: vec!["BoxSet".to_owned()],

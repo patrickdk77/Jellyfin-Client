@@ -94,11 +94,18 @@ impl fmt::Debug for Session {
     }
 }
 
+struct CollectionIndex {
+    user: String,
+    created: std::time::Instant,
+    items: std::collections::HashMap<String, Vec<Item>>,
+}
+
 struct Inner {
     agent: Agent,
     base: Url,
     device_id: String,
     session: ArcSwapOption<Session>,
+    collections: ArcSwapOption<CollectionIndex>,
 }
 
 #[derive(Clone)]
@@ -173,6 +180,7 @@ impl Client {
                 base,
                 device_id: device_id.to_owned(),
                 session: ArcSwapOption::empty(),
+                collections: ArcSwapOption::empty(),
             }),
         }
     }
@@ -230,6 +238,7 @@ impl Client {
 
     pub fn set_session(&self, session: Option<Session>) {
         self.inner.session.store(session.map(Arc::new));
+        self.inner.collections.store(None);
     }
 
     pub fn user_id(&self) -> Result<String> {

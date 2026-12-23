@@ -323,28 +323,48 @@ impl Page {
                     return Ok(content);
                 }
                 let (title, items) = match item.kind.as_str() {
-                    "Series" => {
+                    "Series" | "Movie" => {
                         std::thread::scope(|scope| {
-                            let next = scope.spawn(|| client.next_up(Some(id), 1));
                             let similar = scope.spawn(|| client.similar(id, 16));
-                            let mut seasons = client.seasons(id).unwrap_or_default();
-                            for season in &mut seasons {
-                                season.series_id = Some(id.clone());
-                                season.series_primary_image_tag = item.image_tags.get("Primary").cloned();
+                            let collections = scope.spawn(|| client.item_collections(id));
+                            if item.kind == "Series" {
+                                let next = scope.spawn(|| client.next_up(Some(id), 1));
+                                let mut seasons = client.seasons(id).unwrap_or_default();
+                                for season in &mut seasons {
+                                    season.series_id = Some(id.clone());
+                                    season.series_primary_image_tag = item.image_tags.get("Primary").cloned();
+                                }
+                                if let Ok(Ok(items)) = next.join()
+                                    && !items.is_empty()
+                                {
+                                    content.rows.push(("Next Up".into(), items));
+                                }
+                                if !seasons.is_empty() {
+                                    content.rows.push(("Seasons".into(), seasons));
+                                }
                             }
-                            if let Ok(Ok(items)) = next.join()
-                                && !items.is_empty()
-                            {
-                                content.rows.push(("Next Up".into(), items));
+                            if !publish(&content) {
+                                return;
                             }
-                            if !seasons.is_empty() {
-                                content.rows.push(("Seasons".into(), seasons));
-                            }
-                            if publish(&content)
-                                && let Ok(Ok(items)) = similar.join()
+                            if let Ok(Ok(items)) = similar.join()
                                 && !items.is_empty()
                             {
                                 content.rows.push(("More Like This".into(), items));
+                                if !publish(&content) {
+                                    return;
+                                }
+                            }
+                            if let Ok(Ok(items)) = collections.join()
+                                && !items.is_empty()
+                            {
+                                content.rows.insert(
+                                    content
+                                        .rows
+                                        .iter()
+                                        .position(|row| row.0 == "More Like This")
+                                        .unwrap_or(content.rows.len()),
+                                    ("Collections".into(), items),
+                                );
                             }
                         });
                         return Ok(content);
@@ -358,7 +378,7 @@ impl Page {
                     }
                     "Playlist" => ("Playlist", client.playlist_items(id)?),
                     "MusicArtist" => ("Albums", client.albums(Some(id), &ItemsQuery::default())?.items),
-                    _ if item.is_folder => (
+                    _ if item.is_folder || item.kind == "BoxSet" => (
                         "Items",
                         client
                             .items(&ItemsQuery {

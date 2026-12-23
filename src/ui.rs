@@ -670,7 +670,11 @@ impl Desktop {
         {
             meta.push(format!("★ {score:.1}"))
         }
-        let centered = self.styles.elegant && matches!(item.kind.as_str(), "Movie" | "Series" | "Episode" | "Season");
+        let scale = window.rem_size() / px(16.);
+        let width = f32::from(window.viewport_size().width) / scale;
+        let classic = ui.classic_details && matches!(item.kind.as_str(), "Movie" | "Series");
+        let centered =
+            !classic && self.styles.elegant && matches!(item.kind.as_str(), "Movie" | "Series" | "Episode" | "Season");
         let mut actions = div()
             .flex()
             .flex_wrap()
@@ -895,7 +899,6 @@ impl Desktop {
                         }),
                 ),
         );
-        let scale = window.rem_size() / px(16.);
         let wide = item.kind == "Episode";
         let backdrop = item.backdrop_image_tags.first().map(|tag| (&item.id, tag)).or_else(|| {
             item.parent_backdrop_item_id
@@ -916,31 +919,59 @@ impl Desktop {
             .items_end()
             .gap_6()
             .when(centered, |d| d.justify_center());
+        if classic {
+            hero = hero
+                .items_start()
+                .gap_8()
+                .pt_10()
+                .when(width < 640., |d| d.flex_col().items_center().gap_4());
+        }
         if let Some((id, tag)) = backdrop {
-            hero = hero.min_h(px(
-                (f32::from(window.viewport_size().height) * 0.69).clamp(360. * scale, 760. * scale)
-            ));
+            if !classic {
+                hero = hero.min_h(px(
+                    (f32::from(window.viewport_size().height) * 0.69).clamp(360. * scale, 760. * scale)
+                ));
+            }
             if let Some(image) = self
                 .detail_url(id, tag, ImageKind::Backdrop, 1920)
                 .and_then(|url| self.artwork(url))
             {
-                hero = hero
+                let backdrop_layer = div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .when_else(classic, |d| d.h(rems(17.)), |d| d.h_full())
                     .child(img(image).absolute().inset_0().size_full().object_fit(ObjectFit::Cover))
-                    .child(div().absolute().inset_0().bg(linear_gradient(
-                        180.,
-                        linear_color_stop(rgba(0x03061030), 0.),
-                        linear_color_stop(
-                            self.styles.custom_color("background").unwrap_or(rgba(if centered {
-                                0x111827ff
-                            } else {
-                                0x08090aff
-                            })),
-                            1.,
-                        ),
-                    )));
+                    .child(
+                        div().absolute().inset_0().bg(linear_gradient(
+                            180.,
+                            linear_color_stop(rgba(if classic { 0x030610a0 } else { 0x03061030 }), 0.),
+                            linear_color_stop(
+                                self.styles
+                                    .custom_color("background")
+                                    .unwrap_or(rgba(if self.styles.elegant { 0x111827ff } else { 0x08090aff })),
+                                1.,
+                            ),
+                        )),
+                    );
+                hero = hero.child(backdrop_layer);
             }
         }
-        if !centered && window.viewport_size().width > px(720.) * scale {
+        if classic {
+            let poster = if width < 640. {
+                (width * 0.42).min(180.)
+            } else {
+                (width * 0.24).min(320.)
+            };
+            hero = hero.child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(poster * scale))
+                    .h(px(poster * 1.5 * scale))
+                    .child(self.picture(&item, false, None)),
+            );
+        } else if !centered && window.viewport_size().width > px(720.) * scale {
             hero = hero.child(
                 div()
                     .flex_shrink_0()
@@ -957,7 +988,7 @@ impl Desktop {
             .flex_col()
             .gap_3()
             .when(centered, |d| d.items_center().text_center());
-        let logo = logo.filter(|_| !wide).and_then(|(id, tag)| {
+        let logo = logo.filter(|_| !wide && !classic).and_then(|(id, tag)| {
             self.detail_url(id, tag, ImageKind::Logo, 720)
                 .and_then(|url| self.artwork(url))
         });
@@ -1012,8 +1043,19 @@ impl Desktop {
         info = info
             .child(div().text_color(rgb(0xe0e5eb)).child(meta.join("    ")))
             .child(actions);
-        let mut page = div()
-            .child(hero.child(info))
+        let (layout, mut page) = if classic {
+            (
+                Some(hero),
+                div()
+                    .relative()
+                    .min_w_0()
+                    .when_else(width >= 640., |d| d.flex_1().pt_12(), |d| d.w_full())
+                    .child(info.flex_none().w_full()),
+            )
+        } else {
+            (None, div().child(hero.child(info)))
+        };
+        page = page
             .when(!selectors.is_empty(), |d| {
                 let tracks = div().mt_4().flex().flex_col().gap_2().children(selectors);
                 if centered {
@@ -1021,6 +1063,11 @@ impl Desktop {
                 } else {
                     d.child(tracks)
                 }
+            })
+            .when(classic, |d| {
+                d.when_some(item.taglines.iter().find(|t| !t.trim().is_empty()), |d, t| {
+                    d.child(div().mt_4().font_weight(FontWeight::MEDIUM).child(t.clone()))
+                })
             })
             .when(show("Description"), |d| {
                 let overview = item.overview.as_deref().map(str::trim).filter(|text| !text.is_empty());
@@ -1101,7 +1148,10 @@ impl Desktop {
                 .when(centered, |d| d.justify_center())
                 .child(credits.max_w_full()),
         );
-        page
+        match layout {
+            Some(hero) => hero.child(page),
+            None => page,
+        }
     }
     fn library(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut index_bar = None;
@@ -1388,7 +1438,8 @@ impl Desktop {
         let previous_rows = self.shelves.len();
         self.shelves.resize_with(rows.len(), ScrollHandle::new);
         for (index, (name, items)) in rows.iter().enumerate() {
-            let recommendations = name == "More Like This" && self.content.item.is_some();
+            let recommendations =
+                matches!(name.as_str(), "More Like This" | "Collections") && self.content.item.is_some();
             if recommendations {
                 view = view.children(cast_section.take());
             }
@@ -2161,6 +2212,16 @@ impl Render for Desktop {
                         let panel = match section {
                             Details => panel
                                 .child(div().text_2xl().mb_3().child("Details"))
+                                .child(
+                                    Self::media_selector(
+                                        "Movie and show layout",
+                                        vec![(false, "Theme default".into()), (true, "Classic poster".into())],
+                                        settings.ui.classic_details,
+                                        |app, classic| app.store.update(|s| s.ui.classic_details = classic),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
                                 .child(
                                     Self::media_selector(
                                         "Actions",

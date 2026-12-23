@@ -71,6 +71,29 @@ pub(crate) fn signed_in(base: &str) -> Client {
 }
 
 #[test]
+fn item_collections_use_the_signed_in_user_and_cache_legacy_membership() {
+    for legacy in [false, true] {
+        let (base, log) = fake_server(move |line, _| {
+            assert!(line.contains("userId=u1"));
+            if line.contains("/Items/movie/Collections?") && legacy {
+                return reply("404 Not Found", "");
+            }
+            if line.contains("parentId=box") {
+                return reply("200 OK", r#"{"Items":[{"Id":"movie"}]}"#);
+            }
+            assert!(line.contains("/Items/movie/Collections?") || line.contains("includeItemTypes=BoxSet"));
+            reply("200 OK", r#"{"Items":[{"Id":"box","Type":"BoxSet"}]}"#)
+        });
+        let client = signed_in(&base);
+        assert_eq!(client.item_collections("movie").unwrap()[0].id, "box");
+        if legacy {
+            assert!(client.item_collections("other").unwrap().is_empty());
+        }
+        assert_eq!(log.lock().unwrap().len(), if legacy { 3 } else { 1 });
+    }
+}
+
+#[test]
 fn profile_changes_use_the_signed_in_user() {
     let (base, log) = fake_server(|_, _| reply("204 No Content", ""));
     let client = signed_in(&base);
