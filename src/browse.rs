@@ -1,4 +1,4 @@
-use jfc_core::api::{Client, ImageKind, ImageOptions, Item, ItemsQuery, Result};
+use jfc_core::api::{Client, ImageKind, ImageOptions, Item, ItemData, ItemsQuery, Result};
 use jfc_core::store::EpisodeArtwork;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -16,6 +16,7 @@ pub enum Page {
     Search(String),
     Library(String, String, LibraryOptions),
     Details(String),
+    Extras(String, String),
     Themes,
     Plugins,
     Settings,
@@ -253,6 +254,7 @@ impl Page {
             Self::Search(_) => "search",
             Self::Library(..) => "library",
             Self::Details(_) => "details",
+            Self::Extras(..) => "extras",
             Self::Themes => "themes",
             Self::Plugins => "plugins",
             Self::Settings => "settings",
@@ -419,12 +421,19 @@ impl Page {
                             if !publish(&content) {
                                 return;
                             }
-                            for (label, task) in [("Trailers", trailers), ("Special Features", extras)] {
-                                if let Some(Ok(Ok(items))) = task.map(|t| t.join())
-                                    && !items.is_empty()
-                                {
-                                    content.rows.push((label.into(), items));
+                            let mut groups = Vec::new();
+                            for (label, task, remote) in [
+                                ("Trailers", trailers, !item.remote_trailers.is_empty()),
+                                ("Special Features", extras, false),
+                            ] {
+                                let first = task.and_then(|t| t.join().ok()?.ok()?.into_iter().next());
+                                if first.is_some() || remote {
+                                    let still = first.filter(|video| video.image_tags.contains_key("Primary"));
+                                    groups.push(extras_card(label, still.as_ref().unwrap_or(&item)));
                                 }
+                            }
+                            if !groups.is_empty() {
+                                content.rows.push(("Extras".into(), groups));
                             }
                             if let Ok(Ok(items)) = similar.join()
                                 && !items.is_empty()
@@ -475,6 +484,45 @@ impl Page {
                 if !items.is_empty() {
                     content.rows.push((title.into(), items))
                 }
+                if !item.remote_trailers.is_empty() {
+                    content
+                        .rows
+                        .push(("Extras".into(), vec![extras_card("Trailers", &item)]));
+                }
+            }
+            Self::Extras(id, group) => {
+                let items = if group == "Trailers" {
+                    let item = client.item(id)?;
+                    let mut items = if item.local_trailer_count > 0 {
+                        client.local_trailers(id)?
+                    } else {
+                        Vec::new()
+                    };
+                    for (i, link) in item.remote_trailers.iter().enumerate() {
+                        if url::Url::parse(&link.url).is_ok_and(|url| matches!(url.scheme(), "https" | "http")) {
+                            items.push(Item {
+                                data: ItemData {
+                                    id: item.id.clone(),
+                                    name: if link.name.trim().is_empty() {
+                                        format!("Trailer {}", i + 1)
+                                    } else {
+                                        link.name.clone()
+                                    },
+                                    kind: "RemoteTrailer".into(),
+                                    image_tags: item.image_tags.clone(),
+                                    backdrop_image_tags: item.backdrop_image_tags.clone(),
+                                    external_urls: vec![link.clone()],
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    items
+                } else {
+                    client.special_features(id)?
+                };
+                content.rows.push((group.clone(), items));
             }
             Self::SyncPlay => content.server_data = client.request("GET", "SyncPlay/List", &[], None)?,
             Self::Editor(editor, _) => {
@@ -614,7 +662,41 @@ fn overview_text(source: String) -> String {
     text.trim().to_owned()
 }
 
+fn extras_card(label: &str, source: &Item) -> Item {
+    Item {
+        data: ItemData {
+            id: source.id.clone(),
+            name: label.into(),
+            kind: "Extras".into(),
+            image_tags: source.image_tags.clone(),
+            backdrop_image_tags: source.backdrop_image_tags.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 pub fn artwork(client: &Client, item: &Item, wide: bool, preference: EpisodeArtwork) -> Option<String> {
+    if item.kind == "RemoteTrailer"
+        && let Some(url) = item
+            .external_urls
+            .first()
+            .and_then(|link| url::Url::parse(&link.url).ok())
+        && let Some(video) = match url.host_str().unwrap_or_default().trim_start_matches("www.") {
+            "youtube.com" | "m.youtube.com" => url
+                .query_pairs()
+                .find(|(key, _)| key == "v")
+                .map(|(_, id)| id.into_owned()),
+            "youtu.be" => Some(url.path().trim_start_matches('/').to_owned()),
+            _ => None,
+        }
+        && !video.is_empty()
+        && video
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Some(format!("https://i.ytimg.com/vi/{video}/mqdefault.jpg"));
+    }
     let preferred = match preference {
         EpisodeArtwork::Still => None,
         EpisodeArtwork::Backdrop => item
@@ -643,7 +725,10 @@ pub fn artwork(client: &Client, item: &Item, wide: bool, preference: EpisodeArtw
         && let Some(series) = &item.series_id
     {
         (series, ImageKind::Primary, item.series_primary_image_tag.as_ref())
-    } else if wide && item.kind == "Episode" && item.image_tags.contains_key("Primary") {
+    } else if wide
+        && matches!(item.kind.as_str(), "Episode" | "Trailer" | "Video")
+        && item.image_tags.contains_key("Primary")
+    {
         (&item.id, ImageKind::Primary, item.image_tags.get("Primary"))
     } else if wide && !item.backdrop_image_tags.is_empty() {
         (&item.id, ImageKind::Backdrop, item.backdrop_image_tags.first())
@@ -730,6 +815,38 @@ mod tests {
         assert_eq!(result.item.unwrap().overview.as_deref(), Some("First\nSecond"));
         assert_eq!(result.rows[0].0, "More from Season 2");
         assert_eq!(result.rows[0].1[1].id, "e");
+    }
+
+    #[test]
+    fn remote_trailers_use_youtube_thumbnails() {
+        let client = Client::new("http://127.0.0.1:1", "test").unwrap();
+        for (url, expected) in [
+            (
+                "https://www.youtube.com/watch?v=a-B_1",
+                "https://i.ytimg.com/vi/a-B_1/mqdefault.jpg",
+            ),
+            (
+                "https://youtu.be/a-B_1?t=3",
+                "https://i.ytimg.com/vi/a-B_1/mqdefault.jpg",
+            ),
+            ("https://www.youtube.com/watch?v=../x", "http://127.0.0.1:1/"),
+            ("https://vimeo.com/1", "http://127.0.0.1:1/"),
+        ] {
+            let item = Item {
+                data: ItemData {
+                    id: "m".into(),
+                    kind: "RemoteTrailer".into(),
+                    external_urls: vec![jfc_core::api::ExternalUrl {
+                        url: url.into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let art = artwork(&client, &item, true, EpisodeArtwork::Still).unwrap();
+            assert!(art.starts_with(expected), "{art}");
+        }
     }
 
     #[test]

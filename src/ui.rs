@@ -1194,28 +1194,6 @@ impl Desktop {
                 })
             })
             .child(self.plugins.slot("details", Some(&item), cx));
-        if !item.remote_trailers.is_empty() {
-            let mut trailers = div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .mt_2()
-                .when(centered, |d| d.justify_center());
-            for (i, link) in item.remote_trailers.iter().enumerate() {
-                if let Ok(url) = url::Url::parse(&link.url)
-                    && matches!(url.scheme(), "https" | "http")
-                {
-                    trailers = trailers.child(
-                        button(
-                            ("trailer", i),
-                            format!("Trailer {} ({})", i + 1, url.host_str().unwrap_or_default()),
-                        )
-                        .on_click(move |_, _, cx| cx.open_url(url.as_str())),
-                    );
-                }
-            }
-            page = page.child(trailers);
-        }
         if show("Provider links") {
             let mut links = div()
                 .mt_2()
@@ -1664,7 +1642,7 @@ impl Desktop {
                 || season_row
                 || matches!(
                     name.as_str(),
-                    "Continue Watching" | "Next Up" | "Episodes" | "Trailers" | "Special Features"
+                    "Continue Watching" | "Next Up" | "Episodes" | "Extras" | "Trailers" | "Special Features"
                 );
             if season_row
                 && index >= previous_rows
@@ -1765,6 +1743,12 @@ impl Desktop {
                         })
                         .into_any_element()
                 };
+                let extras = item.kind == "Extras";
+                let trailer = item
+                    .external_urls
+                    .first()
+                    .filter(|_| item.kind == "RemoteTrailer")
+                    .map(|link| link.url.clone());
                 let square = matches!(item.kind.as_str(), "Audio" | "MusicAlbum" | "MusicArtist");
                 let image_width = if square && list { 72. } else { image_width };
                 let picture = self.picture(item, wide, Some((index, n, cx)));
@@ -1870,6 +1854,10 @@ impl Desktop {
                             }
                         } else if library {
                             app.go(Page::Library(id.clone(), title.clone(), Default::default()), cx)
+                        } else if let Some(url) = &trailer {
+                            cx.open_url(url)
+                        } else if extras && let Page::Details(parent) = &app.page {
+                            app.go(Page::Extras(parent.clone(), title.clone()), cx)
                         } else {
                             app.open(id.clone(), cx)
                         }
