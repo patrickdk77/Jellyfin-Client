@@ -166,6 +166,22 @@ model! {
         play_session_id: String,
         error_code: Option<String>,
     }
+    SessionInfo {
+        play_state: PlayState,
+        transcoding_info: Option<TranscodingInfo>,
+    }
+    PlayState {
+        media_source_id: Option<String>,
+    }
+    TranscodingInfo {
+        audio_codec: String,
+        video_codec: String,
+        container: String,
+        is_video_direct: bool,
+        is_audio_direct: bool,
+        hardware_acceleration_type: Option<String>,
+        transcode_reasons: Vec<String>,
+    }
     MediaSegment {
         id: String,
         item_id: String,

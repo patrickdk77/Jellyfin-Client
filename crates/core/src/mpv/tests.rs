@@ -293,6 +293,36 @@ fn a_segmented_stream_starts_at_the_wanted_time() {
 }
 
 #[test]
+#[ignore = "needs libmpv and ffmpeg"]
+fn a_second_file_of_the_same_size_keeps_the_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = clip(dir.path());
+    let sound = dir.path().join("sound.mka");
+    let mut ffmpeg = Command::new("ffmpeg");
+    let done = ffmpeg
+        .args(["-v", "error", "-i"])
+        .arg(&clip)
+        .args(["-vn", "-sn"])
+        .arg(&sound);
+    assert!(done.status().unwrap().success());
+    let load = |path: &Path| Load {
+        url: path.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let player = quiet_player();
+    player.load(load(&clip));
+    let first = until(&player, |state| state.width > 0 && state.position > 0.3);
+    player.load(load(&clip));
+    let second = until(&player, |state| state.loaded && state.position > 1.0);
+    assert_eq!((second.width, second.height), (first.width, first.height));
+    player.load(load(&sound));
+    until(&player, |state| {
+        state.loaded && state.position > 0.3 && state.width == 0
+    });
+    assert!(player.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
 #[ignore = "network and libmpv"]
 fn tls_certificates_are_checked() {
     let dir = tempfile::tempdir().unwrap();

@@ -810,6 +810,10 @@ impl Client {
             .map(drop)
     }
 
+    pub fn sessions(&self) -> Result<Vec<SessionInfo>> {
+        self.get("Sessions", &[("deviceId", self.device_id())])
+    }
+
     pub fn stop_transcode(&self, play_session_id: &str) -> Result<()> {
         let query = [("deviceId", self.device_id()), ("playSessionId", play_session_id)];
         self.call(Method::DELETE, "Videos/ActiveEncodings", &query, None)

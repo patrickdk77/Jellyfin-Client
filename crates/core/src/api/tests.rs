@@ -884,3 +884,17 @@ fn native_account_library_and_server_actions_use_admin_routes() {
     assert!(writes[7].starts_with("POST /stable/System/Restart "));
     assert!(writes[8].starts_with("POST /stable/System/Shutdown "));
 }
+
+#[test]
+fn asks_for_the_sessions_of_this_device() {
+    let (base, log) = fake_server(|_, _| {
+        reply(
+            "200 OK",
+            &json!([{ "PlayState": { "MediaSourceId": "s" }, "TranscodingInfo": null }]).to_string(),
+        )
+    });
+    let sessions = signed_in(&base).sessions().unwrap();
+    assert_eq!(sessions[0].play_state.media_source_id.as_deref(), Some("s"));
+    assert!(sessions[0].transcoding_info.is_none());
+    assert!(log.lock().unwrap()[0].starts_with("GET /stable/Sessions?deviceId=device "));
+}
