@@ -24,6 +24,8 @@ const names = new Map([
 ]);
 
 function updateLabels() {
+    const plugins = document.getElementById("plugins-subheader");
+    if (plugins && plugins.textContent !== "Server extensions") plugins.textContent = "Server extensions";
     for (const [route, title] of names) {
         const links = document.querySelectorAll(`a[href="${route}"] .MuiListItemText-primary`);
         for (const link of links) {

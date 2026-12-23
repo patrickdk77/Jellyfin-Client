@@ -28,7 +28,12 @@ impl Desktop {
             "ManualAddress":client.base_url().as_str().trim_end_matches('/')
         }});
         let result = std::env::current_exe().and_then(|exe| {
-            let mut child = Command::new(exe).arg("--server-window").stdin(Stdio::piped()).spawn()?;
+            let mut command = Command::new(exe);
+            #[cfg(windows)]
+            let profile = tempfile::tempdir()?;
+            #[cfg(windows)]
+            command.env("WEBVIEW2_USER_DATA_FOLDER", profile.path());
+            let mut child = command.arg("--server-window").stdin(Stdio::piped()).spawn()?;
             let mut input = child.stdin.take().unwrap();
             writeln!(input, "{credentials}")?;
             cx.spawn(async move |this, cx| {
@@ -38,6 +43,8 @@ impl Desktop {
                         status => break status,
                     }
                 };
+                #[cfg(windows)]
+                drop(profile);
                 if !matches!(status, Ok(Some(s)) if s.success()) {
                     let _ = this.update(cx, |app, cx| {
                         app.notice = "Could not open the server window. Check the system webview installation.".into();
