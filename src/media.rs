@@ -465,7 +465,7 @@ impl Desktop {
                                 return Err("Library changed".into());
                             }
                             let page = client
-                                .items(&options.query(&parent, items.len()))
+                                .page(options.path(), &options.query(&parent, items.len()))
                                 .map_err(|e| e.to_string())?;
                             if page.items.is_empty() {
                                 break;
@@ -593,7 +593,7 @@ impl Desktop {
                             ("Ended", "Ended"),
                             ("Unreleased", "Unreleased"),
                         ],
-                        ("Video", Some("Movie")) => &[
+                        ("Video", Some("Movie" | "Episode")) => &[
                             ("is4K=true", "4K"),
                             ("isHd=true", "HD"),
                             ("isHd=false", "SD"),

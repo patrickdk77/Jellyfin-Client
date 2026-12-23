@@ -1296,9 +1296,36 @@ impl Desktop {
             .px_8()
             .pb_8();
         if let Page::Library(_, _, options) = &self.page {
+            let tab = options.tab();
+            if !tab.is_empty() {
+                let mut tabs = div().flex().flex_wrap().gap_2().pt_3();
+                for (i, &label) in options.tabs().iter().enumerate() {
+                    tabs = tabs.child(
+                        button(("section-tab", i), label)
+                            .h_8()
+                            .text_sm()
+                            .rounded_full()
+                            .bg(transparent_black())
+                            .when(options.tab == i, |d| self.styles.accent(d.bg(rgb(0x007da5))))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Page::Library(_, _, options) = &mut app.page {
+                                    *options = browse::LibraryOptions {
+                                        kind: std::mem::take(&mut options.kind),
+                                        tab: i,
+                                        ..Default::default()
+                                    };
+                                    app.offset = 0;
+                                    app.reload(cx);
+                                }
+                            })),
+                    );
+                }
+                view = view.child(tabs);
+            }
+            let playable = !matches!(tab, "Suggestions" | "Upcoming" | "Genres" | "Studios");
             let mut toolbar = div().flex().flex_wrap().items_center().gap_2().pt_3();
             let total = self.content.total;
-            let size = self.content.rows.first().map_or(0, |r| r.1.len());
+            let size = self.content.rows.iter().map(|r| r.1.len()).sum::<usize>();
             let number = |n: usize| {
                 let mut text = n.to_string();
                 for index in (1..=text.len().saturating_sub(3)).rev().step_by(3) {
@@ -1359,7 +1386,10 @@ impl Desktop {
                 .py_1()
                 .text_sm()
                 .child(format!("{range} of {}", number(total)));
-            toolbar = toolbar.child(count).child(div().flex_1()).child(play);
+            toolbar = toolbar
+                .child(count)
+                .child(div().flex_1())
+                .children(playable.then_some(play));
             for (name, icon, choices, selected) in [
                 (
                     "Filter",
@@ -1391,7 +1421,10 @@ impl Desktop {
                     vec!["Grid", "List"],
                     usize::from(options.list),
                 ),
-            ] {
+            ]
+            .into_iter()
+            .filter(|_| playable)
+            {
                 let app = cx.weak_entity();
                 let descending = options.descending;
                 toolbar = toolbar.child(
@@ -1491,7 +1524,9 @@ impl Desktop {
                     |b| b.opacity(0.4),
                 ));
             }
-            view = view.child(toolbar);
+            if tab != "Suggestions" {
+                view = view.child(toolbar);
+            }
             let mut bar = div()
                 .flex()
                 .flex_col()
@@ -1520,15 +1555,17 @@ impl Desktop {
                         })),
                 );
             }
-            index_bar = Some(
-                div()
-                    .id("alphabet")
-                    .w_12()
-                    .h_full()
-                    .flex_shrink_0()
-                    .overflow_y_scroll()
-                    .child(bar),
-            );
+            if !matches!(tab, "Suggestions" | "Upcoming" | "Episodes" | "Songs") {
+                index_bar = Some(
+                    div()
+                        .id("alphabet")
+                        .w_12()
+                        .h_full()
+                        .flex_shrink_0()
+                        .overflow_y_scroll()
+                        .child(bar),
+                );
+            }
         }
         if self.page == Page::LiveTv {
             view = view.child(
@@ -1650,6 +1687,10 @@ impl Desktop {
             order.retain(|(_, (name, _))| place(name).is_some());
             order.sort_by_key(|(_, (name, _))| place(name));
         }
+        let tab = match &self.page {
+            Page::Library(_, _, options) => options.tab(),
+            _ => "",
+        };
         for (index, (name, items)) in order {
             let recommendations =
                 matches!(name.as_str(), "More Like This" | "Collections") && self.content.item.is_some();
@@ -1664,6 +1705,7 @@ impl Desktop {
             let wide = live
                 || library
                 || season_row
+                || matches!(tab, "Upcoming" | "Studios")
                 || matches!(
                     name.as_str(),
                     "Continue Watching" | "Next Up" | "Episodes" | "Extras" | "Trailers" | "Special Features"
@@ -1677,9 +1719,11 @@ impl Desktop {
             }
             let scale = window.rem_size() / px(16.);
             let area = f32::from(window.viewport_size().width) / scale - if index_bar.is_some() { 112. } else { 64. };
-            let list = name == "Tracks"
-                || (name == "Episodes" && settings.ui.episode_list)
-                || matches!(&self.page,Page::Library(_,_,o) if o.list);
+            let list = match &self.page {
+                Page::Library(_, _, options) => options.list,
+                _ => name == "Tracks" || (name == "Episodes" && settings.ui.episode_list),
+            };
+            let shelf = home || season_row || recommendations || tab == "Suggestions";
             let columns = settings.ui.media_columns;
             let cols = match (library, columns) {
                 (true, Some(n)) => {
@@ -1695,7 +1739,7 @@ impl Desktop {
                 width
             };
             let mut row = div().id(("row", index)).flex().gap(rems(0.875)).py_2().when_else(
-                home || season_row || recommendations,
+                shelf,
                 |d| {
                     d.overflow_x_scroll()
                         .restrict_scroll_to_axis()
@@ -1744,7 +1788,9 @@ impl Desktop {
                     }
                     (first, (!second.0.trim().is_empty()).then_some(second))
                 } else {
-                    let years = if item.kind == "Series" {
+                    let years = if matches!(tab, "Songs" | "Albums") && item.album_artist.is_some() {
+                        item.album_artist.clone()
+                    } else if item.kind == "Series" {
                         browse::series_caption(item, home && name.starts_with("Latest ") && !settings.ui.hide_updated)
                     } else {
                         item.production_year.map(|v| v.to_string())
@@ -1774,7 +1820,15 @@ impl Desktop {
                     .first()
                     .filter(|_| item.kind == "RemoteTrailer")
                     .map(|link| link.url.clone());
-                let square = matches!(item.kind.as_str(), "Audio" | "MusicAlbum" | "MusicArtist");
+                let square = matches!(
+                    item.kind.as_str(),
+                    "Audio" | "MusicAlbum" | "MusicArtist" | "Genre" | "MusicGenre"
+                );
+                let facet = match item.kind.as_str() {
+                    "Genre" | "MusicGenre" => Some(0),
+                    "Studio" => Some(4),
+                    _ => None,
+                };
                 let image_width = if square && list { 72. } else { image_width };
                 let picture = self.picture(item, wide, Some((index, n, cx)));
                 let path = if wide {
@@ -1883,6 +1937,15 @@ impl Desktop {
                                 ..Default::default()
                             };
                             app.go(Page::Library(id.clone(), title.clone(), options), cx)
+                        } else if let Some(facet) = facet
+                            && let Page::Library(id, name, options) = &app.page
+                        {
+                            let mut options = browse::LibraryOptions {
+                                kind: options.kind.clone(),
+                                ..Default::default()
+                            };
+                            options.facets[facet] = title.clone();
+                            app.go(Page::Library(id.clone(), name.clone(), options), cx)
                         } else if let Some(url) = &trailer {
                             cx.open_url(url)
                         } else if extras && let Page::Details(parent) = &app.page {
@@ -1903,7 +1966,7 @@ impl Desktop {
                     "sectionTitle",
                 ),
             );
-            if !cfg!(target_os = "android") && (home || season_row || recommendations) && items.len() > cols as usize {
+            if !cfg!(target_os = "android") && shelf && items.len() > cols as usize {
                 for (id, glyph, direction) in [("previous", "\u{e76b}", 1.), ("next", "\u{e76c}", -1.)] {
                     let handle = self.shelves[index].clone();
                     heading = heading.child(icon(id, glyph).h_8().on_click(cx.listener(move |_, _, _, cx| {

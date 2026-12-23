@@ -30,6 +30,7 @@ pub enum Page {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LibraryOptions {
     pub kind: String,
+    pub tab: usize,
     pub filter: usize,
     pub facets: Box<[String; 10]>,
     pub list: bool,
@@ -175,10 +176,35 @@ pub fn series_caption(item: &Item, updated: bool) -> Option<String> {
 }
 
 impl LibraryOptions {
-    pub fn item_kind(&self) -> Option<&'static str> {
+    pub fn tabs(&self) -> &'static [&'static str] {
         match self.kind.as_str() {
-            "movies" => Some("Movie"),
-            "tvshows" => Some("Series"),
+            "movies" => &["Movies", "Suggestions", "Genres", "Studios"],
+            "tvshows" => &["Shows", "Suggestions", "Upcoming", "Episodes", "Genres", "Studios"],
+            "music" => &["Albums", "Suggestions", "Album artists", "Artists", "Songs", "Genres"],
+            _ => &[],
+        }
+    }
+
+    pub fn tab(&self) -> &'static str {
+        self.tabs().get(self.tab).copied().unwrap_or_default()
+    }
+
+    pub fn path(&self) -> &'static str {
+        match self.tab() {
+            "Album artists" => "Artists/AlbumArtists",
+            "Upcoming" => "Shows/Upcoming",
+            tab @ ("Artists" | "Genres" | "Studios") => tab,
+            _ => "Items",
+        }
+    }
+
+    pub fn item_kind(&self) -> Option<&'static str> {
+        match self.tab() {
+            "Movies" => Some("Movie"),
+            "Shows" => Some("Series"),
+            "Episodes" => Some("Episode"),
+            "Albums" => Some("MusicAlbum"),
+            "Songs" => Some("Audio"),
             _ => None,
         }
     }
@@ -192,6 +218,14 @@ impl LibraryOptions {
             limit: Some(PAGE_SIZE),
             ..Default::default()
         };
+        if matches!(self.tab(), "Episodes" | "Albums" | "Songs") {
+            query.recursive = true;
+        }
+        match self.tab() {
+            "Episodes" if self.sort == 0 => query.sort_by.insert(0, "SeriesSortName".into()),
+            "Songs" if self.sort == 0 => query.sort_by = vec!["Name".into()],
+            _ => {}
+        }
         if self.filter != 0 {
             query.filters.push(FILTERS[self.filter].1.into());
         }
@@ -213,8 +247,10 @@ impl LibraryOptions {
             query.extra.push((key.into(), value.into()));
             if n > 0 {
                 query.recursive = true;
-                query.types = self.item_kind().into_iter().map(str::to_owned).collect();
             }
+        }
+        if query.recursive {
+            query.types = self.item_kind().into_iter().map(str::to_owned).collect();
         }
         match self.letter {
             Some('#') => query.name_less_than = Some("A".into()),
@@ -271,6 +307,19 @@ fn latest_shows(items: Vec<Item>, fetch: impl FnOnce(Vec<String>) -> Vec<Item>) 
         } else { item };
         seen.insert(entry.id.clone()).then_some(entry)
     }).collect()
+}
+
+fn latest(client: &Client, id: &str) -> Result<Vec<Item>> {
+    Ok(latest_shows(client.latest(id, 16)?, |ids| {
+        client
+            .items(&ItemsQuery {
+                ids,
+                recursive: true,
+                ..Default::default()
+            })
+            .map(|r| r.items)
+            .unwrap_or_default()
+    }))
 }
 
 impl Page {
@@ -350,18 +399,7 @@ impl Page {
                                 if tx.is_disconnected() {
                                     break;
                                 }
-                                let _ = tx.send(client.latest(&id, 16).map(|items| {
-                                    latest_shows(items, |ids| {
-                                        client
-                                            .items(&ItemsQuery {
-                                                ids,
-                                                recursive: true,
-                                                ..Default::default()
-                                            })
-                                            .map(|r| r.items)
-                                            .unwrap_or_default()
-                                    })
-                                }));
+                                let _ = tx.send(latest(client, &id));
                             }
                         });
                     }
@@ -667,6 +705,69 @@ impl Page {
                 content.rows.push(("Live TV".into(), page.items));
             }
             Self::Playlists => content.rows.push(("Playlists".into(), client.playlists()?)),
+            Self::Library(id, _, options) if options.tab() == "Suggestions" => {
+                let query = ItemsQuery {
+                    parent_id: Some(id.clone()),
+                    descending: true,
+                    recursive: true,
+                    limit: Some(16),
+                    ..Default::default()
+                };
+                let lists: &[_] = match options.kind.as_str() {
+                    "music" => &[
+                        ("Recently Played", "Audio", "IsPlayed", "DatePlayed"),
+                        ("Frequently Played", "Audio", "IsPlayed", "PlayCount"),
+                    ],
+                    "tvshows" => &[("Continue Watching", "Episode", "IsResumable", "DatePlayed")],
+                    _ => &[("Continue Watching", "Movie", "IsResumable", "DatePlayed")],
+                };
+                for &(title, kind, filter, sort) in lists {
+                    let page = client.items(&ItemsQuery {
+                        types: vec![kind.into()],
+                        filters: vec![filter.into()],
+                        sort_by: vec![sort.into()],
+                        ..query.clone()
+                    })?;
+                    content.rows.push((title.into(), page.items));
+                }
+                content.rows.push(("Latest".into(), latest(client, id)?));
+                if options.kind == "tvshows" {
+                    let next = client.page(
+                        "Shows/NextUp",
+                        &ItemsQuery {
+                            parent_id: Some(id.clone()),
+                            limit: Some(16),
+                            ..Default::default()
+                        },
+                    )?;
+                    content.rows.push(("Next Up".into(), next.items));
+                }
+                if options.kind == "movies" {
+                    let query = [
+                        ("userId", "{userId}"),
+                        ("parentId", id),
+                        ("categoryLimit", "6"),
+                        ("itemLimit", "16"),
+                    ]
+                    .map(|(key, value)| (key.to_owned(), value.to_owned()));
+                    let groups = client.request("GET", "Movies/Recommendations", &query, None)?;
+                    for group in groups.as_array().into_iter().flatten() {
+                        let name = group["BaselineItemName"].as_str().unwrap_or("Unknown");
+                        let title = match group["RecommendationType"].as_str().unwrap_or_default() {
+                            "SimilarToLikedItem" => format!("Because you like {name}"),
+                            "HasDirectorFromRecentlyPlayed" | "HasLikedDirector" => format!("Directed by {name}"),
+                            "HasActorFromRecentlyPlayed" | "HasLikedActor" => format!("Starring {name}"),
+                            _ => format!("Because you watched {name}"),
+                        };
+                        let items = serde_json::from_value(group["Items"].clone()).unwrap_or_default();
+                        content.rows.push((title, items));
+                    }
+                }
+                content.rows.retain(|(_, items)| !items.is_empty());
+                if content.rows.is_empty() {
+                    content.rows.push(("Suggestions".into(), Vec::new()));
+                }
+            }
             Self::Library(..) | Self::Favorites | Self::Search(_) => {
                 let mut query = ItemsQuery {
                     start,
@@ -674,10 +775,17 @@ impl Page {
                     sort_by: vec!["SortName".into()],
                     ..Default::default()
                 };
+                let mut path = "Items";
                 let title = match self {
                     Self::Library(id, name, options) => {
                         query = options.query(id, start);
-                        name.clone()
+                        path = options.path();
+                        let name = if options.tab == 0 { name } else { options.tab() };
+                        [name, &options.facets[0], &options.facets[4]]
+                            .into_iter()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ")
                     }
                     Self::Search(term) => {
                         if term.is_empty() {
@@ -694,11 +802,21 @@ impl Page {
                         "Favorites".into()
                     }
                 };
-                let result = client.items(&query)?;
+                let result = client.page(path, &query)?;
                 content.total = result.total_record_count as usize;
                 content.more =
                     !result.items.is_empty() && start + result.items.len() < result.total_record_count as usize;
-                content.rows.push((title, result.items));
+                if path == "Shows/Upcoming" && !result.items.is_empty() {
+                    for item in result.items {
+                        let day = release_date(&item, "%B %-d, %Y").unwrap_or_else(|| "Unknown".into());
+                        match content.rows.last_mut() {
+                            Some((title, items)) if *title == day => items.push(item),
+                            _ => content.rows.push((day, vec![item])),
+                        }
+                    }
+                } else {
+                    content.rows.push((title, result.items));
+                }
             }
             _ => {}
         }
@@ -1034,6 +1152,19 @@ mod tests {
         assert_eq!(page.extra[2], ("hasTrailer".into(), "true".into()));
         assert_eq!(page.types, ["Series"]);
         assert!(page.recursive);
+        let mut songs = LibraryOptions {
+            kind: "music".into(),
+            tab: 4,
+            ..Default::default()
+        };
+        assert_eq!((songs.tab(), songs.path()), ("Songs", "Items"));
+        let page = songs.query("music", 0);
+        assert_eq!(page.types, ["Audio"]);
+        assert_eq!(page.sort_by, ["Name"]);
+        assert!(page.recursive);
+        songs.tab = 2;
+        assert_eq!(songs.path(), "Artists/AlbumArtists");
+        assert!(songs.query("music", 0).types.is_empty());
     }
 
     #[test]

@@ -357,7 +357,7 @@ impl Client {
         self.get("Items/Latest", &query)
     }
 
-    fn page(&self, path: &str, query: &ItemsQuery) -> Result<ItemsPage> {
+    pub fn page(&self, path: &str, query: &ItemsQuery) -> Result<ItemsPage> {
         let user = self.user_id()?;
         let pairs = query.pairs();
         let mut pairs: Vec<_> = pairs.iter().map(|(key, value)| (*key, value.as_str())).collect();
@@ -371,11 +371,12 @@ impl Client {
 
     pub fn library_filters(&self, id: &str, kind: Option<&str>) -> Result<[Vec<(String, String)>; 7]> {
         let user = self.user_id()?;
-        let mut filters: Value = self.get("Items/Filters", &[("parentId", id), ("userId", &user)])?;
-        let studios: Value = self.get("Studios", &[("parentId", id), ("userId", &user)])?;
+        let mut query = vec![("parentId", id), ("userId", &user)];
+        query.extend(kind.map(|kind| ("includeItemTypes", kind)));
+        let mut filters: Value = self.get("Items/Filters", &query)?;
+        let studios: Value = self.get("Studios", &query)?;
         filters["Studios"] = studios["Items"].clone();
-        if let Some(kind) = kind {
-            let query = [("parentId", id), ("userId", &user), ("includeItemTypes", kind)];
+        if kind.is_some() {
             let languages: Value = self.get("Items/Filters2", &query)?;
             for key in ["AudioLanguages", "SubtitleLanguages"] {
                 filters[key] = languages[key].clone();
