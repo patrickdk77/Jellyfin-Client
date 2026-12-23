@@ -341,6 +341,14 @@ impl Video {
         }
     }
 
+    pub fn hide(&self) {
+        self.player.set_paused(true);
+        #[cfg(windows)]
+        unsafe {
+            ShowWindow(self.surface.host, SW_HIDE);
+        }
+    }
+
     pub fn tick(
         &mut self,
         client: Option<&Client>,

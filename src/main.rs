@@ -35,6 +35,8 @@ use plugins::Plugins;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use styles::Styles;
 
+const REPORT_WAIT: Duration = Duration::from_secs(5);
+
 fn art_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
     let format = if bytes.starts_with(b"\x89PNG") {
         ImageFormat::Png
@@ -115,6 +117,7 @@ struct Desktop {
     loading: bool,
     quick_code: Option<String>,
     request: Option<Task<()>>,
+    reported: Option<flume::Receiver<()>>,
     scan_task: Option<Task<()>>,
     scanning: bool,
     scan_progress: Option<f32>,
@@ -255,6 +258,7 @@ impl Desktop {
                             if video.sync.is_some() && video.error.is_some() {
                                 app.group = None;
                             }
+                            app.reported = video.session.map(|session| session.shutdown_in_background(REPORT_WAIT));
                             if video.minimized {
                                 cx.notify();
                             } else {
@@ -280,6 +284,24 @@ impl Desktop {
                     break;
                 }
             }
+        })
+        .detach();
+        cx.on_release(|app, cx| {
+            let mut reports = Vec::from_iter(app.reported.take());
+            let video = app.video.take();
+            if let Some(video) = &video {
+                video.hide();
+                let session = video.session.clone();
+                reports.extend(session.map(|session| session.shutdown_in_background(REPORT_WAIT)));
+            }
+            cx.spawn(async move |cx| {
+                for reported in reports {
+                    let _ = reported.recv_async().await;
+                }
+                cx.update(|cx| cx.quit());
+                drop(video);
+            })
+            .detach();
         })
         .detach();
         let mut app = Self {
@@ -330,6 +352,7 @@ impl Desktop {
             loading: false,
             quick_code: None,
             request: None,
+            reported: None,
             scan_task: None,
             scanning: false,
             scan_progress: None,
@@ -589,6 +612,7 @@ impl Desktop {
         let offset = self.offset;
         let home = (page == Page::Home).then(|| self.cache_dir.clone());
         let sections = self.store.get().ui.home_sections.clone();
+        let reported = self.reported.clone();
         self.loading = true;
         let (tx, rx) = flume::unbounded();
         std::thread::spawn(move || {
@@ -598,6 +622,9 @@ impl Desktop {
                 && tx.send((Ok(content), false)).is_err()
             {
                 return;
+            }
+            if let Some(reported) = reported {
+                let _ = reported.recv();
             }
             let result = page.load(&client, offset, &sections, |content| {
                 if cached {
@@ -837,12 +864,7 @@ fn main() {
         Theme::change(ThemeMode::Dark, None, cx);
         let store = Store::open().expect("Open settings");
         Theme::global_mut(cx).font_size = px(0.16 * f32::from(store.get().ui.scale.clamp(75, 200)));
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit()
-            }
-        })
-        .detach();
+        cx.set_quit_mode(QuitMode::Explicit);
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         gpui_kit::open_window(
             WindowOptions {

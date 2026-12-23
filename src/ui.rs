@@ -160,7 +160,7 @@ impl Desktop {
                 self.search.update(cx, |field, cx| field.set_value("", window, cx));
                 self.go(Page::Home, cx);
             }
-            "Exit Application" => cx.quit(),
+            "Exit Application" => window.remove_window(),
             _ => {}
         }
     }

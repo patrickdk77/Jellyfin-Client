@@ -223,6 +223,76 @@ fn skips_segments_once() {
 }
 
 #[test]
+#[ignore = "needs libmpv and ffmpeg"]
+fn chosen_tracks_do_not_depend_on_the_file_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = clip(dir.path());
+    let small = dir.path().join("small.mkv");
+    let done = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&clip)
+        .args(["-map", "0:v", "-map", "0:a:0", "-c", "copy"])
+        .arg(&small)
+        .status();
+    assert!(done.unwrap().success());
+    let player = quiet_player();
+    let selected = |state: &State, kind: &str| {
+        let mut tracks = state.tracks.iter().filter(|t| t.kind == kind && t.selected);
+        tracks.next().map(|t| t.id)
+    };
+    player.load(Load {
+        url: small.to_string_lossy().into_owned(),
+        subtitle_files: vec![SubtitleFile {
+            url: dir.path().join("in.srt").to_string_lossy().into_owned(),
+            selected: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    until(&player, |state| selected(state, "sub") == Some(1));
+    player.load(Load {
+        url: clip.to_string_lossy().into_owned(),
+        audio: TrackChoice::Id(2),
+        subtitle: TrackChoice::Id(1),
+        ..Default::default()
+    });
+    let state = until(&player, |state| state.loaded && state.position > 0.3);
+    assert_eq!((selected(&state, "audio"), selected(&state, "sub")), (Some(2), Some(1)));
+    assert!(player.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+#[ignore = "needs libmpv and ffmpeg"]
+fn a_segmented_stream_starts_at_the_wanted_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let playlist = dir.path().join("clip.m3u8");
+    let done = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(clip(dir.path()))
+        .args(["-map", "0:v", "-r", "24000/1001", "-c:v", "mpeg2video", "-bf", "2"])
+        .args(["-g", "1000", "-sc_threshold", "1000000000"])
+        .args(["-force_key_frames", "expr:gte(t,n_forced*3)"])
+        .args(["-hls_time", "3", "-hls_list_size", "0"])
+        .arg(&playlist)
+        .status();
+    assert!(done.unwrap().success());
+    let player = quiet_player();
+    let events = player.events();
+    for start in [4.0, 8.9] {
+        let id = player.load(Load {
+            url: playlist.to_string_lossy().into_owned(),
+            start,
+            paused: true,
+            ..Default::default()
+        });
+        wait(&events, |event| *event == Event::Started { id });
+        let position = player.plugin_get("time-pos").unwrap().as_f64().unwrap();
+        assert!((position - start).abs() < 0.1, "{position} instead of {start}");
+    }
+    assert!(player.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
 #[ignore = "network and libmpv"]
 fn tls_certificates_are_checked() {
     let dir = tempfile::tempdir().unwrap();
