@@ -105,6 +105,7 @@ struct Desktop {
     libraries: Vec<(String, String)>,
     content: Content,
     loading: bool,
+    quick_code: Option<String>,
     request: Option<Task<()>>,
     shelves: Vec<ScrollHandle>,
     cache_dir: Arc<std::path::PathBuf>,
@@ -144,7 +145,7 @@ impl Desktop {
         });
         cx.subscribe_in(&password, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                this.login(None, window, cx)
+                this.login(None, false, window, cx)
             }
         })
         .detach();
@@ -294,6 +295,7 @@ impl Desktop {
             libraries: Vec::new(),
             content: Content::default(),
             loading: false,
+            quick_code: None,
             request: None,
             shelves: Vec::new(),
             cache_dir: Default::default(),
@@ -317,12 +319,12 @@ impl Desktop {
             .detach();
         }
         if active.is_some() {
-            app.login(active, window, cx)
+            app.login(active, false, window, cx)
         }
         app
     }
 
-    fn login(&mut self, saved: Option<Server>, window: &mut Window, cx: &mut Context<Self>) {
+    fn login(&mut self, saved: Option<Server>, quick: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.loading {
             return;
         }
@@ -334,6 +336,8 @@ impl Desktop {
         self.loading = true;
         self.notice.clear();
         cx.notify();
+        let (codes, receiver) = flume::bounded(1);
+        self.quick_code = quick.then(String::new);
         let task = cx.background_spawn(async move {
             if let Some(server) = saved {
                 let client = Client::new(&server.address, &device)?;
@@ -346,7 +350,29 @@ impl Desktop {
                 return jfc_core::api::Result::Ok((client, server, avatar, user.policy.is_administrator));
             }
             let (client, info) = Client::connect(&address, &device)?;
-            let user = client.login(&user, &password)?;
+            let user = if quick {
+                use jfc_core::api::Error;
+                if !client.quick_connect_enabled()? {
+                    return Err(Error::Refused("Quick Connect is disabled on this server".into()));
+                }
+                let pending = client.quick_connect_start()?;
+                if pending.secret.is_empty() || pending.code.is_empty() {
+                    return Err(Error::Unreadable("Missing Quick Connect code".into()));
+                }
+                let _ = codes.send(pending.code);
+                let start = std::time::Instant::now();
+                loop {
+                    std::thread::sleep(Duration::from_secs(3));
+                    if codes.is_disconnected() || start.elapsed() >= Duration::from_secs(300) {
+                        return Err(Error::Refused("Quick Connect expired".into()));
+                    }
+                    if client.quick_connect_poll(&pending.secret)?.authenticated && !codes.is_disconnected() {
+                        break client.quick_connect_login(&pending.secret)?;
+                    }
+                }
+            } else {
+                client.login(&user, &password)?
+            };
             let avatar = client.user_image_url(&user);
             let session = client.session().unwrap();
             let server = Server {
@@ -359,9 +385,17 @@ impl Desktop {
             };
             Ok((client, server, avatar, user.policy.is_administrator))
         });
-        cx.spawn(async move |this, cx| {
+        self.request = Some(cx.spawn(async move |this, cx| {
+            if let Ok(code) = receiver.recv_async().await {
+                let _ = this.update(cx, |app, cx| {
+                    app.quick_code = Some(code);
+                    cx.notify();
+                });
+            }
             let result = task.await;
+            drop(receiver);
             let _ = this.update(cx, |app, cx| {
+                app.quick_code = None;
                 app.loading = false;
                 match result {
                     Ok((client, server, avatar, is_admin)) => {
@@ -389,8 +423,7 @@ impl Desktop {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {

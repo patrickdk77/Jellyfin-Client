@@ -2200,9 +2200,9 @@ impl Render for Desktop {
                     form = form.child(
                         button(("server", i), format!("{} · {}", server.name, server.user_name))
                             .truncate()
-                            .on_click(
-                                cx.listener(move |app, _, window, cx| app.login(Some(server.clone()), window, cx)),
-                            ),
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.login(Some(server.clone()), false, window, cx)
+                            })),
                     );
                 }
                 for (label, input) in [
@@ -2219,16 +2219,37 @@ impl Render for Desktop {
                             .child(Input::new(input)),
                     );
                 }
-                form = form.child(
-                    self.styles
-                        .apply(
-                            button("login", if self.loading { "Connecting..." } else { "Sign In" })
-                                .mt_3()
-                                .bg(rgb(0x008cbf)),
-                            "button-submit",
+                if let Some(code) = &self.quick_code {
+                    form = form
+                        .child(div().mt_3().text_center().child("Quick Connect"))
+                        .child(div().text_3xl().text_center().child(if code.is_empty() {
+                            "Connecting...".into()
+                        } else {
+                            code.clone()
+                        }))
+                        .child(button("cancel-quick", "Cancel").on_click(cx.listener(|app, _, _, cx| {
+                            app.request = None;
+                            app.quick_code = None;
+                            app.loading = false;
+                            cx.notify();
+                        })));
+                } else {
+                    form = form
+                        .child(
+                            self.styles
+                                .apply(
+                                    button("login", if self.loading { "Connecting..." } else { "Sign In" })
+                                        .mt_3()
+                                        .bg(rgb(0x008cbf)),
+                                    "button-submit",
+                                )
+                                .on_click(cx.listener(|app, _, window, cx| app.login(None, false, window, cx))),
                         )
-                        .on_click(cx.listener(|app, _, window, cx| app.login(None, window, cx))),
-                );
+                        .child(
+                            button("quick", "Quick Connect")
+                                .on_click(cx.listener(|app, _, window, cx| app.login(None, true, window, cx))),
+                        );
+                }
                 div()
                     .size_full()
                     .flex()
@@ -2494,6 +2515,49 @@ impl Render for Desktop {
                                         .child(server.name.clone())
                                         .child(div().text_sm().opacity(0.75).child(server.address.clone()));
                                 }
+                                let code = window.use_keyed_state("quick-connect-code", cx, |window, cx| {
+                                    InputState::new(window, cx).placeholder("Device code")
+                                });
+                                profile = profile
+                                    .child(div().mt_4().text_lg().child("Quick Connect"))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .opacity(0.8)
+                                            .child("Only enter a code from a device you want to sign in."),
+                                    )
+                                    .child(div().flex().gap_2().items_center().child(Input::new(&code)).child(
+                                        button("authorize", "Approve device").on_click(cx.listener(
+                                            move |app, _, window, cx| {
+                                                let value = code.read(cx).value().trim().to_owned();
+                                                let Some(client) = app.client.clone() else { return };
+                                                if value.is_empty() {
+                                                    return;
+                                                }
+                                                code.update(cx, |state, cx| state.set_value("", window, cx));
+                                                let profile = app.cache_dir.clone();
+                                                let task =
+                                                    cx.background_spawn(
+                                                        async move { client.quick_connect_approve(&value) },
+                                                    );
+                                                cx.spawn(async move |this, cx| {
+                                                    let result = task.await;
+                                                    let _ = this.update(cx, |app, cx| {
+                                                        if !Arc::ptr_eq(&profile, &app.cache_dir) {
+                                                            return;
+                                                        }
+                                                        app.notice = match result {
+                                                            Ok(true) => "Device approved".into(),
+                                                            Ok(false) => "Invalid or expired code".into(),
+                                                            Err(e) => e.to_string(),
+                                                        };
+                                                        cx.notify();
+                                                    });
+                                                })
+                                                .detach();
+                                            },
+                                        )),
+                                    ));
                                 let inputs = window.use_keyed_state("profile-passwords", cx, |window, cx| {
                                     ["Current password", "New password", "Confirm new password"].map(|label| {
                                         cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(label))
