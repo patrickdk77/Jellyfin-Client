@@ -98,6 +98,23 @@ pub fn format_label(source: &MediaSource) -> String {
     words.into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
+pub(crate) fn same_version(old: &MediaSource, new: &[MediaSource]) -> Option<usize> {
+    let class = |s: &MediaSource| s.video().and_then(stream_class);
+    let differences = |(_, s): &(usize, &MediaSource)| {
+        (
+            s.id != old.id,
+            s.name != old.name,
+            class(s) != class(old),
+            s.video().and_then(range) != old.video().and_then(range),
+        )
+    };
+    let fitting = new
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.name == old.name || class(s) == class(old));
+    fitting.min_by_key(differences).map(|(at, _)| at)
+}
+
 fn range(video: &MediaStream) -> Option<&str> {
     match video.video_range_type.as_deref()? {
         "SDR" | "Unknown" => None,
