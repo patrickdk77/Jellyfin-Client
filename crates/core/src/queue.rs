@@ -122,10 +122,7 @@ impl Queue {
         if !on {
             return;
         }
-        for last in (1..self.order.len()).rev() {
-            let random = getrandom::u64().unwrap_or_default();
-            self.order.swap(last, (random % (last as u64 + 1)) as usize);
-        }
+        shuffle_items(&mut self.order);
         if let Some(at) = self.place() {
             self.order.swap(0, at);
         }
@@ -183,6 +180,13 @@ impl Queue {
         } else {
             self.go_next()
         }
+    }
+}
+
+pub fn shuffle_items<T>(items: &mut [T]) {
+    for last in (1..items.len()).rev() {
+        let random = getrandom::u64().unwrap_or_default();
+        items.swap(last, (random % (last as u64 + 1)) as usize);
     }
 }
 

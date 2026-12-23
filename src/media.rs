@@ -34,6 +34,7 @@ fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
     let mut queue = Vec::new();
     for item in items {
         let episodes = match item.kind.as_str() {
+            "Playlist" => client.playlist_items(&item.id),
             "Series" => client.episodes(&item.id, None),
             "Season" => {
                 let series = match item.series_id.as_ref() {
@@ -139,17 +140,22 @@ impl Desktop {
         at: Option<(usize, usize)>,
         folder: bool,
         selected: bool,
+        episode: bool,
     ) -> PopupMenu {
         for (label, icon) in [
-            ("Play", IconName::Play),
+            (if folder { "Play All" } else { "Play" }, IconName::Play),
+            ("Shuffle", IconName::Shuffle),
             ("Play all from here", IconName::ListStart),
             (if selected { "Deselect" } else { "Select" }, IconName::SquareCheck),
             ("Add to playlist", IconName::ListPlus),
-            ("Download", IconName::Download),
+            (if folder { "Download All" } else { "Download" }, IconName::Download),
             ("Copy Stream URL", IconName::Copy),
             ("Media Info", IconName::Info),
         ] {
-            if (folder && label == "Copy Stream URL") || (at.is_none() && label == "Play all from here") {
+            if (folder && label == "Copy Stream URL")
+                || (!folder && label == "Shuffle")
+                || (at.is_none() && label == "Play all from here" && !episode)
+            {
                 continue;
             }
             if matches!(label, "Select" | "Deselect" | "Media Info") {
@@ -179,7 +185,7 @@ impl Desktop {
         menu
     }
 
-    fn media_action(
+    pub(super) fn media_action(
         &mut self,
         label: &'static str,
         items: Vec<Item>,
@@ -204,7 +210,7 @@ impl Desktop {
             }
             return;
         }
-        if label == "Download" {
+        if matches!(label, "Download" | "Download All") {
             if self.download.is_some() {
                 self.notice = "A download is already running".into();
                 cx.notify();
@@ -299,10 +305,18 @@ impl Desktop {
             options.audio_stream_index = self.selected_audio;
             options.subtitle_stream_index = self.selected_subtitle;
         }
-        if label == "Play" && items.len() == 1 && !matches!(first.kind.as_str(), "Season" | "Series") {
+        if label == "Play" && items.len() == 1 && !matches!(first.kind.as_str(), "Season" | "Series" | "Playlist") {
             self.play_queue(items, options, window, cx);
             return;
         }
+        let library = match &self.page {
+            Page::Library(id, _, options) if matches!(label, "Play library" | "Shuffle library") => {
+                Some((id.clone(), options.clone()))
+            }
+            _ => None,
+        };
+        let generation = self.generation.clone();
+        let start = generation.load(Ordering::Relaxed);
         let task = cx.background_spawn(async move {
             match label {
                 "Media Info" => client
@@ -317,7 +331,42 @@ impl Desktop {
                         .map(|lists| Dialog::Playlists(ids, lists))
                         .map_err(|e| e.to_string())
                 }
-                _ => expand(&client, items).map(Dialog::Queue),
+                _ => {
+                    let mut items = items;
+                    if let Some((parent, options)) = library {
+                        items.clear();
+                        loop {
+                            if generation.load(Ordering::Relaxed) != start {
+                                return Err("Library changed".into());
+                            }
+                            let page = client
+                                .items(&options.query(&parent, items.len()))
+                                .map_err(|e| e.to_string())?;
+                            if page.items.is_empty() {
+                                break;
+                            }
+                            items.extend(page.items);
+                            if items.len() >= page.total_record_count as usize {
+                                break;
+                            }
+                        }
+                    } else if details
+                        && label == "Play all from here"
+                        && let Some(series) = items[0].series_id.as_deref()
+                    {
+                        let episodes = client
+                            .episodes(series, items[0].season_id.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        if let Some(index) = episodes.iter().position(|e| e.id == id) {
+                            items = episodes.into_iter().skip(index).collect();
+                        }
+                    }
+                    let mut queue = expand(&client, items)?;
+                    if matches!(label, "Shuffle" | "Shuffle library") {
+                        jfc_core::queue::shuffle_items(&mut queue);
+                    }
+                    Ok(Dialog::Queue(queue))
+                }
             }
         });
         let page = self.page.clone();

@@ -5,6 +5,7 @@ use jfc_core::store::EpisodeArtwork;
 pub enum Page {
     Home,
     Favorites,
+    Playlists,
     Search(String),
     Library(String, String, LibraryOptions),
     Details(String),
@@ -16,10 +17,21 @@ pub enum Page {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LibraryOptions {
+    pub filter: usize,
+    pub list: bool,
     pub sort: usize,
     pub descending: bool,
     pub letter: Option<char>,
 }
+
+pub const PAGE_SIZE: usize = 100;
+pub const FILTERS: &[(&str, &str)] = &[
+    ("All", ""),
+    ("Unwatched", "IsUnplayed"),
+    ("Watched", "IsPlayed"),
+    ("Favorites", "IsFavorite"),
+    ("In progress", "IsResumable"),
+];
 
 pub const SORTS: &[(&str, &str)] = &[
     ("Title", "SortName"),
@@ -94,15 +106,18 @@ pub fn episode_label(mut pattern: &str, title: &str, series: &str, season: i32, 
 }
 
 impl LibraryOptions {
-    fn query(&self, id: &str, start: usize) -> ItemsQuery {
+    pub fn query(&self, id: &str, start: usize) -> ItemsQuery {
         let mut query = ItemsQuery {
             parent_id: Some(id.to_owned()),
             sort_by: vec![SORTS[self.sort].1.into()],
             descending: self.descending,
             start,
-            limit: Some(60),
+            limit: Some(PAGE_SIZE),
             ..Default::default()
         };
+        if self.filter != 0 {
+            query.filters.push(FILTERS[self.filter].1.into());
+        }
         match self.letter {
             Some('#') => query.name_less_than = Some("A".into()),
             Some(letter) => query.name_starts_with = Some(letter.to_string()),
@@ -117,6 +132,7 @@ pub struct Content {
     pub item: Option<Item>,
     pub romaji: Option<String>,
     pub rows: Vec<(String, Vec<Item>)>,
+    pub total: usize,
     pub more: bool,
 }
 
@@ -156,6 +172,7 @@ impl Page {
         match self {
             Self::Home => "home",
             Self::Favorites => "favorites",
+            Self::Playlists => "playlists",
             Self::Search(_) => "search",
             Self::Library(..) => "library",
             Self::Details(_) => "details",
@@ -323,6 +340,7 @@ impl Page {
                     content.rows.push((title.into(), items))
                 }
             }
+            Self::Playlists => content.rows.push(("Playlists".into(), client.playlists()?)),
             Self::Library(..) | Self::Favorites | Self::Search(_) => {
                 let mut query = ItemsQuery {
                     start,
@@ -351,6 +369,7 @@ impl Page {
                     }
                 };
                 let result = client.items(&query)?;
+                content.total = result.total_record_count as usize;
                 content.more =
                     !result.items.is_empty() && start + result.items.len() < result.total_record_count as usize;
                 content.rows.push((title, result.items));
@@ -565,10 +584,14 @@ mod tests {
             sort: 1,
             descending: true,
             letter: Some('A'),
+            filter: 1,
+            ..Default::default()
         };
         let page = options.query("anime", 60);
         assert_eq!(page.parent_id.as_deref(), Some("anime"));
         assert_eq!(page.start, 60);
+        assert_eq!(page.filters, ["IsUnplayed"]);
+        assert_eq!(page.limit, Some(100));
         assert_eq!(page.sort_by, ["DateCreated"]);
         assert!(page.descending);
         assert_eq!(page.name_starts_with.as_deref(), Some("A"));

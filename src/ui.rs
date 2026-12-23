@@ -13,6 +13,7 @@ use gpui_kit::assets::IconName;
 const SHORTCUTS: &[(&str, IconName, Placement)] = &[
     ("Home", IconName::House, Placement::Text),
     ("Favorites", IconName::Star, Placement::Text),
+    ("Playlists", IconName::ListMusic, Placement::Menu),
     ("Themes", IconName::Palette, Placement::Text),
     ("Plugins", IconName::Puzzle, Placement::Text),
     ("Settings", IconName::Settings, Placement::Text),
@@ -102,6 +103,7 @@ impl Desktop {
         match label {
             "Home" => self.go(Page::Home, cx),
             "Favorites" => self.go(Page::Favorites, cx),
+            "Playlists" => self.go(Page::Playlists, cx),
             "Themes" => self.go(Page::Themes, cx),
             "Plugins" => self.go(Page::Plugins, cx),
             "Settings" | "Client Settings" | "Profile" => {
@@ -343,7 +345,10 @@ impl Desktop {
             );
         }
         if let Some((row, column, cx)) = card
-            && matches!(item.kind.as_str(), "Season" | "Episode" | "Series" | "Movie")
+            && matches!(
+                item.kind.as_str(),
+                "Season" | "Episode" | "Series" | "Movie" | "Playlist"
+            )
         {
             if matches!(item.kind.as_str(), "Episode" | "Movie") && !item.is_folder {
                 let id = item.id.clone();
@@ -451,7 +456,7 @@ impl Desktop {
                 );
             }
             let app = cx.weak_entity();
-            let folder = matches!(item.kind.as_str(), "Season" | "Series");
+            let folder = matches!(item.kind.as_str(), "Season" | "Series" | "Playlist");
             let selected = self.selected_items.iter().any(|m| m.id == item.id);
             if selected {
                 frame = frame.child(
@@ -490,7 +495,7 @@ impl Desktop {
                                 .p_0()
                                 .child(Icon::new(IconName::EllipsisVertical).size_4())
                                 .dropdown_menu(move |menu, _, _| {
-                                    Self::media_menu(menu, app.clone(), Some((row, column)), folder, selected)
+                                    Self::media_menu(menu, app.clone(), Some((row, column)), folder, selected, false)
                                 }),
                         ),
                 ),
@@ -803,6 +808,16 @@ impl Desktop {
                 ));
             }
         }
+        if matches!(item.kind.as_str(), "Series" | "Season" | "Playlist") {
+            for (label, icon) in [("Play All", IconName::Play), ("Shuffle", IconName::Shuffle)] {
+                let media = item.clone();
+                actions = actions.child(
+                    action(label, icon, label).on_click(cx.listener(move |app, _, window, cx| {
+                        app.media_action(label, vec![media.clone()], true, window, cx)
+                    })),
+                );
+            }
+        }
         for (favorite, active, label, icon, tip) in [
             (
                 false,
@@ -843,7 +858,7 @@ impl Desktop {
             );
         }
         let app = cx.weak_entity();
-        let folder = matches!(item.kind.as_str(), "Season" | "Series");
+        let folder = matches!(item.kind.as_str(), "Season" | "Series" | "Playlist");
         let playable = matches!(item.kind.as_str(), "Movie" | "Episode") || folder;
         let is_selected = self.selected_items.iter().any(|m| m.id == item.id);
         actions = actions.child(
@@ -865,7 +880,7 @@ impl Desktop {
                         .dropdown_menu(move |menu, _, _| {
                             let target = app.clone();
                             let menu = if playable {
-                                Self::media_menu(menu, app.clone(), None, folder, is_selected).separator()
+                                Self::media_menu(menu, app.clone(), None, folder, is_selected, episode).separator()
                             } else {
                                 menu
                             };
@@ -1098,55 +1113,166 @@ impl Desktop {
             .px_8()
             .pb_8();
         if let Page::Library(_, _, options) = &self.page {
-            let dropdown = |id: &'static str,
-                            labels: Vec<&'static str>,
-                            selected: usize,
-                            set: fn(&mut browse::LibraryOptions, usize)| {
+            let mut toolbar = div().flex().flex_wrap().items_center().gap_2().pt_3();
+            let total = self.content.total;
+            let size = self.content.rows.first().map_or(0, |r| r.1.len());
+            let number = |n: usize| {
+                let mut text = n.to_string();
+                for index in (1..=text.len().saturating_sub(3)).rev().step_by(3) {
+                    text.insert(index, ',');
+                }
+                text
+            };
+            let range = if size == 0 {
+                "0".into()
+            } else {
+                format!("{}-{}", number(self.offset + 1), number(self.offset + size))
+            };
+            let mut play = div()
+                .flex()
+                .rounded_md()
+                .overflow_hidden()
+                .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x007ea5)));
+            for (label, icon, command) in [
+                ("Play All", IconName::Play, "Play library"),
+                ("Shuffle", IconName::Shuffle, "Shuffle library"),
+            ] {
+                play = play.child(
+                    div()
+                        .id(command)
+                        .h_9()
+                        .px_3()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .text_color(white())
+                        .child(Icon::new(icon).size_4())
+                        .when(label == "Play All", |d| {
+                            d.child(label).border_r_1().border_color(rgba(0x00000044))
+                        })
+                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx))
+                        .when_else(
+                            size > 0,
+                            |d| {
+                                d.cursor_pointer()
+                                    .hover(|d| d.bg(rgba(0xffffff24)))
+                                    .on_click(cx.listener(move |app, _, window, cx| {
+                                        if let Some(first) = app.content.rows.first().and_then(|r| r.1.first()).cloned()
+                                        {
+                                            app.media_action(command, vec![first], false, window, cx);
+                                        }
+                                    }))
+                            },
+                            |d| d.opacity(0.45),
+                        ),
+                );
+            }
+            toolbar = toolbar.child(play);
+            for (name, icon, choices, selected) in [
+                (
+                    "Filter",
+                    IconName::Funnel,
+                    browse::FILTERS.iter().map(|v| v.0).collect::<Vec<_>>(),
+                    options.filter,
+                ),
+                (
+                    "Sort",
+                    IconName::ArrowDownAZ,
+                    browse::SORTS
+                        .iter()
+                        .map(|v| v.0)
+                        .chain(["Ascending", "Descending"])
+                        .collect(),
+                    options.sort,
+                ),
+                (
+                    "View",
+                    if options.list {
+                        IconName::List
+                    } else {
+                        IconName::Grid2x2
+                    },
+                    vec!["Grid", "List"],
+                    usize::from(options.list),
+                ),
+            ] {
                 let app = cx.weak_entity();
-                Button::new(id)
-                    .label(labels[selected])
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for (i, &label) in labels.iter().enumerate() {
-                            let app = app.clone();
-                            menu = menu.item(PopupMenuItem::new(label).checked(i == selected).on_click(
-                                move |_, _, cx| {
-                                    if i != selected {
+                let descending = options.descending;
+                toolbar = toolbar.child(
+                    Button::new(name)
+                        .icon(icon)
+                        .tooltip(name)
+                        .when(name == "Filter" && selected != 0, |b| b.label(choices[selected]))
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for (i, &label) in choices.iter().enumerate() {
+                                let direction = name == "Sort" && i >= browse::SORTS.len();
+                                if direction && i == browse::SORTS.len() {
+                                    menu = menu.separator();
+                                }
+                                let checked = if direction {
+                                    descending == (label == "Descending")
+                                } else {
+                                    i == selected
+                                };
+                                let app = app.clone();
+                                menu =
+                                    menu.item(PopupMenuItem::new(label).checked(checked).on_click(move |_, _, cx| {
+                                        if checked {
+                                            return;
+                                        }
                                         let _ = app.update(cx, |app, cx| {
                                             if let Page::Library(_, _, options) = &mut app.page {
-                                                set(options, i);
+                                                match name {
+                                                    "View" => {
+                                                        options.list = i == 1;
+                                                        cx.notify();
+                                                        return;
+                                                    }
+                                                    "Filter" => options.filter = i,
+                                                    _ if direction => options.descending = label == "Descending",
+                                                    _ => options.sort = i,
+                                                }
                                                 app.offset = 0;
                                                 app.reload(cx);
                                             }
                                         });
-                                    }
-                                },
-                            ));
-                        }
-                        menu
-                    })
-            };
-            view = view.child(
+                                    }));
+                            }
+                            menu
+                        }),
+                );
+            }
+            toolbar = toolbar.child(div().flex_1()).child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .pt_3()
-                    .child("Sort by")
-                    .child(dropdown(
-                        "sort",
-                        browse::SORTS.iter().map(|s| s.0).collect(),
-                        options.sort,
-                        |options, i| options.sort = i,
-                    ))
-                    .child(dropdown(
-                        "direction",
-                        vec!["↑ Ascending", "↓ Descending"],
-                        usize::from(options.descending),
-                        |options, i| options.descending = i == 1,
-                    )),
+                    .rounded_full()
+                    .bg(rgba(0xffffff16))
+                    .px_3()
+                    .py_1()
+                    .text_sm()
+                    .child(format!("{range} of {}", number(total))),
             );
+            for (label, icon, enabled) in [
+                ("Previous", IconName::ChevronLeft, self.offset > 0),
+                ("Next", IconName::ChevronRight, self.content.more),
+            ] {
+                toolbar = toolbar.child(Button::new(label).icon(icon).tooltip(label).when_else(
+                    enabled,
+                    |b| {
+                        b.on_click(cx.listener(move |app, _, _, cx| {
+                            app.offset = if label == "Next" {
+                                app.offset + browse::PAGE_SIZE
+                            } else {
+                                app.offset.saturating_sub(browse::PAGE_SIZE)
+                            };
+                            app.reload(cx);
+                        }))
+                    },
+                    |b| b.opacity(0.4),
+                ));
+            }
+            view = view.child(toolbar);
             let mut bar = div()
                 .flex()
                 .flex_col()
@@ -1282,7 +1408,8 @@ impl Desktop {
             }
             let scale = window.rem_size() / px(16.);
             let area = f32::from(window.viewport_size().width) / scale - if index_bar.is_some() { 112. } else { 64. };
-            let list = name == "Episodes" && settings.ui.episode_list;
+            let list =
+                (name == "Episodes" && settings.ui.episode_list) || matches!(&self.page,Page::Library(_,_,o) if o.list);
             let columns = settings.ui.media_columns;
             let cols = match (library, columns) {
                 (true, Some(n)) => {
@@ -1292,7 +1419,11 @@ impl Desktop {
                 _ => (area / if wide { 255. } else { 164. }).floor().max(1.),
             };
             let width = ((area + 14.) / cols - 14.).floor();
-            let image_width = if list { (area * 0.34).clamp(80., 320.) } else { width };
+            let image_width = if list {
+                (area * 0.34).clamp(80., if wide { 320. } else { 128. })
+            } else {
+                width
+            };
             let mut row = div().id(("row", index)).flex().gap(rems(0.875)).py_2().when_else(
                 home || season_row || recommendations,
                 |d| {
@@ -1481,7 +1612,7 @@ impl Desktop {
         }
         view = view.children(cast_section);
         self.content.rows = rows;
-        if self.offset > 0 || self.content.more {
+        if !matches!(self.page, Page::Library(..)) && (self.offset > 0 || self.content.more) {
             let mut pager = div().flex().gap_3().mt_4();
             for (label, next) in [("Previous", false), ("Next", true)] {
                 if if next { self.content.more } else { self.offset > 0 } {
@@ -1722,6 +1853,7 @@ impl Render for Desktop {
                     let active = match self.page {
                         Page::Home => label == "Home",
                         Page::Favorites => label == "Favorites",
+                        Page::Playlists => label == "Playlists",
                         Page::Themes => label == "Themes",
                         Page::Plugins => label == "Plugins",
                         Page::Settings => label == "Settings",
