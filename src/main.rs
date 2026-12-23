@@ -488,8 +488,15 @@ impl Desktop {
                     app.loading = false;
                     match result {
                         Ok(()) if matches!(app.page, Page::Editor(jfc_core::api::AdminEditor::Backup(_), _)) => {
-                            app.back(cx);
+                            app.history.pop();
+                            app.page = Page::Admin("Backups");
+                            app.content = Content::default();
+                            cx.notify();
                             app.notice = "Restore requested. The server will restart.".into();
+                        }
+                        Ok(()) if app.page == Page::Admin("Overview") => {
+                            app.notice = "Server power request accepted".into();
+                            cx.notify();
                         }
                         Ok(()) if matches!(app.page, Page::Editor(..)) => app.back(cx),
                         Ok(()) => app.reload(cx),

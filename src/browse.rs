@@ -189,6 +189,7 @@ pub struct Content {
     pub rows: Vec<(String, Vec<Item>)>,
     pub tuners: serde_json::Value,
     pub server_data: serde_json::Value,
+    pub log_offset: usize,
     pub confirm_action: Option<&'static str>,
     pub admin_user: Option<usize>,
     pub admin_edits: serde_json::Map<String, serde_json::Value>,

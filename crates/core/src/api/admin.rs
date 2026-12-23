@@ -4,6 +4,9 @@ use ureq::http::Method;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum AdminEditor {
+    NewUser,
+    NewLibrary,
+    RenameLibrary(String),
     Plugin(String),
     Backup(String),
     Tuner(String),
@@ -21,6 +24,9 @@ impl Client {
             return Err(Error::Unauthorized);
         }
         match editor {
+            NewUser => Ok(json!({"Name":"","Password":""})),
+            NewLibrary => Ok(json!({"Name":"","Type":"movies","Path":""})),
+            RenameLibrary(name) => Ok(json!({"Name":name})),
             Plugin(id) | Task(id) if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => {
                 Err(Error::NotFound)
             }
@@ -36,7 +42,10 @@ impl Client {
                 }
                 self.get("Backup/Manifest", &[("path", path)])
             }
-            Device(id) => self.get("Devices/Options", &[("id", id)]),
+            Device(id) => {
+                let options: Value = self.get("Devices/Options", &[("id", id)])?;
+                Ok(json!({"CustomName":options["CustomName"]}))
+            }
             Log(name) => self
                 .call(Method::GET, "System/Logs/Log", &[("name", name)], None)
                 .map(Value::String),
@@ -90,6 +99,42 @@ impl Client {
             return Err(Error::Unauthorized);
         }
         match editor {
+            NewUser | NewLibrary | RenameLibrary(_) => {
+                let name = edited["Name"].as_str().unwrap_or_default().trim();
+                if name.is_empty() {
+                    return Err(Error::Refused("Enter a name".into()));
+                }
+                if let RenameLibrary(old) = editor {
+                    self.call(
+                        Method::POST,
+                        "Library/VirtualFolders/Name",
+                        &[("name", old), ("newName", name)],
+                        None,
+                    )
+                } else if matches!(editor, NewUser) {
+                    self.call(
+                        Method::POST,
+                        "Users/New",
+                        &[],
+                        Some(&json!({"Name":name,"Password":edited["Password"]})),
+                    )
+                } else {
+                    let path = edited["Path"].as_str().unwrap_or_default().trim();
+                    if path.is_empty() {
+                        return Err(Error::Refused("Enter the folder path on the server".into()));
+                    }
+                    let mut query = vec![("name", name), ("refreshLibrary", "true")];
+                    if let Some(kind) = edited["Type"].as_str().filter(|s| !s.is_empty()) {
+                        query.push(("collectionType", kind));
+                    }
+                    self.call(
+                        Method::POST,
+                        "Library/VirtualFolders",
+                        &query,
+                        Some(&json!({"LibraryOptions":{"PathInfos":[{"Path":path}]}})),
+                    )
+                }
+            }
             Plugin(id) => self.call(Method::POST, &format!("Plugins/{id}/Configuration"), &[], Some(edited)),
             Task(id) if edited["Triggers"].is_array() => self.call(
                 Method::POST,

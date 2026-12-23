@@ -206,7 +206,39 @@ impl Desktop {
                     .on_click(cx.listener(move |app, _, _, cx| app.open_server_window(section, cx))),
             )
             .child(button("refresh-admin", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx))));
+        if section == "Overview" && !self.loading {
+            for action in ["Restart server", "Shut down server"] {
+                let confirm = self.content.confirm_action == Some(action);
+                tools = tools.child(
+                    button(
+                        action,
+                        if confirm {
+                            format!("Confirm {action}")
+                        } else {
+                            action.into()
+                        },
+                    )
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if confirm {
+                            app.content.confirm_action = None;
+                            app.server_action(cx, move |client| client.admin_action(action, "", ""));
+                        } else {
+                            app.content.confirm_action = Some(action);
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
+        }
+        if section == "Users" && user.is_none() {
+            tools = tools.child(button("new-user", "Add user").on_click(
+                cx.listener(|app, _, _, cx| app.go(Page::Editor(AdminEditor::NewUser, "New user".into()), cx)),
+            ));
+        }
         if section == "Libraries" && !self.loading {
+            tools = tools.child(button("new-library", "Add library").on_click(
+                cx.listener(|app, _, _, cx| app.go(Page::Editor(AdminEditor::NewLibrary, "New library".into()), cx)),
+            ));
             tools = tools.child(button("scan", "Scan libraries").on_click(cx.listener(|app, _, _, cx| {
                 app.server_action(cx, |client| client.admin_action("Scan libraries", "", ""))
             })));
@@ -604,7 +636,30 @@ impl Desktop {
                         )),
                     );
                 }
+                if section == "Libraries" {
+                    let name = value("Name").to_owned();
+                    card = card.child(
+                        button(("rename", i), "Rename").on_click(cx.listener(move |app, _, _, cx| {
+                            app.go(
+                                Page::Editor(AdminEditor::RenameLibrary(name.clone()), "Rename library".into()),
+                                cx,
+                            )
+                        })),
+                    );
+                }
                 if let Some(action) = match section {
+                    "Users"
+                        if self
+                            .client
+                            .as_ref()
+                            .and_then(|c| c.user_id().ok())
+                            .is_some_and(|id| id != value("Id")) =>
+                    {
+                        Some("Delete user")
+                    }
+                    "Devices" => Some("Forget device"),
+                    "Libraries" => Some("Remove library"),
+                    "Server Plugins" if row["CanUninstall"] == true => Some("Uninstall"),
                     "API Keys" if !value("AccessToken").is_empty() => Some("Revoke"),
                     "Repositories" => Some("Remove"),
                     "Plugin Catalog" if !value("guid").is_empty() => Some("Install"),
@@ -629,7 +684,19 @@ impl Desktop {
                             }
                             app.content.admin_edits.clear();
                             let original = app.content.server_data.clone();
-                            if action == "Remove" {
+                            if matches!(action, "Delete user" | "Forget device" | "Remove library" | "Uninstall") {
+                                let row = if original.is_array() {
+                                    &original[i]
+                                } else {
+                                    &original["Items"][i]
+                                };
+                                let id = row[if action == "Remove library" { "Name" } else { "Id" }]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_string();
+                                let version = row["Version"].as_str().unwrap_or_default().to_string();
+                                app.server_action(cx, move |client| client.admin_action(action, &id, &version));
+                            } else if action == "Remove" {
                                 if let Some(mut rows) = original.as_array().cloned()
                                     && i < rows.len()
                                 {
@@ -700,16 +767,32 @@ impl Desktop {
         }
         if matches!(editor, Log(_)) {
             let text = data.as_str().unwrap_or_default();
-            let tail = text
-                .lines()
-                .rev()
-                .take(500)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join("\n");
-            return view.child(div().text_sm().child(tail)).into_any_element();
+            let lines = text.lines().collect::<Vec<_>>();
+            let end = lines.len().saturating_sub(self.content.log_offset);
+            let start = end.saturating_sub(500);
+            let mut pages = div().flex().gap_2().items_center().mb_3();
+            for (label, enabled, offset) in [
+                ("Older", start > 0, self.content.log_offset + 500),
+                (
+                    "Newer",
+                    self.content.log_offset > 0,
+                    self.content.log_offset.saturating_sub(500),
+                ),
+            ] {
+                if enabled {
+                    pages = pages.child(button(label, label).on_click(cx.listener(move |app, _, _, cx| {
+                        app.content.log_offset = offset;
+                        cx.notify();
+                    })));
+                }
+            }
+            if end > 0 {
+                pages = pages.child(format!("Lines {} - {} of {}", start + 1, end, lines.len()));
+            }
+            return view
+                .child(pages)
+                .child(div().text_sm().child(lines[start..end].join("\n")))
+                .into_any_element();
         }
         let Some(fields) = data.as_object() else {
             return view.child("No configuration available").into_any_element();
@@ -720,28 +803,50 @@ impl Desktop {
         let mut areas = Vec::new();
         let mut keys = fields.keys().collect::<Vec<_>>();
         keys.sort_by_key(|k| match k.as_str() {
-            "Type" => 0,
-            "FriendlyName" => 1,
-            "Url" | "Path" => 2,
-            "Username" | "Password" => 3,
-            _ => 4,
+            "Name" => 0,
+            "Type" => 1,
+            "FriendlyName" => 2,
+            "Url" | "Path" => 3,
+            "Username" => 4,
+            "Password" => 5,
+            _ => 6,
         });
         for (index, key) in keys.into_iter().enumerate() {
             let value = &fields[key];
             let label = key.to_string();
             let control = self.content.admin_edits.get(key).unwrap_or(value);
-            let mut row = div()
-                .my_2()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(div().w(rems(17.)).flex_shrink_0().child(label.clone()));
+            let mut row =
+                div()
+                    .my_2()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().w(rems(17.)).flex_shrink_0().child(
+                        if matches!(editor, NewLibrary) && key == "Path" {
+                            "Server folder".to_owned()
+                        } else {
+                            label.clone()
+                        },
+                    ));
             if backup || matches!(editor, Tuner(_) | Provider(_)) && key == "Id" {
                 view = view.child(row.child(value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())));
                 continue;
             }
-            if key == "Type" && matches!(editor, Tuner(_) | Provider(_)) {
-                let mut choices = if matches!(editor, Provider(_)) {
+            if key == "Type" && matches!(editor, NewLibrary | Tuner(_) | Provider(_)) {
+                let mut choices = if matches!(editor, NewLibrary) {
+                    [
+                        ("movies", "Movies"),
+                        ("tvshows", "Shows"),
+                        ("music", "Music"),
+                        ("musicvideos", "Music videos"),
+                        ("books", "Books"),
+                        ("homevideos", "Home videos and photos"),
+                        ("", "Mixed"),
+                    ]
+                    .into_iter()
+                    .map(|(id, name)| (id.to_owned(), name.to_owned()))
+                    .collect()
+                } else if matches!(editor, Provider(_)) {
                     vec![
                         ("xmltv".to_string(), "XMLTV".to_string()),
                         ("SchedulesDirect".into(), "Schedules Direct".into()),
@@ -835,7 +940,11 @@ impl Desktop {
             if remove && !removable {
                 continue;
             }
-            let label = if backup {
+            let label = if matches!(editor, NewUser) {
+                "Create user"
+            } else if matches!(editor, NewLibrary) {
+                "Create library"
+            } else if backup {
                 "Restore backup"
             } else if remove {
                 "Remove source"

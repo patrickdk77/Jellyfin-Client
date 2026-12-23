@@ -974,6 +974,23 @@ impl Client {
                     .call(Method::POST, "Auth/Keys", &[("app", id.trim())], None)
                     .map(drop);
             }
+            "Delete user" if valid(id) && id != self.user_id()? => (Method::DELETE, format!("Users/{id}")),
+            "Uninstall" if valid(id) && version.split('.').all(|s| s.parse::<u32>().is_ok()) => {
+                (Method::DELETE, format!("Plugins/{id}/{version}"))
+            }
+            "Remove library" | "Forget device" if !id.is_empty() => {
+                if !self.me()?.policy.is_administrator {
+                    return Err(Error::Unauthorized);
+                }
+                let (path, key) = if action == "Remove library" {
+                    ("Library/VirtualFolders", "name")
+                } else {
+                    ("Devices", "id")
+                };
+                return self.call(Method::DELETE, path, &[(key, id)], None).map(drop);
+            }
+            "Restart server" => (Method::POST, "System/Restart".into()),
+            "Shut down server" => (Method::POST, "System/Shutdown".into()),
             "Revoke" if valid(id) => (Method::DELETE, format!("Auth/Keys/{id}")),
             "Install"
                 if valid(id)

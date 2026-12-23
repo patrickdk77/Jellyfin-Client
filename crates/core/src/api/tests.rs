@@ -839,3 +839,48 @@ fn restore_fails_after_admin_access_is_revoked() {
     ));
     assert_eq!(log.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn native_account_library_and_server_actions_use_admin_routes() {
+    use AdminEditor::*;
+    let (base, log) = fake_server(|line, _| {
+        if line.starts_with("GET /stable/Users/Me ") {
+            return reply("200 OK", r#"{"Policy":{"IsAdministrator":true}}"#);
+        }
+        reply("204 No Content", "")
+    });
+    let c = signed_in(&base);
+    for (editor, body) in [
+        (NewUser, json!({"Name":"guest","Password":"fixture"})),
+        (NewLibrary, json!({"Name":"Movies","Type":"movies","Path":"/media/a,b"})),
+        (RenameLibrary("Movies".into()), json!({"Name":"Films"})),
+    ] {
+        let original = c.editor_data(&editor).unwrap();
+        c.apply_editor(&editor, &original, &body, false).unwrap();
+    }
+    assert!(c.admin_action("Delete user", "u1", "").is_err());
+    for (action, id, version) in [
+        ("Delete user", "u2", ""),
+        ("Uninstall", "abc", "1.0.0"),
+        ("Remove library", "Films", ""),
+        ("Forget device", "pc", ""),
+        ("Restart server", "", ""),
+        ("Shut down server", "", ""),
+    ] {
+        c.admin_action(action, id, version).unwrap();
+    }
+    let calls = log.lock().unwrap();
+    let writes: Vec<_> = calls.iter().filter(|c| !c.starts_with("GET")).collect();
+    assert_eq!(writes.len(), 9);
+    assert!(writes[0].starts_with("POST /stable/Users/New ") && writes[0].contains(r#""Name":"guest""#));
+    assert!(
+        writes[1].starts_with("POST /stable/Library/VirtualFolders?name=Movies") && writes[1].contains("/media/a,b")
+    );
+    assert!(writes[2].starts_with("POST /stable/Library/VirtualFolders/Name?name=Movies&newName=Films "));
+    assert!(writes[3].starts_with("DELETE /stable/Users/u2 "));
+    assert!(writes[4].starts_with("DELETE /stable/Plugins/abc/1.0.0 "));
+    assert!(writes[5].starts_with("DELETE /stable/Library/VirtualFolders?name=Films "));
+    assert!(writes[6].starts_with("DELETE /stable/Devices?id=pc "));
+    assert!(writes[7].starts_with("POST /stable/System/Restart "));
+    assert!(writes[8].starts_with("POST /stable/System/Shutdown "));
+}
