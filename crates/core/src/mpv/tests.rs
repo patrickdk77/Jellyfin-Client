@@ -145,6 +145,16 @@ fn plays_a_clip() {
     player.plugin_set("speed", &json!(2)).unwrap();
     player.set_volume(40.0);
     until(&player, |state| state.rate == 2.0 && state.volume == 40.0);
+    player.set_audio_delay(-0.25);
+    player.set_subtitle_delay(0.5);
+    until(&player, |state| {
+        state.audio_delay == -0.25 && state.subtitle_delay == 0.5
+    });
+    for (stretch, crop) in [(true, false), (false, true), (false, false)] {
+        player.set_fit(stretch, crop);
+        assert_eq!(player.plugin_get("keepaspect").unwrap(), !stretch);
+        assert_eq!(player.plugin_get("panscan").unwrap(), if crop { 1.0 } else { 0.0 });
+    }
     assert!(matches!(player.plugin_get("path"), Err(Error::NotAllowed(_))));
     player.seek(12.0);
     wait(&events, |event| *event == Event::Seeked { id });

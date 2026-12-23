@@ -34,6 +34,8 @@ const OBSERVED: &[(&str, i32)] = &[
     ("volume", ffi::FORMAT_DOUBLE),
     ("mute", ffi::FORMAT_FLAG),
     ("speed", ffi::FORMAT_DOUBLE),
+    ("audio-delay", ffi::FORMAT_DOUBLE),
+    ("sub-delay", ffi::FORMAT_DOUBLE),
     ("track-list", ffi::FORMAT_NODE),
     ("chapter-list", ffi::FORMAT_NODE),
     ("chapter", ffi::FORMAT_INT64),
@@ -307,6 +309,8 @@ pub struct State {
     pub volume: f64,
     pub muted: bool,
     pub rate: f64,
+    pub audio_delay: f64,
+    pub subtitle_delay: f64,
     pub tracks: Arc<Vec<Track>>,
     pub chapters: Arc<Vec<PlayerChapter>>,
     pub chapter: Option<i64>,
@@ -660,6 +664,19 @@ impl Player {
         self.inner.core.set("speed", &json!(rate.clamp(0.1, 8.0)));
     }
 
+    pub fn set_audio_delay(&self, seconds: f64) {
+        self.inner.core.set("audio-delay", &json!(seconds));
+    }
+
+    pub fn set_subtitle_delay(&self, seconds: f64) {
+        self.inner.core.set("sub-delay", &json!(seconds));
+    }
+
+    pub fn set_fit(&self, stretch: bool, crop: bool) {
+        self.inner.core.set("keepaspect", &json!(!stretch));
+        self.inner.core.set("panscan", &json!(if crop { 1.0 } else { 0.0 }));
+    }
+
     pub fn select_audio(&self, track: TrackChoice) {
         self.inner.core.set("aid", &json!(track.value()));
     }
@@ -853,6 +870,8 @@ impl EventLoop {
             "volume" => shared.update(|state| state.volume = number.unwrap_or(state.volume)),
             "mute" => shared.update(|state| state.muted = flag),
             "speed" => shared.update(|state| state.rate = number.unwrap_or(1.0)),
+            "audio-delay" => shared.update(|state| state.audio_delay = number.unwrap_or_default()),
+            "sub-delay" => shared.update(|state| state.subtitle_delay = number.unwrap_or_default()),
             "current-vo" => shared.update(|state| state.video_output = value.as_str().map(str::to_owned)),
             _ if !self.active => {}
             "time-pos" => {

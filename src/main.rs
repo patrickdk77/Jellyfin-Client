@@ -730,7 +730,10 @@ gpui_kit::assets::icon_assets!(
         VolumeX,
         Minimize,
         ChartColumn,
-        Cpu
+        Cpu,
+        Proportions,
+        Minus,
+        Plus
     ]
 );
 

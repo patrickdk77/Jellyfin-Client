@@ -83,6 +83,7 @@ pub struct Video {
     mouse: Point<Pixels>,
     skip: Option<Segment>,
     menu: Option<&'static str>,
+    fit: &'static str,
     started: Option<Arc<NowPlaying>>,
     change: Option<Event>,
     progress: Option<Instant>,
@@ -201,6 +202,7 @@ impl Video {
             mouse: window.mouse_position(),
             skip: None,
             menu: None,
+            fit: "Auto",
             started: None,
             change: None,
             progress: None,
@@ -397,6 +399,7 @@ impl Video {
                             .detach();
                         }
                         self.skip = None;
+                        self.player.set_subtitle_delay(0.);
                     }
                     SessionEvent::Failed { message, .. } => {
                         self.error = Some(message);
@@ -458,10 +461,7 @@ impl Video {
                     continue;
                 }
             };
-            match &self.sync {
-                Some(sync) => sync.seek(position),
-                None => self.player.seek(position.max(0.)),
-            }
+            self.seek(position);
         }
         if self.closing {
             #[cfg(windows)]
@@ -670,10 +670,41 @@ impl Video {
         true
     }
 
+    fn seek(&self, seconds: f64) {
+        match &self.sync {
+            Some(sync) => sync.seek(seconds),
+            None => self.player.seek(seconds),
+        }
+    }
+
+    fn chapters(&self) -> Vec<(f64, String)> {
+        match self.session.as_ref().and_then(PlaybackSession::now_playing) {
+            Some(now) if !now.item.chapters.is_empty() => now
+                .item
+                .chapters
+                .iter()
+                .map(|c| (c.start_position_ticks as f64 / 10_000_000., c.name.clone()))
+                .collect(),
+            _ => self
+                .player
+                .state()
+                .chapters
+                .iter()
+                .map(|c| (c.time, c.title.clone()))
+                .collect(),
+        }
+    }
+
     pub fn key(&mut self, key: &str, window: &mut Window) {
         let state = self.player.state();
         let settings = self.store.get();
         self.active = Instant::now();
+        let key = match key {
+            "n" => "next",
+            "p" => "previous",
+            key => key,
+        };
+        let percent = key.parse::<u8>().ok().filter(|n| *n < 10);
         match key {
             "escape" if self.menu.is_some() => self.menu = None,
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
@@ -694,6 +725,28 @@ impl Video {
                     _ => sync.seek(state.position + settings.playback.seek_forward),
                 }
             }
+            "home" | "end" | "pageup" | "pagedown" => self.seek(match key {
+                "home" => 0.,
+                "end" => state.duration.unwrap_or(state.position),
+                "pageup" => self
+                    .chapters()
+                    .into_iter()
+                    .map(|(time, _)| time)
+                    .find(|time| *time > state.position)
+                    .unwrap_or(state.position),
+                _ => self
+                    .chapters()
+                    .into_iter()
+                    .map(|(time, _)| time)
+                    .rfind(|time| *time < state.position - 3.)
+                    .unwrap_or_default(),
+            }),
+            _ if percent.is_some() => {
+                if let Some(total) = state.duration {
+                    self.seek(total * f64::from(percent.unwrap()) / 10.);
+                }
+            }
+            "," | "." if self.sync.is_none() && self.track.is_none() => self.player.frame_step(key == "."),
             "f" | "f11" => window.toggle_fullscreen(),
             "i" => self.stats = !self.stats,
             "decoder" => {
@@ -712,8 +765,8 @@ impl Video {
             "down" => self.player.set_volume(state.volume - 5.),
             "left" | "j" => self.player.seek_by(-settings.playback.seek_back),
             "right" | "l" => self.player.seek_by(settings.playback.seek_forward),
-            "Audio" | "Subtitle" | "Chapters" | "Speed" | "Queue" => {
-                self.menu = ["Audio", "Subtitle", "Chapters", "Speed", "Queue"]
+            "Audio" | "Subtitle" | "Chapters" | "Speed" | "Queue" | "Aspect" => {
+                self.menu = ["Audio", "Subtitle", "Chapters", "Speed", "Queue", "Aspect"]
                     .into_iter()
                     .find(|v| *v == key && self.menu != Some(*v));
             }
@@ -1071,11 +1124,7 @@ impl Video {
                 {
                     let ratio = event.position().x / window.viewport_size().width;
                     let time = total * f64::from(ratio.clamp(0., 1.));
-                    if let Some(sync) = &video.sync {
-                        sync.seek(time)
-                    } else {
-                        video.player.seek(time)
-                    }
+                    video.seek(time);
                 }
             }))
     }
@@ -1377,6 +1426,7 @@ impl Video {
                 Queue(u64),
                 Shuffle,
                 Repeat,
+                Fit(&'static str),
             }
             let mut choices = Vec::new();
             match kind {
@@ -1389,22 +1439,19 @@ impl Video {
                         ));
                     }
                 }
+                "Aspect" => {
+                    for fit in ["Auto", "Cover", "Fill"] {
+                        choices.push((Choice::Fit(fit), fit.into(), self.fit == fit));
+                    }
+                }
                 "Chapters" => {
-                    let chapters: Vec<_> = if !now.item.chapters.is_empty() {
-                        now.item
-                            .chapters
-                            .iter()
-                            .map(|c| (c.start_position_ticks as f64 / 10_000_000., &c.name))
-                            .collect()
-                    } else {
-                        state.chapters.iter().map(|c| (c.time, &c.title)).collect()
-                    };
+                    let chapters = self.chapters();
                     let current = chapters.iter().rposition(|(t, _)| *t <= state.position);
                     for (i, (time, name)) in chapters.into_iter().enumerate() {
                         let title = if name.is_empty() {
                             format!("Chapter {}", i + 1)
                         } else {
-                            name.clone()
+                            name
                         };
                         choices.push((
                             Choice::Seek(time),
@@ -1462,6 +1509,56 @@ impl Video {
             if choices.is_empty() {
                 menu = menu.child(format!("No {} available", kind.to_lowercase()));
             }
+            if kind == "Audio" || (kind == "Subtitle" && now.subtitle_stream_index != NO_SUBTITLE) {
+                let delay = if kind == "Audio" {
+                    state.audio_delay
+                } else {
+                    state.subtitle_delay
+                };
+                menu = menu.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .pl_3()
+                        .child(div().flex_1().child("Delay"))
+                        .children(
+                            [
+                                ("earlier", Some(IconName::Minus), delay - 0.05),
+                                ("reset", None, 0.),
+                                ("later", Some(IconName::Plus), delay + 0.05),
+                            ]
+                            .map(|(id, icon, target)| {
+                                div()
+                                    .id(id)
+                                    .px_2()
+                                    .py_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgba(0xffffff20)))
+                                    .child(match icon {
+                                        Some(icon) => Icon::new(icon).size_4().into_any_element(),
+                                        None => div()
+                                            .w_16()
+                                            .text_center()
+                                            .child(format!("{} ms", (delay * 1000.).round() as i64))
+                                            .into_any_element(),
+                                    })
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if let Some(video) = app.video.as_mut() {
+                                            if kind == "Audio" {
+                                                video.player.set_audio_delay(target)
+                                            } else {
+                                                video.player.set_subtitle_delay(target)
+                                            }
+                                            video.active = Instant::now();
+                                            cx.notify();
+                                        }
+                                    }))
+                            }),
+                        ),
+                );
+            }
             for (index, (choice, label, selected)) in choices.into_iter().enumerate() {
                 menu = menu.child(
                     div()
@@ -1481,12 +1578,10 @@ impl Video {
                                 match choice {
                                     Choice::Track(n) if kind == "Audio" => s.select_audio(n),
                                     Choice::Track(n) => s.select_subtitle(n),
-                                    Choice::Seek(time) => {
-                                        if let Some(sync) = &video.sync {
-                                            sync.seek(time)
-                                        } else {
-                                            video.player.seek(time)
-                                        }
+                                    Choice::Seek(time) => video.seek(time),
+                                    Choice::Fit(fit) => {
+                                        video.player.set_fit(fit == "Fill", fit == "Cover");
+                                        video.fit = fit;
                                     }
                                     Choice::Speed(rate) => video.player.set_rate(rate),
                                     Choice::Queue(id) => s.edit_queue(|q| {
@@ -1568,6 +1663,9 @@ impl Video {
             .child(self.button("Chapters", IconName::BookOpen, "Chapters", cx))
             .when(self.sync.is_none(), |d| {
                 d.child(self.button("Queue", IconName::ListVideo, "Play queue", cx))
+            })
+            .when(self.track.is_none(), |d| {
+                d.child(self.button("Aspect", IconName::Proportions, "Aspect ratio", cx))
             })
             .child(self.button("Audio", IconName::AudioLines, "Audio", cx))
             .child(self.button("Subtitle", IconName::Captions, "Subtitles", cx))
