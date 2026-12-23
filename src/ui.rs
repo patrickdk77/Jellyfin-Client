@@ -1424,12 +1424,12 @@ impl Desktop {
                                                 && let Page::Library(id, _, options) = &app.page
                                                 && let Some(client) = app.client.clone()
                                             {
-                                                let id = id.clone();
+                                                let (id, kind) = (id.clone(), options.item_kind());
                                                 let facets = options.facets.clone();
                                                 let generation =
                                                     app.generation.load(std::sync::atomic::Ordering::Relaxed);
-                                                let task =
-                                                    cx.background_spawn(async move { client.library_filters(&id) });
+                                                let task = cx
+                                                    .background_spawn(async move { client.library_filters(&id, kind) });
                                                 cx.spawn(async move |this, cx| {
                                                     let result = task.await;
                                                     let _ = this.update(cx, |app, cx| {
@@ -1441,7 +1441,7 @@ impl Desktop {
                                                         match result {
                                                             Ok(options) => {
                                                                 app.media_dialog =
-                                                                    Some(media::Dialog::Filters(options, facets))
+                                                                    Some(media::Dialog::Filters(options.into(), facets))
                                                             }
                                                             Err(e) => app.notice = e.to_string(),
                                                         }
@@ -1709,6 +1709,7 @@ impl Desktop {
             for (n, item) in items.iter().enumerate() {
                 let id = item.id.clone();
                 let title = item.name.clone();
+                let kind = item.collection_type.clone().unwrap_or_default();
                 let (caption, sub) = if live {
                     (
                         (title.clone(), vec![]),
@@ -1877,7 +1878,11 @@ impl Desktop {
                                 app.play_queue(vec![channel], Default::default(), window, cx);
                             }
                         } else if library {
-                            app.go(Page::Library(id.clone(), title.clone(), Default::default()), cx)
+                            let options = browse::LibraryOptions {
+                                kind: kind.clone(),
+                                ..Default::default()
+                            };
+                            app.go(Page::Library(id.clone(), title.clone(), options), cx)
                         } else if let Some(url) = &trailer {
                             cx.open_url(url)
                         } else if extras && let Page::Details(parent) = &app.page {
@@ -2004,7 +2009,7 @@ impl Render for Desktop {
                     .get(self.library_profile())
                     .into_iter()
                     .flatten()
-                    .filter_map(|id| self.libraries.iter().find(|(key, _)| key == id))
+                    .filter_map(|id| self.libraries.iter().find(|(key, ..)| key == id))
                     .collect::<Vec<_>>();
                 let shortcuts: Vec<_> = SHORTCUTS
                     .iter()
@@ -2182,9 +2187,13 @@ impl Render for Desktop {
                 }
                 for &(label, glyph, pos) in &shortcuts {
                     if label == "Themes" {
-                        for (i, (id, name)) in pins.iter().enumerate() {
+                        for (i, (id, name, kind)) in pins.iter().enumerate() {
                             let active = matches!(&self.page, Page::Library(key, ..) if key == id);
-                            let page = Page::Library(id.clone(), name.clone(), Default::default());
+                            let options = browse::LibraryOptions {
+                                kind: kind.clone(),
+                                ..Default::default()
+                            };
+                            let page = Page::Library(id.clone(), name.clone(), options);
                             tabs = tabs.child(
                                 style_tab(button(("library-tab", i), name.clone()), active)
                                     .on_click(cx.listener(move |app, _, _, cx| app.go(page.clone(), cx))),
@@ -3411,7 +3420,7 @@ impl Render for Desktop {
                                 if self.loading {
                                     panel = panel.child("Loading...");
                                 }
-                                for (i, (id, name)) in self.libraries.iter().enumerate() {
+                                for (i, (id, name, _)) in self.libraries.iter().enumerate() {
                                     let pinned = settings
                                         .ui
                                         .pinned_libraries

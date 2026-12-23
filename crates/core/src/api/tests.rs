@@ -103,17 +103,29 @@ fn filters_and_playlist_edits_use_library_and_entry_ids() {
                 r#"{"Genres":["Drama"],"Years":[2024],"OfficialRatings":["PG"],"Tags":["Anime"]}"#,
             );
         }
+        if line.contains("/Items/Filters2?") {
+            return reply(
+                "200 OK",
+                r#"{"AudioLanguages":[{"Name":"Japanese (jpn)","Value":"jpn"}]}"#,
+            );
+        }
+        if line.contains("/Studios?") {
+            return reply("200 OK", r#"{"Items":[{"Name":"Toei","Id":"s1"}]}"#);
+        }
         reply("204 No Content", "")
     });
     let client = signed_in(&base);
-    let filters = client.library_filters("shows").unwrap();
-    assert_eq!(filters, ["Drama", "2024", "PG", "Anime"].map(|v| vec![v.to_string()]));
+    let filters = client.library_filters("shows", Some("Series")).unwrap();
+    let values = filters.each_ref().map(|list| list.first().map_or("", |v| v.0.as_str()));
+    assert_eq!(values, ["Drama", "2024", "PG", "Anime", "Toei", "jpn", ""]);
+    assert_eq!(filters[5][0].1, "Japanese (jpn)");
     client.move_playlist_entry("list", "entry", 2).unwrap();
     client.remove_from_playlist("list", &["entry".into()]).unwrap();
     let requests = log.lock().unwrap();
     assert!(requests[0].contains("parentId=shows"));
-    assert!(requests[1].starts_with("POST /stable/Playlists/list/Items/entry/Move/2 "));
-    assert!(requests[2].starts_with("DELETE /stable/Playlists/list/Items?entryIds=entry "));
+    assert!(requests[2].contains("includeItemTypes=Series"));
+    assert!(requests[3].starts_with("POST /stable/Playlists/list/Items/entry/Move/2 "));
+    assert!(requests[4].starts_with("DELETE /stable/Playlists/list/Items?entryIds=entry "));
 }
 
 #[test]

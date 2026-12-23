@@ -369,17 +369,39 @@ impl Client {
         self.page("Items", query)
     }
 
-    pub fn library_filters(&self, id: &str) -> Result<[Vec<String>; 4]> {
-        let filters: Value = self.get("Items/Filters", &[("parentId", id), ("userId", &self.user_id()?)])?;
-        Ok(["Genres", "Years", "OfficialRatings", "Tags"].map(|key| {
+    pub fn library_filters(&self, id: &str, kind: Option<&str>) -> Result<[Vec<(String, String)>; 7]> {
+        let user = self.user_id()?;
+        let mut filters: Value = self.get("Items/Filters", &[("parentId", id), ("userId", &user)])?;
+        let studios: Value = self.get("Studios", &[("parentId", id), ("userId", &user)])?;
+        filters["Studios"] = studios["Items"].clone();
+        if let Some(kind) = kind {
+            let query = [("parentId", id), ("userId", &user), ("includeItemTypes", kind)];
+            let languages: Value = self.get("Items/Filters2", &query)?;
+            for key in ["AudioLanguages", "SubtitleLanguages"] {
+                filters[key] = languages[key].clone();
+            }
+        }
+        Ok([
+            "Genres",
+            "Years",
+            "OfficialRatings",
+            "Tags",
+            "Studios",
+            "AudioLanguages",
+            "SubtitleLanguages",
+        ]
+        .map(|key| {
             filters[key]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|value| match value {
-                    Value::String(text) => Some(text.clone()),
-                    Value::Number(year) => Some(year.to_string()),
-                    _ => None,
+                    Value::String(text) => Some((text.clone(), text.clone())),
+                    Value::Number(year) => Some((year.to_string(), year.to_string())),
+                    _ => {
+                        let name = value["Name"].as_str()?;
+                        Some((value["Value"].as_str().unwrap_or(name).to_owned(), name.to_owned()))
+                    }
                 })
                 .collect()
         }))

@@ -29,8 +29,9 @@ pub enum Page {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LibraryOptions {
+    pub kind: String,
     pub filter: usize,
-    pub facets: [String; 4],
+    pub facets: Box<[String; 10]>,
     pub list: bool,
     pub sort: usize,
     pub descending: bool,
@@ -44,6 +45,19 @@ pub const FILTERS: &[(&str, &str)] = &[
     ("Watched", "IsPlayed"),
     ("Favorites", "IsFavorite"),
     ("In progress", "IsResumable"),
+];
+
+pub const FACETS: [(&str, &str); 10] = [
+    ("Genre", "genres"),
+    ("Year", "years"),
+    ("Age rating", "officialRatings"),
+    ("Tag", "tags"),
+    ("Studio", "studios"),
+    ("Audio language", "audioLanguages"),
+    ("Subtitle language", "subtitleLanguages"),
+    ("Status", "seriesStatus"),
+    ("Video", ""),
+    ("Features", ""),
 ];
 
 pub const SORTS: &[(&str, &str)] = &[
@@ -161,6 +175,14 @@ pub fn series_caption(item: &Item, updated: bool) -> Option<String> {
 }
 
 impl LibraryOptions {
+    pub fn item_kind(&self) -> Option<&'static str> {
+        match self.kind.as_str() {
+            "movies" => Some("Movie"),
+            "tvshows" => Some("Series"),
+            _ => None,
+        }
+    }
+
     pub fn query(&self, id: &str, start: usize) -> ItemsQuery {
         let mut query = ItemsQuery {
             parent_id: Some(id.to_owned()),
@@ -173,7 +195,7 @@ impl LibraryOptions {
         if self.filter != 0 {
             query.filters.push(FILTERS[self.filter].1.into());
         }
-        let [genre, year, rating, tag] = &self.facets;
+        let [genre, year, rating, tag, more @ ..] = &*self.facets;
         if !genre.is_empty() {
             query.genres.push(genre.clone());
         }
@@ -185,6 +207,14 @@ impl LibraryOptions {
         }
         if !tag.is_empty() {
             query.tags.push(tag.clone());
+        }
+        for (n, value) in more.iter().enumerate().filter(|(_, value)| !value.is_empty()) {
+            let (key, value) = value.split_once('=').unwrap_or((FACETS[n + 4].1, value));
+            query.extra.push((key.into(), value.into()));
+            if n > 0 {
+                query.recursive = true;
+                query.types = self.item_kind().into_iter().map(str::to_owned).collect();
+            }
         }
         match self.letter {
             Some('#') => query.name_less_than = Some("A".into()),
@@ -973,7 +1003,9 @@ mod tests {
             descending: true,
             letter: Some('A'),
             filter: 1,
-            facets: ["Drama", "2024", "PG", "Anime"].map(str::to_owned),
+            facets: ["Drama", "2024", "PG", "Anime", "Toei", "", "", "", "", ""]
+                .map(str::to_owned)
+                .into(),
             ..Default::default()
         };
         let page = options.query("anime", 60);
@@ -984,6 +1016,8 @@ mod tests {
         assert_eq!(page.genres, ["Drama"]);
         assert_eq!(page.tags, ["Anime"]);
         assert_eq!(page.official_ratings, ["PG"]);
+        assert_eq!(page.extra, [("studios".into(), "Toei".into())]);
+        assert!(!page.recursive);
         assert_eq!(page.limit, Some(100));
         assert_eq!(page.sort_by, ["DateCreated"]);
         assert!(page.descending);
@@ -991,7 +1025,15 @@ mod tests {
         options.letter = Some('#');
         assert_eq!(options.query("anime", 0).name_less_than.as_deref(), Some("A"));
         options.letter = None;
-        assert_eq!(options.query("anime", 0).name_starts_with, None);
+        options.kind = "tvshows".into();
+        options.facets[7] = "Ended".into();
+        options.facets[9] = "hasTrailer=true".into();
+        let page = options.query("anime", 0);
+        assert_eq!(page.name_starts_with, None);
+        assert_eq!(page.extra[1], ("seriesStatus".into(), "Ended".into()));
+        assert_eq!(page.extra[2], ("hasTrailer".into(), "true".into()));
+        assert_eq!(page.types, ["Series"]);
+        assert!(page.recursive);
     }
 
     #[test]

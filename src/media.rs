@@ -16,7 +16,7 @@ use std::{
 
 pub(super) enum Dialog {
     Info(Box<Item>),
-    Filters([Vec<String>; 4], [String; 4]),
+    Filters(Box<[Vec<(String, String)>; 7]>, Box<[String; 10]>),
     Queue(Vec<Item>),
     Lists(&'static str, Vec<String>, Vec<Item>),
     Delete(Vec<Item>),
@@ -575,13 +575,43 @@ impl Desktop {
         match self.media_dialog.as_ref()? {
             Dialog::Filters(options, current) => {
                 panel = panel.child(div().text_xl().child("Library filters"));
-                for (index, label) in ["Genre", "Year", "Age rating", "Tag"].into_iter().enumerate() {
-                    if options[index].is_empty() {
+                let kind = match &self.page {
+                    Page::Library(_, _, options) => options.item_kind(),
+                    _ => None,
+                };
+                let features = [
+                    ("hasTrailer=true", "Trailer"),
+                    ("hasSpecialFeature=true", "Special features"),
+                    ("hasThemeSong=true", "Theme song"),
+                    ("hasThemeVideo=true", "Theme video"),
+                    ("hasSubtitles=true", "Subtitles"),
+                ];
+                for (index, (label, _)) in browse::FACETS.into_iter().enumerate() {
+                    let fixed: &[(&str, &str)] = match (label, kind) {
+                        ("Status", Some("Series")) => &[
+                            ("Continuing", "Continuing"),
+                            ("Ended", "Ended"),
+                            ("Unreleased", "Unreleased"),
+                        ],
+                        ("Video", Some("Movie")) => &[
+                            ("is4K=true", "4K"),
+                            ("isHd=true", "HD"),
+                            ("isHd=false", "SD"),
+                            ("is3D=true", "3D"),
+                            ("videoTypes=BluRay", "Blu-ray"),
+                            ("videoTypes=Dvd", "DVD"),
+                        ],
+                        ("Features", Some("Movie")) => &features,
+                        ("Features", Some("Series")) => &features[..4],
+                        _ => &[],
+                    };
+                    let choices = std::iter::once((String::new(), "All".into()))
+                        .chain(options.get(index).into_iter().flatten().cloned())
+                        .chain(fixed.iter().map(|(value, name)| (value.to_string(), name.to_string())))
+                        .collect::<Vec<_>>();
+                    if choices.len() == 1 {
                         continue;
                     }
-                    let choices = std::iter::once((String::new(), "All".into()))
-                        .chain(options[index].iter().map(|v| (v.clone(), v.clone())))
-                        .collect();
                     panel = panel.child(
                         Self::media_selector(
                             label,
@@ -605,7 +635,7 @@ impl Desktop {
                             if label == "Apply" {
                                 options.facets = selected;
                             } else {
-                                options.facets = Default::default();
+                                *options.facets = Default::default();
                                 options.filter = 0;
                             }
                             app.offset = 0;

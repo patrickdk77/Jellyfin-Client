@@ -128,7 +128,7 @@ struct Desktop {
     selected_source: Option<String>,
     selected_audio: Option<i32>,
     selected_subtitle: Option<i32>,
-    libraries: Vec<(String, String)>,
+    libraries: Vec<(String, String, String)>,
     content: Content,
     loading: bool,
     quick_code: Option<String>,
@@ -685,7 +685,13 @@ impl Desktop {
                                 if matches!(app.page, Page::Home | Page::Settings)
                                     && let Some((_, views)) = content.rows.first()
                                 {
-                                    app.libraries = views.iter().map(|v| (v.id.clone(), v.name.clone())).collect();
+                                    app.libraries = views
+                                        .iter()
+                                        .map(|v| {
+                                            let kind = v.collection_type.clone().unwrap_or_default();
+                                            (v.id.clone(), v.name.clone(), kind)
+                                        })
+                                        .collect();
                                 }
                                 if app.content.item.is_none()
                                     && let Some(item) = &content.item
