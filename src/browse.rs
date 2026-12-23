@@ -386,6 +386,125 @@ pub fn edit_home(client: &Client, edit: HomeEdit) -> Result<()> {
     })
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Library {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub my_media: bool,
+    pub latest: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Profile {
+    pub sections: Vec<String>,
+    pub libraries: Vec<Library>,
+    pub hide_watched: bool,
+}
+
+#[derive(Clone)]
+pub enum ProfileEdit {
+    Section(HomeEdit),
+    MyMedia(String, bool),
+    Latest(String, bool),
+    SwapLibraries(String, String),
+    HideWatched(bool),
+}
+
+impl Profile {
+    pub fn load(client: &Client) -> Result<Self> {
+        std::thread::scope(|scope| {
+            let sections = scope.spawn(|| home_sections(client));
+            let user = scope.spawn(|| client.me());
+            let views = client.all_views()?;
+            let user = user.join().unwrap()?.configuration;
+            let library = |view: Item| Library {
+                my_media: !user.my_media_excludes.contains(&view.id),
+                latest: has_latest(&view).then(|| !user.latest_items_excludes.contains(&view.id)),
+                kind: view.data.collection_type.unwrap_or_default(),
+                id: view.data.id,
+                name: view.data.name,
+            };
+            Ok(Self {
+                sections: sections.join().unwrap()?,
+                libraries: views.into_iter().map(library).collect(),
+                hide_watched: user.hide_played_in_latest,
+            })
+        })
+    }
+}
+
+impl ProfileEdit {
+    pub fn preview(self, profile: &mut Profile) {
+        let libraries = &mut profile.libraries;
+        let find = |id| libraries.iter().position(|library| library.id == id);
+        match self {
+            Self::Section(edit) => edit.preview(&mut profile.sections),
+            Self::MyMedia(id, shown) => {
+                if let Some(n) = find(id) {
+                    libraries[n].my_media = shown;
+                }
+            }
+            Self::Latest(id, shown) => {
+                if let Some(n) = find(id) {
+                    libraries[n].latest = Some(shown);
+                }
+            }
+            Self::SwapLibraries(a, b) => {
+                if let (Some(a), Some(b)) = (find(a), find(b)) {
+                    libraries.swap(a, b);
+                }
+            }
+            Self::HideWatched(hide) => profile.hide_watched = hide,
+        }
+    }
+
+    pub fn save(self, client: &Client) -> Result<()> {
+        let show = |user: &mut serde_json::Map<_, _>, key: &str, id: String, shown: bool| {
+            let mut hidden: Vec<String> = ids(user.get(key));
+            hidden.retain(|other| *other != id);
+            if !shown {
+                hidden.push(id);
+            }
+            user.insert(key.into(), hidden.into());
+        };
+        match self {
+            Self::Section(edit) => edit_home(client, edit),
+            Self::MyMedia(id, shown) => client.edit_user_configuration(|user| show(user, "MyMediaExcludes", id, shown)),
+            Self::Latest(id, shown) => {
+                client.edit_user_configuration(|user| show(user, "LatestItemsExcludes", id, shown))
+            }
+            Self::SwapLibraries(a, b) => {
+                let mut order: Vec<_> = client.all_views()?.into_iter().map(|view| view.data.id).collect();
+                let find = |id| order.iter().position(|other| *other == id);
+                if let (Some(a), Some(b)) = (find(a), find(b)) {
+                    order.swap(a, b);
+                }
+                client.edit_user_configuration(|user| {
+                    let mut stored = ids(user.get("OrderedViews"));
+                    stored.retain(|id| !order.contains(id));
+                    order.append(&mut stored);
+                    user.insert("OrderedViews".into(), order.into());
+                })
+            }
+            Self::HideWatched(hide) => client.edit_user_configuration(|user| {
+                user.insert("HidePlayedInLatest".into(), hide.into());
+            }),
+        }
+    }
+}
+
+fn ids(stored: Option<&serde_json::Value>) -> Vec<String> {
+    let stored = stored.and_then(serde_json::Value::as_array);
+    let ids = stored.into_iter().flatten().filter_map(|id| id.as_str());
+    ids.map(str::to_owned).collect()
+}
+
+fn has_latest(view: &Item) -> bool {
+    let kind = view.collection_type.as_deref();
+    !matches!(kind, Some("playlists" | "livetv" | "boxsets" | "channels" | "folders"))
+}
+
 fn latest_shows(items: Vec<Item>, fetch: impl FnOnce(Vec<String>) -> Vec<Item>) -> Vec<Item> {
     let series_id = |item: &Item| {
         match item.kind.as_str() {
@@ -509,10 +628,7 @@ impl Page {
                     let user = user.join().ok().and_then(Result::ok).unwrap_or_default();
                     let show_latest = sections.iter().any(|s| s == "latest");
                     for view in content.rows[0].1.iter().filter(|view| {
-                        let kind = view.collection_type.as_deref();
-                        show_latest
-                            && !user.configuration.latest_items_excludes.contains(&view.id)
-                            && !matches!(kind, Some("playlists" | "livetv" | "boxsets" | "channels" | "folders"))
+                        show_latest && has_latest(view) && !user.configuration.latest_items_excludes.contains(&view.id)
                     }) {
                         let (tx, rx) = flume::bounded(1);
                         work.send((view.id.clone(), tx)).unwrap();
@@ -1098,7 +1214,7 @@ mod tests {
         assert_eq!(result[0].kind, "Series");
     }
 
-    fn serve(answer: impl Fn(&str, &str) -> (&'static str, String) + Send + 'static) -> Client {
+    fn serve(mut answer: impl FnMut(&str, &str) -> (&'static str, String) + Send + 'static) -> Client {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "test").unwrap();
@@ -1218,6 +1334,94 @@ mod tests {
         let posted: serde_json::Value = serde_json::from_str(&posted.recv().unwrap()).unwrap();
         assert_eq!(posted, stored);
         assert!(edit_home(&serve(|_, _| ("200 OK", "{}".into())), HomeEdit::Hide("views")).is_err());
+    }
+
+    #[test]
+    fn library_edits_keep_the_rest_of_the_user() {
+        let mut stored = serde_json::json!({
+            "AudioLanguagePreference": "ger", "HidePlayedInLatest": true, "Later": {"a": [1, null]},
+            "MyMediaExcludes": ["c", "gone"], "LatestItemsExcludes": ["c"], "OrderedViews": ["b", "gone"]
+        });
+        let (tx, posted) = flume::unbounded();
+        let mut user = stored.clone();
+        let client = serve(move |request, body| {
+            let body = match request.split(' ').nth(1).unwrap() {
+                "/Users/Me" => serde_json::json!({ "Id": "viewer", "Configuration": user }).to_string(),
+                "/Users/Configuration?userId=viewer" => {
+                    user = serde_json::from_str(body).unwrap();
+                    tx.send(user.clone()).unwrap();
+                    return ("204 No Content", String::new());
+                }
+                "/UserViews?userId=viewer&includeHidden=true" => {
+                    let place = |id: &str| user["OrderedViews"].as_array().unwrap().iter().position(|v| v == id);
+                    let mut views = [("a", "movies"), ("b", "boxsets"), ("c", "music"), ("d", "tvshows")];
+                    views.sort_by_key(|(id, _)| place(id).unwrap_or(9));
+                    let views = views.map(
+                        |(id, kind)| serde_json::json!({ "Id": id, "Name": id.to_uppercase(), "CollectionType": kind }),
+                    );
+                    serde_json::json!({ "Items": views }).to_string()
+                }
+                _ => r#"{"CustomPrefs":{}}"#.into(),
+            };
+            ("200 OK", body)
+        });
+        let mut shown = Profile::load(&client).unwrap();
+        let library = |id: &str, kind: &str, my_media, latest| Library {
+            id: id.into(),
+            name: id.to_uppercase(),
+            kind: kind.into(),
+            my_media,
+            latest,
+        };
+        let libraries = [
+            library("b", "boxsets", true, None),
+            library("a", "movies", true, Some(true)),
+            library("c", "music", false, Some(false)),
+            library("d", "tvshows", true, Some(true)),
+        ];
+        assert_eq!((shown.libraries.as_slice(), shown.hide_watched), (&libraries[..], true));
+        assert_eq!(shown.sections.len(), 7);
+        for (edit, key, value) in [
+            (
+                ProfileEdit::MyMedia("a".into(), false),
+                "MyMediaExcludes",
+                serde_json::json!(["c", "gone", "a"]),
+            ),
+            (
+                ProfileEdit::MyMedia("c".into(), true),
+                "MyMediaExcludes",
+                serde_json::json!(["gone", "a"]),
+            ),
+            (
+                ProfileEdit::Latest("d".into(), false),
+                "LatestItemsExcludes",
+                serde_json::json!(["c", "d"]),
+            ),
+            (
+                ProfileEdit::Latest("c".into(), true),
+                "LatestItemsExcludes",
+                serde_json::json!(["d"]),
+            ),
+            (
+                ProfileEdit::SwapLibraries("c".into(), "a".into()),
+                "OrderedViews",
+                serde_json::json!(["b", "c", "a", "d", "gone"]),
+            ),
+            (ProfileEdit::HideWatched(false), "HidePlayedInLatest", false.into()),
+        ] {
+            edit.clone().preview(&mut shown);
+            edit.save(&client).unwrap();
+            stored[key] = value;
+            assert_eq!(posted.recv().unwrap(), stored);
+            assert_eq!(Profile::load(&client).unwrap(), shown);
+        }
+        let edit = ProfileEdit::HideWatched(true);
+        assert!(edit.clone().save(&serve(|_, _| ("200 OK", "{}".into()))).is_err());
+        let refuse = |request: &str, _: &str| match request.starts_with("POST") {
+            true => ("403 Forbidden", String::new()),
+            false => ("200 OK", r#"{"Configuration":{}}"#.into()),
+        };
+        assert!(edit.save(&serve(refuse)).is_err());
     }
 
     #[test]
