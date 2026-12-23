@@ -10,6 +10,7 @@ mod plugins;
 mod remote;
 mod server_window;
 mod styles;
+mod syncplay;
 mod ui;
 #[cfg(windows)]
 mod update;
@@ -78,6 +79,7 @@ struct Desktop {
     plugins: Plugins,
     client: Option<Client>,
     remote: Option<remote::Remote>,
+    group: Option<syncplay::Group>,
     avatar: Option<String>,
     policy: jfc_core::api::UserPolicy,
     server_windows: HashMap<String, std::process::ChildStdin>,
@@ -239,14 +241,19 @@ impl Desktop {
                         let current = jiff::Timestamp::now().as_second() / 60;
                         if current != minute {
                             minute = current;
-                            if app.video.is_none() && app.content.item.is_some() {
+                            if app.video.is_none() && (app.content.item.is_some() || matches!(app.page, Page::Guide(_)))
+                            {
                                 cx.notify();
                             }
                         }
                         if finished && let Some(video) = app.video.take() {
+                            if video.sync.is_some() && video.error.is_some() {
+                                app.group = None;
+                            }
                             app.reload(cx);
                             app.notice = video.error.unwrap_or_default();
                         }
+                        app.sync_events(window, cx);
                         delay = if app.video.is_some() {
                             if cfg!(windows) { 33 } else { 16 }
                         } else {
@@ -266,6 +273,7 @@ impl Desktop {
             store,
             client: None,
             remote: None,
+            group: None,
             avatar: None,
             policy: Default::default(),
             server_windows: HashMap::new(),
@@ -604,6 +612,22 @@ impl Desktop {
     }
 
     fn play_queue(&mut self, items: Vec<Item>, options: PlayOptions, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(group) = &self.group {
+            if group.joined {
+                group.control.send(
+                    "SetNewQueue",
+                    serde_json::json!({
+                        "PlayingQueue":items.iter().map(|i|&i.id).collect::<Vec<_>>(),
+                        "PlayingItemPosition":0,
+                        "StartPositionTicks":(options.start*10_000_000.) as i64
+                    }),
+                );
+            } else {
+                self.notice = "Waiting for SyncPlay".into();
+                cx.notify();
+            }
+            return;
+        }
         self.play_from(items, 0, options, window, cx);
     }
 

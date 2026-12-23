@@ -45,6 +45,7 @@ struct TrackInfo {
 }
 
 pub struct Video {
+    pub sync: Option<super::syncplay::Control>,
     track: Option<Item>,
     track_info: TrackInfo,
     track_request: Option<flume::Receiver<TrackInfo>>,
@@ -142,6 +143,7 @@ impl Video {
         Ok(Self {
             volume,
             adjusting_volume: false,
+            sync: None,
             track: None,
             track_info: Default::default(),
             track_request: None,
@@ -349,7 +351,12 @@ impl Video {
                 MpvEvent::SkipOffered(seg) => self.skip = Some(seg),
                 MpvEvent::SkipWithdrawn | MpvEvent::Skipped(_) => self.skip = None,
                 MpvEvent::Seeked { .. } => self.seeked = true,
-                MpvEvent::Ended { .. } => self.completed = true,
+                MpvEvent::Ended { .. } => {
+                    if let Some(sync) = &self.sync {
+                        sync.send("NextItem", json!({"PlaylistItemId":sync.entry}));
+                    }
+                    self.completed = true;
+                }
                 MpvEvent::Closed => self.closing = true,
                 _ => (),
             }
@@ -464,7 +471,21 @@ impl Video {
         match key {
             "escape" if self.menu.is_some() => self.menu = None,
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
-            "escape" | "stop" => self.closing = true,
+            "escape" | "stop" => {
+                if let Some(sync) = &self.sync {
+                    sync.send("Stop", Value::Null);
+                }
+                self.closing = true;
+            }
+            "space" | "k" | "next" | "left" | "right" | "j" | "l" if self.sync.is_some() => {
+                let sync = self.sync.as_ref().unwrap();
+                match key {
+                    "space" | "k" => sync.send(if state.paused { "Unpause" } else { "Pause" }, Value::Null),
+                    "next" => sync.send("NextItem", json!({"PlaylistItemId":sync.entry})),
+                    "left" | "j" => sync.seek(state.position - settings.playback.seek_back),
+                    _ => sync.seek(state.position + settings.playback.seek_forward),
+                }
+            }
             "f" | "f11" => window.toggle_fullscreen(),
             "i" => self.stats = !self.stats,
             "decoder" => {
@@ -679,7 +700,9 @@ impl Video {
                 cx.notify();
             }
         })));
-        if let Some(skip) = &self.skip {
+        if self.sync.is_none()
+            && let Some(skip) = &self.skip
+        {
             let label = if skip.label.is_empty() {
                 format!("Skip {}", skip.kind)
             } else {
@@ -899,7 +922,13 @@ impl Video {
                                 match choice {
                                     Choice::Track(n) if kind == "Audio" => s.select_audio(n),
                                     Choice::Track(n) => s.select_subtitle(n),
-                                    Choice::Seek(time) => video.player.seek(time),
+                                    Choice::Seek(time) => {
+                                        if let Some(sync) = &video.sync {
+                                            sync.seek(time)
+                                        } else {
+                                            video.player.seek(time)
+                                        }
+                                    }
                                     Choice::Speed(rate) => video.player.set_rate(rate),
                                     Choice::Queue(id) => s.edit_queue(|q| {
                                         q.jump(id);
@@ -1001,7 +1030,12 @@ impl Video {
                     && total > 0.
                 {
                     let ratio = event.position().x / window.viewport_size().width;
-                    video.player.seek(total * f64::from(ratio.clamp(0., 1.)));
+                    let time = total * f64::from(ratio.clamp(0., 1.));
+                    if let Some(sync) = &video.sync {
+                        sync.seek(time)
+                    } else {
+                        video.player.seek(time)
+                    }
                 }
             }));
         let settings = self.store.get();
@@ -1052,9 +1086,13 @@ impl Video {
                     .child(Slider::new(&self.volume).accessibility_label("Volume")),
             )
             .child(div().w_12().text_center().child(format!("{:.0}%", state.volume)))
-            .child(self.button("Speed", IconName::Gauge, "Playback speed", cx))
+            .when(self.sync.is_none(), |d| {
+                d.child(self.button("Speed", IconName::Gauge, "Playback speed", cx))
+            })
             .child(self.button("Chapters", IconName::BookOpen, "Chapters", cx))
-            .child(self.button("Queue", IconName::ListVideo, "Play queue", cx))
+            .when(self.sync.is_none(), |d| {
+                d.child(self.button("Queue", IconName::ListVideo, "Play queue", cx))
+            })
             .child(self.button("Audio", IconName::AudioLines, "Audio", cx))
             .child(self.button("Subtitle", IconName::Captions, "Subtitles", cx))
             .child(self.button(

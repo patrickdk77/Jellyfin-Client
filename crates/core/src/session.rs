@@ -95,6 +95,7 @@ impl Backend for Player {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlayOptions {
+    pub sync_entry: Option<String>,
     pub start: f64,
     pub media_source_id: Option<String>,
     pub audio_stream_index: Option<i32>,
@@ -103,6 +104,7 @@ pub struct PlayOptions {
 
 #[derive(Clone, Debug)]
 pub struct NowPlaying {
+    pub sync_entry: Option<String>,
     pub entry_id: u64,
     pub item: Item,
     pub source: MediaSource,
@@ -357,6 +359,7 @@ impl Worker {
                     .get(index)
                     .filter(|item| matches!(item.kind.as_str(), "Movie" | "Episode"));
                 if let Some(first) = first
+                    && options.sync_entry.is_none()
                     && options.start == 0.0
                     && self.store.get().playback.cinema_mode
                 {
@@ -537,6 +540,7 @@ impl Worker {
         };
         let state = self.backend.state();
         let options = PlayOptions {
+            sync_entry: current.now.sync_entry.clone(),
             start: if state.id == current.id {
                 state.position
             } else {
@@ -564,7 +568,7 @@ impl Worker {
             media_source_id: now.source.id.clone(),
             play_session_id: now.play_session_id.clone(),
             live_stream_id: now.source.live_stream_id.clone(),
-            playlist_item_id: Some(now.entry_id.to_string()),
+            playlist_item_id: Some(now.sync_entry.clone().unwrap_or_else(|| now.entry_id.to_string())),
             position_ticks: (position * TICKS_PER_SECOND) as i64,
             is_paused: state.paused,
             is_muted: state.muted,
@@ -634,6 +638,9 @@ impl Worker {
         self.shared.now.store(Some(now.clone()));
         self.shared.emit(&SessionEvent::Playing(now));
 
+        if options.sync_entry.is_some() {
+            return;
+        }
         let modes = self.store.get().playback.skip.clone();
         let (client, extras, item) = (self.client.clone(), self.extras.0.clone(), entry.item);
         let last = self.shared.queue(|queue| queue.peek_next().is_none());
@@ -747,6 +754,7 @@ impl Worker {
             segments: Vec::new(),
         });
         let now = NowPlaying {
+            sync_entry: options.sync_entry.clone(),
             entry_id: entry.id,
             item: item.clone(),
             source,

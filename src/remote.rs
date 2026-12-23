@@ -75,6 +75,7 @@ impl Desktop {
                         }
                     }
                 }
+                _ if self.group.is_some() => continue,
                 SocketEvent::Play(play) => {
                     let items = match result {
                         Ok(v) => v,
@@ -102,6 +103,7 @@ impl Desktop {
                                 media_source_id: play.media_source_id,
                                 audio_stream_index: play.audio_stream_index,
                                 subtitle_stream_index: play.subtitle_stream_index,
+                                sync_entry: None,
                             },
                             window,
                             cx,

@@ -209,6 +209,30 @@ fn falls_back_to_transcoding_once() {
 }
 
 #[test]
+fn group_playback_keeps_the_server_queue_and_playlist_id() {
+    let s = setup();
+    s.store.update(|settings| settings.playback.cinema_mode = true);
+    s.session.play(
+        vec![episode("e1")],
+        0,
+        PlayOptions {
+            sync_entry: Some("group-entry".into()),
+            ..Default::default()
+        },
+    );
+    until("group item", || s.loads() == 1);
+    s.player.emit(Event::Started { id: 1 });
+    until("group report", || !s.sent("Sessions/Playing ").is_empty());
+    assert!(s.sent("Sessions/Playing ")[0].contains(r#""PlaylistItemId":"group-entry""#));
+    assert!(s.sent("/Intros").is_empty());
+    assert!(s.sent("/Episodes").is_empty());
+    assert!(s.sent("/MediaSegments").is_empty());
+    s.player.emit(Event::Ended { id: 1 });
+    until("group playback stopped", || s.session.now_playing().is_none());
+    assert_eq!(s.loads(), 1);
+}
+
+#[test]
 fn reports_and_continues_with_the_next_episode() {
     let s = setup();
     s.session.play(vec![episode("e1")], 0, PlayOptions::default());

@@ -104,7 +104,7 @@ impl Desktop {
             "Home" => self.go(Page::Home, cx),
             "Admin Panel" if self.policy.is_administrator => self.go(Page::Admin("Overview"), cx),
             "Jellyfin Web" => self.open_server_window(label, cx),
-            "SyncPlay" if self.policy.sync_play_access != "None" => self.open_server_window(label, cx),
+            "SyncPlay" if self.policy.sync_play_access != "None" => self.go(Page::SyncPlay, cx),
             "Live TV" if self.policy.enable_live_tv_access => self.go(Page::LiveTv, cx),
             "Favorites" => self.go(Page::Favorites, cx),
             "Playlists" => self.go(Page::Playlists, cx),
@@ -129,6 +129,7 @@ impl Desktop {
                 cx.notify();
             }
             "Select Server" | "Sign Out" => {
+                self.group = None;
                 self.remote = None;
                 self.plugins.session(None);
                 let logout = label == "Sign Out";
@@ -823,6 +824,7 @@ impl Desktop {
                                     media_source_id: source.clone(),
                                     audio_stream_index: app.selected_audio,
                                     subtitle_stream_index: app.selected_subtitle,
+                                    sync_entry: None,
                                 },
                                 window,
                                 cx,
@@ -2275,6 +2277,16 @@ impl Render for Desktop {
             } else if self.downloading {
                 root = root.child(div().p_3().child("Downloading update..."));
             }
+            if let Some(group) = &self.group
+                && self.page != Page::SyncPlay
+            {
+                root = root.child(
+                    div().flex().justify_center().child(
+                        button("current-group", format!("SyncPlay | {}", group.name))
+                            .on_click(cx.listener(|app, _, _, cx| app.go(Page::SyncPlay, cx))),
+                    ),
+                );
+            }
             root = root.children(self.media_bar(cx));
             if !self.notice.is_empty() {
                 root = root.child(
@@ -3004,6 +3016,7 @@ impl Render for Desktop {
                             .child(div().flex().justify_center().child(panel))
                             .into_any_element()
                     }
+                    (Page::SyncPlay, _) => self.sync_picker(window, cx),
                     (Page::Admin(section), _) => self.admin(section, window, cx),
                     (Page::Guide(time), _) => self.guide(*time, cx),
                     (Page::Custom(route), _) => div()

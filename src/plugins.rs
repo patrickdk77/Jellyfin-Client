@@ -404,6 +404,7 @@ impl Plugins {
                                                 media_source_id,
                                                 audio_stream_index: audio_track.and_then(|x| x.try_into().ok()),
                                                 subtitle_stream_index: subtitle_track.and_then(|x| x.try_into().ok()),
+                                                sync_entry: None,
                                             },
                                             window,
                                             cx,

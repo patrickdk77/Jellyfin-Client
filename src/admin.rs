@@ -71,7 +71,7 @@ impl Desktop {
                     })),
             );
         }
-        let data = &self.content.admin;
+        let data = &self.content.server_data;
         let mut tools = div()
             .flex()
             .flex_wrap()
@@ -113,7 +113,7 @@ impl Desktop {
                     .child(Textarea::new(&css).h(rems(20.)))
                     .child(button("save-branding", "Save to server").mt_3().on_click(cx.listener(
                         move |app, _, _, cx| {
-                            let original = app.content.admin.clone();
+                            let original = app.content.server_data.clone();
                             let css = css.read(cx).value().to_string();
                             let disclaimer = disclaimer.read(cx).value().to_string();
                             app.server_action(cx, move |client| client.update_branding(&original, &css, &disclaimer));

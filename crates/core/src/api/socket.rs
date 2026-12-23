@@ -90,6 +90,10 @@ enum Closed {
 
 impl Client {
     pub fn open_socket(&self) -> Socket {
+        self.event_socket(true)
+    }
+
+    pub fn event_socket(&self, remote_control: bool) -> Socket {
         let (sender, events) = flume::unbounded();
         let (stop, stopped) = flume::bounded(0);
         let client = self.clone();
@@ -97,7 +101,7 @@ impl Client {
             let mut attempt = 0;
             loop {
                 let opened = Instant::now();
-                match client.run_socket(&sender, &stopped) {
+                match client.run_socket(&sender, &stopped, remote_control) {
                     Closed::Stopped => return,
                     Closed::SignedOut => {
                         let _ = sender.send(SocketEvent::SignedOut);
@@ -163,12 +167,14 @@ impl Client {
         Ok(socket)
     }
 
-    fn run_socket(&self, sender: &Sender<SocketEvent>, stopped: &Receiver<()>) -> Closed {
+    fn run_socket(&self, sender: &Sender<SocketEvent>, stopped: &Receiver<()>, remote_control: bool) -> Closed {
         let mut socket = match self.open_connection() {
             Ok(socket) => socket,
             Err(closed) => return closed,
         };
-        let _ = self.post_capabilities();
+        if remote_control {
+            let _ = self.post_capabilities();
+        }
         if sender.send(SocketEvent::Connected).is_err() {
             return Closed::Stopped;
         }
