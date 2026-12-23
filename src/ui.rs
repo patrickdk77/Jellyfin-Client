@@ -5,6 +5,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 use jfc_core::api::{ImageKind, ImageOptions};
+use jfc_core::store::EpisodeArtwork;
 
 pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
@@ -209,8 +210,12 @@ impl Desktop {
             .rounded_md()
             .when(self.styles.elegant, |d| d.rounded_xl());
 
+        let preference = self.store.get().ui.episode_artwork;
         if let Some(client) = &self.client
-            && let Some(url) = browse::artwork(client, item, wide)
+            && let Some(url) = [preference, EpisodeArtwork::Still]
+                .into_iter()
+                .filter_map(|mode| browse::artwork(client, item, wide, mode))
+                .find(|url| !matches!(self.images.get(url), Some(None)))
         {
             frame = self.image_frame(frame, url, false);
         }
@@ -1402,6 +1407,24 @@ impl Render for Desktop {
                                     })),
                             );
                         }
+                        let mut artwork = div().flex().flex_wrap().gap_1();
+                        for (label, mode) in [
+                            ("Episode still", EpisodeArtwork::Still),
+                            ("Series backdrop", EpisodeArtwork::Backdrop),
+                            ("Series thumb", EpisodeArtwork::Thumb),
+                        ] {
+                            artwork = artwork.child(
+                                button(label, label)
+                                    .h_8()
+                                    .when(settings.ui.episode_artwork == mode, |d| {
+                                        self.styles.accent(d.bg(rgb(0x007da5)))
+                                    })
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.store.update(|s| s.ui.episode_artwork = mode);
+                                        cx.notify();
+                                    })),
+                            );
+                        }
                         let mut quick_play = div().flex().flex_wrap().gap_1();
                         for (label, resume) in [("Resume", true), ("Start from beginning", false)] {
                             quick_play = quick_play.child(
@@ -1470,6 +1493,15 @@ impl Render for Desktop {
                                     .justify_between()
                                     .child("Episode layout")
                                     .child(layouts),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .child("Episode artwork")
+                                    .child(artwork),
                             )
                             .child(
                                 div()

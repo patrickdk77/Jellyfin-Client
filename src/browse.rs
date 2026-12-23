@@ -1,4 +1,5 @@
 use jfc_core::api::{Client, ImageKind, ImageOptions, Item, ItemsQuery, Result};
+use jfc_core::store::EpisodeArtwork;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
@@ -271,8 +272,26 @@ fn overview_text(source: String) -> String {
     text.trim().to_owned()
 }
 
-pub fn artwork(client: &Client, item: &Item, wide: bool) -> Option<String> {
-    let (id, kind, tag) = if !wide
+pub fn artwork(client: &Client, item: &Item, wide: bool, preference: EpisodeArtwork) -> Option<String> {
+    let preferred = match preference {
+        EpisodeArtwork::Still => None,
+        EpisodeArtwork::Backdrop => item
+            .parent_backdrop_item_id
+            .as_ref()
+            .or(item.series_id.as_ref())
+            .map(|id| (id, ImageKind::Backdrop, item.parent_backdrop_image_tags.first())),
+        EpisodeArtwork::Thumb => item
+            .parent_thumb_item_id
+            .as_ref()
+            .or(item.series_id.as_ref())
+            .map(|id| (id, ImageKind::Thumb, item.parent_thumb_image_tag.as_ref())),
+    };
+    let (id, kind, tag) = if wide
+        && item.kind == "Episode"
+        && let Some(image) = preferred
+    {
+        image
+    } else if !wide
         && item.kind == "Episode"
         && let Some(series) = &item.series_id
     {
@@ -360,9 +379,16 @@ mod tests {
             "ImageTags":{"Primary":"still"},"ParentBackdropItemId":"series"
         }))
         .unwrap();
-        let portrait = artwork(&client, &episode, false).unwrap();
+        let portrait = artwork(&client, &episode, false, EpisodeArtwork::Backdrop).unwrap();
         assert!(portrait.contains("/Items/series/Images/Primary?") && portrait.contains("tag=poster"));
-        let wide = artwork(&client, &episode, true).unwrap();
+        let wide = artwork(&client, &episode, true, EpisodeArtwork::Still).unwrap();
         assert!(wide.contains("/Items/episode/Images/Primary?") && wide.contains("tag=still"));
+        for (mode, kind) in [(EpisodeArtwork::Backdrop, "Backdrop"), (EpisodeArtwork::Thumb, "Thumb")] {
+            assert!(
+                artwork(&client, &episode, true, mode)
+                    .unwrap()
+                    .contains(&format!("/Items/series/Images/{kind}"))
+            );
+        }
     }
 }

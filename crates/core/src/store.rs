@@ -162,11 +162,20 @@ pub struct WindowBounds {
     pub maximized: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EpisodeArtwork {
+    #[default]
+    Still,
+    Backdrop,
+    Thumb,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ui {
     pub scale: u16,
     pub episode_list: bool,
+    pub episode_artwork: EpisodeArtwork,
     pub resume_quick_play: bool,
     pub episode_format: Option<[String; 2]>,
     pub media_columns: Option<usize>,
@@ -186,6 +195,7 @@ impl Default for Ui {
         Self {
             scale: 100,
             episode_list: false,
+            episode_artwork: EpisodeArtwork::Still,
             resume_quick_play: true,
             episode_format: None,
             media_columns: None,
