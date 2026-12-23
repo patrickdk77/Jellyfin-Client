@@ -1502,7 +1502,7 @@ impl Render for Desktop {
         if let Some(video) = &self.video {
             let now = video.session.as_ref().and_then(|session| session.now_playing());
             let slot = self.plugins.slot("player", now.as_ref().map(|n| &n.item), cx);
-            root = root.child(video.view(cx, slot, &self.styles));
+            root = root.child(video.view(window, cx, slot, &self.styles));
         } else {
             root = self
                 .styles

@@ -1,4 +1,4 @@
-use gpui_kit::{prelude::*, *};
+use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_core::{
     api::{Client, Item},
     mpv::{Event as MpvEvent, Player, PlayerOptions},
@@ -55,6 +55,8 @@ pub struct Video {
     fullscreen: bool,
     active: Instant,
     controls_visible: bool,
+    stats: bool,
+    seek_hover: Option<f32>,
     mouse: Point<Pixels>,
     skip: Option<Segment>,
     menu: Option<&'static str>,
@@ -123,6 +125,8 @@ impl Video {
             fullscreen: window.is_fullscreen(),
             active: Instant::now(),
             controls_visible: true,
+            stats: false,
+            seek_hover: None,
             mouse: window.mouse_position(),
             skip: None,
             menu: None,
@@ -321,10 +325,13 @@ impl Video {
             || state.buffering
             || !state.loaded
             || self.skip.is_some();
-        if visible || self.controls_visible {
+        if visible || self.controls_visible || self.stats {
             cx.notify();
         }
         self.controls_visible = visible;
+        if !visible {
+            self.seek_hover = None;
+        }
         #[cfg(not(windows))]
         {
             let viewport = window.viewport_size();
@@ -380,6 +387,7 @@ impl Video {
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
             "escape" | "stop" => self.closing = true,
             "f" | "f11" => window.toggle_fullscreen(),
+            "i" => self.stats = !self.stats,
             "decoder" => {
                 let gpu = settings.playback.hwdec == "no";
                 self.store
@@ -431,17 +439,26 @@ impl Video {
     fn button(
         &self,
         key: &'static str,
+        icon: IconName,
         label: impl Into<SharedString>,
         cx: &mut Context<super::Desktop>,
     ) -> AnyElement {
+        let label = label.into();
         div()
             .id(key)
-            .rounded_lg()
-            .px_3()
-            .py_2()
+            .size_10()
+            .flex_shrink_0()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
             .cursor_pointer()
+            .when(self.menu == Some(key) || (key == "i" && self.stats), |d| {
+                d.bg(rgba(0xffffff26))
+            })
             .hover(|s| s.bg(rgba(0xffffff30)))
-            .child(label.into())
+            .child(Icon::new(icon).size_5())
+            .tooltip(move |window, cx| component::tooltip::Tooltip::new(label.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(video) = this.video.as_mut() {
                     video.key(key, window);
@@ -453,12 +470,14 @@ impl Video {
 
     pub fn view(
         &self,
+        window: &Window,
         cx: &mut Context<super::Desktop>,
         slot: AnyElement,
         styles: &super::styles::Styles,
     ) -> AnyElement {
         let state = self.player.state();
         let mut view = div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -492,7 +511,7 @@ impl Video {
                     .gap_3()
                     .p_3()
                     .bg(rgba(0x090b10cc))
-                    .child(self.button("stop", "← Back", cx))
+                    .child(self.button("stop", IconName::ArrowLeft, "Back", cx))
                     .child(div().flex_1().truncate().text_lg().child(self.title.clone()))
                     .when(state.width > 0, |d| {
                         let label = if self.store.get().playback.hwdec == "no" {
@@ -502,8 +521,9 @@ impl Video {
                         } else {
                             "Decoder: GPU auto (CPU fallback)".to_owned()
                         };
-                        d.child(self.button("decoder", label, cx))
+                        d.child(self.button("decoder", IconName::Cpu, label, cx))
                     })
+                    .child(self.button("i", IconName::ChartColumn, "Stats for Nerds (I)", cx))
                     .child(status),
             );
         }
@@ -519,14 +539,102 @@ impl Video {
             } else {
                 skip.label.clone()
             };
-            view = view.child(
-                div().flex().justify_end().p_4().child(
+            view =
+                view.child(div().flex().justify_end().p_4().child(
+                    div().rounded_lg().bg(rgb(0x007da9)).child(
+                        super::ui::button("skip", label).bg(rgb(0x007da9)).on_click(cx.listener(
+                            |app, _, window, cx| {
+                                if let Some(video) = app.video.as_mut() {
+                                    video.key("skip", window);
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    ),
+                ));
+        }
+        if self.stats {
+            let mut lines = Vec::new();
+            if let Some(now) = self.session.as_ref().and_then(PlaybackSession::now_playing) {
+                let method = match now.method {
+                    jfc_core::api::PlayMethod::DirectPlay => "Direct play",
+                    jfc_core::api::PlayMethod::DirectStream => "Direct stream",
+                    jfc_core::api::PlayMethod::Transcode => "Transcoding",
+                };
+                lines.push(("Playback", method.to_string()));
+                lines.push(("Container", now.source.container.to_uppercase()));
+                if let Some(rate) = now.source.bitrate {
+                    lines.push(("Source bitrate", format!("{:.2} Mbps", rate as f64 / 1e6)));
+                }
+            }
+            for track in state.tracks.iter().filter(|t| t.selected) {
+                let kind = match track.kind.as_str() {
+                    "video" => "Video",
+                    "audio" => "Audio",
+                    "sub" => "Subtitles",
+                    _ => continue,
+                };
+                let desc = format!("{} {}", track.codec.to_uppercase(), track.lang);
+                lines.push((kind, desc.trim().to_owned()));
+            }
+            if state.width > 0 {
+                lines.push(("Resolution", format!("{} × {}", state.width, state.height)));
+            }
+            if let Some(fps) = state.fps {
+                lines.push(("Frame rate", format!("{fps:.3} fps")));
+            }
+            lines.push((
+                "Decoder",
+                state
+                    .hwdec
+                    .clone()
+                    .map_or_else(|| "CPU".into(), |hw| format!("GPU ({hw})")),
+            ));
+            if let Some(vo) = &state.video_output {
+                lines.push(("Video output", vo.clone()));
+            }
+            lines.push(("Dropped frames", state.dropped_frames.to_string()));
+            lines.push(("Decoder drops", state.decoder_dropped_frames.to_string()));
+            lines.push(("Speed", format!("{}×", state.rate)));
+            if let Some(end) = state.cached_until {
+                lines.push(("Buffered", format!("{:.1} s", (end - state.position).max(0.))));
+            }
+            let mut panel = div()
+                .id("playback-stats")
+                .absolute()
+                .right_4()
+                .top(rems(4.5))
+                .w(rems(21.))
+                .max_w_full()
+                .max_h((window.viewport_size().height - window.rem_size() * 10.).max(px(80.)))
+                .overflow_y_scroll()
+                .occlude()
+                .rounded_lg()
+                .bg(rgba(0x090b10eb))
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
                     div()
-                        .rounded_lg()
-                        .bg(rgb(0x007da9))
-                        .child(self.button("skip", label, cx)),
-                ),
-            );
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Stats for Nerds"))
+                        .child(self.button("i", IconName::Close, "Close stats", cx)),
+                );
+            for (label, value) in lines {
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .justify_between()
+                        .gap_2()
+                        .child(div().opacity(0.72).child(label))
+                        .child(value),
+                );
+            }
+            view = view.child(panel);
         }
         if !self.controls_visible {
             return view.into_any_element();
@@ -597,17 +705,72 @@ impl Video {
         } else {
             0.
         };
+        let width = window.viewport_size().width;
+        let rem = window.rem_size();
+        let dot = rem * 0.75;
         let seek = div()
             .id("seek")
+            .relative()
             .w_full()
-            .py_2()
+            .h_6()
+            .flex()
+            .items_center()
             .cursor_pointer()
             .child(
-                div()
-                    .h_1()
-                    .bg(rgba(0xffffff55))
-                    .child(div().h_full().w(relative(fraction as f32)).bg(rgb(0x00a4dc))),
+                div().w_full().h_1().rounded_full().bg(rgba(0xffffff55)).child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .w(relative(fraction as f32))
+                        .bg(rgb(0x00a4dc)),
+                ),
             )
+            .when(total > 0., |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .size(dot)
+                        .left((width * fraction as f32 - dot * 0.5).clamp(px(0.), (width - dot).max(px(0.))))
+                        .rounded_full()
+                        .bg(rgb(0x00b4ed)),
+                )
+            })
+            .when_some(self.seek_hover.filter(|_| total > 0.), |d, ratio| {
+                let bubble = rem * 5.5;
+                let x = width * ratio;
+                d.child(
+                    div()
+                        .absolute()
+                        .size(dot)
+                        .left((x - dot * 0.5).clamp(px(0.), (width - dot).max(px(0.))))
+                        .rounded_full()
+                        .bg(white()),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_7()
+                        .left((x - bubble * 0.5).clamp(px(0.), (width - bubble).max(px(0.))))
+                        .w(bubble)
+                        .py_1()
+                        .text_center()
+                        .rounded_md()
+                        .bg(rgba(0x090b10ee))
+                        .child(timestamp(total * f64::from(ratio))),
+                )
+            })
+            .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, window, cx| {
+                if let Some(video) = app.video.as_mut() {
+                    video.seek_hover = Some((event.position.x / window.viewport_size().width).clamp(0., 1.));
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
+                if !hovered && let Some(video) = app.video.as_mut() {
+                    video.seek_hover = None;
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, _| {
                 if let Some(video) = &this.video
                     && total > 0.
@@ -616,36 +779,67 @@ impl Video {
                     video.player.seek(total * f64::from(ratio.clamp(0., 1.)));
                 }
             }));
+        let settings = self.store.get();
         let row = div()
             .flex()
             .flex_wrap()
             .items_center()
             .px_3()
             .pb_3()
-            .child(self.button("space", if state.paused { "Play" } else { "Pause" }, cx))
-            .child(self.button("left", format!("-{}s", self.store.get().playback.seek_back), cx))
-            .child(self.button("right", format!("+{}s", self.store.get().playback.seek_forward), cx))
-            .child(self.button("next", "Next", cx))
+            .child(self.button(
+                "space",
+                if state.paused { IconName::Play } else { IconName::Pause },
+                if state.paused { "Play" } else { "Pause" },
+                cx,
+            ))
+            .child(self.button(
+                "left",
+                IconName::RotateCcw,
+                format!("Back {} seconds", settings.playback.seek_back),
+                cx,
+            ))
+            .child(self.button(
+                "right",
+                IconName::RotateCw,
+                format!("Forward {} seconds", settings.playback.seek_forward),
+                cx,
+            ))
+            .child(self.button("next", IconName::SkipForward, "Next", cx))
             .child(
                 div()
                     .px_2()
                     .child(format!("{} / {}", timestamp(state.position), timestamp(total))),
             )
             .child(div().flex_1())
-            .child(self.button("down", "-", cx))
+            .child(self.button("down", IconName::Minus, "Volume down", cx))
             .child(self.button(
                 "m",
                 if state.muted {
-                    "Muted".into()
+                    IconName::VolumeX
                 } else {
-                    format!("{:.0}%", state.volume)
+                    IconName::Volume2
                 },
+                if state.muted { "Unmute" } else { "Mute" },
                 cx,
             ))
-            .child(self.button("up", "+", cx))
-            .child(self.button("Audio", "Audio", cx))
-            .child(self.button("Subtitle", "Subtitles", cx))
-            .child(self.button("f", "Fullscreen", cx));
+            .child(div().w_12().text_center().child(format!("{:.0}%", state.volume)))
+            .child(self.button("up", IconName::Plus, "Volume up", cx))
+            .child(self.button("Audio", IconName::AudioLines, "Audio", cx))
+            .child(self.button("Subtitle", IconName::Captions, "Subtitles", cx))
+            .child(self.button(
+                "f",
+                if window.is_fullscreen() {
+                    IconName::Minimize
+                } else {
+                    IconName::Maximize
+                },
+                if window.is_fullscreen() {
+                    "Exit fullscreen"
+                } else {
+                    "Fullscreen"
+                },
+                cx,
+            ));
         view.child(styles.apply(
             div().bg(rgba(0x090b10dd)).child(slot).child(seek).child(row),
             "videoOsdBottom",

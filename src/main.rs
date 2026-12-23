@@ -552,7 +552,19 @@ gpui_kit::assets::icon_assets!(
         SquareCheck,
         Download,
         Copy,
-        Info
+        Info,
+        Pause,
+        SkipForward,
+        RotateCcw,
+        AudioLines,
+        Captions,
+        Volume2,
+        VolumeX,
+        Minimize,
+        ChartColumn,
+        Cpu,
+        Plus,
+        Minus
     ]
 );
 
