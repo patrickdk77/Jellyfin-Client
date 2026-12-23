@@ -1122,8 +1122,10 @@ impl Client {
             .filter(|m| !m.is_empty())
             .ok_or_else(|| Error::Refused("No changes to save".into()))?;
         for (key, value) in edits {
-            let old = expected.get(key).ok_or(Error::NotFound)?;
-            if values.get(key) != Some(old) {
+            let rating = matches!(key.as_str(), "MaxParentalRating" | "MaxParentalSubRating");
+            let missing = rating.then_some(&Value::Null);
+            let old = expected.get(key).or(missing).ok_or(Error::NotFound)?;
+            if values.get(key).or(missing) != Some(old) {
                 return Err(Error::Refused(
                     "Settings changed on the server. Refresh before saving.".into(),
                 ));
@@ -1131,7 +1133,8 @@ impl Client {
             if !(old.is_boolean() && value.is_boolean()
                 || old.is_string() && value.is_string()
                 || old.is_number() && value.is_number()
-                || old.is_array() && value.is_array())
+                || old.is_array() && value.is_array()
+                || rating && (value.is_null() || value.is_i64()))
             {
                 return Err(Error::Refused(format!("Invalid value for {key}")));
             }

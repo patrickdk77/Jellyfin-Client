@@ -265,6 +265,11 @@ impl Desktop {
                 "EnableLyricManagement",
                 "SyncPlayAccess",
                 "MaxActiveSessions",
+                "MaxParentalRating",
+                "BlockUnratedItems",
+                "AllowedTags",
+                "BlockedTags",
+                "AccessSchedules",
             ],
             _ => &[],
         };
@@ -366,7 +371,45 @@ impl Desktop {
                 data
             };
             let mut inputs = Vec::new();
+            let mut areas = Vec::new();
             for &key in fields {
+                if key == "MaxParentalRating" {
+                    let mut current = ["MaxParentalRating", "MaxParentalSubRating"]
+                        .map(|key| self.content.admin_edits.get(key).unwrap_or(&values[key]).clone());
+                    let mut choices = self.content.admin_ratings.clone();
+                    if !current[0].is_null() && !choices.iter().any(|(score, _)| *score == current) {
+                        match choices
+                            .iter()
+                            .rfind(|(score, _)| score[0].as_i64() <= current[0].as_i64())
+                        {
+                            Some((score, _)) => current = score.clone(),
+                            None => choices.push((current.clone(), "Unknown".into())),
+                        }
+                    }
+                    choices.insert(0, ([Value::Null, Value::Null], "None".into()));
+                    view = view.child(
+                        Self::media_selector(
+                            "Max Parental Rating",
+                            choices,
+                            current,
+                            |app, score| {
+                                let Some(index) = app.content.admin_user else { return };
+                                for (key, value) in ["MaxParentalRating", "MaxParentalSubRating"].into_iter().zip(score)
+                                {
+                                    if app.content.server_data[index]["Policy"][key] == value {
+                                        app.content.admin_edits.remove(key);
+                                    } else {
+                                        app.content.admin_edits.insert(key.into(), value);
+                                    }
+                                }
+                            },
+                            cx,
+                        )
+                        .justify_between()
+                        .py_2(),
+                    );
+                    continue;
+                }
                 let Some(value) = values.get(key).filter(|v| !v.is_null()) else {
                     continue;
                 };
@@ -410,8 +453,98 @@ impl Desktop {
                 if key == "RemoteClientBitrateLimit" {
                     label.push_str(" (bps)");
                 }
-                if value.is_array() && key != "EnabledFolders" {
+                if value.is_array()
+                    && !matches!(
+                        key,
+                        "EnabledFolders" | "BlockUnratedItems" | "AllowedTags" | "BlockedTags" | "AccessSchedules"
+                    )
+                {
                     label.push_str(" (JSON)");
+                }
+                if key == "AccessSchedules" {
+                    let schedules = self.content.admin_edits.get(key).unwrap_or(value);
+                    let rows = schedules.as_array().cloned().unwrap_or_default();
+                    if rows.is_empty() && values["IsAdministrator"] == true {
+                        continue;
+                    }
+                    let mut added = rows.clone();
+                    added.push(serde_json::json!({"DayOfWeek": "Everyday", "StartHour": 0, "EndHour": 24}));
+                    view = view.child(div().flex().items_center().justify_between().py_2().child(label).child(
+                        button("schedule-add", "Add").on_click(cx.listener(move |app, _, _, cx| {
+                            app.content.admin_edits.insert(key.into(), added.clone().into());
+                            cx.notify();
+                        })),
+                    ));
+                    for (i, schedule) in rows.iter().enumerate() {
+                        let [start, end] = ["StartHour", "EndHour"]
+                            .map(|field| (schedule[field].as_f64().unwrap_or_default() * 60.).round() as i64);
+                        let days = [
+                            ("Everyday", "Every day"),
+                            ("Weekday", "Weekdays"),
+                            ("Weekend", "Weekends"),
+                            ("Monday", "Monday"),
+                            ("Tuesday", "Tuesday"),
+                            ("Wednesday", "Wednesday"),
+                            ("Thursday", "Thursday"),
+                            ("Friday", "Friday"),
+                            ("Saturday", "Saturday"),
+                            ("Sunday", "Sunday"),
+                        ];
+                        let mut row = div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .py_1()
+                            .child(Self::dropdown(
+                                format!("schedule-{i}-day"),
+                                days.map(|(day, name)| (Value::from(day), name.to_owned())).to_vec(),
+                                schedule["DayOfWeek"].clone(),
+                                move |app, day| {
+                                    if let Some(schedule) = app.content.schedule(i) {
+                                        schedule["DayOfWeek"] = day;
+                                    }
+                                },
+                                cx,
+                            ));
+                        for (field, current, from, to) in [
+                            ("StartHour", start, 0, 23 * 60 + 30),
+                            ("EndHour", end, start + 1, 24 * 60),
+                        ] {
+                            let times = (0..=48)
+                                .map(|n| n * 30)
+                                .filter(|time| (from..=to).contains(time))
+                                .chain([current])
+                                .collect::<std::collections::BTreeSet<i64>>();
+                            row = row.child(Self::dropdown(
+                                format!("schedule-{i}-{field}"),
+                                times
+                                    .into_iter()
+                                    .map(|time| (time, format!("{:02}:{:02}", time / 60, time % 60)))
+                                    .collect(),
+                                current,
+                                move |app, time| {
+                                    let Some(schedule) = app.content.schedule(i) else {
+                                        return;
+                                    };
+                                    schedule[field] = (time as f64 / 60.).into();
+                                    if field == "StartHour" && time >= end {
+                                        schedule["EndHour"] = 24.into();
+                                    }
+                                },
+                                cx,
+                            ));
+                        }
+                        let mut left = rows.clone();
+                        left.remove(i);
+                        view = view.child(row.child(button(("schedule-remove", i), "Remove").on_click(cx.listener(
+                            move |app, _, _, cx| {
+                                app.content.admin_edits.insert(key.into(), left.clone().into());
+                                cx.notify();
+                            },
+                        ))));
+                    }
+                    continue;
                 }
                 let mut row = div()
                     .flex()
@@ -420,15 +553,49 @@ impl Desktop {
                     .gap_3()
                     .py_2()
                     .child(label);
-                if key == "EnabledFolders" {
-                    let all = self
-                        .content
-                        .admin_edits
-                        .get("EnableAllFolders")
-                        .unwrap_or(&values["EnableAllFolders"])
-                        .as_bool()
-                        == Some(true);
-                    let Some(folders) = &self.content.admin_folders else {
+                if key == "AllowedTags" || key == "BlockedTags" {
+                    let tags = value.as_array().into_iter().flatten().filter_map(Value::as_str);
+                    let text = tags.collect::<Vec<_>>().join("\n");
+                    let area = window.use_keyed_state(
+                        SharedString::from(format!(
+                            "admin-{generation}-{}-{key}",
+                            self.content.admin_user.unwrap_or_default()
+                        )),
+                        cx,
+                        |window, cx| TextareaState::new(window, cx).default_value(text),
+                    );
+                    row = row
+                        .items_start()
+                        .child(div().w(rems(23.)).max_w_full().child(Textarea::new(&area).h(rems(5.))));
+                    areas.push((key, value.clone(), area));
+                } else if key == "EnabledFolders" || key == "BlockUnratedItems" {
+                    let unrated = [
+                        ("Movie", "Movies"),
+                        ("Series", "Shows"),
+                        ("Trailer", "Trailers"),
+                        ("Music", "Music"),
+                        ("Book", "Books"),
+                        ("LiveTvChannel", "Live TV channels"),
+                        ("LiveTvProgram", "Live TV programs"),
+                        ("ChannelContent", "Channels"),
+                        ("Other", "Other"),
+                    ]
+                    .map(|(id, name)| (id.to_owned(), name.to_owned()))
+                    .to_vec();
+                    let folders = key == "EnabledFolders";
+                    let all = folders
+                        && self
+                            .content
+                            .admin_edits
+                            .get("EnableAllFolders")
+                            .unwrap_or(&values["EnableAllFolders"])
+                            .as_bool()
+                            == Some(true);
+                    let Some(options) = (if folders {
+                        &self.content.admin_folders
+                    } else {
+                        &Some(unrated)
+                    }) else {
                         view = view.child(row.child("Libraries unavailable"));
                         continue;
                     };
@@ -440,7 +607,7 @@ impl Desktop {
                         .as_array()
                         .cloned()
                         .unwrap_or_default();
-                    let mut options = folders.clone();
+                    let mut options = options.clone();
                     for id in selected.iter().filter_map(Value::as_str) {
                         if !options.iter().any(|(item, _)| item == id) {
                             options.push((id.to_owned(), format!("Unavailable ({id})")));
@@ -463,14 +630,14 @@ impl Desktop {
                     };
                     let app = cx.weak_entity();
                     let original = value.clone();
-                    let trigger = Button::new("folders-trigger")
+                    let trigger = Button::new((key, 0usize))
                         .label(label)
                         .max_w(rems(23.))
                         .dropdown_caret(true);
                     if all || options.is_empty() {
                         row = row.child(trigger.disabled(true));
                     } else {
-                        row = row.child(Popover::new("folders-menu").trigger(trigger).content(move |_, _, _| {
+                        row = row.child(Popover::new((key, 1usize)).trigger(trigger).content(move |_, _, _| {
                             let mut list = div()
                                 .id("folder-options")
                                 .w(rems(20.))
@@ -569,6 +736,14 @@ impl Desktop {
                             return;
                         };
                         edits.insert(key.to_string(), value);
+                    }
+                    for (key, initial, area) in &areas {
+                        let text = area.read(cx).value();
+                        let tags = text.lines().map(str::trim).filter(|tag| !tag.is_empty());
+                        let tags = tags.collect::<Value>();
+                        if tags != *initial {
+                            edits.insert(key.to_string(), tags);
+                        }
                     }
                     let data = &app.content.server_data;
                     let original = app.content.admin_user.and_then(|i| data.get(i)).unwrap_or(data).clone();

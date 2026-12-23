@@ -774,12 +774,25 @@ fn server_settings_merge_only_edited_fields_and_preserve_other_user_policies() {
     client
         .save_admin_settings("Users", &users[1], &json!({"EnableMediaPlayback":false}))
         .unwrap();
+    client
+        .save_admin_settings(
+            "Users",
+            &users[0],
+            &json!({"MaxParentalRating":10,"MaxParentalSubRating":null}),
+        )
+        .unwrap();
+    assert!(
+        client
+            .save_admin_settings("Users", &users[0], &json!({"MaxParentalRating":"PG"}))
+            .is_err()
+    );
     let calls = log.lock().unwrap();
     let posts: Vec<_> = calls.iter().filter(|c| c.starts_with("POST")).collect();
-    assert_eq!(posts.len(), 3);
+    assert_eq!(posts.len(), 4);
     assert!(posts[0].contains(r#""ServerName":"New""#) && posts[0].contains(r#""Unrelated":42"#));
     assert!(posts[1].contains(r#""TrickplayOptions":{"Interval":15000}"#));
     assert!(posts[2].starts_with("POST /stable/Users/u3/Policy ") && posts[2].contains(r#""MaxActiveSessions":5"#));
+    assert!(posts[3].starts_with("POST /stable/Users/u2/Policy ") && posts[3].contains(r#""MaxParentalRating":10"#));
 }
 
 #[test]

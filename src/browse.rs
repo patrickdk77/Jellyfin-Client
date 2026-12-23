@@ -301,10 +301,21 @@ pub struct Content {
     pub confirm_action: Option<&'static str>,
     pub admin_user: Option<usize>,
     pub admin_folders: Option<Vec<(String, String)>>,
+    pub admin_ratings: Vec<([Value; 2], String)>,
     pub admin_edits: serde_json::Map<String, serde_json::Value>,
     pub programs: Vec<Item>,
     pub total: usize,
     pub more: bool,
+}
+
+impl Content {
+    pub fn schedule(&mut self, index: usize) -> Option<&mut Value> {
+        let policy = &self.server_data[self.admin_user?]["Policy"];
+        self.admin_edits
+            .entry("AccessSchedules")
+            .or_insert_with(|| policy["AccessSchedules"].clone())
+            .get_mut(index)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -993,6 +1004,21 @@ impl Page {
                                     .collect(),
                             )
                         });
+                    let ratings = client
+                        .request("GET", "Localization/ParentalRatings", &[], None)
+                        .unwrap_or_default();
+                    for rating in ratings.as_array().into_iter().flatten() {
+                        let name = rating["Name"].as_str().unwrap_or_default();
+                        let score = match &rating["RatingScore"] {
+                            Value::Null => [rating["Value"].clone(), Value::Null],
+                            score => [score["score"].clone(), score["subScore"].clone()],
+                        };
+                        match content.admin_ratings.last_mut() {
+                            _ if score[0].is_null() => {}
+                            Some((last, names)) if *last == score => *names += &format!("/{name}"),
+                            _ => content.admin_ratings.push((score, name.to_owned())),
+                        }
+                    }
                 }
             }
             Self::Timers(series) => content.programs = client.recording_schedule(*series)?,
