@@ -5,7 +5,7 @@ use jfc_core::mpv::SoftwareVideo;
 #[cfg(target_os = "linux")]
 use jfc_core::mpv::{DmaBuf, Error, GpuVideo};
 use jfc_core::{
-    api::{Client, Item, TrickplayTile},
+    api::{Client, Item, SessionInfo, TranscodingInfo, TrickplayTile},
     mpv::{Event as MpvEvent, Player, PlayerOptions},
     session::{NO_SUBTITLE, NowPlaying, PlayOptions, PlaybackSession, SessionEvent},
     skip::Segment,
@@ -122,6 +122,38 @@ fn use_software(reason: &str, from_now_on: bool) {
     }
 }
 
+const ANSWER_LIFETIME: Duration = Duration::from_secs(5);
+
+struct ServerStats {
+    answers: flume::Receiver<jfc_core::api::Result<Vec<SessionInfo>>>,
+    latest: Option<(Instant, Vec<SessionInfo>)>,
+}
+
+impl ServerStats {
+    fn new(client: Client) -> Self {
+        let (sender, answers) = flume::bounded(1);
+        std::thread::spawn(move || {
+            while !sender.is_disconnected() && sender.send(client.sessions()).is_ok() {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+        Self { answers, latest: None }
+    }
+
+    fn update(&mut self) {
+        if let Some(Ok(sessions)) = self.answers.try_iter().last() {
+            self.latest = Some((Instant::now(), sessions));
+        }
+    }
+
+    fn transcoding(&self, now: &NowPlaying) -> Option<&TranscodingInfo> {
+        let latest = self.latest.as_ref().filter(|(at, _)| at.elapsed() < ANSWER_LIFETIME);
+        let mut sessions = latest?.1.iter();
+        let session = sessions.find(|s| s.play_state.media_source_id.as_ref() == Some(&now.source.id))?;
+        session.transcoding_info.as_ref()
+    }
+}
+
 #[derive(Default)]
 struct TrackInfo {
     item: Option<Item>,
@@ -159,6 +191,7 @@ pub struct Video {
     controls_visible: bool,
     last_controls: Option<(Instant, Arc<jfc_core::mpv::State>)>,
     stats: bool,
+    server_stats: Option<ServerStats>,
     seek_hover: Option<f32>,
     preview: Option<TrickplayTile>,
     sheet: Option<(String, Option<Arc<Image>>)>,
@@ -308,6 +341,7 @@ impl Video {
             controls_visible: true,
             last_controls: None,
             stats: false,
+            server_stats: None,
             seek_hover: None,
             preview: None,
             sheet: None,
@@ -715,6 +749,13 @@ impl Video {
             cx.notify();
             self.track_request = None;
         }
+        if !self.stats {
+            self.server_stats = None;
+        } else if let Some(stats) = &mut self.server_stats {
+            stats.update();
+        } else {
+            self.server_stats = client.cloned().map(ServerStats::new);
+        }
         if let Some(rx) = &self.sheet_request
             && let Ok(sheet) = rx.try_recv()
         {
@@ -1001,16 +1042,50 @@ impl Video {
     }
 }
 
-fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec<(&'static str, String)> {
+fn subtitle_conversion(now: &NowPlaying) -> Option<(String, String)> {
+    let index = now.subtitle_stream_index;
+    let mut streams = now.source.media_streams.iter();
+    let stream = streams.find(|s| s.kind == "Subtitle" && s.index == index)?;
+    let file = now.external_subtitles.iter().find(|file| file.index == index)?;
+    let [from, to] = [stream.codec.as_str(), file.url.rsplit('.').next()?].map(|format| match format {
+        "subrip" => "SRT".to_owned(),
+        "webvtt" => "VTT".to_owned(),
+        format => format.to_uppercase(),
+    });
+    (from != to).then_some((from, to))
+}
+
+fn words(name: &str) -> String {
+    let mut words = String::new();
+    for letter in name.chars() {
+        if letter.is_ascii_uppercase() && !words.is_empty() {
+            words.push(' ');
+            words.push(letter.to_ascii_lowercase());
+        } else {
+            words.push(letter);
+        }
+    }
+    words
+}
+
+fn playback_stats(
+    state: &jfc_core::mpv::State,
+    now: Option<&NowPlaying>,
+    transcoding: Option<&TranscodingInfo>,
+) -> Vec<(&'static str, String)> {
     use jfc_core::api::PlayMethod;
+    let converts = |now: &NowPlaying| now.method != PlayMethod::DirectPlay && now.source.transcoding_url.is_some();
+    let transcoding = transcoding.filter(|_| now.is_some_and(converts));
     let mut lines = vec![("Player", String::new())];
     let mut server = Vec::new();
     let mut query = Vec::new();
     if let Some(now) = now {
-        let method = match now.method {
-            PlayMethod::DirectPlay => "Direct play",
-            PlayMethod::DirectStream => "Direct stream",
-            PlayMethod::Transcode => "Transcoding",
+        let method = match (now.method, transcoding) {
+            (_, Some(info)) if info.is_video_direct => "Direct stream",
+            (_, Some(_)) => "Transcoding",
+            (PlayMethod::DirectPlay, _) => "Direct play",
+            (PlayMethod::DirectStream, _) => "Direct stream",
+            (PlayMethod::Transcode, _) => "Transcoding",
         };
         server.push(("Server", String::new()));
         server.push(("Method", method.into()));
@@ -1030,10 +1105,13 @@ fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec
         ("sub", "Subtitles", None),
     ] {
         let Some(track) = state.tracks.iter().find(|t| t.selected && t.kind == kind) else {
-            if kind == "sub" && now.is_some() {
-                let burned = query
-                    .iter()
-                    .any(|(k, v)| k.eq_ignore_ascii_case("SubtitleMethod") && v.eq_ignore_ascii_case("Encode"));
+            if kind == "sub"
+                && let Some(now) = now
+            {
+                let burned = now.subtitle_stream_index != NO_SUBTITLE
+                    && query
+                        .iter()
+                        .any(|(k, v)| k.eq_ignore_ascii_case("SubtitleMethod") && v.eq_ignore_ascii_case("Encode"));
                 server.push((label, if burned { "Burned in" } else { "Off" }.into()));
             }
             continue;
@@ -1048,7 +1126,16 @@ fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec
                 .map(|(_, v)| v.as_ref());
             let direct = now.method == PlayMethod::DirectPlay
                 || (now.method == PlayMethod::DirectStream && now.source.transcoding_url.is_none());
-            let copy = direct || target.is_some_and(|v| v.eq_ignore_ascii_case("copy"));
+            let answer = transcoding.and_then(|info| match kind {
+                "video" => Some((info.is_video_direct, &info.video_codec)),
+                "audio" => Some((info.is_audio_direct, &info.audio_codec)),
+                _ => None,
+            });
+            let copy = direct
+                || answer.map_or_else(
+                    || target.is_some_and(|v| v.eq_ignore_ascii_case("copy")),
+                    |(copied, _)| copied,
+                );
             let streams = now
                 .source
                 .media_streams
@@ -1074,7 +1161,12 @@ fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec
                         "Unknown".into()
                     }
                 });
-            let desc = if kind == "sub" {
+            let desc = if kind == "sub"
+                && track.external
+                && let Some((from, to)) = subtitle_conversion(now)
+            {
+                format!("Transcoded, {from} to {to}")
+            } else if kind == "sub" {
                 format!(
                     "{} {}",
                     if track.external { "External" } else { "Embedded" },
@@ -1082,6 +1174,8 @@ fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec
                 )
             } else if copy {
                 format!("Direct, {codec}")
+            } else if let Some((_, to)) = answer {
+                format!("Transcoded, {codec} to {}", to.to_uppercase())
             } else if target.is_some() {
                 format!("Transcoded, {codec} to {}", track.codec.to_uppercase())
             } else {
@@ -1163,7 +1257,8 @@ fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec
     if let Some(now) = now {
         let container = now.source.container.to_uppercase();
         if !container.is_empty() {
-            let value = match now.source.transcoding_container.as_ref() {
+            let out = transcoding.map(|info| &info.container);
+            let value = match out.or(now.source.transcoding_container.as_ref()) {
                 _ if now.method == PlayMethod::DirectPlay => format!("Direct, {container}"),
                 Some(out) if !out.is_empty() => format!("{container} to {}", out.to_uppercase()),
                 _ => container,
@@ -1172,6 +1267,16 @@ fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec
         }
         if let Some(rate) = now.source.bitrate {
             server.push(("Source bitrate", format!("{:.2} Mbps", rate as f64 / 1e6)));
+        }
+    }
+    if let Some(info) = transcoding {
+        let hardware = info.hardware_acceleration_type.as_deref().unwrap_or("none");
+        if !info.is_video_direct && hardware != "none" {
+            server.push(("Acceleration", hardware.to_owned()));
+        }
+        if !info.transcode_reasons.is_empty() {
+            let reasons: Vec<_> = info.transcode_reasons.iter().map(|reason| words(reason)).collect();
+            server.push(("Reasons", reasons.join(", ")));
         }
     }
     lines.extend(server);
@@ -1662,7 +1767,11 @@ impl Video {
         }
         if self.stats {
             let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
-            let lines = playback_stats(&state, now.as_deref());
+            let transcoding = self
+                .server_stats
+                .as_ref()
+                .and_then(|stats| stats.transcoding(now.as_ref()?));
+            let lines = playback_stats(&state, now.as_deref(), transcoding);
             let mut panel = div()
                 .id("playback-stats")
                 .absolute()
@@ -1996,7 +2105,7 @@ impl Video {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, NO_SUBTITLE, NowPlaying, json, playback_stats};
+    use super::{ANSWER_LIFETIME, Arc, Instant, NO_SUBTITLE, NowPlaying, ServerStats, json, playback_stats};
 
     #[test]
     fn playback_stats_distinguish_source_and_selected_tracks() {
@@ -2034,7 +2143,7 @@ mod tests {
             audio_layout: Some("5.1".into()),
             ..Default::default()
         };
-        let direct = playback_stats(&state, Some(&now));
+        let direct = playback_stats(&state, Some(&now), None);
         assert!(direct.contains(&("Video", "AV1, 10-bit, SDR, 1.40 Mbps".into())));
         assert!(direct.contains(&("Audio", "AAC, 5.1, 326 kbps".into())));
         assert!(direct.contains(&("Audio", "Direct, AAC".into())));
@@ -2042,10 +2151,135 @@ mod tests {
         now.method = PlayMethod::Transcode;
         now.source.transcoding_url =
             Some("/stream?videoCodec=copy&AudioCodec=aac&SubtitleMethod=Encode&api_key=secret".into());
-        let mixed = playback_stats(&state, Some(&now));
+        let without_subtitle = playback_stats(&state, Some(&now), None);
+        assert!(without_subtitle.contains(&("Subtitles", "Off".into())));
+        now.subtitle_stream_index = 3;
+        let mixed = playback_stats(&state, Some(&now), None);
         assert!(mixed.contains(&("Video", "Direct, AV1".into())));
         assert!(mixed.contains(&("Audio", "Transcoded, AC3 to AAC".into())));
         assert!(mixed.contains(&("Subtitles", "Burned in".into())));
         assert!(!mixed.iter().any(|(_, value)| value.contains("secret")));
+    }
+
+    #[test]
+    fn playback_stats_follow_the_server() {
+        use jfc_core::api::PlayMethod;
+        let mut now = NowPlaying {
+            entry_id: 1,
+            sync_entry: None,
+            item: Default::default(),
+            source: serde_json::from_value(json!({
+                "Id": "s",
+                "Container": "mkv",
+                "TranscodingContainer": "ts",
+                "TranscodingUrl": "/videos/i/master.m3u8?VideoCodec=hevc,h264&AudioCodec=aac",
+                "MediaStreams": [
+                    {"Type": "Video", "Index": 0, "Codec": "hevc"},
+                    {"Type": "Audio", "Index": 1, "Codec": "truehd"},
+                    {"Type": "Subtitle", "Index": 2, "Codec": "subrip"},
+                    {"Type": "Subtitle", "Index": 3, "Codec": "mov_text"}
+                ]
+            }))
+            .unwrap(),
+            method: PlayMethod::Transcode,
+            play_session_id: String::new(),
+            audio_stream_index: Some(1),
+            subtitle_stream_index: 2,
+            external_subtitles: [(2, "subrip"), (3, "srt")]
+                .map(|(index, format)| jfc_core::api::ExternalSubtitle {
+                    index,
+                    url: format!("https://media.example.com/Videos/i/s/Subtitles/{index}/0/Stream.{format}"),
+                    title: String::new(),
+                    language: String::new(),
+                })
+                .into(),
+            fell_back: false,
+        };
+        let state = jfc_core::mpv::State {
+            tracks: Arc::new(
+                serde_json::from_value(json!([
+                    {"type": "video", "id": 1, "selected": true, "codec": "hevc"},
+                    {"type": "audio", "id": 1, "selected": true, "codec": "aac"},
+                    {"type": "sub", "id": 1, "selected": true, "external": true, "codec": "subrip"}
+                ]))
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        let stats = |info: serde_json::Value| ServerStats {
+            answers: flume::bounded(1).1,
+            latest: Some((
+                Instant::now(),
+                serde_json::from_value(json!([
+                    {"PlayState": {"MediaSourceId": "other"}, "TranscodingInfo": {"Container": "other"}},
+                    {"PlayState": {"MediaSourceId": "s"}, "TranscodingInfo": info}
+                ]))
+                .unwrap(),
+            )),
+        };
+        let server = |now: &NowPlaying, stats: &ServerStats| {
+            let mut lines = playback_stats(&state, Some(now), stats.transcoding(now));
+            lines.split_off(lines.iter().position(|(label, _)| *label == "Server").unwrap() + 1)
+        };
+        let remux = stats(json!({
+            "VideoCodec": "hevc", "IsVideoDirect": true, "AudioCodec": "aac", "IsAudioDirect": false,
+            "Container": "mp4", "HardwareAccelerationType": "vaapi", "TranscodeReasons": ["AudioCodecNotSupported"]
+        }));
+        let expected = [
+            ("Method", "Direct stream"),
+            ("Video", "Direct, HEVC"),
+            ("Audio", "Transcoded, TRUEHD to AAC"),
+            ("Subtitles", "External SUBRIP"),
+            ("Container", "MKV to MP4"),
+            ("Reasons", "Audio codec not supported"),
+        ];
+        assert_eq!(
+            server(&now, &remux),
+            expected.map(|(label, value)| (label, value.into()))
+        );
+
+        let without_answer = [
+            ("Method", "Transcoding"),
+            ("Video", "Transcoded, HEVC to HEVC"),
+            ("Audio", "Transcoded, TRUEHD to AAC"),
+            ("Subtitles", "External SUBRIP"),
+            ("Container", "MKV to TS"),
+        ]
+        .map(|(label, value)| (label, value.into()));
+        assert_eq!(server(&now, &stats(json!(null))), without_answer);
+        let mut old = stats(json!({"Container": "mp4"}));
+        old.latest.as_mut().unwrap().0 -= ANSWER_LIFETIME;
+        assert_eq!(server(&now, &old), without_answer);
+
+        now.subtitle_stream_index = 3;
+        let full = stats(json!({
+            "VideoCodec": "h264", "AudioCodec": "truehd", "IsAudioDirect": true, "Container": "ts",
+            "HardwareAccelerationType": "vaapi",
+            "TranscodeReasons": ["ContainerBitrateExceedsLimit", "VideoResolutionNotSupported"]
+        }));
+        let expected = [
+            ("Method", "Transcoding"),
+            ("Video", "Transcoded, HEVC to H264"),
+            ("Audio", "Direct, TRUEHD"),
+            ("Subtitles", "Transcoded, MOV_TEXT to SRT"),
+            ("Container", "MKV to TS"),
+            ("Acceleration", "vaapi"),
+            (
+                "Reasons",
+                "Container bitrate exceeds limit, Video resolution not supported",
+            ),
+        ];
+        assert_eq!(
+            server(&now, &full),
+            expected.map(|(label, value)| (label, value.into()))
+        );
+
+        now.method = PlayMethod::DirectPlay;
+        now.source.transcoding_url = None;
+        let direct = server(&now, &full);
+        assert!(direct.contains(&("Method", "Direct play".into())));
+        assert!(direct.contains(&("Video", "Direct, HEVC".into())));
+        assert!(direct.contains(&("Container", "Direct, MKV".into())));
+        assert_eq!(direct.len(), 5);
     }
 }
