@@ -18,7 +18,8 @@ pub(super) enum Dialog {
     Info(Box<Item>),
     Filters([Vec<String>; 4], [String; 4]),
     Queue(Vec<Item>),
-    Playlists(Vec<String>, Vec<Item>),
+    Lists(&'static str, Vec<String>, Vec<Item>),
+    Delete(Vec<Item>),
 }
 
 pub(super) struct Download {
@@ -209,7 +210,7 @@ fn save_item(client: &Client, item: &Item, dir: &Path, cancel: &AtomicBool) -> R
 }
 
 impl Desktop {
-    fn media_item(&self, at: Option<(usize, usize)>) -> Option<&Item> {
+    pub(super) fn media_item(&self, at: Option<(usize, usize)>) -> Option<&Item> {
         match at {
             Some((row, n)) => self.content.rows.get(row)?.1.get(n),
             None => self.content.item.as_ref(),
@@ -291,6 +292,9 @@ impl Desktop {
     ) {
         let Some(client) = self.client.clone() else { return };
         let Some(first) = items.first() else { return };
+        if self.manage_action(label, &items, cx) {
+            return;
+        }
         let profile = self.cache_dir.clone();
         let id = first.id.clone();
         if label == "Copy Stream URL" {
@@ -434,9 +438,22 @@ impl Desktop {
                     let ids = expand(&client, items)?.into_iter().map(|i| i.id.clone()).collect();
                     client
                         .playlists()
-                        .map(|lists| Dialog::Playlists(ids, lists))
+                        .map(|lists| Dialog::Lists("playlist", ids, lists))
                         .map_err(|e| e.to_string())
                 }
+                "Add to collection" => client
+                    .collections(&jfc_core::api::ItemsQuery {
+                        sort_by: vec!["SortName".into()],
+                        ..Default::default()
+                    })
+                    .map(|page| {
+                        Dialog::Lists(
+                            "collection",
+                            items.into_iter().map(|i| i.id.clone()).collect(),
+                            page.items,
+                        )
+                    })
+                    .map_err(|e| e.to_string()),
                 _ => {
                     let mut items = items;
                     if let Some((parent, options)) = library {
@@ -516,7 +533,15 @@ impl Desktop {
         }
         if !self.selected_items.is_empty() {
             bar = bar.child(format!("{} selected", self.selected_items.len()));
-            for label in ["Play", "Add to playlist", "Download", "Clear"] {
+            for label in ["Play", "Add to playlist", "Download"]
+                .into_iter()
+                .chain(
+                    self.manage_actions(&self.selected_items, false)
+                        .into_iter()
+                        .map(|a| a.0),
+                )
+                .chain(["Clear"])
+            {
                 bar = bar.child(button(format!("batch-{label}"), label).on_click(cx.listener(
                     move |app, _, window, cx| {
                         if label == "Clear" {
@@ -656,20 +681,20 @@ impl Desktop {
                     panel = panel.child("No stream details available");
                 }
             }
-            Dialog::Playlists(_, lists) => {
-                let input = window.use_keyed_state("playlist-name", cx, |window, cx| {
-                    InputState::new(window, cx).placeholder("New playlist name")
+            &Dialog::Lists(kind, _, ref lists) => {
+                let input = window.use_keyed_state("list-name", cx, |window, cx| {
+                    InputState::new(window, cx).placeholder(format!("New {kind} name"))
                 });
                 panel = panel
-                    .child(div().text_xl().child("Add to playlist"))
+                    .child(div().text_xl().child(format!("Add to {kind}")))
                     .child(Input::new(&input));
                 for (n, list) in std::iter::once(None).chain(lists.iter().map(Some)).enumerate() {
                     let input = input.clone();
                     let id = list.map(|v| v.id.clone());
                     panel = panel.child(
                         button(
-                            ("playlist", n),
-                            list.map_or_else(|| "Create playlist".into(), |v| v.name.clone()),
+                            ("list", n),
+                            list.map_or_else(|| format!("Create {kind}"), |v| v.name.clone()),
                         )
                         .flex_shrink_0()
                         .on_click(cx.listener(move |app, _, _, cx| {
@@ -677,40 +702,62 @@ impl Desktop {
                             if id.is_none() && name.is_empty() {
                                 return;
                             }
-                            let Some(client) = app.client.clone() else { return };
-                            let Some(Dialog::Playlists(ids, _)) = app.media_dialog.take() else {
+                            let Some(Dialog::Lists(_, ids, _)) = app.media_dialog.take() else {
                                 return;
                             };
-                            let profile = app.cache_dir.clone();
                             let id = id.clone();
-                            let task = cx.background_spawn(async move {
-                                if let Some(id) = id {
-                                    client.add_to_playlist(&id, &ids)
-                                } else {
-                                    client.create_playlist(&name, &ids).map(drop)
-                                }
-                            });
-                            cx.spawn(async move |this, cx| {
-                                let result = task.await;
-                                let _ = this.update(cx, |app, cx| {
-                                    if app.client.is_none() || !Arc::ptr_eq(&profile, &app.cache_dir) {
-                                        return;
-                                    }
-                                    match result {
-                                        Ok(()) => {
-                                            app.notice = "Added to playlist".into();
-                                            app.selected_items.clear();
-                                        }
-                                        Err(e) => app.notice = e.to_string(),
-                                    }
-                                    cx.notify();
-                                });
-                            })
-                            .detach();
-                            cx.notify();
+                            app.run_task(
+                                cx,
+                                move |client| match (kind, id) {
+                                    ("playlist", Some(id)) => client.add_to_playlist(&id, &ids),
+                                    ("playlist", None) => client.create_playlist(&name, &ids).map(drop),
+                                    (_, Some(id)) => client.change_collection(&id, &ids, true),
+                                    (_, None) => client.create_collection(&name, &ids),
+                                },
+                                move |app, (), _| {
+                                    app.notice = format!("Added to {kind}");
+                                    app.selected_items.clear();
+                                },
+                            );
                         })),
                     );
                 }
+            }
+            Dialog::Delete(items) => {
+                panel = panel.child(div().text_xl().child(match items.as_slice() {
+                    [item] => format!("Delete {}?", item.name),
+                    items => format!("Delete {} items?", items.len()),
+                }));
+                if items.iter().any(|i| !matches!(i.kind.as_str(), "BoxSet" | "Playlist")) {
+                    panel = panel.child("The files on the server are deleted too.");
+                }
+                panel = panel.child(
+                    button("delete-items", "Delete")
+                        .flex_shrink_0()
+                        .bg(rgb(0x8f2d2d))
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            let Some(Dialog::Delete(items)) = app.media_dialog.take() else {
+                                return;
+                            };
+                            let ids = items.into_iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+                            let page = app.page.clone();
+                            let deleted = ids.clone();
+                            app.run_task(
+                                cx,
+                                move |client| client.delete_items(&ids),
+                                move |app, (), cx| {
+                                    let gone = |page: &Page| matches!(page, Page::Details(id) if deleted.contains(id));
+                                    app.history.retain(|(page, _)| !gone(page));
+                                    if gone(&app.page) {
+                                        app.back(cx);
+                                    } else if app.page == page {
+                                        app.reload(cx);
+                                    }
+                                    app.notice = "Deleted".into();
+                                },
+                            );
+                        })),
+                );
             }
             Dialog::Queue(_) => return None,
         }

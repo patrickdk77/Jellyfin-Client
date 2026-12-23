@@ -117,6 +117,22 @@ fn filters_and_playlist_edits_use_library_and_entry_ids() {
 }
 
 #[test]
+fn collection_edits_and_deletion_send_every_id() {
+    let (base, log) = fake_server(|_, _| reply("204 No Content", ""));
+    let client = signed_in(&base);
+    let ids = ["a".to_owned(), "b".to_owned()];
+    client.create_collection("Best of", &ids).unwrap();
+    client.change_collection("box", &ids, true).unwrap();
+    client.change_collection("box", &ids[..1], false).unwrap();
+    client.delete_items(&ids).unwrap();
+    let requests = log.lock().unwrap();
+    assert!(requests[0].starts_with("POST /stable/Collections?name=Best+of&ids=a%2Cb "));
+    assert!(requests[1].starts_with("POST /stable/Collections/box/Items?ids=a%2Cb "));
+    assert!(requests[2].starts_with("DELETE /stable/Collections/box/Items?ids=a "));
+    assert!(requests[3].starts_with("DELETE /stable/Items?ids=a%2Cb "));
+}
+
+#[test]
 fn quick_connect_and_channel_listing() {
     let (base, _) = fake_server(|line, request| {
         let body = if line.contains("/QuickConnect/Initiate") {

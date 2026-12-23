@@ -6,7 +6,7 @@ use url::Url;
 
 use super::*;
 
-const FIELDS: &str = "Overview,Genres,Tags,Studios,PrimaryImageAspectRatio,DateCreated,OriginalTitle,SortName,ParentId,ChildCount,RecursiveItemCount,ProviderIds,Trickplay,ChannelInfo";
+const FIELDS: &str = "Overview,Genres,Tags,Studios,PrimaryImageAspectRatio,DateCreated,OriginalTitle,SortName,ParentId,ChildCount,RecursiveItemCount,ProviderIds,Trickplay,ChannelInfo,CanDelete";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stream {
@@ -581,6 +581,33 @@ impl Client {
     pub fn remove_from_playlist(&self, playlist_id: &str, entry_ids: &[String]) -> Result<()> {
         let path = format!("Playlists/{playlist_id}/Items");
         self.call(Method::DELETE, &path, &[("entryIds", &entry_ids.join(","))], None)
+            .map(drop)
+    }
+
+    pub fn create_collection(&self, name: &str, item_ids: &[String]) -> Result<()> {
+        self.inner.collections.store(None);
+        self.call(
+            Method::POST,
+            "Collections",
+            &[("name", name), ("ids", &item_ids.join(","))],
+            None,
+        )
+        .map(drop)
+    }
+
+    pub fn change_collection(&self, id: &str, item_ids: &[String], add: bool) -> Result<()> {
+        self.inner.collections.store(None);
+        self.call(
+            if add { Method::POST } else { Method::DELETE },
+            &format!("Collections/{id}/Items"),
+            &[("ids", &item_ids.join(","))],
+            None,
+        )
+        .map(drop)
+    }
+
+    pub fn delete_items(&self, ids: &[String]) -> Result<()> {
+        self.call(Method::DELETE, "Items", &[("ids", &ids.join(","))], None)
             .map(drop)
     }
 

@@ -9,6 +9,7 @@ mod guide;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod keys;
+mod manage;
 mod media;
 mod player;
 mod plugins;
@@ -875,7 +876,10 @@ gpui_kit::assets::icon_assets!(
         Minus,
         Plus,
         Layers,
-        SlidersHorizontal
+        SlidersHorizontal,
+        FolderPlus,
+        FolderMinus,
+        Trash
     ]
 );
 

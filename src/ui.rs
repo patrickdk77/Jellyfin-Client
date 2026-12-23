@@ -493,6 +493,7 @@ impl Desktop {
                 .zip(item.playlist_item_id.as_ref())
                 .map(|(p, e)| (p.id.clone(), e.clone()));
             let stream_info = matches!(item.kind.as_str(), "Movie" | "Episode");
+            let manage = self.manage_actions(std::slice::from_ref(item), true);
             let selected = self.selected_items.iter().any(|m| m.id == item.id);
             if selected {
                 frame = frame.child(
@@ -540,6 +541,7 @@ impl Desktop {
                                         false,
                                         stream_info,
                                     );
+                                    menu = Self::manage_menu(menu, app.clone(), Some((row, column)), &manage);
                                     if let Some((playlist, entry)) = &entry {
                                         menu = menu.separator();
                                         for (label, direction) in
@@ -973,6 +975,7 @@ impl Desktop {
         let playable =
             stream_info || folder || matches!(item.kind.as_str(), "Audio" | "Video" | "MusicVideo" | "Trailer");
         let is_selected = self.selected_items.iter().any(|m| m.id == item.id);
+        let manage = self.manage_actions(std::slice::from_ref(&item), false);
         actions = actions.child(
             div()
                 .bg(rgba(0x0c1017aa))
@@ -993,18 +996,19 @@ impl Desktop {
                             let target = app.clone();
                             let menu = if playable {
                                 Self::media_menu(menu, app.clone(), None, folder, is_selected, episode, stream_info)
-                                    .separator()
                             } else {
                                 menu
                             };
-                            menu.item(PopupMenuItem::new("Settings").icon(IconName::Settings).on_click(
-                                move |_, _, cx| {
-                                    let _ = target.update(cx, |app, cx| {
-                                        app.section = SettingsSection::Details;
-                                        app.go(Page::Settings, cx)
-                                    });
-                                },
-                            ))
+                            let menu = Self::manage_menu(menu, app.clone(), None, &manage);
+                            menu.separator()
+                                .item(PopupMenuItem::new("Settings").icon(IconName::Settings).on_click(
+                                    move |_, _, cx| {
+                                        let _ = target.update(cx, |app, cx| {
+                                            app.section = SettingsSection::Details;
+                                            app.go(Page::Settings, cx)
+                                        });
+                                    },
+                                ))
                         }),
                 ),
         );
