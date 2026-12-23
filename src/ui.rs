@@ -182,11 +182,23 @@ impl Desktop {
         let mut actions = div().flex().flex_wrap().gap_2().when(centered, |d| d.justify_center());
         if !item.is_folder && matches!(item.media_type.as_str(), "Audio" | "Video") {
             let start = item.resume_position();
+            let versions = item
+                .media_sources
+                .iter()
+                .filter(|s| !s.id.is_empty())
+                .collect::<Vec<_>>();
+            let selected = self
+                .selected_source
+                .as_ref()
+                .and_then(|id| versions.iter().find(|s| &s.id == id))
+                .or_else(|| versions.first())
+                .filter(|_| versions.len() > 1);
             for (label, position) in [("Resume", start), ("Play", 0.)] {
                 if label == "Resume" && start <= 0. {
                     continue;
                 }
                 let media = item.clone();
+                let source = selected.map(|s| s.id.clone());
                 actions = actions.child(
                     self.styles
                         .apply(
@@ -205,6 +217,7 @@ impl Desktop {
                                 vec![media.clone()],
                                 PlayOptions {
                                     start: position,
+                                    media_source_id: source.clone(),
                                     ..Default::default()
                                 },
                                 window,
@@ -212,6 +225,29 @@ impl Desktop {
                             )
                         })),
                 );
+            }
+            if let Some(selected) = selected {
+                for (i, source) in versions.iter().enumerate() {
+                    let id = source.id.clone();
+                    let label = if source.name.trim().is_empty()
+                        || versions.iter().any(|s| s.id != id && s.name == source.name)
+                    {
+                        format!("Version {} {}", i + 1, source.container)
+                    } else {
+                        source.name.clone()
+                    };
+                    actions = actions.child(
+                        button(("version", i), label)
+                            .max_w_full()
+                            .truncate()
+                            .when(centered, |d| d.rounded_full())
+                            .when(selected.id == id, |d| self.styles.accent(d.bg(rgb(0x007da5))))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.selected_source = Some(id.clone());
+                                cx.notify();
+                            })),
+                    );
+                }
             }
         }
         for (favorite, active, label) in [

@@ -73,7 +73,7 @@ fn answer(line: &str, text: &str) -> String {
                     { "Type": "Subtitle", "Index": 2, "Codec": "ass" },
                     { "Type": "Subtitle", "Index": 3, "Codec": "subrip", "IsExternal": true }
                 ]
-            }]
+            }, { "Id": "alternate", "SupportsDirectPlay": true }]
         })
     } else if line.contains("/MediaSegments/") {
         json!({ "Items": [{ "Type": "Intro", "StartTicks": 0, "EndTicks": 300_000_000 }] })
@@ -140,6 +140,24 @@ impl Setup {
     fn loads(&self) -> usize {
         self.player.loads.lock().unwrap().len()
     }
+}
+
+#[test]
+fn resume_uses_selected_version() {
+    let s = setup();
+    s.session.play(
+        vec![episode("e1")],
+        0,
+        PlayOptions {
+            start: 20.0,
+            media_source_id: Some("alternate".into()),
+            ..Default::default()
+        },
+    );
+    until("alternate version", || s.loads() == 1);
+    let loads = s.player.loads.lock().unwrap();
+    assert!(loads[0].url.contains("mediaSourceId=alternate"));
+    assert_eq!(loads[0].start, 20.0);
 }
 
 #[test]

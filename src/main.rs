@@ -77,6 +77,7 @@ struct Desktop {
     page: Page,
     history: Vec<(Page, usize)>,
     offset: usize,
+    selected_source: Option<String>,
     content: Content,
     loading: bool,
     request: Option<Task<()>>,
@@ -205,6 +206,7 @@ impl Desktop {
             page: Page::Home,
             history: vec![],
             offset: 0,
+            selected_source: None,
             content: Content::default(),
             loading: false,
             request: None,
@@ -321,6 +323,7 @@ impl Desktop {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.selected_source = None;
         self.request = None;
         self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.client.is_none()

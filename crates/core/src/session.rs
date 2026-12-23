@@ -685,6 +685,9 @@ impl Worker {
                 .media_sources
                 .iter()
                 .position(|s| Some(&s.id) == request.media_source_id.as_ref());
+            if options.media_source_id.is_some() && wanted.is_none() {
+                return Err(api::Error::Refused("The selected version is unavailable.".to_owned()));
+            }
             let mut source = info.media_sources.swap_remove(wanted.unwrap_or_default());
             if forced {
                 (source.supports_direct_play, source.supports_direct_stream) = (false, false);
