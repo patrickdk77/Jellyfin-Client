@@ -1,5 +1,8 @@
-use jfc_core::api::{Client, ImageKind, ImageOptions, Item, ItemData, ItemsQuery, Result};
-use jfc_core::store::EpisodeArtwork;
+use jfc_core::api::{
+    Client, DisplayPreferences, ImageKind, ImageOptions, Item, ItemData, ItemsQuery, Result, UserConfiguration,
+};
+use jfc_core::store::{EpisodeArtwork, Playback};
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +103,17 @@ const PROFILE_SECTIONS: [&str; 8] = [
     "nextup",
     "latestmedia",
     "activerecordings",
+];
+const PROFILE_PLAYBACK: [(&str, &str); 9] = [
+    ("audio_language", "AudioLanguagePreference"),
+    ("subtitle_language", "SubtitleLanguagePreference"),
+    ("subtitle_mode", "SubtitleMode"),
+    ("play_default_audio", "PlayDefaultAudioTrack"),
+    ("remember_audio", "RememberAudioSelections"),
+    ("remember_subtitles", "RememberSubtitleSelections"),
+    ("auto_play_next", "EnableNextEpisodeAutoPlay"),
+    ("seek_backward", "skipBackLength"),
+    ("seek_forward", "skipForwardLength"),
 ];
 pub const DATE_FORMATS: &[&str] = &["%m/%d/%Y", "%d/%m/%Y", "%Y-%m-%d", "%B %-d, %Y", "%-d %B %Y", "%Y"];
 
@@ -280,6 +294,7 @@ pub struct Content {
     pub romaji: Option<String>,
     pub rows: Vec<(String, Vec<Item>)>,
     pub sections: Option<Vec<String>>,
+    pub playback: Option<Map<String, Value>>,
     pub tuners: serde_json::Value,
     pub server_data: serde_json::Value,
     pub log_offset: usize,
@@ -369,11 +384,65 @@ fn home_slots<'a>(stored: impl Fn(&str) -> Option<&'a str>) -> Vec<String> {
         .collect()
 }
 
-pub fn home_sections(client: &Client) -> Result<Vec<String>> {
-    let preferences = client.display_preferences("usersettings", "emby")?;
-    Ok(section_keys(&home_slots(|key| {
-        preferences.custom_prefs.get(key)?.as_deref()
-    })))
+fn home_sections(preferences: &DisplayPreferences) -> Vec<String> {
+    section_keys(&home_slots(|key| preferences.custom_prefs.get(key)?.as_deref()))
+}
+
+pub fn playback_values(playback: &Playback) -> Map<String, Value> {
+    let mut values = json!(playback);
+    let shared = PROFILE_PLAYBACK.map(|(name, _)| (name.to_owned(), values[name].take()));
+    shared.into_iter().collect()
+}
+
+pub fn keep_playback(playback: &mut Playback, values: &Map<String, Value>) {
+    for (name, value) in values {
+        let mut changed = json!(playback);
+        changed[name] = value.clone();
+        if let Ok(changed) = serde_json::from_value(changed) {
+            *playback = changed;
+        }
+    }
+}
+
+fn profile_playback(user: &UserConfiguration, preferences: &DisplayPreferences) -> Map<String, Value> {
+    let user = json!(user);
+    let value = |field: &str| match user.get(field) {
+        Some(Value::Null) => Some("".into()),
+        Some(value) => Some(value.clone()),
+        None => {
+            let length = preferences.custom_prefs.get(field)?.as_deref()?.parse::<f64>().ok()?;
+            (length > 0.).then(|| json!(length / 1000.))
+        }
+    };
+    let shared = PROFILE_PLAYBACK.iter();
+    shared
+        .filter_map(|(name, field)| Some(((*name).to_owned(), value(field)?)))
+        .collect()
+}
+
+fn save_playback(client: &Client, mut values: Map<String, Value>) -> Result<()> {
+    for name in ["audio_language", "subtitle_language"] {
+        if let Some(language) = values.get_mut(name)
+            && let Some(code) = language.as_str().filter(|code| !code.is_empty())
+        {
+            *language = client.language_code(code)?.into();
+        }
+    }
+    let (lengths, user): (Vec<_>, Vec<_>) = PROFILE_PLAYBACK
+        .iter()
+        .filter_map(|(name, field)| Some(((*field).to_owned(), values.remove(*name)?)))
+        .partition(|(field, _)| field.starts_with("skip"));
+    if !user.is_empty() {
+        client.edit_user_configuration(|configuration| configuration.extend(user))?;
+    }
+    if !lengths.is_empty() {
+        let milliseconds = |value: Value| (value.as_f64().unwrap_or_default() * 1000.).round().to_string();
+        let lengths = lengths
+            .into_iter()
+            .map(|(field, value)| (field, milliseconds(value).into()));
+        client.edit_display_preferences("usersettings", "emby", |custom| custom.extend(lengths))?;
+    }
+    Ok(())
 }
 
 pub fn edit_home(client: &Client, edit: HomeEdit) -> Result<()> {
@@ -400,6 +469,7 @@ pub struct Profile {
     pub sections: Vec<String>,
     pub libraries: Vec<Library>,
     pub hide_watched: bool,
+    pub playback: Map<String, Value>,
 }
 
 #[derive(Clone)]
@@ -409,15 +479,17 @@ pub enum ProfileEdit {
     Latest(String, bool),
     SwapLibraries(String, String),
     HideWatched(bool),
+    Playback(Map<String, Value>),
 }
 
 impl Profile {
     pub fn load(client: &Client) -> Result<Self> {
         std::thread::scope(|scope| {
-            let sections = scope.spawn(|| home_sections(client));
+            let preferences = scope.spawn(|| client.display_preferences("usersettings", "emby"));
             let user = scope.spawn(|| client.me());
             let views = client.all_views()?;
             let user = user.join().unwrap()?.configuration;
+            let preferences = preferences.join().unwrap()?;
             let library = |view: Item| Library {
                 my_media: !user.my_media_excludes.contains(&view.id),
                 latest: has_latest(&view).then(|| !user.latest_items_excludes.contains(&view.id)),
@@ -426,9 +498,10 @@ impl Profile {
                 name: view.data.name,
             };
             Ok(Self {
-                sections: sections.join().unwrap()?,
+                sections: home_sections(&preferences),
                 libraries: views.into_iter().map(library).collect(),
                 hide_watched: user.hide_played_in_latest,
+                playback: profile_playback(&user, &preferences),
             })
         })
     }
@@ -456,6 +529,7 @@ impl ProfileEdit {
                 }
             }
             Self::HideWatched(hide) => profile.hide_watched = hide,
+            Self::Playback(values) => profile.playback.extend(values),
         }
     }
 
@@ -490,6 +564,7 @@ impl ProfileEdit {
             Self::HideWatched(hide) => client.edit_user_configuration(|user| {
                 user.insert("HidePlayedInLatest".into(), hide.into());
             }),
+            Self::Playback(values) => save_playback(client, values),
         }
     }
 }
@@ -610,11 +685,12 @@ impl Page {
                         };
                         Some(scope.spawn(move || items(client)))
                     };
-                    let profile = scope.spawn(|| home_sections(client));
+                    let preferences = scope.spawn(|| client.display_preferences("usersettings", "emby"));
                     let user = scope.spawn(|| client.me());
                     let mut tasks: HashMap<_, _> = sections.iter().map(|s| (s.clone(), fetch(s))).collect();
                     let views = client.views()?;
-                    content.sections = profile.join().ok().and_then(Result::ok);
+                    let preferences = preferences.join().ok().and_then(Result::ok);
+                    content.sections = preferences.as_ref().map(home_sections);
                     let sections = content.sections.as_deref().unwrap_or(sections);
                     for section in sections {
                         tasks.entry(section.clone()).or_insert_with(|| fetch(section));
@@ -625,7 +701,11 @@ impl Page {
                     }
                     let (work, jobs) = flume::unbounded();
                     let mut shelves = Vec::new();
-                    let user = user.join().ok().and_then(Result::ok).unwrap_or_default();
+                    let user = user.join().ok().and_then(Result::ok);
+                    let profile = user.as_ref().zip(preferences.as_ref());
+                    content.playback =
+                        profile.map(|(user, preferences)| profile_playback(&user.configuration, preferences));
+                    let user = user.unwrap_or_default();
                     let show_latest = sections.iter().any(|s| s == "latest");
                     for view in content.rows[0].1.iter().filter(|view| {
                         show_latest && has_latest(view) && !user.configuration.latest_items_excludes.contains(&view.id)
@@ -1425,6 +1505,117 @@ mod tests {
     }
 
     #[test]
+    fn playback_settings_go_both_ways() {
+        use jfc_core::store::SubtitleMode;
+        let mut user = json!({
+            "AudioLanguagePreference": null, "SubtitleLanguagePreference": "fra", "SubtitleMode": "Smart",
+            "PlayDefaultAudioTrack": true, "RememberAudioSelections": false, "RememberSubtitleSelections": true,
+            "EnableNextEpisodeAutoPlay": false, "Later": {"a": [1, null]}
+        });
+        let mut preferences = json!({
+            "Id": "p", "Later": 1, "CustomPrefs": {"skipBackLength": "10000", "skipForwardLength": "x", "tvhome": null}
+        });
+        let (tx, posted) = flume::unbounded();
+        let mut stored = (user.clone(), preferences.clone());
+        let client = serve(move |request, body| {
+            let answer = match (request.split([' ', '?']).nth(1).unwrap(), request.starts_with("POST")) {
+                ("/Users/Me", _) => json!({ "Configuration": stored.0 }),
+                ("/DisplayPreferences/usersettings", false) => stored.1.clone(),
+                ("/UserViews", _) => json!({}),
+                ("/Localization/Cultures", _) => json!([
+                    {"TwoLetterISOLanguageName": "en", "ThreeLetterISOLanguageName": "eng"},
+                    {"TwoLetterISOLanguageName": "de", "ThreeLetterISOLanguageName": "deu"}
+                ]),
+                (path, _) => {
+                    let new: Value = serde_json::from_str(body).unwrap();
+                    match path {
+                        "/Users/Configuration" => stored.0 = new,
+                        _ => stored.1 = new,
+                    }
+                    tx.send(stored.clone()).unwrap();
+                    return ("204 No Content", String::new());
+                }
+            };
+            ("200 OK", answer.to_string())
+        });
+        let mut local = Playback {
+            audio_language: "ja".into(),
+            volume: 40.,
+            ..Default::default()
+        };
+        let mut shown = Profile::load(&client).unwrap();
+        keep_playback(&mut local, &shown.playback);
+        let mut expected = Playback {
+            subtitle_language: "fra".into(),
+            subtitle_mode: SubtitleMode::Smart,
+            remember_audio: false,
+            auto_play_next: false,
+            seek_back: 10.,
+            volume: 40.,
+            ..Default::default()
+        };
+        assert_eq!(local, expected);
+        for (name, value, field, sent) in [
+            ("audio_language", json!("de"), "AudioLanguagePreference", json!("deu")),
+            ("audio_language", json!("tlh"), "AudioLanguagePreference", json!("tlh")),
+            ("subtitle_language", json!(""), "SubtitleLanguagePreference", json!("")),
+            (
+                "subtitle_mode",
+                json!("OnlyForced"),
+                "SubtitleMode",
+                json!("OnlyForced"),
+            ),
+            (
+                "play_default_audio",
+                json!(false),
+                "PlayDefaultAudioTrack",
+                json!(false),
+            ),
+            ("remember_audio", json!(true), "RememberAudioSelections", json!(true)),
+            (
+                "remember_subtitles",
+                json!(false),
+                "RememberSubtitleSelections",
+                json!(false),
+            ),
+            ("auto_play_next", json!(true), "EnableNextEpisodeAutoPlay", json!(true)),
+            ("seek_backward", json!(7.5), "skipBackLength", json!("7500")),
+            ("seek_forward", json!(45.), "skipForwardLength", json!("45000")),
+        ] {
+            let edit = ProfileEdit::Playback([(name.to_owned(), value)].into_iter().collect());
+            edit.clone().preview(&mut shown);
+            edit.save(&client).unwrap();
+            match field.starts_with("skip") {
+                true => preferences["CustomPrefs"][field] = sent.clone(),
+                false => user[field] = sent.clone(),
+            }
+            assert_eq!(posted.recv().unwrap(), (user.clone(), preferences.clone()));
+            if sent == "deu" {
+                shown.playback[name] = sent;
+            }
+            assert_eq!(Profile::load(&client).unwrap(), shown);
+        }
+        assert!(posted.is_empty());
+        keep_playback(&mut local, &shown.playback);
+        expected = Playback {
+            audio_language: "tlh".into(),
+            subtitle_mode: SubtitleMode::OnlyForced,
+            play_default_audio: false,
+            remember_subtitles: false,
+            seek_back: 7.5,
+            seek_forward: 45.,
+            volume: expected.volume,
+            ..Default::default()
+        };
+        assert_eq!(local, expected);
+        keep_playback(
+            &mut local,
+            &[("subtitle_mode".to_owned(), json!("Later"))].into_iter().collect(),
+        );
+        assert_eq!(local, expected);
+    }
+
+    #[test]
     fn home_loads_the_sections_of_the_profile() {
         let load = |preferences: Option<&'static str>| {
             let client = serve(move |request, _| {
@@ -1450,6 +1641,7 @@ mod tests {
                 true
             });
             let content = content.unwrap();
+            assert_eq!(content.playback.is_some(), preferences.is_some());
             let rows = content.rows.into_iter().map(|row| row.0).collect::<Vec<_>>();
             (content.sections, rows.join(", "))
         };

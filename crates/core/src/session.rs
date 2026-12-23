@@ -1009,8 +1009,12 @@ impl Worker {
             let (audio, subtitle) = choose_tracks(
                 &source,
                 playback,
-                request.audio_stream_index.or_else(same_audio),
-                request.subtitle_stream_index.or_else(same_subtitle),
+                request
+                    .audio_stream_index
+                    .or_else(|| same_audio().filter(|_| playback.remember_audio)),
+                request
+                    .subtitle_stream_index
+                    .or_else(|| same_subtitle().filter(|_| playback.remember_subtitles)),
             );
             let agreed = request.audio_stream_index == audio && request.subtitle_stream_index == Some(subtitle);
             let limited = (request.max_bitrate, request.max_size) == limits;
@@ -1126,11 +1130,6 @@ fn choose_tracks(
     let streams = |kind: &'static str| source.media_streams.iter().filter(move |s| s.kind == kind);
     let spoken = |wanted: &str, language: &Option<String>| same_language(wanted, language.as_deref().unwrap_or(""));
     let audio = audio
-        .or_else(|| {
-            streams("Audio")
-                .find(|s| spoken(&playback.audio_language, &s.language))
-                .map(|s| s.index)
-        })
         .or(source.default_audio_stream_index)
         .or_else(|| streams("Audio").next().map(|s| s.index));
     if let Some(subtitle) = subtitle {
@@ -1145,14 +1144,10 @@ fn choose_tracks(
     };
     let understood = streams("Audio").any(|s| Some(s.index) == audio && spoken(wanted, &s.language));
     let subtitle = match playback.subtitle_mode {
-        SubtitleMode::Default if !wanted.is_empty() => matching(false)
-            .or_else(|| matching(true))
-            .or(source.default_subtitle_stream_index),
-        SubtitleMode::Default => source.default_subtitle_stream_index,
-        SubtitleMode::None => None,
-        SubtitleMode::OnlyForced => matching(true),
+        SubtitleMode::Smart if audio == source.default_audio_stream_index => source.default_subtitle_stream_index,
         SubtitleMode::Smart if understood => matching(true),
-        SubtitleMode::Always | SubtitleMode::Smart => matching(false).or_else(|| matching(true)),
+        SubtitleMode::Smart => matching(false).or_else(|| matching(true)),
+        _ => source.default_subtitle_stream_index,
     };
     (audio, subtitle.unwrap_or(NO_SUBTITLE))
 }

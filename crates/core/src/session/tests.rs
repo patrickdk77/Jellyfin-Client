@@ -357,7 +357,7 @@ fn removing_the_current_entry_plays_the_next_one() {
 }
 
 #[test]
-fn tracks_follow_the_preferred_languages() {
+fn tracks_follow_the_choice_of_the_server() {
     let stream = |index, kind: &str, language: &str, forced| MediaStream {
         index,
         kind: kind.into(),
@@ -377,23 +377,27 @@ fn tracks_follow_the_preferred_languages() {
         ],
         ..Default::default()
     };
-    let choose = |audio: &str, subtitle: &str, mode| {
+    let choose = |audio, subtitle: &str, mode| {
         let playback = Playback {
-            audio_language: audio.into(),
+            audio_language: "de".into(),
             subtitle_language: subtitle.into(),
             subtitle_mode: mode,
             ..Default::default()
         };
-        choose_tracks(&source, &playback, None, None)
+        choose_tracks(&source, &playback, audio, None)
     };
-    assert_eq!(choose("", "", SubtitleMode::Default), (Some(1), 4));
-    assert_eq!(choose("de", "de", SubtitleMode::Default), (Some(2), 5));
-    assert_eq!(choose("ja", "ja", SubtitleMode::Default), (Some(1), 4));
-    assert_eq!(choose("de", "de-DE", SubtitleMode::Smart), (Some(2), 3));
-    assert_eq!(choose("en", "ger", SubtitleMode::Smart), (Some(1), 5));
-    assert_eq!(choose("jpn", "ger", SubtitleMode::OnlyForced), (Some(1), 3));
-    assert_eq!(choose("ger", "fre", SubtitleMode::Always), (Some(2), NO_SUBTITLE));
-    assert_eq!(choose("ger", "ger", SubtitleMode::None), (Some(2), NO_SUBTITLE));
+    for mode in [
+        SubtitleMode::Default,
+        SubtitleMode::Always,
+        SubtitleMode::OnlyForced,
+        SubtitleMode::Smart,
+    ] {
+        assert_eq!(choose(None, "de", mode), (Some(1), 4));
+    }
+    assert_eq!(choose(Some(2), "de", SubtitleMode::Always), (Some(2), 4));
+    assert_eq!(choose(Some(2), "de-DE", SubtitleMode::Smart), (Some(2), 3));
+    assert_eq!(choose(Some(2), "eng", SubtitleMode::Smart), (Some(2), 4));
+    assert_eq!(choose(Some(2), "fre", SubtitleMode::Smart), (Some(2), NO_SUBTITLE));
     assert_eq!(
         choose_tracks(&source, &Playback::default(), Some(2), Some(5)),
         (Some(2), 5)
@@ -1000,13 +1004,38 @@ fn subtitles_stay_off_when_the_user_turned_them_off() {
     s.session.next();
     assert_eq!(s.playing(3), tracks("e2-4k", 1, NO_SUBTITLE));
 
-    let s = setup_with(episodes);
-    s.store
-        .update(|settings| settings.playback.subtitle_mode = SubtitleMode::OnlyForced);
+    let s = setup_with(|line, text| {
+        let answer = episodes(line, text);
+        let body = answer.split("\r\n\r\n").nth(1).unwrap_or_default();
+        match line.contains("/e1/PlaybackInfo") {
+            true => reply("200 OK", &body.replace(r#""DefaultSubtitleStreamIndex":3,"#, "")),
+            false => answer,
+        }
+    });
     play_first(&s, vec![episode("e1"), episode("e2")]);
     assert_eq!(s.playing(1), tracks("e1-4k", 1, NO_SUBTITLE));
     s.session.next();
-    assert_eq!(s.playing(2), tracks("e2-4k", 1, 5));
+    assert_eq!(s.playing(2), tracks("e2-4k", 1, 3));
+}
+
+#[test]
+fn tracks_are_only_remembered_when_the_profile_says_so() {
+    for (audio, subtitles, choice, expected) in [
+        (true, true, (2, 4), (2, 4)),
+        (false, true, (2, 4), (1, 4)),
+        (true, false, (2, 4), (2, 3)),
+        (false, false, (2, NO_SUBTITLE), (1, 3)),
+    ] {
+        let s = setup_with(episodes);
+        s.store.update(|settings| {
+            settings.playback.remember_audio = audio;
+            settings.playback.remember_subtitles = subtitles;
+        });
+        play_first(&s, vec![episode("e1"), episode("e2")]);
+        s.choose(choice.0, choice.1);
+        s.session.next();
+        assert_eq!(s.playing(2), tracks("e2-4k", expected.0, expected.1));
+    }
 }
 
 #[test]
