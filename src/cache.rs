@@ -27,7 +27,7 @@ fn read(path: &Path, age: Duration) -> Option<Vec<u8>> {
     fs::read(path).ok()
 }
 
-fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().unwrap();
     fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
@@ -54,10 +54,14 @@ pub fn save_home(dir: &Path, content: &Content) {
     }
 }
 
+pub fn artwork_path(dir: &Path, url: &str) -> PathBuf {
+    dir.join("images").join(format!("{:x}", Sha256::digest(url)))
+}
+
 pub fn artwork(dir: &Path, client: &Client, url: &str) -> Option<Arc<Image>> {
     static WRITES: AtomicUsize = AtomicUsize::new(0);
+    let path = artwork_path(dir, url);
     let dir = dir.join("images");
-    let path = dir.join(format!("{:x}", Sha256::digest(url)));
     let age = if url.contains("tag=") {
         DAY * 30
     } else {

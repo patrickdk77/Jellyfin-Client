@@ -11,6 +11,9 @@ use jfc_plugins::{Engine, Event, PlayerCommand};
 #[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
+use souvlaki::{
+    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection,
+};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -40,6 +43,8 @@ impl Drop for Surface {
 
 #[derive(Default)]
 struct TrackInfo {
+    item: Option<Item>,
+    art: Option<std::path::PathBuf>,
     cover: Option<Arc<Image>>,
     lyrics: jfc_core::api::Lyrics,
 }
@@ -83,6 +88,9 @@ pub struct Video {
     seeked: bool,
     paused: bool,
     awake: Option<(bool, flume::Sender<()>)>,
+    controls: Option<MediaControls>,
+    control_events: flume::Receiver<MediaControlEvent>,
+    reported: Option<(Instant, bool)>,
 }
 
 impl Video {
@@ -126,6 +134,22 @@ impl Video {
         #[cfg(not(windows))]
         let (surface, player) = jfc_core::mpv::SoftwareVideo::new(options).map_err(|e| e.to_string())?;
         let player = Arc::new(player);
+        let (tx, control_events) = flume::unbounded();
+        let controls = MediaControls::new(PlatformConfig {
+            display_name: "Jellyfin Client",
+            dbus_name: "jellyfin-client",
+            #[cfg(windows)]
+            hwnd: Some(surface.top.cast()),
+            #[cfg(not(windows))]
+            hwnd: None,
+        })
+        .and_then(|mut controls| {
+            controls.attach(move |event| {
+                let _ = tx.send(event);
+            })?;
+            Ok(controls)
+        })
+        .ok();
         let volume = cx.new(|_| {
             SliderState::new()
                 .min(0.)
@@ -179,6 +203,9 @@ impl Video {
             seeked: false,
             paused: false,
             awake: None,
+            controls,
+            control_events,
+            reported: None,
         })
     }
 
@@ -319,7 +346,7 @@ impl Video {
                         self.title = item.name.clone();
                         self.track_request = None;
                         self.track_info = Default::default();
-                        self.track = (item.media_type == "Audio").then_some(item);
+                        self.track = (item.media_type == "Audio").then(|| item.clone());
                         self.minimized &= self.track.is_some();
                         #[cfg(windows)]
                         {
@@ -329,24 +356,37 @@ impl Video {
                                 transparent_black().into()
                             };
                         }
-                        if let (Some(track), Some(client)) = (self.track.clone(), client.cloned()) {
+                        if let Some(client) = client.cloned() {
                             let (tx, rx) = flume::bounded(1);
                             self.track_request = Some(rx);
                             let cache = cache.clone();
                             cx.background_spawn(async move {
-                                let cover = super::browse::artwork(
+                                let url = super::browse::artwork(
                                     &client,
-                                    &track,
+                                    &item,
                                     false,
                                     jfc_core::store::EpisodeArtwork::Still,
-                                )
-                                .and_then(|url| super::cache::artwork(&cache, &client, &url));
-                                let lyrics = if track.has_lyrics || track.kind == "Audio" {
-                                    client.lyrics(&track.id).unwrap_or_default()
+                                );
+                                let cover = url.as_ref().and_then(|url| super::cache::artwork(&cache, &client, url));
+                                let art = match url {
+                                    Some(url) if cover.is_some() => super::cache::artwork_path(&cache, &url),
+                                    _ => {
+                                        let path = cache.join("jellyfin.png");
+                                        let _ = super::cache::write(&path, include_bytes!("../assets/jellyfin.png"));
+                                        path
+                                    }
+                                };
+                                let lyrics = if item.has_lyrics || item.kind == "Audio" {
+                                    client.lyrics(&item.id).unwrap_or_default()
                                 } else {
                                     Default::default()
                                 };
-                                let _ = tx.send(TrackInfo { cover, lyrics });
+                                let _ = tx.send(TrackInfo {
+                                    item: Some(item),
+                                    art: Some(art),
+                                    cover,
+                                    lyrics,
+                                });
                             })
                             .detach();
                         }
@@ -374,6 +414,47 @@ impl Video {
                 }
                 MpvEvent::Closed => self.closing = true,
                 _ => (),
+            }
+        }
+        for event in self.control_events.try_iter().collect::<Vec<_>>() {
+            let state = self.player.state();
+            let position = match event {
+                MediaControlEvent::SetPosition(MediaPosition(position)) => position.as_secs_f64(),
+                MediaControlEvent::SeekBy(SeekDirection::Forward, by) => state.position + by.as_secs_f64(),
+                MediaControlEvent::SeekBy(SeekDirection::Backward, by) => state.position - by.as_secs_f64(),
+                MediaControlEvent::SetVolume(volume) => {
+                    self.player.set_volume(volume * 100.);
+                    continue;
+                }
+                MediaControlEvent::Raise => {
+                    window.activate_window();
+                    continue;
+                }
+                MediaControlEvent::Quit => {
+                    cx.quit();
+                    continue;
+                }
+                event => {
+                    self.key(
+                        match event {
+                            MediaControlEvent::Play if state.paused => "space",
+                            MediaControlEvent::Pause if !state.paused => "space",
+                            MediaControlEvent::Toggle => "space",
+                            MediaControlEvent::Next => "next",
+                            MediaControlEvent::Previous => "previous",
+                            MediaControlEvent::Stop => "stop",
+                            MediaControlEvent::Seek(SeekDirection::Forward) => "right",
+                            MediaControlEvent::Seek(SeekDirection::Backward) => "left",
+                            _ => continue,
+                        },
+                        window,
+                    );
+                    continue;
+                }
+            };
+            match &self.sync {
+                Some(sync) => sync.seek(position),
+                None => self.player.seek(position.max(0.)),
             }
         }
         if self.closing {
@@ -405,6 +486,22 @@ impl Video {
             self.active = Instant::now();
         }
         let state = self.player.state();
+        if state.loaded
+            && self
+                .reported
+                .is_none_or(|(at, paused)| paused != state.paused || at.elapsed() >= Duration::from_secs(1))
+            && let Some(controls) = &mut self.controls
+        {
+            self.reported = Some((Instant::now(), state.paused));
+            let progress = Some(MediaPosition(Duration::from_secs_f64(state.position.max(0.))));
+            let _ = controls.set_playback(if state.paused {
+                MediaPlayback::Paused { progress }
+            } else {
+                MediaPlayback::Playing { progress }
+            });
+            #[cfg(target_os = "linux")]
+            let _ = controls.set_volume(state.volume / 100.);
+        }
         let awake = (state.loaded && !state.paused).then_some(self.track.is_none());
         if self.awake.as_ref().map(|(display, _)| *display) != awake {
             self.awake = awake.map(|display| {
@@ -434,6 +531,25 @@ impl Video {
             && let Ok(info) = rx.try_recv()
         {
             self.track_info = info;
+            if let (Some(controls), Some(item), Some(art)) =
+                (&mut self.controls, &self.track_info.item, &self.track_info.art)
+            {
+                let art = if cfg!(windows) {
+                    Some(format!("file://{}", art.display()))
+                } else {
+                    url::Url::from_file_path(art).ok().map(String::from)
+                };
+                let _ = controls.set_metadata(MediaMetadata {
+                    title: Some(&item.name),
+                    album: Some(item.album.as_deref().unwrap_or_default()),
+                    artist: Some(&match &item.series_name {
+                        Some(series) => series.clone(),
+                        None => item.artists.join(", "),
+                    }),
+                    cover_url: art.as_deref(),
+                    duration: item.run_time_ticks.map(|t| Duration::from_micros(t.max(0) as u64 / 10)),
+                });
+            }
             cx.notify();
             self.track_request = None;
         }

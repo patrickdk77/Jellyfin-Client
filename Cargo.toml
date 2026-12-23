@@ -25,6 +25,7 @@ jfc-core = { path = "crates/core" }
 jfc-css = { path = "crates/css" }
 jfc-plugins = { path = "crates/plugins" }
 keepawake = "0.6.1"
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
 [target.'cfg(windows)'.dependencies]
 base64 = "0.22"
