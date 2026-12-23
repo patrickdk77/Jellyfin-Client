@@ -3,11 +3,16 @@ package io.github.thororen1234.jellyfin;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -32,6 +37,8 @@ public class MainActivity extends Activity {
     private View fullscreen;
     private WebChromeClient.CustomViewCallback exit;
     private Uri server;
+    private boolean tv;
+    private final boolean[] triggers = new boolean[2];
 
     private int dp(int size) {
         return Math.round(size * getResources().getDisplayMetrics().density);
@@ -40,6 +47,7 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("client", MODE_PRIVATE);
+        tv = getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK);
         root = new FrameLayout(this);
         root.setBackgroundColor(0xff101010);
         root.setFitsSystemWindows(true);
@@ -68,6 +76,7 @@ public class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText("Jellyfin");
         title.setTextSize(28);
+        title.setGravity(Gravity.CENTER);
         title.setPadding(0, dp(8), 0, dp(24));
         form.addView(title);
         EditText address = new EditText(this);
@@ -85,7 +94,7 @@ public class MainActivity extends Activity {
         Button next = new Button(this);
         next.setText("Connect");
         next.setAllCaps(false);
-        next.setBackgroundColor(0xff007faa);
+        next.setBackgroundTintList(ColorStateList.valueOf(0xff007faa));
         next.setOnClickListener(v -> {
             String text = address.getText().toString().trim();
             Uri uri = Uri.parse(text.contains("://") ? text : "https://" + text).normalizeScheme();
@@ -100,6 +109,7 @@ public class MainActivity extends Activity {
             prefs.edit().putString("server", base.toString()).apply();
             open(base);
         });
+        address.setOnEditorActionListener((v, id, event) -> next.performClick());
         form.addView(next, -1, dp(48));
         root.addView(form, new FrameLayout.LayoutParams(Math.min(dp(380), getResources().getDisplayMetrics().widthPixels - dp(48)), -2, Gravity.CENTER));
     }
@@ -120,14 +130,8 @@ public class MainActivity extends Activity {
         menu.setTextColor(Color.WHITE);
         menu.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
         menu.setPadding(dp(12), 0, dp(16), 0);
-        menu.setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setItems(new String[]{"QuickCSS", "Local JavaScript", "Reload", "Change server"}, (dialog, which) -> {
-                    if (which == 0) edit("QuickCSS");
-                    if (which == 1) edit("Local JavaScript");
-                    if (which == 2) web.reload();
-                    if (which == 3) connect("");
-                }).show());
-        page.addView(menu, -1, dp(40));
+        menu.setOnClickListener(v -> menu());
+        if (!tv) page.addView(menu, -1, dp(40));
         web = new WebView(this);
         page.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
         web.setBackgroundColor(0xff101010);
@@ -137,6 +141,7 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
+        if (tv) settings.setUserAgentString(settings.getUserAgentString() + " AndroidTV");
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return request.isForMainFrame() && !allowed(request.getUrl());
@@ -175,6 +180,82 @@ public class MainActivity extends Activity {
             }
         });
         web.loadUrl(server + "/web/index.html");
+        web.requestFocus();
+    }
+
+    private void menu() {
+        String[] items = tv ? new String[]{"QuickCSS", "Local JavaScript", "Reload", "Change server", "Keys", "Exit"}
+                : new String[]{"QuickCSS", "Local JavaScript", "Reload", "Change server"};
+        new AlertDialog.Builder(this)
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) edit("QuickCSS");
+                    if (which == 1) edit("Local JavaScript");
+                    if (which == 2) web.reload();
+                    if (which == 3) connect("");
+                    if (which == 4) keys(0);
+                    if (which == 5) finish();
+                }).show();
+    }
+
+    private void keys(int selected) {
+        Action[] actions = Action.values();
+        String[] rows = new String[actions.length];
+        for (int i = 0; i < rows.length; i++) rows[i] = actions[i].label + ": " + actions[i].keys(prefs);
+        AlertDialog list = new AlertDialog.Builder(this).setTitle("Keys")
+                .setItems(rows, (dialog, which) -> bind(actions[which]))
+                .setNeutralButton("Reset", (dialog, which) -> {
+                    SharedPreferences.Editor editor = prefs.edit();
+                    for (String key : prefs.getAll().keySet()) if (key.startsWith("key/")) editor.remove(key);
+                    editor.apply();
+                    keys(0);
+                })
+                .setPositiveButton("Done", null).show();
+        list.getListView().setSelection(selected);
+    }
+
+    private void bind(Action action) {
+        new AlertDialog.Builder(this).setTitle(action.label)
+                .setMessage("Press a button to add it. Press one it already has to remove it.")
+                .setOnKeyListener((dialog, code, event) -> {
+                    if (code == KeyEvent.KEYCODE_BACK) return false;
+                    if (event.getAction() != KeyEvent.ACTION_UP || event.isPrintingKey() || KeyEvent.isModifierKey(code)
+                            || code >= KeyEvent.KEYCODE_DPAD_UP && code <= KeyEvent.KEYCODE_DPAD_CENTER
+                            || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_DEL) return true;
+                    prefs.edit().putString("key/" + code, Action.of(prefs, code) == action ? "" : action.name()).apply();
+                    dialog.cancel();
+                    return true;
+                })
+                .setOnCancelListener(dialog -> keys(action.ordinal()))
+                .show();
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        Action action = !tv || web == null ? null : Action.of(prefs, event.getKeyCode());
+        if (action == null) return super.dispatchKeyEvent(event);
+        if (action == Action.SELECT) {
+            return super.dispatchKeyEvent(new KeyEvent(event.getDownTime(), event.getEventTime(), event.getAction(),
+                    KeyEvent.KEYCODE_DPAD_CENTER, event.getRepeatCount()));
+        }
+        boolean seek = action == Action.REWIND || action == Action.FAST_FORWARD;
+        if (event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() > 0 && !seek) return true;
+        if (action == Action.BACK) onBackPressed();
+        else if (action == Action.MENU) menu();
+        else web.evaluateJavascript(action.script, null);
+        return true;
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (!tv || !event.isFromSource(InputDevice.SOURCE_JOYSTICK)) return super.dispatchGenericMotionEvent(event);
+        int[] keys = {KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2};
+        boolean[] sent = event.getDevice() == null ? new boolean[2] : event.getDevice().hasKeys(keys);
+        for (int i = 0; i < 2; i++) {
+            float pull = i == 0 ? Math.max(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE))
+                    : Math.max(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS));
+            if (sent[i] || pull > 0.5f == triggers[i]) continue;
+            triggers[i] = !triggers[i];
+            dispatchKeyEvent(new KeyEvent(triggers[i] ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, keys[i]));
+        }
+        return false;
     }
 
     private void edit(String name) {
@@ -204,7 +285,10 @@ public class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (fullscreen != null) closeVideo();
-        else if (web != null && web.canGoBack()) web.goBack();
+        else if (web != null && tv) {
+            web.evaluateJavascript("!document.querySelector('.dialog.opened')&&/^(#\\/(home|login|selectserver|$)|$)/.test(location.hash)"
+                    + "||(" + Action.key("Escape", 27) + ",false)", root -> { if (!"false".equals(root)) menu(); });
+        } else if (web != null && web.canGoBack()) web.goBack();
         else finish();
     }
 

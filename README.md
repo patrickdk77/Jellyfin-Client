@@ -2,7 +2,7 @@
 
 A native [Jellyfin](https://jellyfin.org) client for Windows, Linux and macOS, built with Rust, GPUI and libmpv. Themes and plugins run in the client, so they work with any server.
 
-There is also an Android app, which shows Jellyfin Web in a WebView.
+There is also an app for Android and Android TV, which shows Jellyfin Web in a WebView. On a TV it works with a remote or gamepad, and the buttons can be changed under Keys in the menu.
 
 ## Install
 
@@ -13,7 +13,7 @@ Download the latest version from [Releases](https://github.com/thororen1234/Jell
 | Windows x64 | `-x64-setup.exe` | Offers updates in the app |
 | Ubuntu 24.04 x64 | `-amd64.deb` | `sudo apt install ./Jellyfin-Client-*-amd64.deb` |
 | macOS | `-macOS-arm64.zip` or `-macOS-x86_64.zip` | Not notarized, so Gatekeeper may block it |
-| Android 8 or later | `JellyfinClient-release.apk` | The server must serve Jellyfin Web |
+| Android or Android TV 8 or later | `JellyfinClient-release.apk` | The server must serve Jellyfin Web |
 
 libmpv is included in the desktop packages. On Linux, macOS and Android, install a new version over the old one to update.
 
