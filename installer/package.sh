@@ -40,7 +40,7 @@ Package: jellyfin-client
 Version: $version
 Architecture: $arch
 Maintainer: thororen <thororen1234@users.noreply.github.com>
-Depends: $depends, libxkbcommon-x11-0, libwayland-client0, libfontconfig1, libvulkan1, libxcb1, libx11-xcb1, libxcb-randr0, libxcb-xinput0, libxcb-xfixes0
+Depends: $depends, libwebkit2gtk-4.1-0, libxkbcommon-x11-0, libwayland-client0, libfontconfig1, libvulkan1, libxcb1, libx11-xcb1, libxcb-randr0, libxcb-xinput0, libxcb-xfixes0
 Description: Native Jellyfin client with local themes and plugins
 EOF
     chmod 755 "$stage"

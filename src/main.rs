@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod admin;
 mod browse;
 mod cache;
 mod media;
@@ -74,6 +75,8 @@ struct Desktop {
     plugins: Plugins,
     client: Option<Client>,
     avatar: Option<String>,
+    is_admin: bool,
+    admin_panel: Option<std::process::ChildStdin>,
     saving_profile: bool,
     selected_items: Vec<Item>,
     media_dialog: Option<media::Dialog>,
@@ -254,6 +257,8 @@ impl Desktop {
             store,
             client: None,
             avatar: None,
+            is_admin: false,
+            admin_panel: None,
             saving_profile: false,
             selected_items: Vec::new(),
             media_dialog: None,
@@ -338,7 +343,7 @@ impl Desktop {
                     token: server.token.0.clone(),
                 })?;
                 let avatar = client.user_image_url(&user);
-                return jfc_core::api::Result::Ok((client, server, avatar));
+                return jfc_core::api::Result::Ok((client, server, avatar, user.policy.is_administrator));
             }
             let (client, info) = Client::connect(&address, &device)?;
             let user = client.login(&user, &password)?;
@@ -352,14 +357,15 @@ impl Desktop {
                 user_name: user.name,
                 token: Secret(session.token.clone()),
             };
-            Ok((client, server, avatar))
+            Ok((client, server, avatar, user.policy.is_administrator))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
                 app.loading = false;
                 match result {
-                    Ok((client, server, avatar)) => {
+                    Ok((client, server, avatar, is_admin)) => {
+                        app.is_admin = is_admin;
                         app.avatar = avatar;
                         app.saving_profile = false;
                         app.cache_dir = Arc::new(cache::directory(
@@ -592,6 +598,12 @@ impl AssetSource for ClientAssets {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--admin-panel")) {
+        if admin::run().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     gpui_kit::application().with_assets(ClientAssets).run(|cx| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);

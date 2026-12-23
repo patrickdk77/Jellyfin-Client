@@ -112,7 +112,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libmpv2 libfontconfig-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xinput-dev libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev libclang-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libmpv2 libfontconfig-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xinput-dev libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev libclang-dev
       - run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
         with:

@@ -9,6 +9,8 @@ edition = "2024"
 license = "GPL-3.0-only"
 
 [dependencies]
+wry = "0.58.2"
+tao = "0.38"
 sha2 = "0.10"
 tempfile = "3"
 gpui-kit = "1.1.0"

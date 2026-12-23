@@ -102,6 +102,7 @@ impl Desktop {
     fn shortcut(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>) {
         match label {
             "Home" => self.go(Page::Home, cx),
+            "Admin Panel" if self.is_admin => self.open_admin(cx),
             "Favorites" => self.go(Page::Favorites, cx),
             "Playlists" => self.go(Page::Playlists, cx),
             "Themes" => self.go(Page::Themes, cx),
@@ -142,6 +143,8 @@ impl Desktop {
                     }
                 });
                 self.avatar = None;
+                self.is_admin = false;
+                self.admin_panel = None;
                 self.libraries.clear();
                 self.search.update(cx, |field, cx| field.set_value("", window, cx));
                 self.go(Page::Home, cx);
@@ -1871,6 +1874,9 @@ impl Render for Desktop {
                         .when(compact, |d| d.px_2().text_sm())
                 };
                 let mut entries = vec![Some(("Profile", IconName::CircleUser))];
+                if self.is_admin {
+                    entries.push(Some(("Admin Panel", IconName::Server)));
+                }
                 for &(label, glyph, pos) in &shortcuts {
                     if label == "Themes" {
                         for (i, (id, name)) in pins.iter().enumerate() {

@@ -16,13 +16,17 @@ Playback depends on WebView codec support and server transcoding. The desktop pl
 
 Use a recent stable Rust MSVC toolchain, Visual Studio C++ build tools and a Windows SDK. Run `cargo run` from the checkout. For playback, put `libmpv-2.dll` beside the executable or set `JELLYFIN_CLIENT_MPV` to its full path. The loader also checks the standard Jellyfin Media Player installation folder.
 
+## Admin Panel
+
+Administrators can open Admin Panel from the profile menu. It loads the connected server's Jellyfin Web dashboard in a separate system webview using the current session. The server must serve Jellyfin Web under its base URL. Closing the client, signing out or switching servers closes the panel. Server Plugins and Server Themes & Branding affect the server. The client's Plugins and Themes tabs remain local.
+
 ## Linux and macOS
 
 On Ubuntu 24.04 x64, install the downloaded Debian package with `sudo apt install ./Jellyfin-Client-*-amd64.deb`. It includes libmpv and uses apt to install its runtime dependencies. X11 and Wayland are supported.
 
 On macOS, extract the ZIP for your processor (`arm64` for Apple silicon or `x86_64` for Intel) and move Jellyfin Client.app to Applications. The app includes libmpv and its libraries from [IINA 1.5.2](https://github.com/iina/iina/releases/tag/v1.5.2). The app is ad hoc signed and has no Apple notarization. Gatekeeper may block it.
 
-Linux and macOS use embedded video up to 1920 by 1080. Decoding can use the GPU. Frame conversion and scaling still use the CPU. Linux requests 10-bit output when the display surface supports it. Install new packages manually on Linux and macOS. For source builds, install system libmpv or set `JELLYFIN_CLIENT_MPV` to the library file.
+Linux and macOS use embedded video up to 1920 by 1080. Decoding can use the GPU. Frame conversion and scaling still use the CPU. Linux requests 10-bit output when the display surface supports it. Install new packages manually on Linux and macOS. For Linux source builds, install `libwebkit2gtk-4.1-dev`. For source builds, install system libmpv or set `JELLYFIN_CLIENT_MPV` to the library file.
 
 ## Desktop controls
 
