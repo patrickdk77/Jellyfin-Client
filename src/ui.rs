@@ -2388,6 +2388,34 @@ impl Render for Desktop {
                                 .child(div().text_2xl().mb_3().child("Playback"))
                                 .children(
                                     [
+                                        ("Seek backward", settings.playback.seek_back),
+                                        ("Seek forward", settings.playback.seek_forward),
+                                    ]
+                                    .map(|(label, current)| {
+                                        let mut choices = vec![5., 10., 15., 20., 30., 45., 60., 90., 120.];
+                                        if !choices.contains(&current) {
+                                            choices.push(current);
+                                        }
+                                        Self::media_selector(
+                                            label,
+                                            choices.into_iter().map(|n| (n, format!("{n} seconds"))).collect(),
+                                            current,
+                                            move |app, value| {
+                                                app.store.update(|s| {
+                                                    if label == "Seek backward" {
+                                                        s.playback.seek_back = value
+                                                    } else {
+                                                        s.playback.seek_forward = value
+                                                    }
+                                                })
+                                            },
+                                            cx,
+                                        )
+                                        .justify_between()
+                                    }),
+                                )
+                                .children(
+                                    [
                                         ("Audio language", &settings.playback.audio_language),
                                         ("Subtitle language", &settings.playback.subtitle_language),
                                     ]

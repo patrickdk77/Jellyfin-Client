@@ -114,6 +114,7 @@ pub struct Playback {
     pub auto_play_next: bool,
     pub cinema_mode: bool,
     pub skip: BTreeMap<String, SkipMode>,
+    #[serde(rename = "seek_backward")]
     pub seek_back: f64,
     pub seek_forward: f64,
     pub use_mpv_config: bool,
@@ -143,7 +144,7 @@ impl Default for Playback {
             ]
             .map(|(kind, mode)| (kind.to_owned(), mode))
             .into(),
-            seek_back: 10.0,
+            seek_back: 30.0,
             seek_forward: 30.0,
             use_mpv_config: false,
             discord_presence: false,
@@ -372,9 +373,15 @@ fn overlay(root: &mut Value, pointer: &str, incoming: Value) -> bool {
 }
 
 fn parse(text: &str) -> Option<(Settings, bool)> {
-    let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let mut value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     if !value.is_object() {
         return None;
+    }
+    if let Some(playback) = value.get_mut("playback").and_then(Value::as_object_mut)
+        && let Some(back) = playback.remove("seek_back")
+        && (back.as_f64() != Some(10.) || playback.get("seek_forward").and_then(Value::as_f64) != Some(30.))
+    {
+        playback.entry("seek_backward").or_insert(back);
     }
     if let Ok(settings) = Settings::deserialize(&value) {
         return Some((settings, false));
@@ -507,6 +514,23 @@ mod tests {
 
     fn open(dir: &Path) -> Store {
         Store::open_at(dir.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn seek_defaults_migrate_once() {
+        let (mut settings, _) = super::parse(r#"{"playback":{"seek_back":10,"seek_forward":30}}"#).unwrap();
+        assert_eq!(settings.playback.seek_back, 30.);
+        settings.playback.seek_back = 10.;
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(super::parse(&text).unwrap().0.playback.seek_back, 10.);
+        assert_eq!(
+            super::parse(r#"{"playback":{"seek_back":15}}"#)
+                .unwrap()
+                .0
+                .playback
+                .seek_back,
+            15.
+        );
     }
 
     #[test]

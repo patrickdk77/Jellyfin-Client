@@ -1,3 +1,4 @@
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_core::{
     api::{Client, Item},
@@ -45,6 +46,8 @@ pub struct Video {
     #[cfg(not(windows))]
     frame: Option<Arc<RenderImage>>,
     store: Store,
+    volume: Entity<SliderState>,
+    adjusting_volume: bool,
     pub player: Arc<Player>,
     pub session: Option<PlaybackSession>,
     events: Option<flume::Receiver<SessionEvent>>,
@@ -70,7 +73,7 @@ pub struct Video {
 }
 
 impl Video {
-    pub fn new(window: &Window, store: Store, _cx: &mut App) -> Result<Self, String> {
+    pub fn new(window: &Window, store: Store, cx: &mut Context<super::Desktop>) -> Result<Self, String> {
         let options = PlayerOptions::from_settings(&store.get().playback, store.dir());
         #[cfg(windows)]
         let (surface, player) = {
@@ -101,16 +104,35 @@ impl Video {
             let surface = Surface {
                 host,
                 top: h.hwnd.get() as HWND,
-                background: component::Theme::global(_cx).tokens.background,
+                background: component::Theme::global(cx).tokens.background,
             };
             let player = Player::new(Some(host as isize), options).map_err(|e| e.to_string())?;
-            component::Theme::global_mut(_cx).tokens.background = transparent_black().into();
+            component::Theme::global_mut(cx).tokens.background = transparent_black().into();
             (surface, player)
         };
         #[cfg(not(windows))]
         let (surface, player) = jfc_core::mpv::SoftwareVideo::new(options).map_err(|e| e.to_string())?;
         let player = Arc::new(player);
+        let volume = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(130.)
+                .step(1.)
+                .default_value(store.get().playback.volume as f32)
+        });
+        cx.subscribe(&volume, |app, _, event: &SliderEvent, cx| {
+            if let Some(video) = app.video.as_mut() {
+                let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+                video.adjusting_volume = matches!(event, SliderEvent::Change(_));
+                video.player.set_volume(f64::from(value.start()));
+                video.active = Instant::now();
+                cx.notify();
+            }
+        })
+        .detach();
         Ok(Self {
+            volume,
+            adjusting_volume: false,
             surface,
             #[cfg(not(windows))]
             frame: None,
@@ -319,7 +341,15 @@ impl Video {
             self.active = Instant::now();
         }
         let state = self.player.state();
-        let visible = self.menu.is_some()
+        if !self.adjusting_volume
+            && state.loaded
+            && (self.volume.read(cx).value().start() - state.volume as f32).abs() >= 0.5
+        {
+            self.volume
+                .update(cx, |slider, cx| slider.set_value(state.volume as f32, window, cx));
+        }
+        let visible = self.adjusting_volume
+            || self.menu.is_some()
             || self.active.elapsed() < Duration::from_secs(3)
             || state.paused
             || state.buffering
@@ -457,7 +487,17 @@ impl Video {
                 d.bg(rgba(0xffffff26))
             })
             .hover(|s| s.bg(rgba(0xffffff30)))
-            .child(Icon::new(icon).size_5())
+            .child(match key {
+                "left" => div()
+                    .text_sm()
+                    .child(format!("-{}", self.store.get().playback.seek_back))
+                    .into_any_element(),
+                "right" => div()
+                    .text_sm()
+                    .child(format!("+{}", self.store.get().playback.seek_forward))
+                    .into_any_element(),
+                _ => Icon::new(icon).size_5().into_any_element(),
+            })
             .tooltip(move |window, cx| component::tooltip::Tooltip::new(label.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(video) = this.video.as_mut() {
@@ -811,7 +851,6 @@ impl Video {
                     .child(format!("{} / {}", timestamp(state.position), timestamp(total))),
             )
             .child(div().flex_1())
-            .child(self.button("down", IconName::Minus, "Volume down", cx))
             .child(self.button(
                 "m",
                 if state.muted {
@@ -822,8 +861,12 @@ impl Video {
                 if state.muted { "Unmute" } else { "Mute" },
                 cx,
             ))
+            .child(
+                div()
+                    .w_24()
+                    .child(Slider::new(&self.volume).accessibility_label("Volume")),
+            )
             .child(div().w_12().text_center().child(format!("{:.0}%", state.volume)))
-            .child(self.button("up", IconName::Plus, "Volume up", cx))
             .child(self.button("Audio", IconName::AudioLines, "Audio", cx))
             .child(self.button("Subtitle", IconName::Captions, "Subtitles", cx))
             .child(self.button(
