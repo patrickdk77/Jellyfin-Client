@@ -75,7 +75,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         "Admin Panel" => "#/dashboard",
         "SyncPlay" | "Jellyfin Web" => "#/home",
         "TV Guide" => "#/livetv?tab=1",
-        _ => return Err("Unknown page".into()),
+        section => admin::ROUTES
+            .iter()
+            .find(|(label, _)| *label == section)
+            .map(|(_, route)| *route)
+            .ok_or("Unknown page")?,
     };
     let base = Url::parse(&format!(
         "{}/",
@@ -89,7 +93,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let script = format!(
         "(() => {{if(location.origin + location.pathname !== {})return;const server={server};const page={};{} }})();",
         json!(index.as_str()),
-        json!(name),
+        json!(if route.starts_with("#/dashboard") {
+            "Admin Panel"
+        } else {
+            name
+        }),
         include_str!("server_window.js")
     );
     let events = EventLoopBuilder::<bool>::with_user_event().build();

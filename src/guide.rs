@@ -3,38 +3,6 @@ use jiff::{Timestamp, tz::TimeZone};
 use ui::button;
 
 impl Desktop {
-    pub(super) fn server_action(
-        &mut self,
-        cx: &mut Context<Self>,
-        run: impl FnOnce(Client) -> jfc_core::api::Result<()> + Send + 'static,
-    ) {
-        let Some(client) = self.client.clone() else { return };
-        if self.loading {
-            return;
-        }
-        self.loading = true;
-        self.notice.clear();
-        cx.notify();
-        let (tx, rx) = flume::bounded(1);
-        std::thread::spawn(move || {
-            let _ = tx.send(run(client));
-        });
-        self.request = Some(cx.spawn(async move |this, cx| {
-            if let Ok(result) = rx.recv_async().await {
-                let _ = this.update(cx, |app, cx| {
-                    app.loading = false;
-                    match result {
-                        Ok(()) => app.reload(cx),
-                        Err(e) => {
-                            app.notice = e.to_string();
-                            cx.notify();
-                        }
-                    }
-                });
-            }
-        }));
-    }
-
     pub(super) fn guide(&self, time: i64, cx: &mut Context<Self>) -> AnyElement {
         let now = Timestamp::now();
         let zone = TimeZone::system();

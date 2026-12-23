@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod admin;
 mod browse;
 mod cache;
 mod guide;
@@ -445,6 +446,38 @@ impl Desktop {
 
     fn open(&mut self, id: String, cx: &mut Context<Self>) {
         self.go(Page::Details(id), cx)
+    }
+
+    fn server_action(
+        &mut self,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(Client) -> jfc_core::api::Result<()> + Send + 'static,
+    ) {
+        let Some(client) = self.client.clone() else { return };
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        self.notice.clear();
+        cx.notify();
+        let (tx, rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send(run(client));
+        });
+        self.request = Some(cx.spawn(async move |this, cx| {
+            if let Ok(result) = rx.recv_async().await {
+                let _ = this.update(cx, |app, cx| {
+                    app.loading = false;
+                    match result {
+                        Ok(()) => app.reload(cx),
+                        Err(e) => {
+                            app.notice = e.to_string();
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        }));
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {

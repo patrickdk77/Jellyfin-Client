@@ -611,3 +611,41 @@ fn guide_and_recording_requests_preserve_server_defaults() {
     assert!(calls[5].starts_with("DELETE /stable/LiveTv/Timers/t "));
     assert!(calls[6].contains("startIndex=60"));
 }
+
+#[test]
+fn admin_actions_recheck_permissions_and_preserve_branding() {
+    let (base, log) = fake_server(|line, _| {
+        if line.contains("/Users/Me") {
+            return reply("200 OK", r#"{"Policy":{"IsAdministrator":true}}"#);
+        }
+        if line.starts_with("GET /stable/System/Configuration/branding") {
+            return reply("200 OK", r#"{"CustomCss":"old","SplashscreenEnabled":true}"#);
+        }
+        reply("204 No Content", "")
+    });
+    let client = signed_in(&base);
+    let original = client.admin_section("Server Themes").unwrap();
+    assert!(client.update_branding(&json!({}), "replaced", "").is_err());
+    client.update_branding(&original, "new", "hello").unwrap();
+    client.admin_action("Run", "abc", "").unwrap();
+    client.admin_action("Stop", "abc", "").unwrap();
+    client.admin_action("Disable", "abc", "1.2.3.4").unwrap();
+    assert!(client.admin_action("Enable", "abc", "../").is_err());
+    let calls = log.lock().unwrap();
+    let posts: Vec<_> = calls.iter().filter(|c| !c.starts_with("GET")).collect();
+    assert_eq!(posts.len(), 4);
+    assert!(posts[0].contains(r#""CustomCss":"new""#) && posts[0].contains(r#""SplashscreenEnabled":true"#));
+    assert!(posts[1].starts_with("POST /stable/ScheduledTasks/Running/abc "));
+    assert!(posts[2].starts_with("DELETE /stable/ScheduledTasks/Running/abc "));
+    assert!(posts[3].starts_with("POST /stable/Plugins/abc/1.2.3.4/Disable "));
+    let (base, log) = fake_server(|_, _| reply("200 OK", r#"{"Policy":{"IsAdministrator":false}}"#));
+    let client = signed_in(&base);
+    assert!(client.admin_section("Sessions").is_err());
+    assert!(client.admin_action("Scan libraries", "", "").is_err());
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .all(|line| line.starts_with("GET /stable/Users/Me "))
+    );
+}

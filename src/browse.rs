@@ -6,6 +6,7 @@ pub enum Page {
     Home,
     Favorites,
     Playlists,
+    Admin(&'static str),
     LiveTv,
     Guide(i64),
     Recordings,
@@ -183,6 +184,7 @@ pub struct Content {
     pub item: Option<Item>,
     pub romaji: Option<String>,
     pub rows: Vec<(String, Vec<Item>)>,
+    pub admin: serde_json::Value,
     pub programs: Vec<Item>,
     pub total: usize,
     pub more: bool,
@@ -225,6 +227,7 @@ impl Page {
             Self::Home => "home",
             Self::Favorites => "favorites",
             Self::Playlists => "playlists",
+            Self::Admin(_) => "admin",
             Self::LiveTv => "live-tv",
             Self::Guide(_) => "guide",
             Self::Recordings => "recordings",
@@ -415,6 +418,7 @@ impl Page {
                     content.rows.push((title.into(), items))
                 }
             }
+            Self::Admin(section) => content.admin = client.admin_section(section)?,
             Self::Guide(time) => {
                 let page = client.live_channels(&ItemsQuery {
                     start,

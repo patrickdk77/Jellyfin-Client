@@ -845,6 +845,67 @@ impl Client {
             .map(drop)
     }
 
+    pub fn admin_section(&self, section: &str) -> Result<Value> {
+        let path = match section {
+            "Overview" => "System/Info",
+            "Sessions" => "Sessions",
+            "Users" => "Users",
+            "Libraries" => "Library/VirtualFolders",
+            "Server Plugins" => "Plugins",
+            "Server Themes" => "System/Configuration/branding",
+            "Scheduled Tasks" => "ScheduledTasks",
+            "Devices" => "Devices",
+            "Activity" => "System/ActivityLog/Entries",
+            "Logs" => "System/Logs",
+            _ => return Err(Error::Refused("Unknown admin section".into())),
+        };
+        if !self.me()?.policy.is_administrator {
+            return Err(Error::Unauthorized);
+        }
+        self.get(
+            path,
+            if section == "Activity" {
+                &[("limit", "100")]
+            } else {
+                &[]
+            },
+        )
+    }
+
+    pub fn update_branding(&self, original: &Value, css: &str, disclaimer: &str) -> Result<()> {
+        let mut current = self.admin_section("Server Themes")?;
+        if &current != original || !current.is_object() {
+            return Err(Error::Refused("Server branding changed. Refresh before saving.".into()));
+        }
+        current["CustomCss"] = json!(css);
+        current["LoginDisclaimer"] = json!(disclaimer);
+        self.call(Method::POST, "System/Configuration/branding", &[], Some(&current))
+            .map(drop)
+    }
+
+    pub fn admin_action(&self, action: &str, id: &str, version: &str) -> Result<()> {
+        let valid = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        let (method, path) = match action {
+            "Scan libraries" => (Method::POST, "Library/Refresh".to_owned()),
+            "Run" | "Stop" if valid(id) => (
+                if action == "Run" { Method::POST } else { Method::DELETE },
+                format!("ScheduledTasks/Running/{id}"),
+            ),
+            "Enable" | "Disable" if valid(id) && version.split('.').all(|s| s.parse::<u32>().is_ok()) => {
+                (Method::POST, format!("Plugins/{id}/{version}/{action}"))
+            }
+            "Pause" | "Unpause" | "Stop playback" if valid(id) => {
+                let command = if action == "Stop playback" { "Stop" } else { action };
+                (Method::POST, format!("Sessions/{id}/Playing/{command}"))
+            }
+            _ => return Err(Error::Refused("Invalid server action".into())),
+        };
+        if !self.me()?.policy.is_administrator {
+            return Err(Error::Unauthorized);
+        }
+        self.call(method, &path, &[], None).map(drop)
+    }
+
     pub fn recordings(&self, start: usize) -> Result<ItemsPage> {
         self.page(
             "LiveTv/Recordings",

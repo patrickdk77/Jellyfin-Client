@@ -102,7 +102,7 @@ impl Desktop {
     fn shortcut(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>) {
         match label {
             "Home" => self.go(Page::Home, cx),
-            "Admin Panel" if self.policy.is_administrator => self.open_server_window(label, cx),
+            "Admin Panel" if self.policy.is_administrator => self.go(Page::Admin("Overview"), cx),
             "Jellyfin Web" => self.open_server_window(label, cx),
             "SyncPlay" if self.policy.sync_play_access != "None" => self.open_server_window(label, cx),
             "Live TV" if self.policy.enable_live_tv_access => self.go(Page::LiveTv, cx),
@@ -2924,6 +2924,7 @@ impl Render for Desktop {
                             .child(div().flex().justify_center().child(panel))
                             .into_any_element()
                     }
+                    (Page::Admin(section), _) => self.admin(section, window, cx),
                     (Page::Guide(time), _) => self.guide(*time, cx),
                     (Page::Custom(route), _) => div()
                         .id("custom-page")
