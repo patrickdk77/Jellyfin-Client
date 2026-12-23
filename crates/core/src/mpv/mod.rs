@@ -238,6 +238,8 @@ fn live_options(playback: &Playback) -> Vec<(String, String)> {
             if playback.audio_exclusive { "yes" } else { "no" }.to_owned(),
         ),
         ("audio-spdif", playback.audio_passthrough.clone()),
+        ("deinterlace", playback.deinterlace.clone()),
+        ("demuxer-max-bytes", format!("{}MiB", playback.cache_mib)),
     ]
     .map(|(name, value)| (name.to_owned(), value))
     .to_vec()
@@ -281,6 +283,7 @@ pub struct Load {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub start: f64,
+    pub gain: f64,
     pub paused: bool,
     pub audio: TrackChoice,
     pub subtitle: TrackChoice,
@@ -616,6 +619,7 @@ impl Player {
             .collect();
         core.set("http-header-fields", &json!(headers));
         core.set("pause", &json!(load.paused));
+        core.set("volume-gain", &json!(load.gain));
         let options = json!({
             "start": format!("{start:.3}"),
             "aid": load.audio.value(),

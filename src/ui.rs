@@ -8,7 +8,7 @@ use gpui_kit::component::{
 };
 use jfc_core::api::{ImageKind, ImageOptions};
 use jfc_core::skip::SkipMode;
-use jfc_core::store::{EpisodeArtwork, OriginalTitle, Placement, SubtitleMode};
+use jfc_core::store::{EpisodeArtwork, Normalization, OriginalTitle, Placement, SubtitleMode};
 
 use gpui_kit::assets::IconName;
 
@@ -3218,7 +3218,45 @@ impl Render for Desktop {
                                     )
                                     .justify_between(),
                                 )
+                                .child(
+                                    Self::media_selector(
+                                        "Volume normalization",
+                                        vec![
+                                            (Normalization::Off, "Off".into()),
+                                            (Normalization::Track, "Track".into()),
+                                            (Normalization::Album, "Album".into()),
+                                        ],
+                                        settings.playback.normalization,
+                                        |app, mode| app.store.update(|s| s.playback.normalization = mode),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
                                 .child(div().mt_5().mb_1().text_lg().child("Advanced"))
+                                .child(
+                                    Self::media_selector(
+                                        "Deinterlacing",
+                                        [("no", "Off"), ("auto", "Auto"), ("yes", "On")]
+                                            .map(|(mode, name)| (mode.to_owned(), name.to_owned()))
+                                            .to_vec(),
+                                        settings.playback.deinterlace.clone(),
+                                        |app, mode| app.store.update(|s| s.playback.deinterlace = mode),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Cache size",
+                                        [50, 150, 500, 1000, 2000]
+                                            .map(|size| (size, format!("{size} MB")))
+                                            .to_vec(),
+                                        settings.playback.cache_mib,
+                                        |app, size| app.store.update(|s| s.playback.cache_mib = size),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
                                 .child(
                                     Self::media_selector(
                                         "Use mpv.conf",

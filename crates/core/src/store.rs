@@ -99,6 +99,14 @@ impl Default for SubtitleStyle {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Normalization {
+    #[default]
+    Off,
+    Track,
+    Album,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Playback {
@@ -112,6 +120,9 @@ pub struct Playback {
     pub audio_channels: String,
     pub audio_exclusive: bool,
     pub audio_passthrough: String,
+    pub normalization: Normalization,
+    pub deinterlace: String,
+    pub cache_mib: u32,
     pub volume: f64,
     pub muted: bool,
     pub remote_control: bool,
@@ -140,6 +151,9 @@ impl Default for Playback {
             audio_channels: "auto-safe".to_owned(),
             audio_exclusive: false,
             audio_passthrough: String::new(),
+            normalization: Normalization::Off,
+            deinterlace: "no".to_owned(),
+            cache_mib: 150,
             volume: 100.0,
             muted: false,
             remote_control: false,

@@ -13,7 +13,7 @@ use crate::api::{
 use crate::mpv::{Event, Load, Player, State, SubtitleFile, TrackChoice};
 use crate::queue::{Entry, Queue, Repeat};
 use crate::skip::{self, Segment, SkipMode};
-use crate::store::{Playback, Store, SubtitleMode};
+use crate::store::{Normalization, Playback, Store, SubtitleMode};
 
 const REPORT_INTERVAL: Duration = Duration::from_secs(10);
 pub const NO_SUBTITLE: i32 = -1;
@@ -743,10 +743,17 @@ impl Worker {
             .filter(|_| direct)
             .and_then(|index| embedded_track(&source, "Audio", index));
         let subtitle_track = embedded_track(&source, "Subtitle", subtitle).filter(|_| direct);
+        let track_gain = item.raw["NormalizationGain"].as_f64();
+        let gain = match playback.normalization {
+            Normalization::Off => None,
+            Normalization::Track => track_gain,
+            Normalization::Album => item.raw["AlbumNormalizationGain"].as_f64().or(track_gain),
+        };
         let id = self.backend.load(Load {
             url,
             headers: Vec::new(),
             start: options.start,
+            gain: gain.unwrap_or_default(),
             paused: false,
             audio: audio_track.unwrap_or(TrackChoice::Auto),
             subtitle: subtitle_track.unwrap_or(TrackChoice::Off),

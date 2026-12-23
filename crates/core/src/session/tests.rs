@@ -519,3 +519,24 @@ fn demo_server_plays() {
         "{positions:?}"
     );
 }
+
+#[test]
+fn normalization_uses_the_chosen_gain() {
+    let s = setup();
+    let song: Item = serde_json::from_value(json!({
+        "Id": "a1", "Type": "Audio", "MediaType": "Audio",
+        "NormalizationGain": -4.5, "AlbumNormalizationGain": -2.0
+    }))
+    .unwrap();
+    for (mode, gain) in [
+        (Normalization::Off, 0.0),
+        (Normalization::Track, -4.5),
+        (Normalization::Album, -2.0),
+    ] {
+        s.store.update(|settings| settings.playback.normalization = mode);
+        let before = s.loads();
+        s.session.play(vec![song.clone()], 0, PlayOptions::default());
+        until("song", || s.loads() > before);
+        assert_eq!(s.player.loads.lock().unwrap().last().unwrap().gain, gain);
+    }
+}
