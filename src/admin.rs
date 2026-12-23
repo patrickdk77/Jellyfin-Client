@@ -1,5 +1,11 @@
 use super::*;
-use gpui_kit::component::input::{Input, Textarea, TextareaState};
+use gpui_kit::component::{
+    Disableable,
+    button::Button,
+    checkbox::Checkbox,
+    input::{Input, Textarea, TextareaState},
+    popover::Popover,
+};
 use jfc_core::api::AdminEditor;
 use serde_json::Value;
 use ui::button;
@@ -289,7 +295,7 @@ impl Desktop {
                 if key == "RemoteClientBitrateLimit" {
                     label.push_str(" (bps)");
                 }
-                if value.is_array() {
+                if value.is_array() && key != "EnabledFolders" {
                     label.push_str(" (JSON)");
                 }
                 let mut row = div()
@@ -299,7 +305,103 @@ impl Desktop {
                     .gap_3()
                     .py_2()
                     .child(label);
-                if let Some(flag) = value.as_bool() {
+                if key == "EnabledFolders" {
+                    let all = self
+                        .content
+                        .admin_edits
+                        .get("EnableAllFolders")
+                        .unwrap_or(&values["EnableAllFolders"])
+                        .as_bool()
+                        == Some(true);
+                    let Some(folders) = &self.content.admin_folders else {
+                        view = view.child(row.child("Libraries unavailable"));
+                        continue;
+                    };
+                    let selected = self
+                        .content
+                        .admin_edits
+                        .get(key)
+                        .unwrap_or(value)
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut options = folders.clone();
+                    for id in selected.iter().filter_map(Value::as_str) {
+                        if !options.iter().any(|(item, _)| item == id) {
+                            options.push((id.to_owned(), format!("Unavailable ({id})")));
+                        }
+                    }
+                    let label = if all {
+                        "All folders".into()
+                    } else if options.is_empty() {
+                        "No libraries".into()
+                    } else if selected.len() == 1 {
+                        options
+                            .iter()
+                            .find(|(id, _)| selected[0] == *id)
+                            .map(|(_, name)| name.clone())
+                            .unwrap_or_else(|| "1 selected".into())
+                    } else if selected.is_empty() {
+                        "None".into()
+                    } else {
+                        format!("{} selected", selected.len())
+                    };
+                    let app = cx.weak_entity();
+                    let original = value.clone();
+                    let trigger = Button::new("folders-trigger")
+                        .label(label)
+                        .max_w(rems(23.))
+                        .dropdown_caret(true);
+                    if all || options.is_empty() {
+                        row = row.child(trigger.disabled(true));
+                    } else {
+                        row = row.child(Popover::new("folders-menu").trigger(trigger).content(move |_, _, _| {
+                            let mut list = div()
+                                .id("folder-options")
+                                .w(rems(20.))
+                                .max_h(rems(16.))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .gap_2();
+                            for (i, (id, name)) in options.iter().enumerate() {
+                                let checked = selected.iter().any(|v| v == id);
+                                let id = id.clone();
+                                let app = app.clone();
+                                let original = original.clone();
+                                list = list.child(
+                                    Checkbox::new(("folder", i))
+                                        .label(name.clone())
+                                        .checked(checked)
+                                        .on_click(move |on, _, cx| {
+                                            let _ = app.update(cx, |app, cx| {
+                                                let edits = &mut app.content.admin_edits;
+                                                let mut ids = edits
+                                                    .get(key)
+                                                    .unwrap_or(&original)
+                                                    .as_array()
+                                                    .cloned()
+                                                    .unwrap_or_default();
+                                                ids.retain(|v| v != &id);
+                                                if *on {
+                                                    ids.push(Value::String(id.clone()));
+                                                }
+                                                if original.as_array().is_some_and(|old| {
+                                                    old.len() == ids.len() && old.iter().all(|v| ids.contains(v))
+                                                }) {
+                                                    edits.remove(key);
+                                                } else {
+                                                    edits.insert(key.into(), Value::Array(ids));
+                                                }
+                                                cx.notify();
+                                            });
+                                        }),
+                                );
+                            }
+                            list
+                        }));
+                    }
+                } else if let Some(flag) = value.as_bool() {
                     let current = self
                         .content
                         .admin_edits

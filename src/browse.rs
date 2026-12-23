@@ -192,6 +192,7 @@ pub struct Content {
     pub log_offset: usize,
     pub confirm_action: Option<&'static str>,
     pub admin_user: Option<usize>,
+    pub admin_folders: Option<Vec<(String, String)>>,
     pub admin_edits: serde_json::Map<String, serde_json::Value>,
     pub programs: Vec<Item>,
     pub total: usize,
@@ -450,7 +451,25 @@ impl Page {
                         .unwrap_or_default();
                 }
             }
-            Self::Admin(section) => content.server_data = client.admin_section(section)?,
+            Self::Admin(section) => {
+                content.server_data = client.admin_section(section)?;
+                if *section == "Users" {
+                    content.admin_folders = client
+                        .request("GET", "Library/VirtualFolders", &[], None)
+                        .ok()
+                        .and_then(|data| {
+                            Some(
+                                data.as_array()?
+                                    .iter()
+                                    .filter_map(|folder| {
+                                        let id = folder["ItemId"].as_str().filter(|id| !id.is_empty())?;
+                                        Some((id.to_owned(), folder["Name"].as_str().unwrap_or(id).to_owned()))
+                                    })
+                                    .collect(),
+                            )
+                        });
+                }
+            }
             Self::Timers(series) => content.programs = client.recording_schedule(*series)?,
             Self::Guide(time) => {
                 let page = client.live_channels(&ItemsQuery {
