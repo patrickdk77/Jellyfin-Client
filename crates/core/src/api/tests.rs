@@ -478,6 +478,10 @@ fn subtitle_urls_stay_on_the_server() {
             stream(1, Some("/Videos/i/s/Subtitles/1/0/Stream.srt?api_key=x"), false),
             stream(2, Some("https://evil.example/a.srt"), true),
             stream(3, None, false),
+            MediaStream {
+                delivery_method: Some("Encode".into()),
+                ..stream(4, None, false)
+            },
         ],
         ..Default::default()
     };
@@ -897,4 +901,11 @@ fn asks_for_the_sessions_of_this_device() {
     assert_eq!(sessions[0].play_state.media_source_id.as_deref(), Some("s"));
     assert!(sessions[0].transcoding_info.is_none());
     assert!(log.lock().unwrap()[0].starts_with("GET /stable/Sessions?deviceId=device "));
+}
+
+#[test]
+fn only_a_step_removes_subtitle_files() {
+    let subtitles = |max_bitrate, max_size| device_profile(max_bitrate, max_size)["SubtitleProfiles"].clone();
+    assert_eq!(subtitles(Some(10_000_000), None), subtitles(None, None));
+    assert_ne!(subtitles(Some(10_000_000), Some((1280, 720))), subtitles(None, None));
 }

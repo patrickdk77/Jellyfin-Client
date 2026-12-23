@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -7,10 +8,11 @@ use arc_swap::ArcSwapOption;
 use flume::{Receiver, Selector, Sender};
 
 use crate::api::{
-    self, Client, ExternalSubtitle, Item, MediaSource, PlayMethod, PlaybackReport, PlaybackRequest, Relay,
+    self, Client, ExternalSubtitle, Item, MediaSource, MediaStream, PlayMethod, PlaybackReport, PlaybackRequest, Relay,
     TICKS_PER_SECOND,
 };
-use crate::mpv::{Event, Load, Player, State, SubtitleFile, TrackChoice};
+use crate::mpv::{Event, Load, Player, State, SubtitleFile, Track, TrackChoice};
+use crate::quality::{self, Quality};
 use crate::queue::{Entry, Queue, Repeat};
 use crate::skip::{self, Segment, SkipMode};
 use crate::store::{Normalization, Playback, Store, SubtitleMode};
@@ -109,6 +111,7 @@ pub struct NowPlaying {
     pub entry_id: u64,
     pub item: Item,
     pub source: MediaSource,
+    pub quality: Option<Quality>,
     pub method: PlayMethod,
     pub play_session_id: String,
     pub audio_stream_index: Option<i32>,
@@ -123,6 +126,7 @@ pub enum SessionEvent {
     Playing(Arc<NowPlaying>),
     QueueChanged,
     Failed { item: Item, message: String },
+    Notice(String),
     Stopped,
 }
 
@@ -139,6 +143,8 @@ enum Command {
     Restart,
     Audio(i32),
     Subtitle(i32),
+    Version(String),
+    Quality(Option<Quality>),
     PluginSegments {
         plugin: String,
         item_id: String,
@@ -171,6 +177,7 @@ enum Report {
 struct Shared {
     queue: Mutex<Queue>,
     now: ArcSwapOption<NowPlaying>,
+    only_original: AtomicBool,
     listeners: Mutex<Vec<Sender<SessionEvent>>>,
 }
 
@@ -209,6 +216,13 @@ impl PlaybackSession {
                 };
             }
         });
+        let (account, answer) = (client.clone(), shared.clone());
+        thread::spawn(move || {
+            if let Ok(user) = account.me() {
+                let allowed = user.policy.enable_video_playback_transcoding;
+                answer.only_original.store(!allowed, Ordering::Relaxed);
+            }
+        });
         let worker = Worker {
             events: backend.events(),
             relay: client.open_relay().ok(),
@@ -220,6 +234,8 @@ impl PlaybackSession {
             extras: flume::unbounded(),
             reports,
             current: None,
+            quality: None,
+            picked: BTreeMap::new(),
             next_report: Instant::now(),
         };
         thread::spawn(move || worker.run(reporter));
@@ -297,6 +313,25 @@ impl PlaybackSession {
         self.send(Command::Subtitle(stream_index));
     }
 
+    pub fn select_version(&self, media_source_id: String) {
+        self.send(Command::Version(media_source_id));
+    }
+
+    pub fn select_quality(&self, quality: Option<Quality>) {
+        self.send(Command::Quality(quality));
+    }
+
+    pub fn may_convert(&self) -> bool {
+        !self.shared.only_original.load(Ordering::Relaxed)
+    }
+
+    pub fn qualities(&self) -> Vec<Quality> {
+        let now = self.now_playing();
+        now.filter(|_| self.may_convert())
+            .map(|now| quality::steps(&now.source, now.quality))
+            .unwrap_or_default()
+    }
+
     pub fn set_plugin_segments(&self, plugin: &str, item_id: &str, segments: Vec<Segment>) {
         self.send(Command::PluginSegments {
             plugin: plugin.to_owned(),
@@ -329,6 +364,22 @@ struct Current {
     position: f64,
     server_segments: Vec<Segment>,
     plugin_segments: BTreeMap<String, Vec<Segment>>,
+    before_switch: Option<Choice>,
+}
+
+impl Current {
+    fn entry(&self) -> Entry {
+        Entry {
+            id: self.now.entry_id,
+            item: self.now.item.clone(),
+        }
+    }
+}
+
+struct Choice {
+    options: PlayOptions,
+    quality: Option<Quality>,
+    forced: bool,
 }
 
 struct Worker {
@@ -342,6 +393,8 @@ struct Worker {
     extras: (Sender<Extra>, Receiver<Extra>),
     reports: Sender<Report>,
     current: Option<Current>,
+    quality: Option<Quality>,
+    picked: BTreeMap<String, String>,
     next_report: Instant,
 }
 
@@ -377,8 +430,10 @@ impl Worker {
             Command::Play {
                 mut items,
                 index,
-                options,
+                mut options,
             } => {
+                let picked = items.get(index).zip(options.media_source_id.take());
+                self.picked = picked.map(|(item, id)| (item.id.clone(), id)).into_iter().collect();
                 let first = items
                     .get(index)
                     .filter(|item| matches!(item.kind.as_str(), "Movie" | "Episode"));
@@ -409,7 +464,7 @@ impl Worker {
             Command::Restart => {
                 if self.current.is_some() {
                     let (options, forced) = self.resume_options();
-                    self.start(options, forced);
+                    self.reopen(&options, forced);
                 }
             }
             Command::Audio(index) => {
@@ -427,7 +482,7 @@ impl Worker {
                 } else {
                     let (mut options, forced) = self.resume_options();
                     options.audio_stream_index = Some(index);
-                    self.start(options, forced);
+                    self.switch(&options, self.quality, forced);
                 }
             }
             Command::Subtitle(index) => {
@@ -462,7 +517,31 @@ impl Worker {
                 } else if !current.direct {
                     let (mut options, forced) = self.resume_options();
                     options.subtitle_stream_index = Some(index);
-                    self.start(options, forced);
+                    self.switch(&options, self.quality, forced);
+                }
+            }
+            Command::Version(id) => {
+                let Some(current) = &self.current else { return };
+                let now = current.now.clone();
+                let mut sources = now.item.media_sources.iter();
+                let Some(source) = sources.find(|s| s.id == id && id != now.source.id) else {
+                    return;
+                };
+                let options = PlayOptions {
+                    audio_stream_index: same_track(&now.source, source, "Audio", now.audio_stream_index),
+                    subtitle_stream_index: match now.subtitle_stream_index {
+                        NO_SUBTITLE => Some(NO_SUBTITLE),
+                        index => same_track(&now.source, source, "Subtitle", Some(index)),
+                    },
+                    media_source_id: Some(id),
+                    ..Default::default()
+                };
+                self.switch(&options, self.quality, false);
+            }
+            Command::Quality(quality) => {
+                if self.current.is_some() && quality != self.quality {
+                    let (options, forced) = self.resume_options();
+                    self.switch(&options, quality, forced);
                 }
             }
             Command::PluginSegments {
@@ -483,13 +562,18 @@ impl Worker {
         let Some(current) = &mut self.current else { return };
         match event {
             Event::Started { id } if id == current.id => {
-                current.started = true;
-                let _ = self.reports.send(Report::Start(self.report(false)));
-                self.next_report = Instant::now() + REPORT_INTERVAL;
+                current.before_switch = None;
+                if std::mem::replace(&mut current.started, true) {
+                    self.progress();
+                } else {
+                    let _ = self.reports.send(Report::Start(self.report(false)));
+                    self.next_report = Instant::now() + REPORT_INTERVAL;
+                }
             }
             Event::Position { id, position } if id == current.id => current.position = position,
             Event::Paused(_) => self.progress(),
             Event::Seeked { id } if id == current.id => self.progress(),
+            Event::TracksChanged => self.check_size(),
             Event::Ended { id } if id == current.id => {
                 let item = &current.now.item;
                 let episode = item.kind == "Episode";
@@ -511,7 +595,17 @@ impl Worker {
                 }
             }
             Event::Failed { id, message } if id == current.id => {
-                if current.now.fell_back {
+                if let Some(before) = current.before_switch.take() {
+                    self.notice(format!("Could not switch. The player could not play this: {message}."));
+                    let (latest, _) = self.resume_options();
+                    self.quality = before.quality;
+                    let options = PlayOptions {
+                        start: latest.start,
+                        paused: latest.paused,
+                        ..before.options
+                    };
+                    self.reopen(&options, before.forced);
+                } else if current.now.fell_back {
                     let item = current.now.item.clone();
                     self.finish(true);
                     self.fail(item, format!("The player could not play this: {message}."));
@@ -627,6 +721,10 @@ impl Worker {
         if current.started {
             let _ = self.reports.send(Report::Stopped(report));
         }
+        self.close_stream(&current);
+    }
+
+    fn close_stream(&self, current: &Current) {
         if !current.direct {
             let _ = self
                 .reports
@@ -648,32 +746,121 @@ impl Worker {
         self.shared.emit(&SessionEvent::Failed { item, message });
     }
 
+    fn notice(&self, message: String) {
+        self.shared.emit(&SessionEvent::Notice(message));
+    }
+
+    fn check_size(&mut self) {
+        let Some(current) = &self.current else { return };
+        let (Some(quality), Some(source)) = (current.now.quality, current.now.source.video()) else {
+            return;
+        };
+        let (width, height) = (source.width.unwrap_or_default(), source.height.unwrap_or_default());
+        let state = self.backend.state();
+        let unchanged = |t: &Track| t.demux_w >= i64::from(width) && t.demux_h >= i64::from(height);
+        if (width > quality.width || height > quality.height)
+            && state.tracks.iter().find(|t| t.kind == "video").is_some_and(unchanged)
+        {
+            self.quality = None;
+            let now = NowPlaying {
+                quality: None,
+                ..NowPlaying::clone(&current.now)
+            };
+            self.show(now);
+            self.notice(format!(
+                "The server sent the full-size video instead of {}.",
+                quality.name
+            ));
+        }
+    }
+
+    fn switch(&mut self, options: &PlayOptions, quality: Option<Quality>, forced: bool) {
+        let Some(entry) = self.current.as_ref().map(Current::entry) else {
+            return;
+        };
+        let old_quality = std::mem::replace(&mut self.quality, quality);
+        let (now, mut load) = match self.open(&entry, options, forced) {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.quality = old_quality;
+                return self.notice(format!("Could not switch. {error}"));
+            }
+        };
+        let (old, old_forced) = self.resume_options();
+        (load.start, load.paused) = (old.start, old.paused);
+        let Some(current) = &mut self.current else { return };
+        let before = current.before_switch.take().unwrap_or(Choice {
+            options: old,
+            quality: old_quality,
+            forced: old_forced,
+        });
+        self.replace(now, load, Some(before));
+    }
+
+    fn reopen(&mut self, options: &PlayOptions, forced: bool) {
+        let Some(entry) = self.current.as_ref().map(Current::entry) else {
+            return;
+        };
+        match self.open_or_convert(&entry, options, forced) {
+            Ok((now, load)) => self.replace(now, load, None),
+            Err(error) => {
+                self.finish(false);
+                self.fail(entry.item, error.to_string());
+            }
+        }
+    }
+
+    fn replace(&mut self, now: NowPlaying, load: Load, before_switch: Option<Choice>) {
+        let Some(old) = self.current.take() else { return };
+        self.close_stream(&old);
+        self.shared.emit(&SessionEvent::Loading(now.item.clone()));
+        self.begin(now, load);
+        if let Some(current) = &mut self.current {
+            current.started = old.started;
+            current.plugin_segments = old.plugin_segments;
+            current.before_switch = before_switch;
+        }
+        self.send_segments();
+    }
+
     fn start(&mut self, options: PlayOptions, forced: bool) {
         self.finish(false);
         let Some(entry) = self.shared.queue(|queue| queue.current().cloned()) else {
             return self.stop();
         };
         self.shared.emit(&SessionEvent::Loading(entry.item.clone()));
-        let opened = self.open(&entry, &options, forced).or_else(|error| match error {
-            api::Error::NotFound | api::Error::Server { .. } | api::Error::Refused(_) if !forced => {
-                self.open(&entry, &options, true)
-            }
-            error => Err(error),
-        });
-        let current = match opened {
-            Ok(current) => current,
-            Err(error) => return self.fail(entry.item, error.to_string()),
-        };
-        let (id, now) = (current.id, current.now.clone());
-        self.current = Some(current);
-        self.shared.now.store(Some(now.clone()));
-        self.shared.emit(&SessionEvent::Playing(now));
+        match self.open_or_convert(&entry, &options, forced) {
+            Ok((now, load)) => self.begin(now, load),
+            Err(error) => self.fail(entry.item, error.to_string()),
+        }
+    }
 
-        if options.sync_entry.is_some() {
+    fn begin(&mut self, now: NowPlaying, load: Load) {
+        let (position, item) = (load.start, now.item.clone());
+        let id = self.backend.load(load);
+        self.shared.queue(|queue| queue.update(now.entry_id, item.clone()));
+        if item.media_sources.len() > 1 && now.source.live_stream_id.is_none() {
+            self.picked.insert(item.id.clone(), now.source.id.clone());
+        }
+        let now = Arc::new(now);
+        self.current = Some(Current {
+            id,
+            now: now.clone(),
+            direct: now.source.is_direct(),
+            started: false,
+            position,
+            server_segments: Vec::new(),
+            plugin_segments: BTreeMap::new(),
+            before_switch: None,
+        });
+        self.shared.now.store(Some(now.clone()));
+        self.shared.emit(&SessionEvent::Playing(now.clone()));
+
+        if now.sync_entry.is_some() {
             return;
         }
         let modes = self.store.get().playback.skip.clone();
-        let (client, extras, item) = (self.client.clone(), self.extras.0.clone(), entry.item);
+        let (client, extras) = (self.client.clone(), self.extras.0.clone());
         let last = self.shared.queue(|queue| queue.peek_next().is_none());
         thread::spawn(move || {
             if item.media_type == "Video" && modes.values().any(|mode| *mode != SkipMode::Off) {
@@ -696,16 +883,43 @@ impl Worker {
         });
     }
 
-    fn open(&self, entry: &Entry, options: &PlayOptions, forced: bool) -> api::Result<Current> {
+    fn open_or_convert(&self, entry: &Entry, options: &PlayOptions, forced: bool) -> api::Result<(NowPlaying, Load)> {
+        self.open(entry, options, forced).or_else(|error| match error {
+            api::Error::NotFound | api::Error::Server { .. } | api::Error::Refused(_) if !forced => {
+                self.open(entry, options, true)
+            }
+            error => Err(error),
+        })
+    }
+
+    fn open(&self, entry: &Entry, options: &PlayOptions, forced: bool) -> api::Result<(NowPlaying, Load)> {
         let settings = self.store.get();
         let playback = &settings.playback;
-        let item = &entry.item;
+        let mut item = entry.item.clone();
+        let picked = options.media_source_id.as_ref().or(self.picked.get(&item.id));
+        let listed = picked.filter(|_| !item.media_sources.is_empty());
+        let limits = match self.quality {
+            Some(quality) => (
+                Some(quality.max_bitrate(playback.max_bitrate)),
+                Some((quality.width, quality.height)),
+            ),
+            None => (playback.max_bitrate, None),
+        };
+        let all_chosen =
+            listed.is_some() && options.audio_stream_index.is_some() && options.subtitle_stream_index.is_some();
+        let none_chosen = picked.is_none() && self.quality.is_none();
+        let (max_bitrate, max_size) = if all_chosen || none_chosen {
+            limits
+        } else {
+            (None, None)
+        };
         let mut request = PlaybackRequest {
-            media_source_id: options.media_source_id.clone(),
+            media_source_id: listed.cloned(),
             start_ticks: 0,
             audio_stream_index: options.audio_stream_index,
             subtitle_stream_index: options.subtitle_stream_index,
-            max_bitrate: playback.max_bitrate,
+            max_bitrate,
+            max_size,
             force_transcode: forced,
         };
         let mut asked_again = false;
@@ -719,35 +933,38 @@ impl Worker {
             if info.media_sources.is_empty() {
                 return Err(api::Error::Refused("the server has no file for this item".to_owned()));
             }
-            let wanted = info
-                .media_sources
-                .iter()
-                .position(|s| Some(&s.id) == request.media_source_id.as_ref());
-            if options.media_source_id.is_some() && wanted.is_none() {
+            if item.media_sources.is_empty() {
+                item.media_sources = info.media_sources.clone();
+            }
+            let wanted = picked.or(request.media_source_id.as_ref());
+            let wanted = info.media_sources.iter().position(|s| Some(&s.id) == wanted);
+            if picked.is_some() && wanted.is_none() {
                 return Err(api::Error::Refused("The selected version is unavailable.".to_owned()));
             }
             let mut source = info.media_sources.swap_remove(wanted.unwrap_or_default());
             if forced {
                 (source.supports_direct_play, source.supports_direct_stream) = (false, false);
             }
-            let direct = source.supports_direct_play || source.transcoding_url.is_none();
+            let direct = source.is_direct();
             let (audio, subtitle) = choose_tracks(
                 &source,
                 playback,
-                options.audio_stream_index,
-                options.subtitle_stream_index,
+                request.audio_stream_index,
+                request.subtitle_stream_index,
             );
             let agreed = request.audio_stream_index == audio && request.subtitle_stream_index == Some(subtitle);
-            if direct || agreed || asked_again || source.live_stream_id.is_some() {
+            let limited = (request.max_bitrate, request.max_size) == limits;
+            if asked_again || source.live_stream_id.is_some() || limited && (direct || agreed) {
                 break (source, info.play_session_id, direct, audio, subtitle);
             }
             asked_again = true;
             request.media_source_id = Some(source.id.clone());
             request.audio_stream_index = audio;
             request.subtitle_stream_index = Some(subtitle);
+            (request.max_bitrate, request.max_size) = limits;
         };
 
-        let resolved = self.client.stream_url(item, &source, &play_session_id)?;
+        let resolved = self.client.stream_url(&item, &source, &play_session_id)?;
         self.client.stream(&resolved.url)?;
         let relay = |url: &str| self.relay.as_ref().and_then(|relay| relay.url(url));
         let url = relay(&resolved.url)
@@ -780,7 +997,7 @@ impl Worker {
             Normalization::Track => track_gain,
             Normalization::Album => item.raw["AlbumNormalizationGain"].as_f64().or(track_gain),
         };
-        let id = self.backend.load(Load {
+        let load = Load {
             url,
             headers: Vec::new(),
             start: options.start,
@@ -790,12 +1007,13 @@ impl Worker {
             subtitle: subtitle_track.unwrap_or(TrackChoice::Off),
             subtitle_files,
             segments: Vec::new(),
-        });
+        };
         let now = NowPlaying {
             sync_entry: options.sync_entry.clone(),
             entry_id: entry.id,
-            item: item.clone(),
+            item,
             source,
+            quality: self.quality,
             method: resolved.method,
             play_session_id,
             audio_stream_index: audio,
@@ -803,15 +1021,7 @@ impl Worker {
             external_subtitles,
             fell_back: forced,
         };
-        Ok(Current {
-            id,
-            now: Arc::new(now),
-            direct,
-            started: false,
-            position: options.start,
-            server_segments: Vec::new(),
-            plugin_segments: BTreeMap::new(),
-        })
+        Ok((now, load))
     }
 }
 
@@ -829,6 +1039,22 @@ fn same_language(a: &str, b: &str) -> bool {
         group.map_or(code, |(_, group)| group[0].to_owned())
     };
     !a.is_empty() && known(a) == known(b)
+}
+
+fn same_track(old: &MediaSource, new: &MediaSource, kind: &str, index: Option<i32>) -> Option<i32> {
+    let mut playing = old.media_streams.iter().filter(|s| s.kind == kind);
+    let playing = playing.find(|s| Some(s.index) == index)?;
+    let language = |s: &MediaStream| s.language.clone().unwrap_or_default();
+    let same = |s: &&MediaStream| s.language == playing.language || same_language(&language(s), &language(playing));
+    let streams = new.media_streams.iter().filter(|s| s.kind == kind).filter(same);
+    let differences = |s: &&MediaStream| {
+        (
+            s.is_forced != playing.is_forced,
+            s.codec != playing.codec,
+            s.index != playing.index,
+        )
+    };
+    streams.min_by_key(differences).map(|s| s.index)
 }
 
 fn choose_tracks(

@@ -7,6 +7,7 @@ use jfc_core::mpv::{DmaBuf, Error, GpuVideo};
 use jfc_core::{
     api::{Client, Item, SessionInfo, TranscodingInfo, TrickplayTile},
     mpv::{Event as MpvEvent, Player, PlayerOptions},
+    quality::{self, Quality},
     session::{NO_SUBTITLE, NowPlaying, PlayOptions, PlaybackSession, SessionEvent},
     skip::Segment,
     store::Store,
@@ -21,6 +22,7 @@ use souvlaki::{
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -123,6 +125,7 @@ fn use_software(reason: &str, from_now_on: bool) {
 }
 
 const ANSWER_LIFETIME: Duration = Duration::from_secs(5);
+const NOTICE_LIFETIME: Duration = Duration::from_secs(8);
 
 struct ServerStats {
     answers: flume::Receiver<jfc_core::api::Result<Vec<SessionInfo>>>,
@@ -183,6 +186,8 @@ pub struct Video {
     events: Option<flume::Receiver<SessionEvent>>,
     playback: flume::Receiver<MpvEvent>,
     pub error: Option<String>,
+    pub versions: HashMap<String, String>,
+    notice: Option<(Instant, String)>,
     title: String,
     closing: bool,
     pub minimized: bool,
@@ -333,6 +338,8 @@ impl Video {
             session: None,
             events: None,
             error: None,
+            versions: HashMap::new(),
+            notice: None,
             title: String::new(),
             closing: false,
             minimized: false,
@@ -563,11 +570,17 @@ impl Video {
                         self.skip = None;
                         self.player.set_subtitle_delay(0.);
                     }
-                    SessionEvent::Playing(_) => started = true,
+                    SessionEvent::Playing(now) => {
+                        started = true;
+                        if now.item.media_sources.len() > 1 {
+                            self.versions.insert(now.item.id.clone(), now.source.id.clone());
+                        }
+                    }
                     SessionEvent::Failed { message, .. } => {
                         self.error = Some(message);
                         self.closing = true;
                     }
+                    SessionEvent::Notice(message) => self.notice = Some((Instant::now(), message)),
                     SessionEvent::Stopped => self.closing = true,
                     _ => (),
                 }
@@ -648,6 +661,7 @@ impl Video {
                 window.toggle_fullscreen();
             }
             if let Some(session) = &self.session {
+                self.player.set_paused(true);
                 session.stop()
             }
             let state = self.player.state();
@@ -756,6 +770,7 @@ impl Video {
         } else {
             self.server_stats = client.cloned().map(ServerStats::new);
         }
+        self.notice.take_if(|(at, _)| at.elapsed() >= NOTICE_LIFETIME);
         if let Some(rx) = &self.sheet_request
             && let Ok(sheet) = rx.try_recv()
         {
@@ -815,6 +830,7 @@ impl Video {
         let visible = self.track.is_some()
             || self.adjusting_volume
             || self.menu.is_some()
+            || self.notice.is_some()
             || self.active.elapsed() < Duration::from_secs(3)
             || state.paused
             || state.buffering
@@ -1019,10 +1035,12 @@ impl Video {
             "down" => self.player.set_volume(state.volume - 5.),
             "left" | "j" => self.player.seek_by(-settings.playback.seek_back),
             "right" | "l" => self.player.seek_by(settings.playback.seek_forward),
-            "Audio" | "Subtitle" | "Chapters" | "Speed" | "Queue" | "Aspect" => {
-                self.menu = ["Audio", "Subtitle", "Chapters", "Speed", "Queue", "Aspect"]
-                    .into_iter()
-                    .find(|v| *v == key && self.menu != Some(*v));
+            "Version" | "Quality" | "Audio" | "Subtitle" | "Chapters" | "Speed" | "Queue" | "Aspect" => {
+                self.menu = [
+                    "Version", "Quality", "Audio", "Subtitle", "Chapters", "Speed", "Queue", "Aspect",
+                ]
+                .into_iter()
+                .find(|v| *v == key && self.menu != Some(*v));
             }
             "skip" => {
                 self.player.accept_skip();
@@ -1533,6 +1551,12 @@ impl Video {
             .into_any_element()
     }
 
+    fn original_label(&self, now: &NowPlaying) -> String {
+        let converts = self.session.as_ref().is_some_and(PlaybackSession::may_convert);
+        let limit = self.store.get().playback.max_bitrate.filter(|_| converts);
+        quality::original_label(&now.source, limit)
+    }
+
     pub fn view(
         &self,
         window: &mut Window,
@@ -1663,6 +1687,19 @@ impl Video {
                 cx.notify();
             }
         })));
+        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        if let Some((_, message)) = &self.notice {
+            view = view.child(
+                div().flex().justify_end().p_4().child(
+                    div()
+                        .rounded_lg()
+                        .px_4()
+                        .py_3()
+                        .bg(rgba(0x0c1017f5))
+                        .child(message.clone()),
+                ),
+            );
+        }
         if self.sync.is_none()
             && let Some(skip) = &self.skip
         {
@@ -1766,7 +1803,6 @@ impl Video {
             );
         }
         if self.stats {
-            let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
             let transcoding = self
                 .server_stats
                 .as_ref()
@@ -1823,9 +1859,11 @@ impl Video {
             return view.into_any_element();
         }
         if let Some(kind) = self.menu
-            && let Some(now) = self.session.as_ref().and_then(PlaybackSession::now_playing)
+            && let Some(now) = &now
         {
             enum Choice {
+                Version(String),
+                Quality(Option<Quality>),
                 Track(i32),
                 Seek(f64),
                 Speed(f64),
@@ -1836,6 +1874,20 @@ impl Video {
             }
             let mut choices = Vec::new();
             match kind {
+                "Version" if self.sync.is_none() => {
+                    let sources = &now.item.media_sources;
+                    for (label, source) in quality::version_labels(sources).into_iter().zip(sources) {
+                        choices.push((Choice::Version(source.id.clone()), label, source.id == now.source.id));
+                    }
+                }
+                "Quality" if self.sync.is_none() => {
+                    choices.push((Choice::Quality(None), self.original_label(now), now.quality.is_none()));
+                    let limit = self.store.get().playback.max_bitrate;
+                    for step in self.session.as_ref().unwrap().qualities() {
+                        let selected = now.quality == Some(step);
+                        choices.push((Choice::Quality(Some(step)), step.label(limit), selected));
+                    }
+                }
                 "Speed" => {
                     for rate in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {
                         choices.push((
@@ -1982,6 +2034,8 @@ impl Video {
                             {
                                 use jfc_core::queue::Repeat;
                                 match choice {
+                                    Choice::Version(ref id) => s.select_version(id.clone()),
+                                    Choice::Quality(quality) => s.select_quality(quality),
                                     Choice::Track(n) if kind == "Audio" => s.select_audio(n),
                                     Choice::Track(n) => s.select_subtitle(n),
                                     Choice::Seek(time) => video.seek(time),
@@ -2014,6 +2068,19 @@ impl Video {
             view = view.child(div().flex().justify_end().px_4().child(menu));
         }
         let total = state.duration.unwrap_or_default();
+        let video = now
+            .as_ref()
+            .filter(|now| self.sync.is_none() && now.source.video().is_some());
+        let version = video.filter(|now| now.item.media_sources.len() > 1).map(|now| {
+            let label = quality::format_label(&now.source);
+            self.button("Version", IconName::Layers, format!("Version: {label}"), cx)
+        });
+        let quality = video.map(|now| {
+            let label = now
+                .quality
+                .map_or_else(|| self.original_label(now), |quality| quality.name.to_owned());
+            self.button("Quality", IconName::SlidersHorizontal, format!("Quality: {label}"), cx)
+        });
         let settings = self.store.get();
         let row = div()
             .flex()
@@ -2073,6 +2140,8 @@ impl Video {
             .when(self.track.is_none(), |d| {
                 d.child(self.button("Aspect", IconName::Proportions, "Aspect ratio", cx))
             })
+            .children(version)
+            .children(quality)
             .child(self.button("Audio", IconName::AudioLines, "Audio", cx))
             .child(self.button("Subtitle", IconName::Captions, "Subtitles", cx))
             .child(self.button(
@@ -2113,6 +2182,7 @@ mod tests {
         let mut now = NowPlaying {
             entry_id: 1,
             sync_entry: None,
+            quality: None,
             item: Default::default(),
             source: serde_json::from_value(json!({
                 "Container":"mkv",
@@ -2167,6 +2237,7 @@ mod tests {
         let mut now = NowPlaying {
             entry_id: 1,
             sync_entry: None,
+            quality: None,
             item: Default::default(),
             source: serde_json::from_value(json!({
                 "Id": "s",

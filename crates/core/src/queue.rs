@@ -136,6 +136,12 @@ impl Queue {
         self.entries.iter().find(|entry| Some(entry.id) == self.current)
     }
 
+    pub fn update(&mut self, id: u64, item: Item) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
+            entry.item = item;
+        }
+    }
+
     pub fn entries(&self) -> Vec<&Entry> {
         self.order
             .iter()
