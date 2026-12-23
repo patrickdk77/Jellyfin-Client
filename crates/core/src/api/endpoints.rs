@@ -322,6 +322,22 @@ impl Client {
             .items)
     }
 
+    pub fn all_views(&self) -> Result<Vec<Item>> {
+        let query = [("userId", self.user_id()?), ("includeHidden", "true".into())];
+        let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
+        Ok(self.get::<ItemsPage>("UserViews", &query)?.items)
+    }
+
+    pub fn edit_user_configuration(&self, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<()> {
+        let user = self.user_id()?;
+        let mut me: Value = self.get("Users/Me", &[])?;
+        let configuration = me.get_mut("Configuration").and_then(Value::as_object_mut);
+        edit(configuration.ok_or_else(|| Error::Unreadable("Missing user configuration".into()))?);
+        let body = Some(&me["Configuration"]);
+        self.call(Method::POST, "Users/Configuration", &[("userId", &user)], body)
+            .map(drop)
+    }
+
     pub fn resume(&self, media_type: &str, limit: usize) -> Result<Vec<Item>> {
         let (user, limit) = (self.user_id()?, limit.to_string());
         let query = [

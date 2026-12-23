@@ -66,6 +66,7 @@ model! {
         subtitle_mode: String,
         play_default_audio_track: bool,
         enable_next_episode_auto_play: bool,
+        hide_played_in_latest: bool,
         latest_items_excludes: Vec<String>,
         my_media_excludes: Vec<String>,
         ordered_views: Vec<String>,

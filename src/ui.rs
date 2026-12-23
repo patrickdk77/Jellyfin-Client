@@ -1,5 +1,5 @@
 use super::*;
-use browse::HomeEdit;
+use browse::{HomeEdit, ProfileEdit};
 use gpui_kit::component::{
     Disableable, Icon,
     button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -159,12 +159,70 @@ impl Desktop {
                 self.policy = Default::default();
                 self.libraries.clear();
                 self.home_sync = None;
+                self.home.libraries.clear();
                 self.search.update(cx, |field, cx| field.set_value("", window, cx));
                 self.go(Page::Home, cx);
             }
             "Exit Application" => window.remove_window(),
             _ => {}
         }
+    }
+
+    fn library_settings(&self, cx: &Context<Self>) -> Div {
+        let libraries = &self.home.libraries;
+        let list = div().flex().flex_col().gap_2();
+        let list = list.child(div().mt_5().mb_1().text_lg().child("Libraries"));
+        let rows = libraries.iter().enumerate().map(|(i, library)| {
+            let name = div().flex_1().min_w_0().truncate().child(library.name.clone());
+            let id = library.id.clone();
+            let my_media = Switch::new(format!("{id}-my-media"))
+                .label("My Media")
+                .checked(library.my_media)
+                .on_click(cx.listener(move |app, shown, _, cx| {
+                    app.sync_home(Some(ProfileEdit::MyMedia(id.clone(), *shown)), cx);
+                }));
+            let id = library.id.clone();
+            let latest = Switch::new(format!("{id}-latest"))
+                .label("Latest")
+                .checked(library.latest == Some(true))
+                .disabled(!library.my_media || library.latest.is_none())
+                .on_click(cx.listener(move |app, shown, _, cx| {
+                    app.sync_home(Some(ProfileEdit::Latest(id.clone(), *shown)), cx);
+                }));
+            let row = div().flex().items_center().gap_2();
+            row.child(name.when(!library.my_media, |d| d.opacity(0.5)))
+                .children(
+                    [
+                        ("up", IconName::ArrowUp, i.wrapping_sub(1)),
+                        ("down", IconName::ArrowDown, i + 1),
+                    ]
+                    .map(|(name, glyph, to)| {
+                        let other = libraries.get(to).map(|other| (library.id.clone(), other.id.clone()));
+                        Button::new(format!("{}-{name}", library.id))
+                            .ghost()
+                            .icon(Icon::new(glyph))
+                            .disabled(other.is_none())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                let edit = other.clone().map(|(a, b)| ProfileEdit::SwapLibraries(a, b));
+                                app.sync_home(edit, cx);
+                            }))
+                    }),
+                )
+                .child(my_media)
+                .child(div().when(library.latest.is_none(), |d| d.invisible()).child(latest))
+        });
+        let hide = Switch::new("hide-watched").checked(self.home.hide_watched);
+        let hide = hide.on_click(cx.listener(|app, hide, _, cx| {
+            app.sync_home(Some(ProfileEdit::HideWatched(*hide)), cx);
+        }));
+        list.children(rows).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child("Hide watched items in Latest")
+                .child(hide),
+        )
     }
 
     fn library_profile(&self) -> &str {
@@ -2586,7 +2644,7 @@ impl Render for Desktop {
                                 sections
                                     .sort_by_key(|(key, _)| shown.iter().position(|s| s == key).unwrap_or(shown.len()));
                                 let order: Vec<_> = sections.iter().take(shown.len()).map(|(key, _)| *key).collect();
-                                panel.child(div().text_2xl().mb_3().child("Home")).children(
+                                let panel = panel.child(div().text_2xl().mb_3().child("Home")).children(
                                     sections.into_iter().enumerate().map(|(i, (key, label))| {
                                         let visible = i < shown.len() && key != "resume_book";
                                         let here = |key: &&&str| **key != "resume_book";
@@ -2610,10 +2668,8 @@ impl Render for Desktop {
                                                     .icon(Icon::new(glyph))
                                                     .disabled(other.is_none())
                                                     .on_click(cx.listener(move |app, _, _, cx| {
-                                                        app.sync_home(
-                                                            other.map(|other| HomeEdit::Swap(key, other)),
-                                                            cx,
-                                                        );
+                                                        let edit = other.map(|other| HomeEdit::Swap(key, other));
+                                                        app.sync_home(edit.map(ProfileEdit::Section), cx);
                                                     }))
                                             }),
                                         )
@@ -2621,12 +2677,17 @@ impl Render for Desktop {
                                             Switch::new(key).checked(visible).on_click(cx.listener(
                                                 move |app, checked, _, cx| {
                                                     let edit = if *checked { HomeEdit::Show } else { HomeEdit::Hide };
-                                                    app.sync_home(Some(edit(key)), cx);
+                                                    app.sync_home(Some(ProfileEdit::Section(edit(key))), cx);
                                                 },
                                             )),
                                         )
                                     }),
-                                )
+                                );
+                                if self.home.libraries.is_empty() {
+                                    panel
+                                } else {
+                                    panel.child(self.library_settings(cx))
+                                }
                             }
                             Details => panel
                                 .child(div().text_2xl().mb_3().child("Details"))

@@ -105,7 +105,8 @@ struct Desktop {
     theme_song: Option<(String, Player, Relay)>,
     home_sync: Option<Task<()>>,
     home_serial: usize,
-    home_saved: Vec<String>,
+    home: browse::Profile,
+    home_saved: browse::Profile,
     address: Entity<InputState>,
     username: Entity<InputState>,
     password: Entity<InputState>,
@@ -348,7 +349,11 @@ impl Desktop {
             theme_song: None,
             home_sync: None,
             home_serial: 0,
-            home_saved: Vec::new(),
+            home: browse::Profile {
+                sections: settings.ui.home_sections.clone(),
+                ..Default::default()
+            },
+            home_saved: Default::default(),
             address: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("https://jellyfin.example.com")
@@ -699,7 +704,10 @@ impl Desktop {
                                 if app.home_sync.is_none()
                                     && let Some(sections) = &content.sections
                                 {
-                                    app.keep_home(sections);
+                                    app.keep_home(browse::Profile {
+                                        sections: sections.clone(),
+                                        ..app.home.clone()
+                                    });
                                 }
                                 if matches!(app.page, Page::Home | Page::Settings)
                                     && let Some((_, views)) = content.rows.first()
@@ -742,20 +750,28 @@ impl Desktop {
         }));
     }
 
-    fn keep_home(&self, sections: &[String]) {
-        if self.store.get().ui.home_sections != sections {
-            self.store.update(|s| s.ui.home_sections = sections.to_vec());
+    fn keep_home(&mut self, profile: browse::Profile) {
+        if self.store.get().ui.home_sections != profile.sections {
+            self.store.update(|s| s.ui.home_sections = profile.sections.clone());
         }
+        if !profile.libraries.is_empty() {
+            let shown = profile.libraries.iter().filter(|library| library.my_media);
+            self.libraries = shown.map(|v| (v.id.clone(), v.name.clone(), v.kind.clone())).collect();
+        }
+        self.home = profile;
     }
 
-    fn sync_home(&mut self, edit: Option<browse::HomeEdit>, cx: &mut Context<Self>) {
+    fn sync_home(&mut self, edit: Option<browse::ProfileEdit>, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         let previous = self.home_sync.take();
         if previous.is_none() {
-            self.home_saved = self.store.get().ui.home_sections.clone();
+            self.home_saved = self.home.clone();
         }
-        if let Some(edit) = edit {
-            self.store.update(|s| edit.preview(&mut s.ui.home_sections));
+        let edited = edit.is_some();
+        if let Some(edit) = edit.clone() {
+            let mut profile = self.home.clone();
+            edit.preview(&mut profile);
+            self.keep_home(profile);
             cx.notify();
         }
         self.home_serial += 1;
@@ -765,18 +781,18 @@ impl Desktop {
                 previous.await;
             }
             let task = cx.background_spawn(async move {
-                let error = edit.and_then(|edit| browse::edit_home(&client, edit).err());
-                (browse::home_sections(&client).ok(), error)
+                let error = edit.and_then(|edit| edit.save(&client).err());
+                (browse::Profile::load(&client).ok(), error)
             });
-            let (sections, error) = task.await;
+            let (profile, error) = task.await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(sections) = sections {
-                    app.home_saved = sections;
+                if let Some(profile) = profile {
+                    app.home_saved = profile;
                 }
                 if app.home_serial == serial {
-                    app.keep_home(&app.home_saved);
+                    app.keep_home(app.home_saved.clone());
                     app.home_sync = None;
-                    if edit.is_some() && app.page == Page::Home {
+                    if edited && app.page == Page::Home {
                         app.reload(cx);
                     }
                 }
