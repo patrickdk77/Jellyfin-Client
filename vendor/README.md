@@ -1,8 +1,10 @@
 # Vendored crates
 
-`gpui` and `gpui_renderer_d3d11` 0.3.0 from crates.io, Apache-2.0, examples removed.
+`gpui`, `gpui_renderer_d3d11` and `gpui_renderer_wgpu` 0.3.0 from crates.io, Apache-2.0, examples removed.
 
-Modified for this project: `backdrop_filter` style, with a blur and color matrix pass in the D3D11 renderer.
-The first commit in this folder is the stock code, so `git log -p vendor` shows every change.
+Modified for this project:
 
-Windows only. The wgpu renderer ignores the style.
+- `backdrop_filter` style, with a blur and color matrix pass in the D3D11 renderer. The wgpu renderer ignores it.
+- 10-bit video output in the wgpu renderer.
+
+`git log -p vendor` shows the changes. `gpui` and `gpui_renderer_d3d11` start from the stock code.

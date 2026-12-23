@@ -28,7 +28,7 @@ plugins/<id>/data.json
 
 ## Playback never waits for JavaScript
 
-- mpv decodes and renders on its own threads into its own window. The gpui window is transparent above it during playback and draws the controls.
+- mpv decodes on its own threads. On Windows it renders into its own window, with the gpui window transparent above it to draw the controls. On Linux and macOS it renders frames that gpui draws.
 - The plugin engine has one thread at below normal priority. It starts when the first plugin is enabled and stops when the last is disabled.
 - Events to plugins go through a bounded queue with `try_send`. A full queue drops the event. Position events are coalesced to one per second, latest wins.
 - Every call into a plugin has a time budget and the engine has a memory limit. A plugin that exceeds its budget three times is disabled and reported.
