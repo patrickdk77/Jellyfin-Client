@@ -60,6 +60,14 @@ pub const EPISODE_PRESETS: &[(&str, [&str; 2])] = &[
     ("Title only", ["{title}", ""]),
 ];
 
+pub const HOME_SECTIONS: [(&str, &str); 6] = [
+    ("views", "My Media"),
+    ("resume", "Continue Watching"),
+    ("resume_audio", "Continue Listening"),
+    ("live_tv", "On Now"),
+    ("next_up", "Next Up"),
+    ("latest", "Latest"),
+];
 pub const DATE_FORMATS: &[&str] = &["%m/%d/%Y", "%d/%m/%Y", "%Y-%m-%d", "%B %-d, %Y", "%-d %B %Y", "%Y"];
 
 pub fn release_date(item: &Item, format: &str) -> Option<String> {
@@ -252,14 +260,35 @@ impl Page {
         }
     }
 
-    pub fn load(&self, client: &Client, start: usize, mut publish: impl FnMut(&Content) -> bool) -> Result<Content> {
+    pub fn load(
+        &self,
+        client: &Client,
+        start: usize,
+        sections: &[String],
+        mut publish: impl FnMut(&Content) -> bool,
+    ) -> Result<Content> {
+        let shown = |section: &str| sections.iter().any(|s| s == section);
         let mut content = Content::default();
         match self {
             Self::Settings => content.rows.push(("My Media".into(), client.views()?)),
             Self::Home => {
                 std::thread::scope(|scope| -> Result<()> {
-                    let resume = scope.spawn(|| client.resume("Video", 16));
-                    let next = scope.spawn(|| client.next_up(None, 16));
+                    let resume = shown("resume").then(|| scope.spawn(|| client.resume("Video", 16)));
+                    let listening = shown("resume_audio").then(|| scope.spawn(|| client.resume("Audio", 16)));
+                    let live = shown("live_tv").then(|| {
+                        scope.spawn(|| {
+                            let mut channels = client
+                                .live_channels(&ItemsQuery {
+                                    limit: Some(16),
+                                    extra: vec![("enableCurrentProgram".into(), "true".into())],
+                                    ..Default::default()
+                                })?
+                                .items;
+                            channels.retain(|channel| channel.current_program.is_some());
+                            Ok(channels)
+                        })
+                    });
+                    let next = shown("next_up").then(|| scope.spawn(|| client.next_up(None, 16)));
                     let views = client.views()?;
                     content.rows.push(("My Media".into(), views));
                     if !publish(&content) {
@@ -267,7 +296,7 @@ impl Page {
                     }
                     let (work, jobs) = flume::unbounded();
                     let mut shelves = Vec::new();
-                    for view in &content.rows[0].1 {
+                    for view in content.rows[0].1.iter().filter(|_| shown("latest")) {
                         let (tx, rx) = flume::bounded(1);
                         work.send((view.id.clone(), tx)).unwrap();
                         shelves.push((format!("Latest {}", view.name), rx));
@@ -295,8 +324,13 @@ impl Page {
                             }
                         });
                     }
-                    for (name, task) in [("Continue Watching", resume), ("Next Up", next)] {
-                        if let Ok(Ok(items)) = task.join()
+                    for (name, task) in [
+                        ("Continue Watching", resume),
+                        ("Continue Listening", listening),
+                        ("On Now", live),
+                        ("Next Up", next),
+                    ] {
+                        if let Some(Ok(Ok(items))) = task.map(|task| task.join())
                             && !items.is_empty()
                         {
                             content.rows.push((name.into(), items));
@@ -690,7 +724,7 @@ mod tests {
                 .unwrap();
             }
         });
-        let result = Page::Details("e".into()).load(&client, 0, |_| true).unwrap();
+        let result = Page::Details("e".into()).load(&client, 0, &[], |_| true).unwrap();
         server.join().unwrap();
         assert_eq!(result.romaji.as_deref(), Some("katakana"));
         assert_eq!(result.item.unwrap().overview.as_deref(), Some("First\nSecond"));

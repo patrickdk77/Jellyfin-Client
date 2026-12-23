@@ -1,9 +1,10 @@
 use super::*;
 use gpui_kit::component::{
-    Icon,
+    Disableable, Icon,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     input::Input,
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+    switch::Switch,
 };
 use jfc_core::api::{ImageKind, ImageOptions};
 use jfc_core::skip::SkipMode;
@@ -1009,6 +1010,7 @@ impl Desktop {
                 .as_ref()
                 .zip(item.parent_backdrop_image_tags.first())
         });
+        let backdrop = backdrop.filter(|_| settings.ui.backdrops);
         let logo = item.image_tags.get("Logo").map(|tag| (&item.id, tag)).or_else(|| {
             item.parent_logo_item_id
                 .as_ref()
@@ -1633,7 +1635,17 @@ impl Desktop {
         let settings = self.store.get();
         let previous_rows = self.shelves.len();
         self.shelves.resize_with(rows.len(), ScrollHandle::new);
-        for (index, (name, items)) in rows.iter().enumerate() {
+        let mut order: Vec<_> = rows.iter().enumerate().collect();
+        if self.page == Page::Home {
+            let place = |name: &str| {
+                let name = if name.starts_with("Latest ") { "Latest" } else { name };
+                let section = browse::HOME_SECTIONS.iter().find(|(_, label)| *label == name)?.0;
+                settings.ui.home_sections.iter().position(|s| s == section)
+            };
+            order.retain(|(_, (name, _))| place(name).is_some());
+            order.sort_by_key(|(_, (name, _))| place(name));
+        }
+        for (index, (name, items)) in order {
             let recommendations =
                 matches!(name.as_str(), "More Like This" | "Collections") && self.content.item.is_some();
             if recommendations {
@@ -1643,7 +1655,8 @@ impl Desktop {
             let library = home && index == 0;
             let season_row =
                 name.starts_with("More from ") && self.content.item.as_ref().is_some_and(|item| item.kind == "Episode");
-            let wide = self.page == Page::LiveTv
+            let live = self.page == Page::LiveTv || (home && name == "On Now");
+            let wide = live
                 || library
                 || season_row
                 || matches!(
@@ -1691,7 +1704,7 @@ impl Desktop {
             for (n, item) in items.iter().enumerate() {
                 let id = item.id.clone();
                 let title = item.name.clone();
-                let (caption, sub) = if self.page == Page::LiveTv {
+                let (caption, sub) = if live {
                     (
                         (title.clone(), vec![]),
                         item.current_program.as_ref().map(|show| (show.name.clone(), vec![])),
@@ -1829,7 +1842,7 @@ impl Desktop {
                                         .child(caption_text(subtitle, 1)),
                                     "card > cardBox > cardText cardText-secondary",
                                 );
-                                el.child(if item.kind != "Episode" && self.page != Page::LiveTv {
+                                el.child(if item.kind != "Episode" && !live {
                                     match settings.ui.year_alignment.as_str() {
                                         "Center" => label.text_center(),
                                         "Right" => label.text_right(),
@@ -1848,8 +1861,8 @@ impl Desktop {
                     .on_click(cx.listener(move |app, _, window, cx| {
                         if !app.selected_items.is_empty() && !library {
                             app.toggle_item(Some((index, n)), cx);
-                        } else if app.page == Page::LiveTv {
-                            if let Some(channel) = app.content.rows.first().and_then(|r| r.1.get(n)).cloned() {
+                        } else if live {
+                            if let Some(channel) = app.content.rows.get(index).and_then(|r| r.1.get(n)).cloned() {
                                 app.play_queue(vec![channel], Default::default(), window, cx);
                             }
                         } else if library {
@@ -2473,8 +2486,83 @@ impl Render for Desktop {
                         let style = &settings.playback.subtitle_style;
                         let panel = div().w_full().max_w(rems(42.)).flex().flex_col().gap_2();
                         let panel = match section {
+                            SettingsSection::Home => {
+                                let shown = &settings.ui.home_sections;
+                                let mut sections = browse::HOME_SECTIONS.to_vec();
+                                sections
+                                    .sort_by_key(|(key, _)| shown.iter().position(|s| s == key).unwrap_or(shown.len()));
+                                panel.child(div().text_2xl().mb_3().child("Home")).children(
+                                    sections.into_iter().enumerate().map(|(i, (key, label))| {
+                                        let visible = i < shown.len();
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(div().flex_1().when(!visible, |d| d.opacity(0.5)).child(label))
+                                            .children(
+                                                [(IconName::ArrowUp, i.wrapping_sub(1)), (IconName::ArrowDown, i + 1)]
+                                                    .map(|(glyph, to)| {
+                                                        Button::new(format!("{key}-{to}"))
+                                                            .ghost()
+                                                            .icon(Icon::new(glyph))
+                                                            .disabled(!visible || to >= shown.len())
+                                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                                app.store.update(|s| s.ui.home_sections.swap(i, to));
+                                                                cx.notify();
+                                                            }))
+                                                    }),
+                                            )
+                                            .child(Switch::new(key).checked(visible).on_click(cx.listener(
+                                                move |app, checked, _, cx| {
+                                                    app.store.update(|s| {
+                                                        s.ui.home_sections.retain(|s| s != key);
+                                                        if *checked {
+                                                            s.ui.home_sections.push(key.into());
+                                                        }
+                                                    });
+                                                    cx.notify();
+                                                },
+                                            )))
+                                    }),
+                                )
+                            }
                             Details => panel
                                 .child(div().text_2xl().mb_3().child("Details"))
+                                .child(
+                                    Self::media_selector(
+                                        "Backdrops",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.ui.backdrops,
+                                        |app, enabled| app.store.update(|s| s.ui.backdrops = enabled),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Theme songs",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.ui.theme_songs,
+                                        |app, enabled| app.store.update(|s| s.ui.theme_songs = enabled),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .when(settings.ui.theme_songs, |d| {
+                                    d.child(
+                                        Self::media_selector(
+                                            "Theme song volume",
+                                            [10., 20., 30., 40., 50., 60., 70., 80., 90., 100.]
+                                                .into_iter()
+                                                .map(|volume| (volume, format!("{volume}%")))
+                                                .collect(),
+                                            settings.ui.theme_song_volume,
+                                            |app, volume| app.store.update(|s| s.ui.theme_song_volume = volume),
+                                            cx,
+                                        )
+                                        .justify_between(),
+                                    )
+                                })
                                 .child(
                                     Self::media_selector(
                                         "Movie and show layout",
@@ -3229,6 +3317,7 @@ impl Render for Desktop {
                         (Profile, "Profile"),
                         (Header, "Header"),
                         (Playback, "Playback"),
+                        (SettingsSection::Home, "Home"),
                         (Details, "Details"),
                         (Media, "My Media"),
                         (Themes, "Themes"),

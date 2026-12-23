@@ -24,7 +24,8 @@ use gpui_kit::{
     *,
 };
 use jfc_core::{
-    api::{Client, Item, Session},
+    api::{Client, Item, Relay, Session},
+    mpv::{Load, Player, PlayerOptions},
     session::PlayOptions,
     store::{Secret, Server, Store},
 };
@@ -70,6 +71,7 @@ enum SettingsSection {
     Media,
     Themes,
     Plugins,
+    Home,
 }
 
 struct Desktop {
@@ -86,6 +88,7 @@ struct Desktop {
     media_dialog: Option<media::Dialog>,
     download: Option<media::Download>,
     video: Option<Video>,
+    theme_song: Option<(String, Player, Relay)>,
     address: Entity<InputState>,
     username: Entity<InputState>,
     password: Entity<InputState>,
@@ -292,6 +295,7 @@ impl Desktop {
             media_dialog: None,
             download: None,
             video: None,
+            theme_song: None,
             address: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("https://jellyfin.example.com")
@@ -533,6 +537,9 @@ impl Desktop {
         self.selected_audio = None;
         self.selected_subtitle = None;
         self.request = None;
+        if !matches!(self.page, Page::Details(_)) {
+            self.theme_song = None;
+        }
         self.scan_task = None;
         self.scanning = false;
         self.scan_progress = None;
@@ -579,6 +586,7 @@ impl Desktop {
         }
         let offset = self.offset;
         let home = (page == Page::Home).then(|| self.cache_dir.clone());
+        let sections = self.store.get().ui.home_sections.clone();
         self.loading = true;
         let (tx, rx) = flume::unbounded();
         std::thread::spawn(move || {
@@ -589,7 +597,7 @@ impl Desktop {
             {
                 return;
             }
-            let result = page.load(&client, offset, |content| {
+            let result = page.load(&client, offset, &sections, |content| {
                 if cached {
                     !tx.is_disconnected()
                 } else {
@@ -624,6 +632,7 @@ impl Desktop {
                                     app.plugins.engine.post(Event::ItemView {
                                         item: (*item.raw).clone(),
                                     });
+                                    app.play_theme_song(item, cx);
                                 }
                                 app.content = content;
                                 if done && app.page == Page::Admin("Libraries") {
@@ -640,6 +649,59 @@ impl Desktop {
                 }
             }
         }));
+    }
+
+    fn play_theme_song(&mut self, item: &Item, cx: &mut Context<Self>) {
+        let settings = self.store.get();
+        if !settings.ui.theme_songs
+            || self.video.is_some()
+            || !matches!(item.kind.as_str(), "Movie" | "Series" | "Season" | "Episode")
+        {
+            self.theme_song = None;
+            return;
+        }
+        let Some(client) = self.client.clone() else { return };
+        let (id, dir) = (item.id.clone(), self.store.dir().to_owned());
+        let current = self.theme_song.as_ref().map(|(song, ..)| song.clone());
+        let task = cx.background_spawn(async move {
+            let song = client.theme_songs(&id).ok()?.first()?.id.clone();
+            if Some(&song) == current.as_ref() {
+                return Some((song, None));
+            }
+            let relay = client.open_relay().ok()?;
+            let url = client
+                .base_url()
+                .join(&format!("Audio/{song}/stream?static=true"))
+                .ok()?;
+            let player = Player::new(
+                None,
+                PlayerOptions {
+                    volume: settings.ui.theme_song_volume,
+                    ..PlayerOptions::from_settings(&settings.playback, &dir)
+                },
+            )
+            .ok()?;
+            player.load(Load {
+                url: relay.url(url.as_str())?,
+                ..Default::default()
+            });
+            Some((song, Some((player, relay))))
+        });
+        let page = self.page.clone();
+        cx.spawn(async move |this, cx| {
+            let song = task.await;
+            let _ = this.update(cx, |app, _| {
+                if app.page != page || app.video.is_some() {
+                    return;
+                }
+                match song {
+                    Some((song, Some((player, relay)))) => app.theme_song = Some((song, player, relay)),
+                    Some(_) => {}
+                    None => app.theme_song = None,
+                }
+            });
+        })
+        .detach();
     }
 
     fn watching(&self) -> bool {
@@ -675,6 +737,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let Some(client) = self.client.clone() else { return };
+        self.theme_song = None;
         if self.video.is_none() {
             match Video::new(window, self.store.clone(), cx) {
                 Ok(video) => self.video = Some(video),
