@@ -103,6 +103,9 @@ struct Desktop {
     download: Option<media::Download>,
     video: Option<Video>,
     theme_song: Option<(String, Player, Relay)>,
+    home_sync: Option<Task<()>>,
+    home_serial: usize,
+    home_saved: Vec<String>,
     address: Entity<InputState>,
     username: Entity<InputState>,
     password: Entity<InputState>,
@@ -313,9 +316,14 @@ impl Desktop {
                 let session = video.session.clone();
                 reports.extend(session.map(|session| session.shutdown_in_background(REPORT_WAIT)));
             }
+            let home = app.home_sync.take();
+            let home = home.map(|sync| sync.with_timeout(REPORT_WAIT, cx.background_executor()));
             cx.spawn(async move |cx| {
                 for reported in reports {
                     let _ = reported.recv_async().await;
+                }
+                if let Some(home) = home {
+                    let _ = home.await;
                 }
                 cx.update(|cx| cx.quit());
                 drop(video);
@@ -338,6 +346,9 @@ impl Desktop {
             download: None,
             video: None,
             theme_song: None,
+            home_sync: None,
+            home_serial: 0,
+            home_saved: Vec::new(),
             address: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("https://jellyfin.example.com")
@@ -635,6 +646,9 @@ impl Desktop {
             self.plugins.render_page(route);
             return;
         }
+        if page == Page::Settings {
+            self.sync_home(None, cx);
+        }
         if matches!(page, Page::Themes | Page::Plugins)
             || (page == Page::Settings && !self.libraries.is_empty())
             || matches!(&page, Page::Search(term) if term.is_empty())
@@ -682,6 +696,11 @@ impl Desktop {
                         app.loading = !done && app.page != Page::Home;
                         match result {
                             Ok(content) => {
+                                if app.home_sync.is_none()
+                                    && let Some(sections) = &content.sections
+                                {
+                                    app.keep_home(sections);
+                                }
                                 if matches!(app.page, Page::Home | Page::Settings)
                                     && let Some((_, views)) = content.rows.first()
                                 {
@@ -720,6 +739,52 @@ impl Desktop {
                     break;
                 }
             }
+        }));
+    }
+
+    fn keep_home(&self, sections: &[String]) {
+        if self.store.get().ui.home_sections != sections {
+            self.store.update(|s| s.ui.home_sections = sections.to_vec());
+        }
+    }
+
+    fn sync_home(&mut self, edit: Option<browse::HomeEdit>, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        let previous = self.home_sync.take();
+        if previous.is_none() {
+            self.home_saved = self.store.get().ui.home_sections.clone();
+        }
+        if let Some(edit) = edit {
+            self.store.update(|s| edit.preview(&mut s.ui.home_sections));
+            cx.notify();
+        }
+        self.home_serial += 1;
+        let serial = self.home_serial;
+        self.home_sync = Some(cx.spawn(async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let task = cx.background_spawn(async move {
+                let error = edit.and_then(|edit| browse::edit_home(&client, edit).err());
+                (browse::home_sections(&client).ok(), error)
+            });
+            let (sections, error) = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(sections) = sections {
+                    app.home_saved = sections;
+                }
+                if app.home_serial == serial {
+                    app.keep_home(&app.home_saved);
+                    app.home_sync = None;
+                    if edit.is_some() && app.page == Page::Home {
+                        app.reload(cx);
+                    }
+                }
+                if let Some(error) = error {
+                    app.notice = error.to_string();
+                }
+                cx.notify();
+            });
         }));
     }
 

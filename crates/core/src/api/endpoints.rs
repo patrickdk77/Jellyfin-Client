@@ -1204,6 +1204,15 @@ impl Client {
         )
     }
 
+    pub fn active_recordings(&self, limit: usize) -> Result<Vec<Item>> {
+        let query = ItemsQuery {
+            limit: Some(limit),
+            extra: vec![("isInProgress".into(), "true".into())],
+            ..Default::default()
+        };
+        Ok(self.page("LiveTv/Recordings", &query)?.items)
+    }
+
     pub fn record_program(&self, id: &str, series: bool) -> Result<()> {
         let defaults: Value = self.get("LiveTv/Timers/Defaults", &[("programId", id)])?;
         if !defaults.is_object() {
@@ -1310,6 +1319,21 @@ impl Client {
             &format!("DisplayPreferences/{id}"),
             &[("userId", &self.user_id()?), ("client", client)],
         )
+    }
+
+    pub fn edit_display_preferences(
+        &self,
+        id: &str,
+        client: &str,
+        edit: impl FnOnce(&mut serde_json::Map<String, Value>),
+    ) -> Result<()> {
+        let path = format!("DisplayPreferences/{id}");
+        let query = [("userId", self.user_id()?), ("client", client.to_owned())];
+        let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
+        let mut preferences: Value = self.get(&path, &query)?;
+        let custom = preferences.get_mut("CustomPrefs").and_then(Value::as_object_mut);
+        edit(custom.ok_or_else(|| Error::Unreadable("Missing display preferences".into()))?);
+        self.call(Method::POST, &path, &query, Some(&preferences)).map(drop)
     }
 
     pub fn save_display_preferences(&self, id: &str, client: &str, preferences: &DisplayPreferences) -> Result<()> {
