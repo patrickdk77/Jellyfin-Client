@@ -8,7 +8,7 @@ use jfc_core::{
     api::{Client, Item, SessionInfo, TranscodingInfo, TrickplayTile},
     mpv::{Event as MpvEvent, Player, PlayerOptions},
     quality::{self, Quality},
-    session::{NO_SUBTITLE, NowPlaying, PlayOptions, PlaybackSession, SessionEvent},
+    session::{LastPlayed, NO_SUBTITLE, NowPlaying, PlayOptions, PlaybackSession, SessionEvent},
     skip::Segment,
     store::Store,
 };
@@ -375,10 +375,17 @@ impl Video {
         })
     }
 
-    pub fn play_queue(&mut self, client: Client, items: Vec<Item>, index: usize, options: PlayOptions) {
+    pub fn play_queue(
+        &mut self,
+        client: Client,
+        last: Arc<LastPlayed>,
+        items: Vec<Item>,
+        index: usize,
+        options: PlayOptions,
+    ) {
         let session = self
             .session
-            .get_or_insert_with(|| PlaybackSession::new(client, self.store.clone(), self.player.clone()));
+            .get_or_insert_with(|| PlaybackSession::new(client, self.store.clone(), self.player.clone(), last));
         self.events = Some(session.events());
         self.player.apply_settings(&self.store.get().playback);
         session.play(items, index, options);

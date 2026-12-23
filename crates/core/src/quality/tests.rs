@@ -102,3 +102,17 @@ fn original_names_the_limit_when_the_server_converts() {
     source.supports_direct_play = true;
     assert_eq!(original_label(&source, Some(10_000_000)), "Original");
 }
+
+#[test]
+fn the_same_version_has_the_name_then_the_size_and_the_range() {
+    let old = version("Extended", (3840, 2160), "hevc", "HDR10", 1);
+    let find = |new: &[MediaSource]| same_version(&old, new);
+    let sdr = version("a", (3840, 1600), "hevc", "SDR", 1);
+    let hdr = version("b", (3840, 1600), "av1", "HDR10", 1);
+    let small = version("c", (1920, 1080), "hevc", "HDR10", 1);
+    let named = version("Extended", (1920, 1080), "h264", "SDR", 1);
+    assert_eq!(find(&[small.clone(), sdr.clone(), hdr.clone(), named]), Some(3));
+    assert_eq!(find(&[small.clone(), sdr.clone(), hdr]), Some(2));
+    assert_eq!(find(&[small.clone(), sdr]), Some(1));
+    assert_eq!(find(&[small]), None);
+}

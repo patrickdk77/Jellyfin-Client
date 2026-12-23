@@ -12,7 +12,7 @@ use crate::api::{
     TICKS_PER_SECOND,
 };
 use crate::mpv::{Event, Load, Player, State, SubtitleFile, Track, TrackChoice};
-use crate::quality::{self, Quality};
+use crate::quality::{self, Quality, same_version};
 use crate::queue::{Entry, Queue, Repeat};
 use crate::skip::{self, Segment, SkipMode};
 use crate::store::{Normalization, Playback, Store, SubtitleMode};
@@ -120,6 +120,48 @@ pub struct NowPlaying {
     pub fell_back: bool,
 }
 
+#[derive(Default)]
+pub struct LastPlayed {
+    now: ArcSwapOption<NowPlaying>,
+    subtitles_off: ArcSwapOption<String>,
+}
+
+impl LastPlayed {
+    fn same_series(&self, item: &Item) -> Option<Arc<NowPlaying>> {
+        let last = self.now.load_full()?;
+        (item.series_id.is_some() && item.series_id == last.item.series_id).then_some(last)
+    }
+
+    pub fn version(&self, item: &Item) -> Option<String> {
+        let last = self.same_series(item).filter(|_| item.media_sources.len() > 1)?;
+        same_version(&last.source, &item.media_sources).map(|at| item.media_sources[at].id.clone())
+    }
+
+    fn keep(&self, now: &Arc<NowPlaying>) {
+        if now.item.series_id.is_some() {
+            self.now.store(Some(now.clone()));
+        }
+    }
+
+    fn chose_subtitle(&self, item: &Item, index: i32) {
+        if let Some(series) = &item.series_id {
+            let off = (index == NO_SUBTITLE).then(|| Arc::new(series.clone()));
+            self.subtitles_off.store(off);
+        }
+    }
+
+    fn subtitle(&self, last: &NowPlaying, source: &MediaSource) -> Option<i32> {
+        let index = last.subtitle_stream_index;
+        if index == NO_SUBTITLE {
+            let off = self.subtitles_off.load_full();
+            return (off.as_deref() == last.item.series_id.as_ref()).then_some(NO_SUBTITLE);
+        }
+        let forced = |source: &MediaSource, index| source.media_streams.iter().any(|s| s.index == index && s.is_forced);
+        same_track(&last.source, source, "Subtitle", Some(index))
+            .filter(|found| forced(source, *found) == forced(&last.source, index))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum SessionEvent {
     Loading(Item),
@@ -199,7 +241,7 @@ pub struct PlaybackSession {
 }
 
 impl PlaybackSession {
-    pub fn new(client: Client, store: Store, backend: Arc<dyn Backend>) -> Self {
+    pub fn new(client: Client, store: Store, backend: Arc<dyn Backend>, last: Arc<LastPlayed>) -> Self {
         let shared = Arc::<Shared>::default();
         let (commands, received) = flume::unbounded();
         let (reports, outgoing) = flume::unbounded();
@@ -234,6 +276,7 @@ impl PlaybackSession {
             extras: flume::unbounded(),
             reports,
             current: None,
+            last,
             quality: None,
             picked: BTreeMap::new(),
             next_report: Instant::now(),
@@ -393,6 +436,7 @@ struct Worker {
     extras: (Sender<Extra>, Receiver<Extra>),
     reports: Sender<Report>,
     current: Option<Current>,
+    last: Arc<LastPlayed>,
     quality: Option<Quality>,
     picked: BTreeMap<String, String>,
     next_report: Instant,
@@ -434,6 +478,9 @@ impl Worker {
             } => {
                 let picked = items.get(index).zip(options.media_source_id.take());
                 self.picked = picked.map(|(item, id)| (item.id.clone(), id)).into_iter().collect();
+                if let Some((item, subtitle)) = items.get(index).zip(options.subtitle_stream_index) {
+                    self.last.chose_subtitle(item, subtitle);
+                }
                 let first = items
                     .get(index)
                     .filter(|item| matches!(item.kind.as_str(), "Movie" | "Episode"));
@@ -488,6 +535,7 @@ impl Worker {
             Command::Subtitle(index) => {
                 let Some(current) = &self.current else { return };
                 let now = &current.now;
+                self.last.chose_subtitle(&now.item, index);
                 let file = now.external_subtitles.iter().find(|s| s.index == index);
                 let url = file.and_then(|file| self.relay.as_ref()?.url(&file.url));
                 let state = self.backend.state();
@@ -653,6 +701,7 @@ impl Worker {
         if let Some(current) = &mut self.current {
             current.now = now.clone();
         }
+        self.last.keep(&now);
         self.shared.now.store(Some(now.clone()));
         self.shared.emit(&SessionEvent::Playing(now));
         self.progress();
@@ -839,10 +888,13 @@ impl Worker {
         let (position, item) = (load.start, now.item.clone());
         let id = self.backend.load(load);
         self.shared.queue(|queue| queue.update(now.entry_id, item.clone()));
-        if item.media_sources.len() > 1 && now.source.live_stream_id.is_none() {
+        if item.series_id.is_some() {
+            self.picked.remove(&item.id);
+        } else if item.media_sources.len() > 1 && now.source.live_stream_id.is_none() {
             self.picked.insert(item.id.clone(), now.source.id.clone());
         }
         let now = Arc::new(now);
+        self.last.keep(&now);
         self.current = Some(Current {
             id,
             now: now.clone(),
@@ -896,6 +948,8 @@ impl Worker {
         let settings = self.store.get();
         let playback = &settings.playback;
         let mut item = entry.item.clone();
+        let last = self.last.same_series(&item);
+        let last = last.as_deref();
         let picked = options.media_source_id.as_ref().or(self.picked.get(&item.id));
         let listed = picked.filter(|_| !item.media_sources.is_empty());
         let limits = match self.quality {
@@ -942,16 +996,21 @@ impl Worker {
             if picked.is_some() && wanted.is_none() {
                 return Err(api::Error::Refused("The selected version is unavailable.".to_owned()));
             }
+            let version_of =
+                last.filter(|_| options.audio_stream_index.is_none() && options.subtitle_stream_index.is_none());
+            let wanted = wanted.or_else(|| same_version(&version_of?.source, &info.media_sources));
             let mut source = info.media_sources.swap_remove(wanted.unwrap_or_default());
             if forced {
                 (source.supports_direct_play, source.supports_direct_stream) = (false, false);
             }
             let direct = source.is_direct();
+            let same_audio = || same_track(&last?.source, &source, "Audio", last?.audio_stream_index);
+            let same_subtitle = || self.last.subtitle(last?, &source);
             let (audio, subtitle) = choose_tracks(
                 &source,
                 playback,
-                request.audio_stream_index,
-                request.subtitle_stream_index,
+                request.audio_stream_index.or_else(same_audio),
+                request.subtitle_stream_index.or_else(same_subtitle),
             );
             let agreed = request.audio_stream_index == audio && request.subtitle_stream_index == Some(subtitle);
             let limited = (request.max_bitrate, request.max_size) == limits;
