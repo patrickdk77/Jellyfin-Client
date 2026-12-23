@@ -251,6 +251,7 @@ pub struct Ui {
     pub reader_theme: String,
     pub reader_font_size: u16,
     pub window: Option<WindowBounds>,
+    pub always_on_top: bool,
     pub keys: BTreeMap<String, String>,
     #[serde(flatten)]
     pub other: Map<String, Value>,
@@ -284,6 +285,7 @@ impl Default for Ui {
             reader_theme: "Dark".into(),
             reader_font_size: 18,
             window: None,
+            always_on_top: false,
             keys: BTreeMap::new(),
             other: Map::new(),
         }

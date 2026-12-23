@@ -30,6 +30,7 @@ souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 keepawake = "0.6.1"
+raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = "0.6.1"
@@ -43,8 +44,13 @@ rustls-platform-verifier = "0.7"
 minisign-verify = "0.3.2"
 semver = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
+
 [target.'cfg(windows)'.dependencies]
-raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
 
 [build-dependencies]

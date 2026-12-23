@@ -3664,6 +3664,22 @@ impl Render for Desktop {
                                 }),
                             #[cfg(target_os = "android")]
                             Keys => panel.child(self.key_settings(cx)),
+                            #[cfg(not(target_os = "android"))]
+                            Display => panel.child(div().text_2xl().mb_3().child("Display")).when(
+                                super::window::can_stay_on_top(window),
+                                |d| {
+                                    d.child(
+                                        Self::media_selector(
+                                            "Always on top",
+                                            vec![(true, "On".into()), (false, "Off".into())],
+                                            settings.ui.always_on_top,
+                                            |app, on| app.store.update(|s| s.ui.always_on_top = on),
+                                            cx,
+                                        )
+                                        .justify_between(),
+                                    )
+                                },
+                            ),
                             Header => {
                                 let mut panel = panel.child(div().text_2xl().mb_3().child("Header"));
                                 for &(label, glyph, default) in SHORTCUTS {
@@ -3789,6 +3805,8 @@ impl Render for Desktop {
                         .when(!narrow, |d| d.flex_col().w(rems(sidebar_width)).overflow_y_scroll());
                     for (section, label) in [
                         (Profile, "Profile"),
+                        #[cfg(not(target_os = "android"))]
+                        (Display, "Display"),
                         (Header, "Header"),
                         (Playback, "Playback"),
                         (SettingsSection::Home, "Home"),

@@ -4322,6 +4322,7 @@ dependencies = [
  "log",
  "markup5ever_rcdom",
  "minisign-verify",
+ "objc2-app-kit 0.3.2",
  "raw-window-handle",
  "rustls-platform-verifier",
  "semver",
@@ -4332,6 +4333,7 @@ dependencies = [
  "ureq",
  "url",
  "windows-sys 0.61.2",
+ "x11rb",
 ]
 
 [[package]]

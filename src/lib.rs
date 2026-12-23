@@ -25,6 +25,8 @@ mod syncplay;
 mod ui;
 #[cfg(any(windows, target_os = "linux"))]
 mod update;
+#[cfg(not(target_os = "android"))]
+mod window;
 
 use browse::{Content, Page};
 use gpui_kit::{
@@ -91,6 +93,8 @@ enum SettingsSection {
     Themes,
     Plugins,
     Home,
+    #[cfg(not(target_os = "android"))]
+    Display,
     #[cfg(target_os = "android")]
     Keys,
 }
@@ -163,6 +167,8 @@ struct Desktop {
     generation: Arc<std::sync::atomic::AtomicUsize>,
     bounds: Option<(std::time::Instant, WindowBounds)>,
     maximize: bool,
+    #[cfg(not(target_os = "android"))]
+    on_top: bool,
 }
 
 impl Desktop {
@@ -434,6 +440,8 @@ impl Desktop {
             generation,
             bounds: None,
             maximize: settings.ui.window.is_some_and(|window| window.maximized),
+            #[cfg(not(target_os = "android"))]
+            on_top: false,
         };
         #[cfg(target_os = "android")]
         {
@@ -689,6 +697,11 @@ impl Desktop {
             window.zoom_window();
             self.bounds = None;
             return;
+        }
+        #[cfg(not(target_os = "android"))]
+        if self.on_top != self.store.get().ui.always_on_top {
+            self.on_top = !self.on_top;
+            window::stay_on_top(window, self.on_top);
         }
         let old = self.store.get().ui.window;
         let new = saved_window(bounds, old);
