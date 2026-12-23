@@ -747,75 +747,6 @@ impl Desktop {
                     "sectionTitle",
                 ),
             );
-            if library {
-                let app = cx.weak_entity();
-                let profile = self.library_profile().to_owned();
-                let views = self.libraries.clone();
-                let settings = self.store.get();
-                heading = heading.child(
-                    Button::new("media-layout")
-                        .label("Layout")
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |menu, _, _| {
-                            let mut menu = menu.scrollable(true).label("Cards per row");
-                            for (value, label) in [(None, "Auto".to_owned()), (Some(0), "Fit row".to_owned())]
-                                .into_iter()
-                                .chain((2..=16).map(|n| (Some(n), n.to_string())))
-                            {
-                                let app = app.clone();
-                                menu = menu.item(PopupMenuItem::new(label).checked(value == columns).on_click(
-                                    move |_, _, cx| {
-                                        let _ = app.update(cx, |app, cx| {
-                                            app.store.update(|s| s.ui.media_columns = value);
-                                            if let Some(shelf) = app.shelves.first() {
-                                                shelf.set_offset(Point::default());
-                                            }
-                                            cx.notify();
-                                        });
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
-                );
-                let app = cx.weak_entity();
-                heading = heading.child(
-                    Button::new("media-pins")
-                        .label("Pin to header")
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |menu, _, _| {
-                            let mut menu = menu.scrollable(true);
-                            for (id, name) in &views {
-                                let pinned = settings
-                                    .ui
-                                    .pinned_libraries
-                                    .get(&profile)
-                                    .is_some_and(|pins| pins.contains(id));
-                                let id = id.clone();
-                                let app = app.clone();
-                                menu = menu.item(PopupMenuItem::new(name.clone()).checked(pinned).on_click(
-                                    move |_, _, cx| {
-                                        let _ = app.update(cx, |app, cx| {
-                                            app.store.update(|s| {
-                                                let pins =
-                                                    s.ui.pinned_libraries
-                                                        .entry(app.library_profile().to_owned())
-                                                        .or_default();
-                                                if pins.contains(&id) {
-                                                    pins.retain(|v| v != &id);
-                                                } else {
-                                                    pins.push(id.clone());
-                                                }
-                                            });
-                                            cx.notify();
-                                        });
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
-                );
-            }
             if home && items.len() > cols as usize {
                 for (id, glyph, direction) in [("previous", "\u{e76b}", 1.), ("next", "\u{e76c}", -1.)] {
                     let handle = self.shelves[index].clone();
@@ -949,7 +880,7 @@ impl Render for Desktop {
                     .flatten()
                     .filter_map(|id| self.libraries.iter().find(|(key, _)| key == id))
                     .collect::<Vec<_>>();
-                let stacked = width < 660. || (!pins.is_empty() && width < 900. + 180. * pins.len() as f32);
+                let stacked = width < 770. || (!pins.is_empty() && width < 990. + 180. * pins.len() as f32);
                 let mut header = div()
                     .flex()
                     .items_center()
@@ -985,6 +916,7 @@ impl Render for Desktop {
                 pages.extend([
                     ("Themes".to_owned(), Page::Themes),
                     ("Plugins".to_owned(), Page::Plugins),
+                    ("Settings".to_owned(), Page::Settings),
                 ]);
                 for (i, (label, page)) in pages.into_iter().enumerate() {
                     let active = self.page == page
@@ -1206,6 +1138,91 @@ impl Render for Desktop {
                     .into_any_element()
             } else {
                 match self.page {
+                    Page::Settings => {
+                        let settings = self.store.get();
+                        let columns = settings.ui.media_columns;
+                        let selected = match columns {
+                            None => "Auto".to_owned(),
+                            Some(0) => "Fit row".to_owned(),
+                            Some(n) => n.to_string(),
+                        };
+                        let app = cx.weak_entity();
+                        let layout = Button::new("media-layout")
+                            .label(selected)
+                            .dropdown_caret(true)
+                            .dropdown_menu(move |menu, _, _| {
+                                let mut menu = menu.scrollable(true);
+                                for (value, label) in [(None, "Auto".to_owned()), (Some(0), "Fit row".to_owned())]
+                                    .into_iter()
+                                    .chain((2..=16).map(|n| (Some(n), n.to_string())))
+                                {
+                                    let app = app.clone();
+                                    menu = menu.item(PopupMenuItem::new(label).checked(value == columns).on_click(
+                                        move |_, _, cx| {
+                                            let _ = app.update(cx, |app, cx| {
+                                                app.store.update(|s| s.ui.media_columns = value);
+                                                cx.notify();
+                                            });
+                                        },
+                                    ));
+                                }
+                                menu
+                            });
+                        let mut panel = div()
+                            .w_full()
+                            .max_w(rems(42.))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(div().text_2xl().mb_3().child("My Media"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child("Cards per row")
+                                    .child(layout),
+                            )
+                            .child(div().mt_5().mb_1().text_lg().child("Pin to header"));
+                        if self.loading {
+                            panel = panel.child("Loading...");
+                        }
+                        for (i, (id, name)) in self.libraries.iter().enumerate() {
+                            let pinned = settings
+                                .ui
+                                .pinned_libraries
+                                .get(self.library_profile())
+                                .is_some_and(|pins| pins.contains(id));
+                            let id = id.clone();
+                            panel = panel.child(
+                                button(("pin", i), name.clone())
+                                    .justify_between()
+                                    .child(if pinned { "✓" } else { "+" })
+                                    .when(pinned, |d| self.styles.accent(d.bg(rgb(0x007da5))))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.store.update(|s| {
+                                            let pins =
+                                                s.ui.pinned_libraries
+                                                    .entry(app.library_profile().to_owned())
+                                                    .or_default();
+                                            if pins.contains(&id) {
+                                                pins.retain(|v| v != &id);
+                                            } else {
+                                                pins.push(id.clone());
+                                            }
+                                        });
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                        div()
+                            .id("settings")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .p_8()
+                            .child(div().flex().justify_center().child(panel))
+                            .into_any_element()
+                    }
                     Page::Themes => self.styles.view(window, cx),
                     Page::Custom(ref route) => div()
                         .id("custom-page")

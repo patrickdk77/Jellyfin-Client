@@ -9,6 +9,7 @@ pub enum Page {
     Details(String),
     Themes,
     Plugins,
+    Settings,
     Custom(String),
 }
 
@@ -64,6 +65,7 @@ impl Page {
             Self::Details(_) => "details",
             Self::Themes => "themes",
             Self::Plugins => "plugins",
+            Self::Settings => "settings",
             Self::Custom(route) => route,
         }
     }
@@ -71,6 +73,7 @@ impl Page {
     pub fn load(&self, client: &Client, start: usize, mut publish: impl FnMut(&Content) -> bool) -> Result<Content> {
         let mut content = Content::default();
         match self {
+            Self::Settings => content.rows.push(("My Media".into(), client.views()?)),
             Self::Home => {
                 std::thread::scope(|scope| -> Result<()> {
                     let resume = scope.spawn(|| client.resume("Video", 16));

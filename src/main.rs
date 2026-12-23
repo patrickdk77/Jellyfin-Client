@@ -363,7 +363,7 @@ impl Desktop {
             self.plugins.render_page(route);
             return;
         }
-        if matches!(page, Page::Themes | Page::Plugins) {
+        if matches!(page, Page::Themes | Page::Plugins) || (page == Page::Settings && !self.libraries.is_empty()) {
             return;
         }
         let offset = self.offset;
@@ -402,7 +402,7 @@ impl Desktop {
                         app.loading = !done && app.page != Page::Home;
                         match result {
                             Ok(content) => {
-                                if app.page == Page::Home
+                                if matches!(app.page, Page::Home | Page::Settings)
                                     && let Some((_, views)) = content.rows.first()
                                 {
                                     app.libraries = views.iter().map(|v| (v.id.clone(), v.name.clone())).collect();
