@@ -183,10 +183,7 @@ impl Default for PlayerOptions {
 
 impl PlayerOptions {
     pub fn from_settings(playback: &Playback, data_dir: &Path) -> Self {
-        let mut extra = subtitle_options(playback);
-        if !playback.audio_passthrough.is_empty() {
-            extra.push(("audio-spdif".to_owned(), playback.audio_passthrough.clone()));
-        }
+        let mut extra = live_options(playback);
         let roots: String = rustls_native_certs::load_native_certs()
             .certs
             .iter()
@@ -210,7 +207,7 @@ impl PlayerOptions {
     }
 }
 
-fn subtitle_options(playback: &Playback) -> Vec<(String, String)> {
+fn live_options(playback: &Playback) -> Vec<(String, String)> {
     let style = &playback.subtitle_style;
     [
         ("sub-font", style.font.clone()),
@@ -234,9 +231,23 @@ fn subtitle_options(playback: &Playback) -> Vec<(String, String)> {
             "sub-ass-override",
             if style.override_styled { "force" } else { "yes" }.to_owned(),
         ),
+        ("audio-device", playback.audio_device.clone()),
+        ("audio-channels", playback.audio_channels.clone()),
+        (
+            "audio-exclusive",
+            if playback.audio_exclusive { "yes" } else { "no" }.to_owned(),
+        ),
+        ("audio-spdif", playback.audio_passthrough.clone()),
     ]
     .map(|(name, value)| (name.to_owned(), value))
     .to_vec()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AudioDevice {
+    pub name: String,
+    pub description: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -701,8 +712,11 @@ impl Player {
             .command(0, &["sub-add", &file.url, flag, &file.title, &file.language]);
     }
 
-    pub fn apply_subtitle_style(&self, playback: &Playback) {
-        for (name, value) in subtitle_options(playback) {
+    pub fn apply_settings(&self, playback: &Playback) {
+        if playback.use_mpv_config {
+            return;
+        }
+        for (name, value) in live_options(playback) {
             self.inner.core.set(&name, &json!(value));
         }
     }
@@ -744,6 +758,15 @@ impl Player {
         if !PLUGIN_WRITABLE.contains(&name) && !PLUGIN_READABLE.contains(&name) {
             return Err(Error::NotAllowed(name.to_owned()));
         }
+        self.get(name)
+    }
+
+    pub fn audio_devices(&self) -> Result<Vec<AudioDevice>, Error> {
+        let devices = self.get("audio-device-list")?;
+        Ok(serde_json::from_value(devices).unwrap_or_default())
+    }
+
+    fn get(&self, name: &str) -> Result<Value, Error> {
         let (core, answers) = (self.inner.core, &self.inner.shared.answers);
         let id = self.inner.next_request.fetch_add(1, Ordering::Relaxed);
         let (sender, answer) = flume::bounded(1);

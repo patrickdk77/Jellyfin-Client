@@ -222,7 +222,7 @@ impl Video {
             .session
             .get_or_insert_with(|| PlaybackSession::new(client, self.store.clone(), self.player.clone()));
         self.events = Some(session.events());
-        self.player.apply_subtitle_style(&self.store.get().playback);
+        self.player.apply_settings(&self.store.get().playback);
         session.play(items, index, options);
     }
 

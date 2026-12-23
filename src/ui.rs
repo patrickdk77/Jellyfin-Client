@@ -115,7 +115,10 @@ impl Desktop {
                 self.section = match label {
                     "Profile" => SettingsSection::Profile,
                     "Client Settings" => SettingsSection::Header,
-                    _ => SettingsSection::Playback,
+                    _ => {
+                        self.load_audio_devices(cx);
+                        SettingsSection::Playback
+                    }
                 };
                 self.go(Page::Settings, cx);
             }
@@ -2484,6 +2487,18 @@ impl Render for Desktop {
                         let hidden = settings.ui.hidden_episode_info.clone();
                         let example_date = jiff::civil::date(2026, 4, 17);
                         let style = &settings.playback.subtitle_style;
+                        let mut devices: Vec<_> = [("auto".to_owned(), "Auto".to_owned())]
+                            .into_iter()
+                            .chain(
+                                self.audio_devices
+                                    .iter()
+                                    .filter(|device| device.name != "auto")
+                                    .map(|device| (device.name.clone(), device.description.clone())),
+                            )
+                            .collect();
+                        if !devices.iter().any(|(name, _)| *name == settings.playback.audio_device) {
+                            devices.push((settings.playback.audio_device.clone(), "Not connected".into()));
+                        }
                         let panel = div().w_full().max_w(rems(42.)).flex().flex_col().gap_2();
                         let panel = match section {
                             SettingsSection::Home => {
@@ -3154,6 +3169,43 @@ impl Render for Desktop {
                                 .child(div().mt_5().mb_1().text_lg().child("Audio"))
                                 .child(
                                     Self::media_selector(
+                                        "Output device",
+                                        devices,
+                                        settings.playback.audio_device.clone(),
+                                        |app, device| app.store.update(|s| s.playback.audio_device = device),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Speakers",
+                                        [
+                                            ("auto-safe", "Auto"),
+                                            ("stereo", "Stereo"),
+                                            ("5.1", "5.1"),
+                                            ("7.1", "7.1"),
+                                        ]
+                                        .map(|(layout, name)| (layout.to_owned(), name.to_owned()))
+                                        .to_vec(),
+                                        settings.playback.audio_channels.clone(),
+                                        |app, layout| app.store.update(|s| s.playback.audio_channels = layout),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Exclusive mode",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.playback.audio_exclusive,
+                                        |app, exclusive| app.store.update(|s| s.playback.audio_exclusive = exclusive),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
                                         "Passthrough",
                                         vec![
                                             (String::new(), "Off".into()),
@@ -3334,6 +3386,9 @@ impl Render for Desktop {
                                 })
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     app.section = section;
+                                    if section == SettingsSection::Playback {
+                                        app.load_audio_devices(cx);
+                                    }
                                     cx.notify();
                                 })),
                         );

@@ -25,7 +25,7 @@ use gpui_kit::{
 };
 use jfc_core::{
     api::{Client, Item, Relay, Session},
-    mpv::{Load, Player, PlayerOptions},
+    mpv::{AudioDevice, Load, Player, PlayerOptions},
     session::PlayOptions,
     store::{Secret, Server, Store},
 };
@@ -103,6 +103,7 @@ struct Desktop {
     #[cfg(windows)]
     installer: Option<update::Installer>,
     section: SettingsSection,
+    audio_devices: Vec<AudioDevice>,
     page: Page,
     history: Vec<(Page, usize)>,
     offset: usize,
@@ -317,6 +318,7 @@ impl Desktop {
             #[cfg(windows)]
             installer: None,
             section: SettingsSection::Header,
+            audio_devices: Vec::new(),
             page: Page::Home,
             history: vec![],
             offset: 0,
@@ -699,6 +701,18 @@ impl Desktop {
                     Some(_) => {}
                     None => app.theme_song = None,
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn load_audio_devices(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_spawn(async { Player::new(None, PlayerOptions::default())?.audio_devices() });
+        cx.spawn(async move |this, cx| {
+            let devices = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.audio_devices = devices.unwrap_or_default();
+                cx.notify();
             });
         })
         .detach();
