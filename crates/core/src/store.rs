@@ -111,6 +111,7 @@ pub struct Playback {
     pub audio_passthrough: String,
     pub volume: f64,
     pub muted: bool,
+    pub remote_control: bool,
     pub auto_play_next: bool,
     pub cinema_mode: bool,
     pub skip: BTreeMap<String, SkipMode>,
@@ -135,6 +136,7 @@ impl Default for Playback {
             audio_passthrough: String::new(),
             volume: 100.0,
             muted: false,
+            remote_control: false,
             auto_play_next: true,
             cinema_mode: false,
             skip: [

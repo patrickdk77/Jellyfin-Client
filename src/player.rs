@@ -162,12 +162,12 @@ impl Video {
         })
     }
 
-    pub fn play_queue(&mut self, client: Client, items: Vec<Item>, options: PlayOptions) {
+    pub fn play_queue(&mut self, client: Client, items: Vec<Item>, index: usize, options: PlayOptions) {
         let session = self
             .session
             .get_or_insert_with(|| PlaybackSession::new(client, self.store.clone(), self.player.clone()));
         self.events = Some(session.events());
-        session.play(items, 0, options);
+        session.play(items, index, options);
     }
 
     pub fn queue(&self) -> Value {

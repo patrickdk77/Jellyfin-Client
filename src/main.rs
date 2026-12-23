@@ -7,6 +7,7 @@ mod guide;
 mod media;
 mod player;
 mod plugins;
+mod remote;
 mod server_window;
 mod styles;
 mod ui;
@@ -76,6 +77,7 @@ struct Desktop {
     styles: Styles,
     plugins: Plugins,
     client: Option<Client>,
+    remote: Option<remote::Remote>,
     avatar: Option<String>,
     policy: jfc_core::api::UserPolicy,
     server_windows: HashMap<String, std::process::ChildStdin>,
@@ -230,6 +232,7 @@ impl Desktop {
                     .update_in(cx, |app, window, cx| {
                         let finished = app.video.as_mut().is_some_and(|v| !v.tick(window, cx));
                         Plugins::tick(app, window, cx);
+                        app.remote_events(window, cx);
                         let current = jiff::Timestamp::now().as_second() / 60;
                         if current != minute {
                             minute = current;
@@ -259,6 +262,7 @@ impl Desktop {
             plugins: Plugins::new(store.dir()),
             store,
             client: None,
+            remote: None,
             avatar: None,
             policy: Default::default(),
             server_windows: HashMap::new(),
@@ -418,6 +422,9 @@ impl Desktop {
                             s.servers.push(server);
                         });
                         app.plugins.session(Some(&client));
+                        if app.store.get().playback.remote_control {
+                            app.remote = Some(remote::Remote::new(client.clone()));
+                        }
                         app.client = Some(client);
                         app.go(Page::Home, cx);
                     }
@@ -594,6 +601,17 @@ impl Desktop {
     }
 
     fn play_queue(&mut self, items: Vec<Item>, options: PlayOptions, window: &mut Window, cx: &mut Context<Self>) {
+        self.play_from(items, 0, options, window, cx);
+    }
+
+    fn play_from(
+        &mut self,
+        items: Vec<Item>,
+        index: usize,
+        options: PlayOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(client) = self.client.clone() else { return };
         if self.video.is_none() {
             match Video::new(window, self.store.clone(), cx) {
@@ -606,7 +624,7 @@ impl Desktop {
             }
         }
         self.focus.focus(window, cx);
-        self.video.as_mut().unwrap().play_queue(client, items, options);
+        self.video.as_mut().unwrap().play_queue(client, items, index, options);
         cx.notify();
     }
 }

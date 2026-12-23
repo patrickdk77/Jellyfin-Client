@@ -830,11 +830,10 @@ impl Client {
         let body = json!({
             "PlayableMediaTypes": ["Video", "Audio"],
             "SupportedCommands": [
-                "MoveUp", "MoveDown", "MoveLeft", "MoveRight", "Select", "Back", "GoHome", "GoToSettings", "GoToSearch",
-                "PageUp", "PageDown", "ToggleFullscreen", "ToggleOsd", "ToggleContextMenu", "TakeScreenshot",
+                "Back", "GoHome", "GoToSettings", "GoToSearch", "ToggleFullscreen",
                 "VolumeUp", "VolumeDown", "Mute", "Unmute", "ToggleMute", "SetVolume",
                 "SetAudioStreamIndex", "SetSubtitleStreamIndex", "SetRepeatMode", "SetShuffleQueue",
-                "SetMaxStreamingBitrate", "DisplayContent", "DisplayMessage",
+                "DisplayContent", "DisplayMessage",
                 "Play", "Playstate", "PlayNext", "PlayMediaSource"
             ],
             "SupportsMediaControl": true,

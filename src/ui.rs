@@ -99,7 +99,7 @@ fn brand(window: &mut Window, cx: &mut App, name: &str) -> Div {
 }
 
 impl Desktop {
-    fn shortcut(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn shortcut(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>) {
         match label {
             "Home" => self.go(Page::Home, cx),
             "Admin Panel" if self.policy.is_administrator => self.go(Page::Admin("Overview"), cx),
@@ -129,6 +129,7 @@ impl Desktop {
                 cx.notify();
             }
             "Select Server" | "Sign Out" => {
+                self.remote = None;
                 self.plugins.session(None);
                 let logout = label == "Sign Out";
                 if let Some(client) = self.client.take()
@@ -2799,6 +2800,19 @@ impl Render for Desktop {
                                         |app, enabled| {
                                             app.store
                                                 .update(|s| s.playback.subtitle_style.override_styled = enabled)
+                                        },
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Allow remote playback control",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.playback.remote_control,
+                                        |app, v| {
+                                            app.store.update(|s| s.playback.remote_control = v);
+                                            app.remote = app.client.clone().filter(|_| v).map(remote::Remote::new);
                                         },
                                         cx,
                                     )
