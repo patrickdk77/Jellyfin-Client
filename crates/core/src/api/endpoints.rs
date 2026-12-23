@@ -844,8 +844,13 @@ impl Client {
             .map(drop)
     }
 
-    pub fn admin_section(&self, section: &str) -> Result<Value> {
-        let path = match section {
+    fn admin_path(section: &str) -> Result<&'static str> {
+        Ok(match section {
+            "General" | "Display" | "Metadata" | "Resume" | "Streaming" | "Trickplay" => "System/Configuration",
+            "NFO" => "System/Configuration/xbmcmetadata",
+            "Transcoding" => "System/Configuration/encoding",
+            "Networking" => "System/Configuration/network",
+            "Recording settings" => "System/Configuration/livetv",
             "Overview" => "System/Info",
             "Sessions" => "Sessions",
             "Users" => "Users",
@@ -857,7 +862,11 @@ impl Client {
             "Activity" => "System/ActivityLog/Entries",
             "Logs" => "System/Logs",
             _ => return Err(Error::Refused("Unknown admin section".into())),
-        };
+        })
+    }
+
+    pub fn admin_section(&self, section: &str) -> Result<Value> {
+        let path = Self::admin_path(section)?;
         if !self.me()?.policy.is_administrator {
             return Err(Error::Unauthorized);
         }
@@ -869,6 +878,57 @@ impl Client {
                 &[]
             },
         )
+    }
+
+    pub fn save_admin_settings(&self, section: &str, original: &Value, changes: &Value) -> Result<()> {
+        let mut current = self.admin_section(section)?;
+        let (path, values, expected) = match section {
+            "Users" => {
+                let id = original["Id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+                    .ok_or(Error::NotFound)?;
+                let row = current
+                    .as_array_mut()
+                    .and_then(|rows| rows.iter_mut().find(|u| u["Id"] == id))
+                    .ok_or(Error::NotFound)?;
+                (format!("Users/{id}/Policy"), &mut row["Policy"], &original["Policy"])
+            }
+            "Trickplay" => (
+                Self::admin_path(section)?.to_string(),
+                &mut current["TrickplayOptions"],
+                &original["TrickplayOptions"],
+            ),
+            _ => {
+                let path = Self::admin_path(section)?;
+                if !path.starts_with("System/Configuration") {
+                    return Err(Error::Refused("Read-only section".into()));
+                }
+                (path.to_string(), &mut current, original)
+            }
+        };
+        let edits = changes
+            .as_object()
+            .filter(|m| !m.is_empty())
+            .ok_or_else(|| Error::Refused("No changes to save".into()))?;
+        for (key, value) in edits {
+            let old = expected.get(key).ok_or(Error::NotFound)?;
+            if values.get(key) != Some(old) {
+                return Err(Error::Refused(
+                    "Settings changed on the server. Refresh before saving.".into(),
+                ));
+            }
+            if !(old.is_boolean() && value.is_boolean()
+                || old.is_string() && value.is_string()
+                || old.is_number() && value.is_number()
+                || old.is_array() && value.is_array())
+            {
+                return Err(Error::Refused(format!("Invalid value for {key}")));
+            }
+            values[key] = value.clone();
+        }
+        let body = if section == "Users" { &*values } else { &current };
+        self.call(Method::POST, &path, &[], Some(body)).map(drop)
     }
 
     pub fn update_branding(&self, original: &Value, css: &str, disclaimer: &str) -> Result<()> {

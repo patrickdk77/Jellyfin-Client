@@ -649,3 +649,53 @@ fn admin_actions_recheck_permissions_and_preserve_branding() {
             .all(|line| line.starts_with("GET /stable/Users/Me "))
     );
 }
+
+#[test]
+fn server_settings_merge_only_edited_fields_and_preserve_other_user_policies() {
+    let (base, log) = fake_server(|line, _| {
+        if line.starts_with("GET /stable/Users/Me") {
+            return reply("200 OK", r#"{"Policy":{"IsAdministrator":true}}"#);
+        }
+        if line.starts_with("GET /stable/Users ") {
+            return reply(
+                "200 OK",
+                r#"[{"Id":"u2","Policy":{"EnableMediaPlayback":true,"MaxActiveSessions":2}},{"Id":"u3","Policy":{"EnableMediaPlayback":true,"MaxActiveSessions":5}}]"#,
+            );
+        }
+        if line.starts_with("GET /stable/System/Configuration") {
+            return reply(
+                "200 OK",
+                r#"{"ServerName":"Name","Unrelated":42,"TrickplayOptions":{"Interval":10000}}"#,
+            );
+        }
+        reply("204 No Content", "")
+    });
+    let client = signed_in(&base);
+    let original = json!({"ServerName":"Name","Unrelated":0,"TrickplayOptions":{"Interval":10000}});
+    client
+        .save_admin_settings("General", &original, &json!({"ServerName":"New"}))
+        .unwrap();
+    client
+        .save_admin_settings("Trickplay", &original, &json!({"Interval":15000}))
+        .unwrap();
+    assert!(
+        client
+            .save_admin_settings("General", &json!({"ServerName":"Edited"}), &json!({"ServerName":"New"}))
+            .is_err()
+    );
+    assert!(
+        client
+            .save_admin_settings("Trickplay", &original, &json!({"Interval":"bad"}))
+            .is_err()
+    );
+    let users = client.admin_section("Users").unwrap();
+    client
+        .save_admin_settings("Users", &users[1], &json!({"EnableMediaPlayback":false}))
+        .unwrap();
+    let calls = log.lock().unwrap();
+    let posts: Vec<_> = calls.iter().filter(|c| c.starts_with("POST")).collect();
+    assert_eq!(posts.len(), 3);
+    assert!(posts[0].contains(r#""ServerName":"New""#) && posts[0].contains(r#""Unrelated":42"#));
+    assert!(posts[1].contains(r#""TrickplayOptions":{"Interval":15000}"#));
+    assert!(posts[2].starts_with("POST /stable/Users/u3/Policy ") && posts[2].contains(r#""MaxActiveSessions":5"#));
+}

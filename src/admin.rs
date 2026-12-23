@@ -1,5 +1,6 @@
 use super::*;
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{Input, Textarea, TextareaState};
+use serde_json::Value;
 use ui::button;
 
 pub const ROUTES: &[(&str, &str)] = &[
@@ -15,8 +16,6 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("Logs", "#/dashboard/logs"),
     ("General", "#/dashboard/settings"),
     ("Networking", "#/dashboard/networking"),
-    ("Backups", "#/dashboard/backups"),
-    ("API Keys", "#/dashboard/keys"),
     ("Display", "#/dashboard/libraries/display"),
     ("Metadata", "#/dashboard/libraries/metadata"),
     ("NFO", "#/dashboard/libraries/nfo"),
@@ -24,9 +23,11 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("Streaming", "#/dashboard/playback/streaming"),
     ("Transcoding", "#/dashboard/playback/transcoding"),
     ("Trickplay", "#/dashboard/playback/trickplay"),
+    ("Recording settings", "#/dashboard/livetv/recordings"),
+    ("Backups", "#/dashboard/backups"),
+    ("API Keys", "#/dashboard/keys"),
     ("Repositories", "#/dashboard/plugins/repositories"),
     ("Live TV settings", "#/dashboard/livetv"),
-    ("Recording settings", "#/dashboard/livetv/recordings"),
 ];
 
 impl Desktop {
@@ -43,8 +44,10 @@ impl Desktop {
             .overflow_y_scroll()
             .p_3()
             .child(div().text_xl().mb_3().child("Admin Panel"));
+        let mut dashboard = false;
         for &(label, _) in ROUTES {
-            if label == "General" {
+            if label == "Backups" {
+                dashboard = true;
                 nav = nav.child(div().mt_4().mb_2().opacity(0.75).child("Server dashboard"));
             }
             nav = nav.child(
@@ -58,11 +61,7 @@ impl Desktop {
                     .hover(|s| s.bg(rgba(0xffffff18)))
                     .child(label)
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        if ROUTES
-                            .iter()
-                            .take_while(|(name, _)| *name != "General")
-                            .any(|(name, _)| *name == label)
-                        {
+                        if !dashboard {
                             app.page = Page::Admin(label);
                             app.reload(cx);
                         } else {
@@ -72,6 +71,137 @@ impl Desktop {
             );
         }
         let data = &self.content.server_data;
+        let user = self.content.admin_user.and_then(|i| data.get(i));
+        let fields: &[&str] = match section {
+            "General" => &[
+                "ServerName",
+                "UICulture",
+                "QuickConnectAvailable",
+                "LibraryScanFanoutConcurrency",
+                "ParallelImageEncodingLimit",
+                "CachePath",
+                "MetadataPath",
+            ],
+            "Display" => &[
+                "DisplaySpecialsWithinSeasons",
+                "EnableExternalContentInSuggestions",
+                "EnableFolderView",
+                "EnableGroupingMoviesIntoCollections",
+                "EnableGroupingShowsIntoCollections",
+                "UseFileCreationTimeForDateAdded",
+            ],
+            "Metadata" => &[
+                "MetadataCountryCode",
+                "PreferredMetadataLanguage",
+                "ChapterImageResolution",
+                "DummyChapterDuration",
+            ],
+            "Resume" => &[
+                "MinResumePct",
+                "MaxResumePct",
+                "MinResumeDurationSeconds",
+                "MinAudiobookResume",
+                "MaxAudiobookResume",
+            ],
+            "Streaming" => &["RemoteClientBitrateLimit"],
+            "NFO" => &[
+                "EnableExtraThumbsDuplication",
+                "EnablePathSubstitution",
+                "SaveImagePathsInNfo",
+                "UserId",
+            ],
+            "Networking" => &[
+                "EnableRemoteAccess",
+                "EnableIPv4",
+                "EnableIPv6",
+                "EnableHttps",
+                "RequireHttps",
+                "InternalHttpPort",
+                "InternalHttpsPort",
+                "PublicHttpPort",
+                "PublicHttpsPort",
+                "BaseUrl",
+                "LocalNetworkAddresses",
+                "LocalNetworkSubnets",
+                "KnownProxies",
+                "RemoteIPFilter",
+                "IsRemoteIPFilterBlacklist",
+                "EnablePublishedServerUriByRequest",
+            ],
+            "Recording settings" => &[
+                "GuideDays",
+                "RecordingPath",
+                "MovieRecordingPath",
+                "SeriesRecordingPath",
+                "PrePaddingSeconds",
+                "PostPaddingSeconds",
+                "SaveRecordingImages",
+                "SaveRecordingNFO",
+            ],
+            "Trickplay" => &[
+                "EnableHwAcceleration",
+                "EnableHwEncoding",
+                "EnableKeyFrameOnlyExtraction",
+                "Interval",
+                "JpegQuality",
+                "ProcessPriority",
+                "ProcessThreads",
+                "Qscale",
+                "ScanBehavior",
+                "TileHeight",
+                "TileWidth",
+                "WidthResolutions",
+            ],
+            "Transcoding" => &[
+                "HardwareAccelerationType",
+                "HardwareDecodingCodecs",
+                "EnableHardwareEncoding",
+                "AllowAv1Encoding",
+                "AllowHevcEncoding",
+                "EnableDecodingColorDepth10Hevc",
+                "EnableDecodingColorDepth10Vp9",
+                "EnableTonemapping",
+                "EnableVppTonemapping",
+                "EnableAudioVbr",
+                "EnableThrottling",
+                "ThrottleDelaySeconds",
+                "EnableSegmentDeletion",
+                "SegmentKeepSeconds",
+                "EncodingThreadCount",
+                "EncoderPreset",
+                "H264Crf",
+                "H265Crf",
+                "TranscodingTempPath",
+                "EnableSubtitleExtraction",
+                "DownMixAudioBoost",
+            ],
+            "Users" if user.is_some() => &[
+                "IsDisabled",
+                "IsHidden",
+                "IsAdministrator",
+                "EnableRemoteAccess",
+                "EnableMediaPlayback",
+                "EnableAudioPlaybackTranscoding",
+                "EnableVideoPlaybackTranscoding",
+                "EnablePlaybackRemuxing",
+                "EnableContentDownloading",
+                "EnableContentDeletion",
+                "EnableLiveTvAccess",
+                "EnableLiveTvManagement",
+                "EnableRemoteControlOfOtherUsers",
+                "EnableSharedDeviceControl",
+                "EnableAllFolders",
+                "EnabledFolders",
+                "EnableAllDevices",
+                "EnabledDevices",
+                "EnableCollectionManagement",
+                "EnableSubtitleManagement",
+                "EnableLyricManagement",
+                "SyncPlayAccess",
+                "MaxActiveSessions",
+            ],
+            _ => &[],
+        };
         let mut tools = div()
             .flex()
             .flex_wrap()
@@ -98,6 +228,113 @@ impl Desktop {
             .child(tools);
         if self.loading {
             view = view.child(div().py_4().child("Loading..."));
+        } else if !fields.is_empty() && !data.is_null() {
+            let values = if let Some(user) = user {
+                view = view.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .py_3()
+                        .child(button("back-users", "All users").on_click(cx.listener(|app, _, _, cx| {
+                            app.content.admin_user = None;
+                            app.content.admin_edits.clear();
+                            cx.notify();
+                        })))
+                        .child(user["Name"].as_str().unwrap_or_default().to_owned()),
+                );
+                &user["Policy"]
+            } else if section == "Trickplay" {
+                &data["TrickplayOptions"]
+            } else {
+                data
+            };
+            let mut inputs = Vec::new();
+            for &key in fields {
+                let Some(value) = values.get(key).filter(|v| !v.is_null()) else {
+                    continue;
+                };
+                let mut label = String::new();
+                for c in key.chars() {
+                    if c.is_uppercase() && label.ends_with(char::is_lowercase) {
+                        label.push(' ');
+                    }
+                    label.push(c);
+                }
+                if key == "RemoteClientBitrateLimit" {
+                    label.push_str(" (bps)");
+                }
+                if value.is_array() {
+                    label.push_str(" (JSON)");
+                }
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .py_2()
+                    .child(label);
+                if let Some(flag) = value.as_bool() {
+                    let current = self
+                        .content
+                        .admin_edits
+                        .get(key)
+                        .and_then(Value::as_bool)
+                        .unwrap_or(flag);
+                    row = row.child(
+                        button(key, if current { "On" } else { "Off" })
+                            .min_w_16()
+                            .when(current, |d| self.styles.accent(d))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if current == flag {
+                                    app.content.admin_edits.insert(key.to_owned(), Value::Bool(!flag));
+                                } else {
+                                    app.content.admin_edits.remove(key);
+                                }
+                                cx.notify();
+                            })),
+                    );
+                } else {
+                    let initial = value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
+                    let input = window.use_keyed_state(
+                        SharedString::from(format!(
+                            "admin-{generation}-{}-{key}",
+                            self.content.admin_user.unwrap_or_default()
+                        )),
+                        cx,
+                        |window, cx| InputState::new(window, cx).default_value(initial.clone()),
+                    );
+                    row = row.child(div().w(rems(23.)).max_w_full().child(Input::new(&input)));
+                    inputs.push((key, initial, input, value.is_string()));
+                }
+                view = view.child(row);
+            }
+            view = view.child(button("save-config", "Save to server").mt_4().on_click(cx.listener(
+                move |app, _, _, cx| {
+                    let mut edits = app.content.admin_edits.clone();
+                    for (key, initial, input, string) in &inputs {
+                        let text = input.read(cx).value().to_string();
+                        if &text == initial {
+                            continue;
+                        }
+                        let value = if *string {
+                            Value::String(text)
+                        } else if let Ok(v) = serde_json::from_str(&text) {
+                            v
+                        } else {
+                            app.notice = format!("Invalid value for {key}");
+                            cx.notify();
+                            return;
+                        };
+                        edits.insert(key.to_string(), value);
+                    }
+                    let data = &app.content.server_data;
+                    let original = app.content.admin_user.and_then(|i| data.get(i)).unwrap_or(data).clone();
+                    app.server_action(cx, move |client| {
+                        client.save_admin_settings(section, &original, &Value::Object(edits))
+                    });
+                },
+            )));
         } else if section == "Server Themes" && data.is_object() {
             let css = window.use_keyed_state(("branding-css", generation), cx, |window, cx| {
                 TextareaState::new(window, cx).default_value(data["CustomCss"].as_str().unwrap_or_default().to_owned())
@@ -202,6 +439,15 @@ impl Desktop {
                     }
                     _ => &[],
                 };
+                if section == "Users" && row["Policy"].is_object() {
+                    card = card.child(
+                        button(("policy", i), "Access").on_click(cx.listener(move |app, _, _, cx| {
+                            app.content.admin_user = Some(i);
+                            app.content.admin_edits.clear();
+                            cx.notify();
+                        })),
+                    );
+                }
                 for &action in actions {
                     let id = value("Id").to_string();
                     let version = value("Version").to_string();

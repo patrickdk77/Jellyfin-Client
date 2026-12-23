@@ -186,6 +186,8 @@ pub struct Content {
     pub romaji: Option<String>,
     pub rows: Vec<(String, Vec<Item>)>,
     pub server_data: serde_json::Value,
+    pub admin_user: Option<usize>,
+    pub admin_edits: serde_json::Map<String, serde_json::Value>,
     pub programs: Vec<Item>,
     pub total: usize,
     pub more: bool,
