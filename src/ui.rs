@@ -215,9 +215,101 @@ impl Desktop {
             frame = self.image_frame(frame, url, false);
         }
         let played = item.user_data.played;
+        if card.is_some() {
+            frame = frame.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_md()
+                    .when(self.styles.elegant, |d| d.rounded_xl())
+                    .group_hover("media-card", |d| d.bg(rgba(0xffffff12))),
+            );
+        }
         if let Some(cx) = card
-            && matches!(item.kind.as_str(), "Season" | "Episode" | "Series")
+            && matches!(item.kind.as_str(), "Season" | "Episode" | "Series" | "Movie")
         {
+            if matches!(item.kind.as_str(), "Episode" | "Movie") && !item.is_folder {
+                let id = item.id.clone();
+                let resume = self.store.get().ui.resume_quick_play && item.resume_position() > 0.;
+                frame = frame.child(
+                    div().absolute().inset_0().flex().items_center().justify_center().child(
+                        div()
+                            .id("quick-play")
+                            .size_10()
+                            .rounded_full()
+                            .bg(rgba(0x101010dc))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(white())
+                            .text_xl()
+                            .cursor_pointer()
+                            .invisible()
+                            .group_hover("media-card", |d| d.visible())
+                            .hover(|d| d.bg(rgb(0x007da5)))
+                            .child("▶")
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(if resume { "Resume" } else { "Play" })
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(media) = app
+                                    .content
+                                    .rows
+                                    .iter()
+                                    .flat_map(|(_, items)| items)
+                                    .find(|i| i.id == id)
+                                    .cloned()
+                                {
+                                    let start = if resume { media.resume_position() } else { 0. };
+                                    app.play_queue(
+                                        vec![media],
+                                        PlayOptions {
+                                            start,
+                                            ..Default::default()
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            })),
+                    ),
+                );
+            }
+            let favorite = item.user_data.is_favorite;
+            let id = item.id.clone();
+            frame = frame.child(
+                div()
+                    .id("quick-favorite")
+                    .absolute()
+                    .top_2()
+                    .left_2()
+                    .size_7()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .bg(rgba(0x101010dc))
+                    .text_color(rgb(if favorite { 0xff5465 } else { 0xffffff }))
+                    .invisible()
+                    .group_hover("media-card", |s| s.visible())
+                    .hover(|s| s.bg(rgb(0x383838)))
+                    .child(if favorite { "♥" } else { "♡" })
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(if favorite {
+                            "Remove from favorites"
+                        } else {
+                            "Add to favorites"
+                        })
+                        .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        cx.stop_propagation();
+                        app.change_flag(id.clone(), true, !favorite, cx);
+                    })),
+            );
             let id = item.id.clone();
             let kind = item.kind.to_lowercase();
             let action = if played { "unwatched" } else { "watched" };
@@ -803,16 +895,7 @@ impl Desktop {
                             .flex_shrink_0()
                             .w(px(image_width * scale))
                             .h(px(image_width * scale * if wide { 0.5625 } else { 1.5 }))
-                            .child(
-                                picture.child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .rounded_md()
-                                        .when(self.styles.elegant, |d| d.rounded_xl())
-                                        .group_hover("media-card", |d| d.bg(rgba(0xffffff12))),
-                                ),
-                            ),
+                            .child(picture),
                     )
                     .child(
                         div()
@@ -1319,6 +1402,20 @@ impl Render for Desktop {
                                     })),
                             );
                         }
+                        let mut quick_play = div().flex().flex_wrap().gap_1();
+                        for (label, resume) in [("Resume", true), ("Start from beginning", false)] {
+                            quick_play = quick_play.child(
+                                button(label, label)
+                                    .h_8()
+                                    .when(settings.ui.resume_quick_play == resume, |d| {
+                                        self.styles.accent(d.bg(rgb(0x007da5)))
+                                    })
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.store.update(|s| s.ui.resume_quick_play = resume);
+                                        cx.notify();
+                                    })),
+                            );
+                        }
                         let patterns = self
                             .episode_lines
                             .each_ref()
@@ -1373,6 +1470,15 @@ impl Render for Desktop {
                                     .justify_between()
                                     .child("Episode layout")
                                     .child(layouts),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .child("Quick play")
+                                    .child(quick_play),
                             )
                             .child(
                                 div()

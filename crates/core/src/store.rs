@@ -167,6 +167,7 @@ pub struct WindowBounds {
 pub struct Ui {
     pub scale: u16,
     pub episode_list: bool,
+    pub resume_quick_play: bool,
     pub episode_format: Option<[String; 2]>,
     pub media_columns: Option<usize>,
     pub pinned_libraries: BTreeMap<String, Vec<String>>,
@@ -185,6 +186,7 @@ impl Default for Ui {
         Self {
             scale: 100,
             episode_list: false,
+            resume_quick_play: true,
             episode_format: None,
             media_columns: None,
             pinned_libraries: BTreeMap::new(),
