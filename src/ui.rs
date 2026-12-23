@@ -103,7 +103,6 @@ impl Desktop {
         match label {
             "Home" => self.go(Page::Home, cx),
             "Admin Panel" if self.policy.is_administrator => self.go(Page::Admin("Overview"), cx),
-            "Jellyfin Web" => self.open_server_window(label, cx),
             "SyncPlay" if self.policy.sync_play_access != "None" => self.go(Page::SyncPlay, cx),
             "Live TV" if self.policy.enable_live_tv_access => self.go(Page::LiveTv, cx),
             "Favorites" => self.go(Page::Favorites, cx),
@@ -2091,7 +2090,6 @@ impl Render for Desktop {
                         .when(compact, |d| d.px_2().text_sm())
                 };
                 let mut entries = vec![Some(("Profile", IconName::CircleUser))];
-                entries.push(Some(("Jellyfin Web", IconName::Globe)));
                 if self.policy.sync_play_access != "None" {
                     entries.push(Some(("SyncPlay", IconName::Users)));
                 }

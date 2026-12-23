@@ -10,32 +10,32 @@ use jfc_core::api::AdminEditor;
 use serde_json::Value;
 use ui::button;
 
-pub const ROUTES: &[(&str, &str)] = &[
-    ("Overview", "#/dashboard"),
-    ("Sessions", "#/dashboard"),
-    ("Users", "#/dashboard/users"),
-    ("Libraries", "#/dashboard/libraries"),
-    ("Scheduled Tasks", "#/dashboard/tasks"),
-    ("Server Plugins", "#/dashboard/plugins"),
-    ("Plugin Catalog", "#/dashboard/plugins"),
-    ("Server Themes", "#/dashboard/branding"),
-    ("Devices", "#/dashboard/devices"),
-    ("Activity", "#/dashboard/activity"),
-    ("Logs", "#/dashboard/logs"),
-    ("General", "#/dashboard/settings"),
-    ("Networking", "#/dashboard/networking"),
-    ("Display", "#/dashboard/libraries/display"),
-    ("Metadata", "#/dashboard/libraries/metadata"),
-    ("NFO", "#/dashboard/libraries/nfo"),
-    ("Resume", "#/dashboard/playback/resume"),
-    ("Streaming", "#/dashboard/playback/streaming"),
-    ("Transcoding", "#/dashboard/playback/transcoding"),
-    ("Trickplay", "#/dashboard/playback/trickplay"),
-    ("Recording settings", "#/dashboard/livetv/recordings"),
-    ("Backups", "#/dashboard/backups"),
-    ("API Keys", "#/dashboard/keys"),
-    ("Repositories", "#/dashboard/plugins/repositories"),
-    ("Live TV settings", "#/dashboard/livetv"),
+const SECTIONS: &[&str] = &[
+    "Overview",
+    "Sessions",
+    "Users",
+    "Libraries",
+    "Scheduled Tasks",
+    "Server Plugins",
+    "Plugin Catalog",
+    "Server Themes",
+    "Devices",
+    "Activity",
+    "Logs",
+    "General",
+    "Networking",
+    "Display",
+    "Metadata",
+    "NFO",
+    "Resume",
+    "Streaming",
+    "Transcoding",
+    "Trickplay",
+    "Recording settings",
+    "Backups",
+    "API Keys",
+    "Repositories",
+    "Live TV settings",
 ];
 
 impl Desktop {
@@ -52,7 +52,7 @@ impl Desktop {
             .overflow_y_scroll()
             .p_3()
             .child(div().text_xl().mb_3().child("Admin Panel"));
-        for &(label, _) in ROUTES {
+        for &label in SECTIONS {
             nav = nav.child(
                 div()
                     .id(label)
@@ -207,10 +207,6 @@ impl Desktop {
             .gap_2()
             .items_center()
             .child(div().text_2xl().flex_1().child(section))
-            .child(
-                button("dashboard", "Open dashboard")
-                    .on_click(cx.listener(move |app, _, _, cx| app.open_server_window(section, cx))),
-            )
             .child(button("refresh-admin", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx))));
         if section == "Overview" && !self.loading {
             for action in ["Restart server", "Shut down server"] {

@@ -21,7 +21,7 @@ Use a recent stable Rust MSVC toolchain, Visual Studio C++ build tools and a Win
 Use the profile menu to open Admin Panel, SyncPlay or Live TV. Availability depends on your Jellyfin permissions.
 
 - Admin Panel manages server settings, user access, playback sessions, scheduled tasks, backups, API keys and plugin repositories. Server Plugins and Server Themes affect the server. The Plugins and Themes tabs remain local.
-- Configure opens native editors for server plugins, libraries, devices and TV sources. Nested settings use JSON. Review restore checks the selected archive before requesting a server restart. Open dashboard remains available for plugin-specific web pages.
+- Configure opens native editors for server plugins, libraries, devices and TV sources. Nested settings use JSON. Review restore checks the selected archive before requesting a server restart.
 - SyncPlay lets you create or join a group. Start a title to send the queue to the group. Use the SyncPlay button to return to the group and leave.
 - Live TV includes channel playback, a three-hour guide and recordings. Users with DVR access can schedule programs or series. Schedule lists upcoming recordings and series rules.
 - Enable Allow remote playback control under Settings > Playback to receive commands from other Jellyfin clients. This is off by default.
