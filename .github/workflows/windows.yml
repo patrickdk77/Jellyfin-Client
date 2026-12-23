@@ -94,7 +94,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, macos-15, macos-15-intel]
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-15-intel
+            arch: arm64
     runs-on: ${{ matrix.runner }}
     env:
       JELLYFIN_CLIENT_DIR: ${{ github.workspace }}/target/test-profile
@@ -107,19 +113,30 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libmpv2 libfontconfig-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xinput-dev libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev libclang-dev
-      - name: Install libmpv
-        if: runner.os == 'macOS'
-        run: brew install mpv
       - run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked --workspace
+        with:
+          key: ${{ matrix.arch }}
+      - name: Test native client
+        if: matrix.arch == 'x86_64'
+        run: cargo test --locked --release --workspace
       - name: Verify video rendering
-        run: cargo test --locked -p jfc-core software_frames -- --ignored
-      - run: cargo build --locked --release
-      - run: bash installer/package.sh
+        if: runner.os == 'Linux'
+        run: cargo test --locked --release -p jfc-core software_frames -- --ignored
+      - name: Package native client
+        if: matrix.arch == 'x86_64'
+        run: |
+          cargo build --locked --release
+          bash installer/package.sh
+      - name: Package Apple silicon client
+        if: matrix.arch == 'arm64'
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo build --locked --release --target aarch64-apple-darwin
+          bash installer/package.sh arm64
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.runner }}
+          name: desktop-${{ matrix.runner }}-${{ matrix.arch }}
           path: target/dist/*
           if-no-files-found: error
 

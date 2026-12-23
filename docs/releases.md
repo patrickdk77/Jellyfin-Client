@@ -54,7 +54,7 @@ cargo build --locked --release
 bash installer/package.sh
 ```
 
-The package script writes a Debian package or an ad hoc signed macOS application ZIP for the host architecture to `target/dist`. Both use system libmpv. The workflow builds each architecture on a native runner. Pushes to `ci/desktop-*` branches produce test artifacts only. Tagged releases wait for every platform.
+The package script writes a Debian package or an ad hoc signed macOS application ZIP for the host architecture to `target/dist`. Both use system libmpv. The workflow tests Linux and Intel macOS natively and cross-compiles the Apple silicon package on Intel macOS. Pushes to `ci/desktop-*` branches produce test artifacts only. Tagged releases wait for every platform.
 
 ## Android
 

@@ -38,6 +38,11 @@ EOF
     dpkg-deb --root-owner-group --build "$stage" "target/dist/Jellyfin-Client-$version-$arch.deb"
     ;;
 Darwin)
+    arch=${1:-$(uname -m)}
+    if [[ "$arch" == arm64 && "$(uname -m)" != arm64 ]]; then
+        binary=target/aarch64-apple-darwin/release/jellyfin-client
+    fi
+    lipo -verify_arch "$arch" "$binary"
     app="$stage/Jellyfin Client.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$binary" "$app/Contents/MacOS/"
@@ -59,7 +64,7 @@ EOF
     plutil -lint "$app/Contents/Info.plist"
     codesign --force --sign - "$app"
     codesign --verify --strict "$app"
-    ditto -c -k --keepParent "$app" "target/dist/Jellyfin-Client-$version-macOS-$(uname -m).zip"
+    ditto -c -k --keepParent "$app" "target/dist/Jellyfin-Client-$version-macOS-$arch.zip"
     ;;
 *) exit 1 ;;
 esac
