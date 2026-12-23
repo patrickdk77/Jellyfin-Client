@@ -1,5 +1,6 @@
 use super::*;
 use gpui_kit::component::{
+    Icon,
     button::{Button, ButtonVariants},
     input::Input,
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
@@ -375,11 +376,7 @@ impl Desktop {
                     .invisible()
                     .group_hover("media-card", |s| s.visible())
                     .hover(|s| s.bg(rgb(0x383838)))
-                    .child(svg().size_4().path(if favorite {
-                        "icons/star-fill.svg"
-                    } else {
-                        "icons/star.svg"
-                    }))
+                    .child(Icon::new(if favorite { IconName::StarFill } else { IconName::Star }).size_4())
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(if favorite {
                             "Remove from favorites"
@@ -589,7 +586,7 @@ impl Desktop {
             .items_center()
             .gap_2()
             .when(centered, |d| d.justify_center());
-        let action = |label: &'static str, icon: &'static str, tip: &'static str| {
+        let action = |label: &'static str, icon: IconName, tip: &'static str| {
             if ui.action_icons {
                 div()
                     .id(label)
@@ -601,7 +598,7 @@ impl Desktop {
                     .bg(rgba(0x0c1017aa))
                     .cursor_pointer()
                     .hover(|d| d.bg(rgba(0xffffff30)))
-                    .child(svg().path(icon).size_5())
+                    .child(Icon::new(icon).size_5())
                     .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
             } else {
                 button(label, label).when(centered, |d| d.rounded_full())
@@ -628,15 +625,7 @@ impl Desktop {
                 } else {
                     "Play"
                 };
-                let control = action(
-                    label,
-                    if restart {
-                        "icons/rotate-cw.svg"
-                    } else {
-                        "icons/play.svg"
-                    },
-                    label,
-                );
+                let control = action(label, if restart { IconName::RotateCw } else { IconName::Play }, label);
                 actions = actions.child(
                     control
                         .when(!restart, |d| {
@@ -733,7 +722,7 @@ impl Desktop {
                 false,
                 item.user_data.played,
                 "Watched",
-                "icons/check.svg",
+                IconName::Check,
                 if item.user_data.played {
                     "Mark unwatched"
                 } else {
@@ -745,9 +734,9 @@ impl Desktop {
                 item.user_data.is_favorite,
                 "Favorite",
                 if item.user_data.is_favorite {
-                    "icons/star-fill.svg"
+                    IconName::StarFill
                 } else {
-                    "icons/star.svg"
+                    IconName::Star
                 },
                 if item.user_data.is_favorite {
                     "Remove from favorites"
@@ -1549,7 +1538,7 @@ impl Render for Desktop {
                                 .px_0()
                                 .rounded_full()
                                 .bg(transparent_black())
-                                .child(svg().path(glyph.path()).size_5())
+                                .child(Icon::new(glyph).size_5())
                                 .tooltip(move |window, cx| {
                                     gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
                                 })
@@ -1570,7 +1559,7 @@ impl Render for Desktop {
                     };
                     let tab = if pos == Placement::Icon {
                         button(label, "")
-                            .child(svg().path(glyph.path()).size_5())
+                            .child(Icon::new(glyph).size_5())
                             .tooltip(move |window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
                             })
@@ -2102,7 +2091,7 @@ impl Render for Desktop {
                                             .flex()
                                             .items_center()
                                             .gap_3()
-                                            .child(svg().path(glyph.path()).size_4())
+                                            .child(Icon::new(glyph).size_4())
                                             .child(
                                                 Self::media_selector(
                                                     label,
