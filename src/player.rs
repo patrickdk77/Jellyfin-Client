@@ -377,7 +377,8 @@ impl Video {
             "f" | "f11" => window.toggle_fullscreen(),
             "decoder" => {
                 let gpu = settings.playback.hwdec == "no";
-                self.store.update(|s| s.playback.hwdec = if gpu { "auto-safe" } else { "no" }.into());
+                self.store
+                    .update(|s| s.playback.hwdec = if gpu { "auto-safe" } else { "no" }.into());
                 self.player.set_hwdec(match (gpu, cfg!(windows)) {
                     (false, _) => "no",
                     (true, true) => "auto-safe",

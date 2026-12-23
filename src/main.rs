@@ -78,6 +78,7 @@ struct Desktop {
     history: Vec<(Page, usize)>,
     offset: usize,
     selected_source: Option<String>,
+    libraries: Vec<(String, String)>,
     content: Content,
     loading: bool,
     request: Option<Task<()>>,
@@ -207,6 +208,7 @@ impl Desktop {
             history: vec![],
             offset: 0,
             selected_source: None,
+            libraries: Vec::new(),
             content: Content::default(),
             loading: false,
             request: None,
@@ -285,6 +287,7 @@ impl Desktop {
                             client.base_url().as_str(),
                         ));
                         app.images.clear();
+                        app.libraries.clear();
                         app.store.update(|s| {
                             s.servers.retain(|v| v.id != server.id);
                             s.active_server = Some(server.id.clone());
@@ -399,6 +402,11 @@ impl Desktop {
                         app.loading = !done && app.page != Page::Home;
                         match result {
                             Ok(content) => {
+                                if app.page == Page::Home
+                                    && let Some((_, views)) = content.rows.first()
+                                {
+                                    app.libraries = views.iter().map(|v| (v.id.clone(), v.name.clone())).collect();
+                                }
                                 if app.content.item.is_none()
                                     && let Some(item) = &content.item
                                 {

@@ -65,6 +65,10 @@ fn brand(window: &mut Window, cx: &mut App) -> Div {
 }
 
 impl Desktop {
+    fn library_profile(&self) -> &str {
+        self.cache_dir.file_name().and_then(|s| s.to_str()).unwrap_or_default()
+    }
+
     fn series_link(label: Div, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let Some(id) = item.series_id.clone().filter(|id| !id.is_empty() && id != &item.id) else {
             return label.into_any_element();
@@ -615,7 +619,14 @@ impl Desktop {
             let wide = library || matches!(name.as_str(), "Continue Watching" | "Next Up" | "Episodes");
             let scale = window.rem_size() / px(16.);
             let area = f32::from(window.viewport_size().width) / scale - if index_bar.is_some() { 112. } else { 64. };
-            let cols = (area / if wide { 255. } else { 164. }).floor().max(1.);
+            let columns = self.store.get().ui.media_columns;
+            let cols = match (library, columns) {
+                (true, Some(n)) => {
+                    let count = if n == 0 { items.len() } else { n };
+                    (count as f32).min((area / 112.).floor()).max(1.)
+                }
+                _ => (area / if wide { 255. } else { 164. }).floor().max(1.),
+            };
             let width = ((area + 14.) / cols - 14.).floor();
             let mut row = div().id(("row", index)).flex().gap(rems(0.875)).py_2().when_else(
                 home,
@@ -736,6 +747,75 @@ impl Desktop {
                     "sectionTitle",
                 ),
             );
+            if library {
+                let app = cx.weak_entity();
+                let profile = self.library_profile().to_owned();
+                let views = self.libraries.clone();
+                let settings = self.store.get();
+                heading = heading.child(
+                    Button::new("media-layout")
+                        .label("Layout")
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |menu, _, _| {
+                            let mut menu = menu.scrollable(true).label("Cards per row");
+                            for (value, label) in [(None, "Auto".to_owned()), (Some(0), "Fit row".to_owned())]
+                                .into_iter()
+                                .chain((2..=16).map(|n| (Some(n), n.to_string())))
+                            {
+                                let app = app.clone();
+                                menu = menu.item(PopupMenuItem::new(label).checked(value == columns).on_click(
+                                    move |_, _, cx| {
+                                        let _ = app.update(cx, |app, cx| {
+                                            app.store.update(|s| s.ui.media_columns = value);
+                                            if let Some(shelf) = app.shelves.first() {
+                                                shelf.set_offset(Point::default());
+                                            }
+                                            cx.notify();
+                                        });
+                                    },
+                                ));
+                            }
+                            menu
+                        }),
+                );
+                let app = cx.weak_entity();
+                heading = heading.child(
+                    Button::new("media-pins")
+                        .label("Pin to header")
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |menu, _, _| {
+                            let mut menu = menu.scrollable(true);
+                            for (id, name) in &views {
+                                let pinned = settings
+                                    .ui
+                                    .pinned_libraries
+                                    .get(&profile)
+                                    .is_some_and(|pins| pins.contains(id));
+                                let id = id.clone();
+                                let app = app.clone();
+                                menu = menu.item(PopupMenuItem::new(name.clone()).checked(pinned).on_click(
+                                    move |_, _, cx| {
+                                        let _ = app.update(cx, |app, cx| {
+                                            app.store.update(|s| {
+                                                let pins =
+                                                    s.ui.pinned_libraries
+                                                        .entry(app.library_profile().to_owned())
+                                                        .or_default();
+                                                if pins.contains(&id) {
+                                                    pins.retain(|v| v != &id);
+                                                } else {
+                                                    pins.push(id.clone());
+                                                }
+                                            });
+                                            cx.notify();
+                                        });
+                                    },
+                                ));
+                            }
+                            menu
+                        }),
+                );
+            }
             if home && items.len() > cols as usize {
                 for (id, glyph, direction) in [("previous", "\u{e76b}", 1.), ("next", "\u{e76c}", -1.)] {
                     let handle = self.shelves[index].clone();
@@ -860,7 +940,16 @@ impl Render for Desktop {
             if self.client.is_some() {
                 let width = window.viewport_size().width / window.rem_size() * 16.;
                 let compact = width < 830.;
-                let stacked = width < 660.;
+                let settings = self.store.get();
+                let pins = settings
+                    .ui
+                    .pinned_libraries
+                    .get(self.library_profile())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| self.libraries.iter().find(|(key, _)| key == id))
+                    .collect::<Vec<_>>();
+                let stacked = width < 660. || (!pins.is_empty() && width < 900. + 180. * pins.len() as f32);
                 let mut header = div()
                     .flex()
                     .items_center()
@@ -878,18 +967,34 @@ impl Render for Desktop {
                         d.child(icon("back", "\u{e72b}").on_click(cx.listener(|app, _, _, cx| app.back(cx))))
                     })
                     .when(!compact, |d| d.child(brand(window, cx)));
-                let mut tabs = div().flex().items_center().gap_2();
-                for (label, page) in [
-                    ("Home", Page::Home),
-                    ("Favorites", Page::Favorites),
-                    ("Themes", Page::Themes),
-                    ("Plugins", Page::Plugins),
-                ] {
-                    let active = self.page == page;
+                let mut tabs = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(stacked, |d| d.w_full().flex_wrap().justify_center());
+                let mut pages = vec![
+                    ("Home".to_owned(), Page::Home),
+                    ("Favorites".to_owned(), Page::Favorites),
+                ];
+                pages.extend(pins.into_iter().map(|(id, name)| {
+                    (
+                        name.clone(),
+                        Page::Library(id.clone(), name.clone(), Default::default()),
+                    )
+                }));
+                pages.extend([
+                    ("Themes".to_owned(), Page::Themes),
+                    ("Plugins".to_owned(), Page::Plugins),
+                ]);
+                for (i, (label, page)) in pages.into_iter().enumerate() {
+                    let active = self.page == page
+                        || matches!((&self.page, &page), (Page::Library(a, ..), Page::Library(b, ..)) if a == b);
                     tabs = tabs.child(
                         self.styles
                             .apply(
-                                button(label, label)
+                                button(("tab", i), label)
+                                    .max_w(rems(11.))
+                                    .truncate()
                                     .px_3()
                                     .bg(transparent_black())
                                     .when(active, |d| d.bg(rgb(0x404040)).text_color(white()))
