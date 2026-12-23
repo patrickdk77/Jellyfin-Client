@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
       - name: Install build tools
@@ -48,7 +48,7 @@ jobs:
         env:
           JFC_VERIFY_RELEASE: ${{ github.workspace }}\target\dist
         run: cargo test --locked -p jellyfin-client update::tests::signed_release -- --exact --ignored
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-x64
           path: target/dist/*
@@ -60,13 +60,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
       - name: Install Android SDK 36
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: Build test APK
         if: github.ref_type != 'tag'
         run: bash android/gradlew -p android assembleDebug
@@ -84,7 +84,7 @@ jobs:
           bash android/gradlew -p android assembleRelease
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs android/build/outputs/apk/release/*.apk |
             grep -Fx "Signer #1 certificate SHA-256 digest: 563dc6069fa69ba47d97b3ab4489d1999e63ce59c80bc517d61ed02a139ca269"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android
           path: android/build/outputs/apk/*/*.apk
@@ -134,7 +134,7 @@ jobs:
           rustup target add aarch64-apple-darwin
           cargo build --locked --release --target aarch64-apple-darwin
           bash installer/package.sh arm64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.runner }}-${{ matrix.arch }}
           path: target/dist/*
@@ -147,7 +147,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
           path: dist
