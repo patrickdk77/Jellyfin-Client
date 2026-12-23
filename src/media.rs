@@ -230,7 +230,7 @@ impl Desktop {
             ("Copy Stream URL", IconName::Copy),
             ("Media Info", IconName::Info),
         ] {
-            if (folder && label == "Copy Stream URL")
+            if (folder && matches!(label, "Copy Stream URL" | "Media Info"))
                 || (!folder && label == "Shuffle")
                 || (at.is_none() && label == "Play all from here" && !episode)
             {
