@@ -971,7 +971,12 @@ impl Desktop {
         let mut page = div()
             .child(hero.child(info))
             .when(!selectors.is_empty(), |d| {
-                d.child(div().mt_4().flex().flex_col().gap_2().children(selectors))
+                let tracks = div().mt_4().flex().flex_col().gap_2().children(selectors);
+                if centered {
+                    d.child(div().flex().justify_center().child(tracks.max_w_full().min_w_0()))
+                } else {
+                    d.child(tracks)
+                }
             })
             .when(show("Description"), |d| {
                 let overview = item.overview.as_deref().map(str::trim).filter(|text| !text.is_empty());
@@ -981,6 +986,7 @@ impl Desktop {
                             div()
                                 .mt_4()
                                 .w_full()
+                                .when(centered, |d| d.text_center())
                                 .child(overview.unwrap_or("No episode description available").to_owned()),
                             "#itemDetailPage > detailPageContent > overview",
                         ),
@@ -992,11 +998,17 @@ impl Desktop {
                     .mt_2()
                     .text_sm()
                     .text_color(rgb(0xbebebe))
+                    .when(centered, |d| d.text_center())
                     .when(show("Genres"), |d| d.child(item.genres.join("  /  "))),
             )
             .child(self.plugins.slot("details", Some(&item), cx));
         if show("Provider links") {
-            let mut links = div().mt_2().flex().flex_wrap().gap_3();
+            let mut links = div()
+                .mt_2()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .when(centered, |d| d.justify_center());
             for (i, link) in item.external_urls.iter().enumerate() {
                 if let Ok(url) = url::Url::parse(&link.url)
                     && matches!(url.scheme(), "https" | "http")
