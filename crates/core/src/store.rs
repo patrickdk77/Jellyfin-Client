@@ -193,6 +193,7 @@ pub enum Placement {
 pub struct Ui {
     pub scale: u16,
     pub episode_list: bool,
+    pub year_alignment: String,
     pub episode_artwork: EpisodeArtwork,
     pub resume_quick_play: bool,
     pub header: BTreeMap<String, Placement>,
@@ -218,6 +219,7 @@ impl Default for Ui {
         Self {
             scale: 100,
             episode_list: false,
+            year_alignment: "Left".into(),
             episode_artwork: EpisodeArtwork::Still,
             resume_quick_play: true,
             header: BTreeMap::new(),

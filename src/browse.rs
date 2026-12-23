@@ -272,7 +272,32 @@ impl Page {
                     return Ok(content);
                 }
                 let (title, items) = match item.kind.as_str() {
-                    "Series" => ("Seasons", client.seasons(id)?),
+                    "Series" => {
+                        std::thread::scope(|scope| {
+                            let next = scope.spawn(|| client.next_up(Some(id), 1));
+                            let similar = scope.spawn(|| client.similar(id, 16));
+                            let mut seasons = client.seasons(id).unwrap_or_default();
+                            for season in &mut seasons {
+                                season.series_id = Some(id.clone());
+                                season.series_primary_image_tag = item.image_tags.get("Primary").cloned();
+                            }
+                            if let Ok(Ok(items)) = next.join()
+                                && !items.is_empty()
+                            {
+                                content.rows.push(("Next Up".into(), items));
+                            }
+                            if !seasons.is_empty() {
+                                content.rows.push(("Seasons".into(), seasons));
+                            }
+                            if publish(&content)
+                                && let Ok(Ok(items)) = similar.join()
+                                && !items.is_empty()
+                            {
+                                content.rows.push(("More Like This".into(), items));
+                            }
+                        });
+                        return Ok(content);
+                    }
                     "Season" => {
                         let mut episodes = client.episodes(item.series_id.as_deref().unwrap_or_default(), Some(id))?;
                         for episode in &mut episodes {

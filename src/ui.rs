@@ -298,11 +298,40 @@ impl Desktop {
             && let Some(url) = [preference, EpisodeArtwork::Still]
                 .into_iter()
                 .filter_map(|mode| browse::artwork(client, item, wide, mode))
+                .filter(|_| item.kind != "Season" || item.image_tags.contains_key("Primary"))
+                .chain(
+                    (item.kind == "Season")
+                        .then(|| {
+                            let id = item.series_id.as_deref().or(item.parent_id.as_deref())?;
+                            client
+                                .image_url(
+                                    id,
+                                    ImageKind::Primary,
+                                    &ImageOptions {
+                                        max_width: Some(360),
+                                        tag: item.series_primary_image_tag.clone(),
+                                        format: Some("Jpg".into()),
+                                        quality: Some(88),
+                                        ..Default::default()
+                                    },
+                                )
+                                .ok()
+                        })
+                        .flatten(),
+                )
                 .find(|url| !matches!(self.images.get(url), Some(None)))
         {
             frame = self.image_frame(frame, url, false);
         }
-        let played = item.user_data.played;
+        let eligible = item.kind != "Program"
+            && (matches!(item.kind.as_str(), "Season" | "Series" | "BoxSet" | "Folder")
+                || item.media_type == "Book"
+                || (item.media_type == "Video" && item.kind != "TvChannel")
+                || (item.media_type == "Audio" && item.kind == "AudioBook"));
+        let count = item.user_data.unplayed_item_count.filter(|n| eligible && *n > 0);
+        let played = eligible
+            && count.is_none()
+            && (item.user_data.played || item.user_data.played_percentage.is_some_and(|p| p >= 100.));
         if card.is_some() {
             frame = frame.child(
                 div()
@@ -424,23 +453,6 @@ impl Desktop {
             let app = cx.weak_entity();
             let folder = matches!(item.kind.as_str(), "Season" | "Series");
             let selected = self.selected_items.iter().any(|m| m.id == item.id);
-            if played {
-                frame = frame.child(
-                    div()
-                        .absolute()
-                        .bottom_2()
-                        .right_2()
-                        .rounded_full()
-                        .size_6()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc)))
-                        .text_color(white())
-                        .child(Icon::new(IconName::Check).size_4())
-                        .group_hover("media-card", |d| d.invisible()),
-                );
-            }
             if selected {
                 frame = frame.child(
                     div()
@@ -483,19 +495,31 @@ impl Desktop {
                         ),
                 ),
             );
-        } else if played {
+        }
+        if (count.is_some() && self.page != Page::Home) || played {
             frame = frame.child(
                 div()
                     .absolute()
                     .top_2()
                     .right_2()
                     .rounded_full()
-                    .size_6()
+                    .min_w_6()
+                    .h_6()
+                    .px_1()
                     .flex()
                     .items_center()
                     .justify_center()
                     .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc)))
-                    .child("✓"),
+                    .text_xs()
+                    .text_color(white())
+                    .when_else(
+                        count.is_some(),
+                        |d| {
+                            let n = count.unwrap_or_default();
+                            d.child(if n >= 100 { "99+".into() } else { n.to_string() })
+                        },
+                        |d| d.child(Icon::new(IconName::Check).size_4()),
+                    ),
             );
         }
         if !played && let Some(progress) = item.user_data.played_percentage {
@@ -567,6 +591,9 @@ impl Desktop {
             "Ends at",
             "Age rating",
             "Rating",
+            "Directors",
+            "Studios",
+            "Tags",
             "Genres",
             "Description",
             "Provider links",
@@ -995,14 +1022,6 @@ impl Desktop {
                     )
                 })
             })
-            .child(
-                div()
-                    .mt_2()
-                    .text_sm()
-                    .text_color(rgb(0xbebebe))
-                    .when(centered, |d| d.text_center())
-                    .when(show("Genres"), |d| d.child(item.genres.join("  /  "))),
-            )
             .child(self.plugins.slot("details", Some(&item), cx));
         if show("Provider links") {
             let mut links = div()
@@ -1029,61 +1048,44 @@ impl Desktop {
             }
             page = page.child(links);
         }
-        if !item.people.is_empty() {
-            let mut cast = div()
-                .id("cast")
-                .flex()
-                .overflow_x_scroll()
-                .restrict_scroll_to_axis()
-                .gap_4()
-                .py_3();
-            for person in item.people.iter().take(24) {
-                let mut face = div()
-                    .size(rems(6.5))
-                    .rounded_full()
-                    .bg(rgba(0xffffff15))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_2xl();
-                let portrait = person
-                    .primary_image_tag
-                    .as_ref()
-                    .and_then(|tag| self.detail_url(&person.id, tag, ImageKind::Primary, 220));
-                if let Some(url) = portrait
-                    && !matches!(self.images.get(&url), Some(None))
-                {
-                    face = self.image_frame(face.relative(), url, true);
-                } else {
-                    face = face.child(person.name.chars().take(1).collect::<String>());
-                }
-                cast = cast.child(
+        let mut credits = div().flex().flex_col().gap_1().text_sm().mt_3();
+        for (label, values) in [
+            (
+                "Directors",
+                item.people
+                    .iter()
+                    .filter(|person| person.kind == "Director")
+                    .map(|person| person.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            (
+                "Studios",
+                item.studios
+                    .iter()
+                    .map(|studio| studio.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            ("Genres", item.genres.join(", ")),
+            ("Tags", item.tags.join(", ")),
+        ] {
+            if !values.is_empty() && show(label) {
+                credits = credits.child(
                     div()
-                        .w(rems(7.75))
-                        .flex_shrink_0()
                         .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_1()
-                        .child(face)
-                        .child(div().max_w_full().text_ellipsis().text_sm().child(person.name.clone()))
-                        .child(
-                            div()
-                                .max_w_full()
-                                .text_ellipsis()
-                                .text_xs()
-                                .opacity(0.7)
-                                .child(person.role.clone().unwrap_or_else(|| person.kind.clone())),
-                        ),
+                        .gap_3()
+                        .child(div().w_24().flex_shrink_0().opacity(0.72).child(label))
+                        .child(div().min_w_0().flex_1().font_weight(FontWeight::MEDIUM).child(values)),
                 );
             }
-            page = page
-                .child(
-                    self.styles
-                        .apply(div().mt_6().text_xl().child("Cast & Crew"), "sectionTitle"),
-                )
-                .child(cast);
         }
+        page = page.child(
+            div()
+                .flex()
+                .when(centered, |d| d.justify_center())
+                .child(credits.max_w_full()),
+        );
         page
     }
     fn library(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1199,11 +1201,73 @@ impl Desktop {
         if let Some(item) = self.content.item.clone() {
             view = view.child(self.details(item, window, cx))
         }
+        let mut cast_section = None;
+        if let Some(item) = self.content.item.as_ref().filter(|item| !item.people.is_empty()) {
+            let mut cast = div()
+                .id("cast")
+                .flex()
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .gap_4()
+                .py_3();
+            for person in item.people.iter().take(24) {
+                let mut face = div()
+                    .size(rems(6.5))
+                    .rounded_full()
+                    .bg(rgba(0xffffff15))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_2xl();
+                let portrait = person
+                    .primary_image_tag
+                    .as_ref()
+                    .and_then(|tag| self.detail_url(&person.id, tag, ImageKind::Primary, 220));
+                if let Some(url) = portrait
+                    && !matches!(self.images.get(&url), Some(None))
+                {
+                    face = self.image_frame(face.relative(), url, true);
+                } else {
+                    face = face.child(person.name.chars().take(1).collect::<String>());
+                }
+                cast = cast.child(
+                    div()
+                        .w(rems(7.75))
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_1()
+                        .child(face)
+                        .child(div().max_w_full().text_ellipsis().text_sm().child(person.name.clone()))
+                        .child(
+                            div()
+                                .max_w_full()
+                                .text_ellipsis()
+                                .text_xs()
+                                .opacity(0.7)
+                                .child(person.role.clone().unwrap_or_else(|| person.kind.clone())),
+                        ),
+                );
+            }
+            cast_section = Some(
+                div()
+                    .child(
+                        self.styles
+                            .apply(div().mt_6().text_xl().child("Cast & Crew"), "sectionTitle"),
+                    )
+                    .child(cast),
+            );
+        }
         let rows = std::mem::take(&mut self.content.rows);
         let settings = self.store.get();
         let previous_rows = self.shelves.len();
         self.shelves.resize_with(rows.len(), ScrollHandle::new);
         for (index, (name, items)) in rows.iter().enumerate() {
+            let recommendations = name == "More Like This" && self.content.item.is_some();
+            if recommendations {
+                view = view.children(cast_section.take());
+            }
             let home = self.page == Page::Home;
             let library = home && index == 0;
             let season_row =
@@ -1230,7 +1294,7 @@ impl Desktop {
             let width = ((area + 14.) / cols - 14.).floor();
             let image_width = if list { (area * 0.34).clamp(80., 320.) } else { width };
             let mut row = div().id(("row", index)).flex().gap(rems(0.875)).py_2().when_else(
-                home || season_row,
+                home || season_row || recommendations,
                 |d| {
                     d.overflow_x_scroll()
                         .restrict_scroll_to_axis()
@@ -1349,6 +1413,8 @@ impl Desktop {
                                 }
                             })
                             .when_some(sub, |el, subtitle| {
+                                let year_caption = item.kind != "Episode"
+                                    && item.production_year.is_some_and(|year| year.to_string() == subtitle);
                                 let label = self.styles.apply(
                                     div()
                                         .text_sm()
@@ -1357,6 +1423,15 @@ impl Desktop {
                                         .child(subtitle),
                                     "card > cardBox > cardText cardText-secondary",
                                 );
+                                let label = if year_caption {
+                                    match settings.ui.year_alignment.as_str() {
+                                        "Center" => label.text_center(),
+                                        "Right" => label.text_right(),
+                                        _ => label.text_left(),
+                                    }
+                                } else {
+                                    label
+                                };
                                 if links[1] {
                                     el.child(Self::series_link(label, item, true, cx))
                                 } else {
@@ -1390,7 +1465,7 @@ impl Desktop {
                     "sectionTitle",
                 ),
             );
-            if (home || season_row) && items.len() > cols as usize {
+            if (home || season_row || recommendations) && items.len() > cols as usize {
                 for (id, glyph, direction) in [("previous", "\u{e76b}", 1.), ("next", "\u{e76c}", -1.)] {
                     let handle = self.shelves[index].clone();
                     heading = heading.child(icon(id, glyph).h_8().on_click(cx.listener(move |_, _, _, cx| {
@@ -1404,6 +1479,7 @@ impl Desktop {
                 .child(heading)
                 .child(self.styles.apply(row, "verticalSection > itemsContainer"));
         }
+        view = view.children(cast_section);
         self.content.rows = rows;
         if self.offset > 0 || self.content.more {
             let mut pager = div().flex().gap_3().mt_4();
@@ -2017,6 +2093,19 @@ impl Render for Desktop {
                                             .justify_between()
                                             .child(div().text_sm().opacity(0.8).child("Cards per row"))
                                             .child(layout),
+                                    )
+                                    .child(
+                                        Self::media_selector(
+                                            "Year alignment",
+                                            ["Left", "Center", "Right"]
+                                                .into_iter()
+                                                .map(|v| (v.to_owned(), v.to_owned()))
+                                                .collect(),
+                                            settings.ui.year_alignment.clone(),
+                                            |app, value| app.store.update(|s| s.ui.year_alignment = value),
+                                            cx,
+                                        )
+                                        .justify_between(),
                                     )
                                     .child(
                                         Self::media_selector(
