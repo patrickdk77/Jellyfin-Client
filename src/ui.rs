@@ -9,7 +9,7 @@ use gpui_kit::component::{
 };
 use jfc_core::api::{ImageKind, ImageOptions};
 use jfc_core::skip::SkipMode;
-use jfc_core::store::{EpisodeArtwork, Normalization, OriginalTitle, Placement, SubtitleMode};
+use jfc_core::store::{EpisodeArtwork, Normalization, OriginalTitle, Placement, Screensaver, SubtitleMode};
 
 use gpui_kit::assets::IconName;
 
@@ -3664,10 +3664,10 @@ impl Render for Desktop {
                                 }),
                             #[cfg(target_os = "android")]
                             Keys => panel.child(self.key_settings(cx)),
-                            #[cfg(not(target_os = "android"))]
-                            Display => panel.child(div().text_2xl().mb_3().child("Display")).when(
-                                super::window::can_stay_on_top(window),
-                                |d| {
+                            Display => {
+                                let panel = panel.child(div().text_2xl().mb_3().child("Display"));
+                                #[cfg(not(target_os = "android"))]
+                                let panel = panel.when(super::window::can_stay_on_top(window), |d| {
                                     d.child(
                                         Self::media_selector(
                                             "Always on top",
@@ -3678,8 +3678,53 @@ impl Render for Desktop {
                                         )
                                         .justify_between(),
                                     )
-                                },
-                            ),
+                                });
+                                panel
+                                    .child(
+                                        Self::media_selector(
+                                            "Screensaver",
+                                            vec![
+                                                (Screensaver::None, "None".into()),
+                                                (Screensaver::Backdrops, "Backdrops".into()),
+                                                (Screensaver::Logo, "Logo".into()),
+                                            ],
+                                            settings.ui.screensaver,
+                                            |app, value| app.store.update(|s| s.ui.screensaver = value),
+                                            cx,
+                                        )
+                                        .justify_between(),
+                                    )
+                                    .when(settings.ui.screensaver != Screensaver::None, |d| {
+                                        d.child(
+                                            Self::media_selector(
+                                                "Start screensaver after",
+                                                [1, 3, 5, 10, 15, 30]
+                                                    .map(|n| {
+                                                        (n * 60, format!("{n} minute{}", if n == 1 { "" } else { "s" }))
+                                                    })
+                                                    .to_vec(),
+                                                settings.ui.screensaver_time,
+                                                |app, value| app.store.update(|s| s.ui.screensaver_time = value),
+                                                cx,
+                                            )
+                                            .justify_between(),
+                                        )
+                                    })
+                                    .when(settings.ui.screensaver == Screensaver::Backdrops, |d| {
+                                        d.child(
+                                            Self::media_selector(
+                                                "Change picture every",
+                                                [5, 10, 15, 30, 60].map(|n| (n, format!("{n} seconds"))).to_vec(),
+                                                settings.ui.backdrop_screensaver_interval,
+                                                |app, value| {
+                                                    app.store.update(|s| s.ui.backdrop_screensaver_interval = value)
+                                                },
+                                                cx,
+                                            )
+                                            .justify_between(),
+                                        )
+                                    })
+                            }
                             Header => {
                                 let mut panel = panel.child(div().text_2xl().mb_3().child("Header"));
                                 for &(label, glyph, default) in SHORTCUTS {
@@ -3805,7 +3850,6 @@ impl Render for Desktop {
                         .when(!narrow, |d| d.flex_col().w(rems(sidebar_width)).overflow_y_scroll());
                     for (section, label) in [
                         (Profile, "Profile"),
-                        #[cfg(not(target_os = "android"))]
                         (Display, "Display"),
                         (Header, "Header"),
                         (Playback, "Playback"),
@@ -3890,7 +3934,7 @@ impl Render for Desktop {
             .children(self.plugins.dialog(cx));
         #[cfg(target_os = "android")]
         let root = root.child(self.ring(cx));
-        root
+        root.child(self.screensaver_view(window, cx))
     }
 }
 

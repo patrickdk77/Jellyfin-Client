@@ -551,6 +551,10 @@ impl Video {
         }
     }
 
+    pub fn showing_video(&self) -> bool {
+        self.track.is_none() && !self.player.state().paused
+    }
+
     pub fn hide(&self) {
         self.player.set_paused(true);
         #[cfg(windows)]

@@ -208,6 +208,14 @@ pub enum EpisodeArtwork {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Screensaver {
+    #[default]
+    None,
+    Backdrops,
+    Logo,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OriginalTitle {
     #[default]
     Original,
@@ -252,6 +260,9 @@ pub struct Ui {
     pub reader_font_size: u16,
     pub window: Option<WindowBounds>,
     pub always_on_top: bool,
+    pub screensaver: Screensaver,
+    pub screensaver_time: u64,
+    pub backdrop_screensaver_interval: u64,
     pub keys: BTreeMap<String, String>,
     #[serde(flatten)]
     pub other: Map<String, Value>,
@@ -286,6 +297,9 @@ impl Default for Ui {
             reader_font_size: 18,
             window: None,
             always_on_top: false,
+            screensaver: Screensaver::None,
+            screensaver_time: 180,
+            backdrop_screensaver_interval: 5,
             keys: BTreeMap::new(),
             other: Map::new(),
         }

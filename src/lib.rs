@@ -19,6 +19,7 @@ mod player;
 mod plugins;
 mod reader;
 mod remote;
+mod screensaver;
 mod styles;
 mod subtitles;
 mod syncplay;
@@ -93,7 +94,6 @@ enum SettingsSection {
     Themes,
     Plugins,
     Home,
-    #[cfg(not(target_os = "android"))]
     Display,
     #[cfg(target_os = "android")]
     Keys,
@@ -167,6 +167,9 @@ struct Desktop {
     generation: Arc<std::sync::atomic::AtomicUsize>,
     bounds: Option<(std::time::Instant, WindowBounds)>,
     maximize: bool,
+    screensaver: Option<screensaver::Showing>,
+    idle: std::time::Instant,
+    pointer: Option<Point<Pixels>>,
     #[cfg(not(target_os = "android"))]
     on_top: bool,
 }
@@ -319,6 +322,7 @@ impl Desktop {
                         }
                         app.sync_events(window, cx);
                         app.remember_window(window);
+                        app.screensaver_tick(window, cx);
                         if app.watching() && !watching {
                             app.focus.focus(window, cx);
                         }
@@ -440,17 +444,26 @@ impl Desktop {
             generation,
             bounds: None,
             maximize: settings.ui.window.is_some_and(|window| window.maximized),
+            screensaver: None,
+            idle: std::time::Instant::now(),
+            pointer: None,
             #[cfg(not(target_os = "android"))]
             on_top: false,
         };
-        #[cfg(target_os = "android")]
-        {
-            let this = cx.weak_entity();
-            cx.intercept_keystrokes(move |event, window, cx| {
-                let _ = this.update(cx, |app, cx| app.press(&event.keystroke, window, cx));
-            })
-            .detach();
-        }
+        let this = cx.weak_entity();
+        cx.intercept_keystrokes(move |_event, _window, cx| {
+            let _ = this.update(cx, |app, cx| {
+                let woke = app.wake(cx);
+                if woke {
+                    cx.stop_propagation();
+                }
+                #[cfg(target_os = "android")]
+                if !woke {
+                    app.press(&_event.keystroke, _window, cx);
+                }
+            });
+        })
+        .detach();
         #[cfg(any(windows, target_os = "linux"))]
         if update::KEY.is_some_and(|key| !key.is_empty()) {
             let check = cx.background_spawn(async { update::Update::check().ok().flatten() });
