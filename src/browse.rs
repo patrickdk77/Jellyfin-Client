@@ -126,7 +126,8 @@ impl Page {
                 })?;
             }
             Self::Details(id) => {
-                let item = client.item(id)?;
+                let mut item = client.item(id)?;
+                item.overview = item.overview.take().map(overview_text);
                 content.item = Some(item.clone());
                 if !publish(&content) {
                     return Ok(content);
@@ -193,6 +194,44 @@ impl Page {
     }
 }
 
+fn overview_text(source: String) -> String {
+    use html5ever::{QualName, local_name, namespace_url, ns, parse_fragment, tendril::TendrilSink};
+    use markup5ever_rcdom::{NodeData, RcDom};
+
+    if !source.contains(['<', '&']) {
+        return source;
+    }
+    let context = QualName::new(None, ns!(html), local_name!("div"));
+    let dom = parse_fragment(RcDom::default(), Default::default(), context, vec![]).one(source);
+    let mut text = String::new();
+    let mut pending = vec![Some(dom.document.clone())];
+    while let Some(entry) = pending.pop() {
+        let Some(node) = entry else {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            continue;
+        };
+        match &node.data {
+            NodeData::Text { contents } => text.push_str(&contents.borrow()),
+            NodeData::Element { name, .. } => match name.local.as_ref() {
+                "script" | "style" | "template" | "noscript" | "title" => continue,
+                "br" => text.push('\n'),
+                "p" | "div" | "li" | "blockquote" | "hr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                    if !text.is_empty() && !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    pending.push(None);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        pending.extend(node.children.borrow().iter().rev().cloned().map(Some));
+    }
+    text.trim().to_owned()
+}
+
 pub fn artwork(client: &Client, item: &Item, wide: bool) -> Option<String> {
     let (id, kind, tag) = if !wide
         && item.kind == "Episode"
@@ -228,6 +267,22 @@ pub fn artwork(client: &Client, item: &Item, wide: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_preserves_line_breaks_and_readable_text() {
+        assert_eq!(
+            overview_text("Story<br>Source: Dark Horse<BR />Note: A &amp; B<br/><br>End".into()),
+            "Story\nSource: Dark Horse\nNote: A & B\n\nEnd"
+        );
+        assert_eq!(
+            overview_text(
+                "<p><b>One</b> &#38; <a href='/'>two</a></p><div>Three</div><script>hidden</script><style>css</style>"
+                    .into()
+            ),
+            "One & two\nThree"
+        );
+        assert_eq!(overview_text("1 < 2\nTom & Jerry".into()), "1 < 2\nTom & Jerry");
+    }
 
     #[test]
     fn library_filter_applies_across_pages() {
