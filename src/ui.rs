@@ -1479,9 +1479,15 @@ impl Desktop {
                     .mt_4()
                     .flex()
                     .gap_2()
+                    .child(button("tv-guide", "TV Guide").on_click(cx.listener(|app, _, _, cx| {
+                        app.go(
+                            Page::Guide(jiff::Timestamp::now().as_second().div_euclid(1800) * 1800),
+                            cx,
+                        )
+                    })))
                     .child(
-                        button("tv-guide", "TV Guide")
-                            .on_click(cx.listener(|app, _, _, cx| app.open_server_window("TV Guide", cx))),
+                        button("recordings", "Recordings")
+                            .on_click(cx.listener(|app, _, _, cx| app.go(Page::Recordings, cx))),
                     )
                     .child(button("tv-reload", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx)))),
             );
@@ -2918,6 +2924,7 @@ impl Render for Desktop {
                             .child(div().flex().justify_center().child(panel))
                             .into_any_element()
                     }
+                    (Page::Guide(time), _) => self.guide(*time, cx),
                     (Page::Custom(route), _) => div()
                         .id("custom-page")
                         .size_full()

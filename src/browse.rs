@@ -7,6 +7,8 @@ pub enum Page {
     Favorites,
     Playlists,
     LiveTv,
+    Guide(i64),
+    Recordings,
     Search(String),
     Library(String, String, LibraryOptions),
     Details(String),
@@ -181,6 +183,7 @@ pub struct Content {
     pub item: Option<Item>,
     pub romaji: Option<String>,
     pub rows: Vec<(String, Vec<Item>)>,
+    pub programs: Vec<Item>,
     pub total: usize,
     pub more: bool,
 }
@@ -223,6 +226,8 @@ impl Page {
             Self::Favorites => "favorites",
             Self::Playlists => "playlists",
             Self::LiveTv => "live-tv",
+            Self::Guide(_) => "guide",
+            Self::Recordings => "recordings",
             Self::Search(_) => "search",
             Self::Library(..) => "library",
             Self::Details(_) => "details",
@@ -409,6 +414,27 @@ impl Page {
                 if !items.is_empty() {
                     content.rows.push((title.into(), items))
                 }
+            }
+            Self::Guide(time) => {
+                let page = client.live_channels(&ItemsQuery {
+                    start,
+                    limit: Some(12),
+                    ..Default::default()
+                })?;
+                content.total = page.total_record_count as usize;
+                content.more = !page.items.is_empty() && start + page.items.len() < content.total;
+                let ids = page.items.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+                content.rows.push(("Channels".into(), page.items));
+                if !ids.is_empty() && publish(&content) {
+                    let from = jiff::Timestamp::from_second(*time).unwrap();
+                    let until = jiff::Timestamp::from_second(*time + 10800).unwrap();
+                    content.programs = client.live_programs(&ids, &from.to_string(), &until.to_string())?;
+                }
+            }
+            Self::Recordings => {
+                let page = client.recordings(start)?;
+                content.more = !page.items.is_empty() && start + page.items.len() < page.total_record_count as usize;
+                content.rows.push(("Recordings".into(), page.items));
             }
             Self::LiveTv => {
                 let page = client.live_channels(&ItemsQuery {

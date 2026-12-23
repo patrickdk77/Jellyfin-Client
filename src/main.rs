@@ -2,6 +2,7 @@
 
 mod browse;
 mod cache;
+mod guide;
 mod media;
 mod player;
 mod plugins;

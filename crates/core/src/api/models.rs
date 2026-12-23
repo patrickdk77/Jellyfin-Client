@@ -46,6 +46,7 @@ model! {
         enable_content_deletion: bool,
         enable_content_downloading: bool,
         enable_live_tv_access: bool,
+        enable_live_tv_management: bool,
         sync_play_access: String,
         enable_media_playback: bool,
         enable_video_playback_transcoding: bool,

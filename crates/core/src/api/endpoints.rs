@@ -845,6 +845,39 @@ impl Client {
             .map(drop)
     }
 
+    pub fn recordings(&self, start: usize) -> Result<ItemsPage> {
+        self.page(
+            "LiveTv/Recordings",
+            &ItemsQuery {
+                start,
+                limit: Some(60),
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn record_program(&self, id: &str, series: bool) -> Result<()> {
+        let defaults: Value = self.get("LiveTv/Timers/Defaults", &[("programId", id)])?;
+        if !defaults.is_object() {
+            return Err(Error::Refused("Recording defaults unavailable".into()));
+        }
+        self.call(
+            Method::POST,
+            if series { "LiveTv/SeriesTimers" } else { "LiveTv/Timers" },
+            &[],
+            Some(&defaults),
+        )
+        .map(drop)
+    }
+
+    pub fn cancel_recording(&self, id: &str) -> Result<()> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err(Error::Refused("Invalid recording ID".into()));
+        }
+        self.call(Method::DELETE, &format!("LiveTv/Timers/{id}"), &[], None)
+            .map(drop)
+    }
+
     pub fn live_channels(&self, query: &ItemsQuery) -> Result<ItemsPage> {
         self.page("LiveTv/Channels", query)
     }

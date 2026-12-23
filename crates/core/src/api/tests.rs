@@ -579,3 +579,35 @@ fn certificates_must_match_the_host() {
         assert!(matches!(client.public_info(), Err(Error::Unreachable { .. })), "{host}");
     }
 }
+
+#[test]
+fn guide_and_recording_requests_preserve_server_defaults() {
+    let (base, log) = fake_server(|line, _| {
+        if line.contains("/Timers/Defaults") {
+            return reply("200 OK", r#"{"ProgramId":"p","PrePaddingSeconds":20}"#);
+        }
+        if line.starts_with("GET") {
+            return reply("200 OK", r#"{"Items":[{"Id":"p","ChannelId":"c","TimerId":"t"}]}"#);
+        }
+        reply("204 No Content", "")
+    });
+    let client = signed_in(&base);
+    let programs = client.live_programs(&["c".into()], "start", "end").unwrap();
+    assert_eq!(programs[0].raw["TimerId"], "t");
+    client.record_program("p", false).unwrap();
+    client.record_program("p", true).unwrap();
+    client.cancel_recording("t").unwrap();
+    assert!(client.cancel_recording("../bad").is_err());
+    client.recordings(60).unwrap();
+    let calls = log.lock().unwrap();
+    assert!(
+        calls[0].contains("channelIds=c")
+            && calls[0].contains("minEndDate=start")
+            && calls[0].contains("maxStartDate=end")
+    );
+    assert!(calls[1].contains("Defaults?programId=p"));
+    assert!(calls[2].starts_with("POST /stable/LiveTv/Timers ") && calls[2].contains(r#""PrePaddingSeconds":20"#));
+    assert!(calls[4].starts_with("POST /stable/LiveTv/SeriesTimers "));
+    assert!(calls[5].starts_with("DELETE /stable/LiveTv/Timers/t "));
+    assert!(calls[6].contains("startIndex=60"));
+}
