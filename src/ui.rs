@@ -1,5 +1,9 @@
 use super::*;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::{
+    button::Button,
+    input::Input,
+    menu::{DropdownMenu, PopupMenuItem},
+};
 use jfc_core::api::{ImageKind, ImageOptions};
 
 pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
@@ -39,13 +43,22 @@ fn icon(id: &'static str, glyph: &'static str) -> Stateful<Div> {
         .bg(transparent_black())
 }
 
-fn brand() -> Div {
-    let logo = Image::from_bytes(ImageFormat::Svg, include_bytes!("../assets/jellyfin.svg").to_vec());
+fn brand(window: &mut Window, cx: &mut App) -> Div {
+    let side = (f32::from(window.rem_size()) * 2.25 * window.scale_factor()).round() as i32;
+    let logo = window.use_keyed_state(("brand", side as usize), cx, move |_, cx| {
+        let renderer = cx.svg_renderer();
+        let svg = renderer
+            .parse_svg(include_bytes!("../assets/jellyfin.svg"))
+            .expect("Jellyfin SVG");
+        renderer
+            .render_parsed(&svg, SvgSize::ExactSize(size(DevicePixels(side), DevicePixels(side))))
+            .expect("Jellyfin icon")
+    });
     div()
         .flex()
         .items_center()
         .gap_2()
-        .child(img(Arc::new(logo)).size_9())
+        .child(img(logo.read(cx).clone()).size_9())
         .child("Jellyfin")
         .text_2xl()
         .font_weight(FontWeight::LIGHT)
@@ -74,7 +87,7 @@ impl Desktop {
 
     fn image_frame(&self, frame: Div, url: String, round: bool) -> Div {
         match self.images.get(&url) {
-            Some(Some(image)) => frame.child(
+            Some(Some(image)) => frame.bg(transparent_black()).child(
                 img(image.clone())
                     .size_full()
                     .rounded_md()
@@ -128,7 +141,8 @@ impl Desktop {
             .size_full()
             .bg(rgb(0x252a31))
             .overflow_hidden()
-            .rounded_md();
+            .rounded_md()
+            .when(self.styles.elegant, |d| d.rounded_xl());
 
         if let Some(client) = &self.client
             && let Some(url) = browse::artwork(client, item, wide)
@@ -227,6 +241,8 @@ impl Desktop {
                 );
             }
             if let Some(selected) = selected {
+                let mut choices = Vec::new();
+                let mut current = String::new();
                 for (i, source) in versions.iter().enumerate() {
                     let id = source.id.clone();
                     let label = if source.name.trim().is_empty()
@@ -236,18 +252,35 @@ impl Desktop {
                     } else {
                         source.name.clone()
                     };
-                    actions = actions.child(
-                        button(("version", i), label)
-                            .max_w_full()
-                            .truncate()
-                            .when(centered, |d| d.rounded_full())
-                            .when(selected.id == id, |d| self.styles.accent(d.bg(rgb(0x007da5))))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.selected_source = Some(id.clone());
-                                cx.notify();
-                            })),
-                    );
+                    if selected.id == id {
+                        current = label.clone();
+                    }
+                    choices.push((label, selected.id == id, id));
                 }
+                let app = cx.weak_entity();
+                actions = actions.child(
+                    Button::new("media-version")
+                        .h_10()
+                        .max_w(rems(18.))
+                        .label(current)
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |menu, _, _| {
+                            let mut menu = menu.scrollable(true);
+                            for (label, checked, id) in &choices {
+                                let app = app.clone();
+                                let id = id.clone();
+                                menu = menu.item(PopupMenuItem::new(label.clone()).checked(*checked).on_click(
+                                    move |_, _, cx| {
+                                        let _ = app.update(cx, |app, cx| {
+                                            app.selected_source = Some(id.clone());
+                                            cx.notify();
+                                        });
+                                    },
+                                ));
+                            }
+                            menu
+                        }),
+                );
             }
         }
         for (favorite, active, label) in [
@@ -359,10 +392,20 @@ impl Desktop {
         if let Some(image) = logo {
             info = info.child(
                 div()
+                    .relative()
+                    .flex_shrink_0()
+                    .overflow_hidden()
                     .w(rems(22.5))
                     .max_w_full()
                     .h(rems(9.375))
-                    .child(img(image).size_full().object_fit(ObjectFit::Contain)),
+                    .child(
+                        img(image)
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .aspect_ratio(2.4)
+                            .object_fit(ObjectFit::Contain),
+                    ),
             );
         } else {
             info = info.children(item.series_name.clone()).child(
@@ -807,7 +850,7 @@ impl Render for Desktop {
                     .when(!self.history.is_empty(), |d| {
                         d.child(icon("back", "\u{e72b}").on_click(cx.listener(|app, _, _, cx| app.back(cx))))
                     })
-                    .when(!compact, |d| d.child(brand()));
+                    .when(!compact, |d| d.child(brand(window, cx)));
                 let mut tabs = div().flex().items_center().gap_2();
                 for (label, page) in [
                     ("Home", Page::Home),
@@ -993,7 +1036,7 @@ impl Render for Desktop {
                     .w(rems(22.1875))
                     .max_w_full()
                     .gap_4()
-                    .child(div().flex().justify_center().mb_5().child(brand()));
+                    .child(div().flex().justify_center().mb_5().child(brand(window, cx)));
                 for (label, input) in [
                     ("Server", &self.address),
                     ("Username", &self.username),
