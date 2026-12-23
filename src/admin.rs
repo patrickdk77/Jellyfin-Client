@@ -5,6 +5,7 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     input::{Input, Textarea, TextareaState},
     popover::Popover,
+    progress::Progress,
 };
 use jfc_core::api::AdminEditor;
 use serde_json::Value;
@@ -39,6 +40,72 @@ const SECTIONS: &[&str] = &[
 ];
 
 impl Desktop {
+    pub(super) fn library_scan(&mut self, start: bool, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        if self.scanning {
+            return;
+        }
+        self.scanning = start;
+        self.scan_task = Some(cx.spawn(async move |this, cx| {
+            let mut pending = start;
+            let mut retries = if start { 5 } else { 0 };
+            loop {
+                let client = client.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        if pending {
+                            client.admin_action("Scan libraries", "", "")?;
+                        }
+                        client.request("GET", "ScheduledTasks", &[], None)
+                    })
+                    .await;
+                pending = false;
+                let task = result
+                    .as_ref()
+                    .ok()
+                    .and_then(Value::as_array)
+                    .and_then(|tasks| tasks.iter().find(|task| task["Key"] == "RefreshLibrary"));
+                let running = task.is_some_and(|task| matches!(task["State"].as_str(), Some("Running" | "Cancelling")));
+                if running {
+                    retries = 0;
+                } else if retries > 0 && result.is_ok() {
+                    retries -= 1;
+                } else {
+                    let _ = this.update(cx, |app, cx| {
+                        app.scan_task = None;
+                        app.scanning = false;
+                        app.scan_progress = None;
+                        if let Err(error) = &result
+                            && start
+                        {
+                            app.notice = error.to_string();
+                        } else if task.is_none() && start {
+                            app.notice = "Scan progress unavailable".into();
+                        }
+                        cx.notify();
+                    });
+                    break;
+                }
+                let percent = task
+                    .and_then(|t| t["CurrentProgressPercentage"].as_f64())
+                    .filter(|_| running)
+                    .map(|n| n.clamp(0., 100.) as f32);
+                if this
+                    .update(cx, |app, cx| {
+                        app.scanning = true;
+                        app.scan_progress = percent;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+        }));
+        cx.notify();
+    }
+
     pub(super) fn admin(&self, section: &'static str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.policy.is_administrator {
             return div().child("Administrator access required").into_any_element();
@@ -206,7 +273,27 @@ impl Desktop {
             .flex_wrap()
             .gap_2()
             .items_center()
-            .child(div().text_2xl().flex_1().child(section))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().text_2xl().child(section))
+                    .when(section == "Libraries" && self.scanning, |d| {
+                        d.child(
+                            Progress::new("scan-progress")
+                                .accessibility_label("Library scan")
+                                .w(rems(12.))
+                                .color(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc)))
+                                .loading(self.scan_progress.is_none())
+                                .value(self.scan_progress.unwrap_or_default()),
+                        )
+                        .when_some(self.scan_progress, |d, n| {
+                            d.child(div().text_sm().child(format!("{n:.0}%")))
+                        })
+                    }),
+            )
             .child(button("refresh-admin", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx))));
         if section == "Overview" && !self.loading {
             for action in ["Restart server", "Shut down server"] {
@@ -241,9 +328,11 @@ impl Desktop {
             tools = tools.child(button("new-library", "Add library").on_click(
                 cx.listener(|app, _, _, cx| app.go(Page::Editor(AdminEditor::NewLibrary, "New library".into()), cx)),
             ));
-            tools = tools.child(button("scan", "Scan libraries").on_click(cx.listener(|app, _, _, cx| {
-                app.server_action(cx, |client| client.admin_action("Scan libraries", "", ""))
-            })));
+            if !self.scanning {
+                tools = tools.child(button("scan", "Scan libraries").on_click(cx.listener(|app, _, _, cx| {
+                    app.library_scan(true, cx);
+                })));
+            }
         }
         let generation = self.generation.load(std::sync::atomic::Ordering::Relaxed);
         let mut view = div()

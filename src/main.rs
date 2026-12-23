@@ -113,6 +113,9 @@ struct Desktop {
     loading: bool,
     quick_code: Option<String>,
     request: Option<Task<()>>,
+    scan_task: Option<Task<()>>,
+    scanning: bool,
+    scan_progress: Option<f32>,
     shelves: Vec<ScrollHandle>,
     cache_dir: Arc<std::path::PathBuf>,
     images: HashMap<String, Option<Arc<Image>>>,
@@ -314,6 +317,9 @@ impl Desktop {
             loading: false,
             quick_code: None,
             request: None,
+            scan_task: None,
+            scanning: false,
+            scan_progress: None,
             shelves: Vec::new(),
             cache_dir: Default::default(),
             images: HashMap::new(),
@@ -520,6 +526,9 @@ impl Desktop {
         self.selected_audio = None;
         self.selected_subtitle = None;
         self.request = None;
+        self.scan_task = None;
+        self.scanning = false;
+        self.scan_progress = None;
         self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.client.is_none()
             || self.images.len() > 300
@@ -610,6 +619,9 @@ impl Desktop {
                                     });
                                 }
                                 app.content = content;
+                                if done && app.page == Page::Admin("Libraries") {
+                                    app.library_scan(false, cx);
+                                }
                             }
                             Err(e) => app.notice = e.to_string(),
                         }
