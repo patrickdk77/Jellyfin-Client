@@ -17,6 +17,7 @@ mod metadata;
 mod photos;
 mod player;
 mod plugins;
+mod reader;
 mod remote;
 mod styles;
 mod subtitles;
@@ -109,6 +110,7 @@ struct Desktop {
     download: Option<media::Download>,
     video: Option<Video>,
     photos: Option<photos::Photos>,
+    reader: Option<reader::Reader>,
     theme_song: Option<(String, Player, Relay)>,
     home_sync: Option<Task<()>>,
     home_serial: usize,
@@ -321,6 +323,7 @@ impl Desktop {
         .detach();
         cx.on_release(|app, cx| {
             let mut reports = Vec::from_iter(app.reported.take());
+            reports.extend(app.reader.take().and_then(reader::Reader::finish));
             let video = app.video.take();
             if let Some(video) = &video {
                 video.hide();
@@ -331,7 +334,8 @@ impl Desktop {
             let home = home.map(|sync| sync.with_timeout(REPORT_WAIT, cx.background_executor()));
             cx.spawn(async move |cx| {
                 for reported in reports {
-                    let _ = reported.recv_async().await;
+                    let reported = reported.recv_async();
+                    let _ = reported.with_timeout(REPORT_WAIT, cx.background_executor()).await;
                 }
                 if let Some(home) = home {
                     let _ = home.await;
@@ -357,6 +361,7 @@ impl Desktop {
             download: None,
             video: None,
             photos: None,
+            reader: None,
             theme_song: None,
             home_sync: None,
             home_serial: 0,
@@ -574,6 +579,7 @@ impl Desktop {
 
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         self.close_photos(cx);
+        self.close_reader(cx);
         if page == Page::Home {
             self.history.clear()
         } else if self.page != page {
@@ -586,6 +592,7 @@ impl Desktop {
 
     fn back(&mut self, cx: &mut Context<Self>) {
         self.close_photos(cx);
+        self.close_reader(cx);
         (self.page, self.offset) = self.history.pop().unwrap_or((Page::Home, 0));
         self.reload(cx);
     }
@@ -644,6 +651,7 @@ impl Desktop {
         if self.client.is_none() {
             self.download = None;
             self.close_photos(cx);
+            self.close_reader(cx);
         }
         self.selected_source = None;
         self.selected_audio = None;
@@ -714,7 +722,7 @@ impl Desktop {
                 return;
             }
             if let Some(reported) = reported {
-                let _ = reported.recv();
+                let _ = reported.recv_timeout(REPORT_WAIT);
             }
             let result = page.load(&client, offset, &sections, |content| {
                 if cached {
@@ -962,6 +970,7 @@ impl Desktop {
         let Some(client) = self.client.clone() else { return };
         self.theme_song = None;
         self.close_photos(cx);
+        self.close_reader(cx);
         if self.video.is_none() {
             match Video::new(window, self.store.clone(), cx) {
                 Ok(video) => self.video = Some(video),
@@ -1034,7 +1043,12 @@ gpui_kit::assets::icon_assets!(
         Pencil,
         FileSearch,
         Image,
-        MicVocal
+        MicVocal,
+        ArrowLeftRight,
+        Columns2,
+        TableOfContents,
+        AArrowDown,
+        AArrowUp
     ]
 );
 

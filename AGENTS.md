@@ -26,7 +26,7 @@ Some older settings are still local only. Move one when you work on it, in its o
 ## Before you send a change
 
 ```sh
-cargo fmt --check -p jellyfin-client -p jfc-core -p jfc-css -p jfc-plugins -p jfc-secret
+cargo fmt --check -p jellyfin-client -p jfc-books -p jfc-core -p jfc-css -p jfc-plugins -p jfc-secret
 cargo test --workspace
 cargo clippy --workspace --all-targets
 ```

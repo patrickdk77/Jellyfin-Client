@@ -668,6 +668,7 @@ impl Page {
                         let items: fn(&Client) -> Result<Vec<Item>> = match section {
                             "resume" => |client| client.resume("Video", 16),
                             "resume_audio" => |client| client.resume("Audio", 16),
+                            "resume_book" => |client| client.resume("Book", 16),
                             "live_tv" => |client| {
                                 let mut channels = client
                                     .live_channels(&ItemsQuery {
@@ -1654,7 +1655,7 @@ mod tests {
         );
         assert_eq!(
             rows,
-            "My Media, Active Recordings, Continue Watching, Continue Listening, On Now, Latest A, Latest D"
+            "My Media, Active Recordings, Continue Watching, Continue Listening, Continue Reading, On Now, Latest A, Latest D"
         );
     }
 

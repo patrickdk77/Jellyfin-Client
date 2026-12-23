@@ -830,10 +830,11 @@ impl Desktop {
             .as_ref()
             .and_then(|id| item.media_sources.iter().find(|s| s.id == *id))
             .or_else(|| item.media_sources.first());
-        if let Some(duration) = selected
-            .and_then(|s| s.run_time_ticks)
-            .map(|v| v as f64 / 10_000_000.)
-            .or_else(|| item.duration())
+        if item.media_type != "Book"
+            && let Some(duration) = selected
+                .and_then(|s| s.run_time_ticks)
+                .map(|v| v as f64 / 10_000_000.)
+                .or_else(|| item.duration())
         {
             if show("Runtime") {
                 meta.push(format!("{} min", (duration / 60.).round() as u64))
@@ -1002,6 +1003,37 @@ impl Desktop {
                 )),
             );
         }
+        let path = item.raw.get("Path").and_then(|path| path.as_str());
+        if item.media_type == "Book" && path.is_none_or(jfc_books::can_read) {
+            let started = item.resume_position() > 0.;
+            for restart in [false, true] {
+                if restart && !started {
+                    continue;
+                }
+                let media = item.clone();
+                let label = if restart {
+                    "Start over"
+                } else if started {
+                    "Continue"
+                } else {
+                    "Read"
+                };
+                let icon = if restart {
+                    IconName::RotateCw
+                } else {
+                    IconName::BookOpen
+                };
+                actions = actions.child(
+                    action(label, icon, label)
+                        .when(!restart, |d| {
+                            self.styles.accent(d.bg(rgb(0x007da5)).text_color(white()))
+                        })
+                        .on_click(
+                            cx.listener(move |app, _, window, cx| app.open_reader(media.clone(), restart, window, cx)),
+                        ),
+                );
+            }
+        }
         if item.kind == "Photo" {
             let media = item.clone();
             actions = actions.child(action("View", IconName::Image, "View").on_click(cx.listener(
@@ -1063,6 +1095,7 @@ impl Desktop {
         let app = cx.weak_entity();
         let folder = matches!(item.kind.as_str(), "Season" | "Series" | "Playlist" | "MusicAlbum");
         let stream_info = matches!(item.kind.as_str(), "Movie" | "Episode");
+        let book = (item.media_type == "Book").then(|| item.clone());
         let playable =
             stream_info || folder || matches!(item.kind.as_str(), "Audio" | "Video" | "MusicVideo" | "Trailer");
         let is_selected = self.selected_items.iter().any(|m| m.id == item.id);
@@ -1087,6 +1120,15 @@ impl Desktop {
                             let target = app.clone();
                             let menu = if playable {
                                 Self::media_menu(menu, app.clone(), None, folder, is_selected, episode, stream_info)
+                            } else if let Some(book) = book.clone() {
+                                let app = app.clone();
+                                menu.item(PopupMenuItem::new("Download").icon(IconName::Download).on_click(
+                                    move |_, window, cx| {
+                                        let _ = app.update(cx, |app, cx| {
+                                            app.media_action("Download", vec![book.clone()], true, window, cx)
+                                        });
+                                    },
+                                ))
                             } else {
                                 menu
                             };
@@ -1394,7 +1436,7 @@ impl Desktop {
                 }
                 view = view.child(tabs);
             }
-            let playable = !matches!(tab, "Suggestions" | "Upcoming" | "Genres" | "Studios");
+            let playable = options.kind != "books" && !matches!(tab, "Suggestions" | "Upcoming" | "Genres" | "Studios");
             let mut toolbar = div().flex().flex_wrap().items_center().gap_2().pt_3();
             let total = self.content.total;
             let size = self.content.rows.iter().map(|r| r.1.len()).sum::<usize>();
@@ -2122,6 +2164,9 @@ impl Render for Desktop {
                 } else if app.photos.is_some() {
                     cx.stop_propagation();
                     app.photo_key(&event.keystroke.key, window, cx);
+                } else if app.reader.is_some() {
+                    cx.stop_propagation();
+                    app.reader_key(&event.keystroke.key, window, cx);
                 } else if event.keystroke.key == "f11" || (event.keystroke.key == "escape" && window.is_fullscreen()) {
                     window.toggle_fullscreen();
                     cx.notify();
@@ -2664,20 +2709,16 @@ impl Render for Desktop {
                                 let order: Vec<_> = sections.iter().take(shown.len()).map(|(key, _)| *key).collect();
                                 let panel = panel.child(div().text_2xl().mb_3().child("Home")).children(
                                     sections.into_iter().enumerate().map(|(i, (key, label))| {
-                                        let visible = i < shown.len() && key != "resume_book";
-                                        let here = |key: &&&str| **key != "resume_book";
+                                        let visible = i < shown.len();
                                         let row = div()
                                             .flex()
                                             .items_center()
                                             .gap_2()
                                             .child(div().flex_1().when(!visible, |d| d.opacity(0.5)).child(label));
-                                        if key == "resume_book" {
-                                            return row.child(div().opacity(0.5).child("Not available here"));
-                                        }
                                         row.children(
                                             [
-                                                ("up", IconName::ArrowUp, order.iter().take(i).rfind(here)),
-                                                ("down", IconName::ArrowDown, order.iter().skip(i + 1).find(here)),
+                                                ("up", IconName::ArrowUp, order.iter().take(i).next_back()),
+                                                ("down", IconName::ArrowDown, order.get(i + 1)),
                                             ]
                                             .map(|(name, glyph, other)| {
                                                 let other = other.copied().filter(|_| visible);
@@ -3754,6 +3795,7 @@ impl Render for Desktop {
         let root = root
             .children(bar)
             .children(self.photo_view(window, cx))
+            .children(self.reader_view(window, cx))
             .children(self.media_overlay(window, cx))
             .children(self.plugins.dialog(cx));
         #[cfg(target_os = "android")]

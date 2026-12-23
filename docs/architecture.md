@@ -7,6 +7,7 @@ A native Jellyfin client in Rust and gpui. Themes and plugins run in the client,
 | Path | Name | Job | May depend on gpui |
 | --- | --- | --- | --- |
 | `crates/secret` | `jfc-secret` | Windows protection for server tokens and plugin secrets | No |
+| `crates/books` | `jfc-books` | Open EPUB, PDF and comic books | No |
 | `crates/css` | `jfc-css` | Parse CSS, match selectors, return computed styles | No |
 | `crates/plugins` | `jfc-plugins` | Run JavaScript and TypeScript plugins on their own thread | No |
 | `crates/core` | `jfc-core` | Jellyfin API, sessions, settings, theme store, mpv | No |

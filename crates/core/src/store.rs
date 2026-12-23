@@ -248,6 +248,8 @@ pub struct Ui {
     pub backdrops: bool,
     pub theme_songs: bool,
     pub theme_song_volume: f64,
+    pub reader_theme: String,
+    pub reader_font_size: u16,
     pub window: Option<WindowBounds>,
     pub keys: BTreeMap<String, String>,
     #[serde(flatten)]
@@ -279,6 +281,8 @@ impl Default for Ui {
             backdrops: true,
             theme_songs: false,
             theme_song_volume: 30.0,
+            reader_theme: "Dark".into(),
+            reader_font_size: 18,
             window: None,
             keys: BTreeMap::new(),
             other: Map::new(),

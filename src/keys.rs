@@ -175,6 +175,7 @@ impl Desktop {
         self.steer
             && self.video.as_ref().is_none_or(|v| v.minimized || v.controls_visible)
             && self.photos.as_ref().is_none_or(|p| p.controls)
+            && self.reader.as_ref().is_none_or(|r| r.controls)
     }
 
     fn step(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -190,7 +191,7 @@ impl Desktop {
         let target = match current {
             Some(current) => next(&stops, &current, key),
             None => {
-                let from = if self.photos.is_some() {
+                let from = if self.photos.is_some() || self.reader.is_some() {
                     point(view.width / 2., px(0.))
                 } else if self.watching() {
                     point(view.width / 2., view.height * 0.9)
@@ -369,6 +370,31 @@ impl Desktop {
             cx.notify();
             return;
         }
+        if self.reader.is_some() {
+            match key {
+                "left" | "right" | "up" | "down" if !steering => self.reader_key(key, window, cx),
+                "enter" if !steering => {
+                    self.steer = false;
+                    self.show_reader_controls(cx);
+                    cx.on_next_frame(window, |_, window, cx| {
+                        cx.on_next_frame(window, |app, window, cx| app.step("up", window, cx));
+                    });
+                }
+                "up" | "down" | "left" | "right" | "enter" => {
+                    if key == "enter" {
+                        self.click(window, cx);
+                    } else {
+                        self.step(key, window, cx);
+                    }
+                    self.show_reader_controls(cx);
+                }
+                "escape" if steering => self.steer = false,
+                _ => return forward(window, cx),
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let on_seek_bar = steering
             && self.watching()
             && self
@@ -405,6 +431,16 @@ impl Desktop {
             }
         {
             return self.photo_key(key, window, cx);
+        }
+        if self.reader.is_some()
+            && let Some(key) = match name {
+                "Stop" => Some("escape"),
+                "Rewind" | "Previous" => Some("pageup"),
+                "Fast forward" | "Next" => Some("pagedown"),
+                _ => None,
+            }
+        {
+            return self.reader_key(key, window, cx);
         }
         let Some(video) = &mut self.video else {
             return self.shortcut(name, window, cx);

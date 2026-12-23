@@ -22,6 +22,7 @@ libmpv is included. On macOS and Android, install a new version over the old one
 - Movies, shows, music, playlists, favorites and Live TV with a guide and recordings
 - Seek bar previews, chapters, intro skipping, playback speed, aspect ratio, and audio and subtitle delay
 - Music keeps playing in a bar while you browse, with media key support
+- Books, PDFs and comics open in the app, and the position is saved on the server
 - SyncPlay groups and remote control from other Jellyfin apps
 - Admin Panel for users, libraries, tasks, backups and server plugins
 - [Themes](docs/themes.md) written in CSS, including existing Jellyfin themes

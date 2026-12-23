@@ -598,6 +598,15 @@ impl Client {
                         | "tiff"
                         | "heic"
                         | "avif"
+                        | "epub"
+                        | "pdf"
+                        | "cbz"
+                        | "cbr"
+                        | "cb7"
+                        | "cbt"
+                        | "mobi"
+                        | "azw"
+                        | "azw3"
                 )
             })
             .unwrap_or_else(|| "bin".into());

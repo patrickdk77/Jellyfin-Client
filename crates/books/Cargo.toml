@@ -1,0 +1,19 @@
+[package]
+name = "jfc-books"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+hayro = "0.10"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+rars = { version = "0.13.6", default-features = false }
+rbook = { version = "0.7.13", default-features = false, features = ["threadsafe"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "deflate", "ppmd", "util"] }
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+rars = { version = "0.13.6", default-features = false, features = ["write"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress", "util"] }
