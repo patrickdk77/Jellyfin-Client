@@ -690,6 +690,7 @@ impl Desktop {
             view = view.child(self.details(item, window, cx))
         }
         let rows = std::mem::take(&mut self.content.rows);
+        let settings = self.store.get();
         self.shelves.resize_with(rows.len(), ScrollHandle::new);
         for (index, (name, items)) in rows.iter().enumerate() {
             let home = self.page == Page::Home;
@@ -697,7 +698,8 @@ impl Desktop {
             let wide = library || matches!(name.as_str(), "Continue Watching" | "Next Up" | "Episodes");
             let scale = window.rem_size() / px(16.);
             let area = f32::from(window.viewport_size().width) / scale - if index_bar.is_some() { 112. } else { 64. };
-            let columns = self.store.get().ui.media_columns;
+            let list = name == "Episodes" && settings.ui.episode_list;
+            let columns = settings.ui.media_columns;
             let cols = match (library, columns) {
                 (true, Some(n)) => {
                     let count = if n == 0 { items.len() } else { n };
@@ -706,6 +708,7 @@ impl Desktop {
                 _ => (area / if wide { 255. } else { 164. }).floor().max(1.),
             };
             let width = ((area + 14.) / cols - 14.).floor();
+            let image_width = if list { (area * 0.34).clamp(80., 320.) } else { width };
             let mut row = div().id(("row", index)).flex().gap(rems(0.875)).py_2().when_else(
                 home,
                 |d| {
@@ -753,7 +756,11 @@ impl Desktop {
                     .group("media-card")
                     .flex_shrink_0()
                     .cursor_pointer()
-                    .w(px(width * scale))
+                    .when_else(
+                        list,
+                        |d| d.w_full().flex().items_start().gap_4(),
+                        |d| d.w(px(width * scale)),
+                    )
                     .rounded_md()
                     .hover(|s| {
                         self.styles.apply_state(
@@ -778,8 +785,9 @@ impl Desktop {
                     })
                     .child(
                         div()
-                            .w_full()
-                            .h(px(width * scale * if wide { 0.5625 } else { 1.5 }))
+                            .flex_shrink_0()
+                            .w(px(image_width * scale))
+                            .h(px(image_width * scale * if wide { 0.5625 } else { 1.5 }))
                             .child(
                                 picture.child(
                                     div()
@@ -791,31 +799,48 @@ impl Desktop {
                                 ),
                             ),
                     )
-                    .child({
-                        let label = self
-                            .styles
-                            .apply(div().mt_1().text_ellipsis().child(caption), "card > cardBox > cardText");
-                        if !wide && item.kind == "Episode" && sub.is_some() {
-                            Self::series_link(label, item, false, cx)
-                        } else {
-                            label.into_any_element()
-                        }
-                    })
-                    .when_some(sub, |el, subtitle| {
-                        let label = self.styles.apply(
-                            div()
-                                .text_sm()
-                                .text_ellipsis()
-                                .text_color(rgb(0xa9a9a9))
-                                .child(subtitle),
-                            "card > cardBox > cardText cardText-secondary",
-                        );
-                        if wide && item.kind == "Episode" {
-                            el.child(Self::series_link(label, item, true, cx))
-                        } else {
-                            el.child(label)
-                        }
-                    })
+                    .child(
+                        div()
+                            .when(list, |d| d.flex_1().min_w_0())
+                            .child({
+                                let label = self.styles.apply(
+                                    div()
+                                        .mt_1()
+                                        .when_else(
+                                            list,
+                                            |d| d.text_lg().font_weight(FontWeight::MEDIUM),
+                                            |d| d.text_ellipsis(),
+                                        )
+                                        .child(caption),
+                                    "card > cardBox > cardText",
+                                );
+                                if !wide && item.kind == "Episode" && sub.is_some() {
+                                    Self::series_link(label, item, false, cx)
+                                } else {
+                                    label.into_any_element()
+                                }
+                            })
+                            .when_some(sub, |el, subtitle| {
+                                let label = self.styles.apply(
+                                    div()
+                                        .text_sm()
+                                        .text_ellipsis()
+                                        .text_color(rgb(0xa9a9a9))
+                                        .child(subtitle),
+                                    "card > cardBox > cardText cardText-secondary",
+                                );
+                                if wide && item.kind == "Episode" {
+                                    el.child(Self::series_link(label, item, true, cx))
+                                } else {
+                                    el.child(label)
+                                }
+                            })
+                            .when(list, |d| {
+                                d.when_some(item.overview.clone(), |d, text| {
+                                    d.child(div().mt_2().text_sm().opacity(0.85).child(text))
+                                })
+                            }),
+                    )
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if library {
                             app.go(Page::Library(id.clone(), title.clone(), Default::default()), cx)
@@ -1265,6 +1290,20 @@ impl Render for Desktop {
                                 }
                                 menu
                             });
+                        let mut layouts = div().flex().gap_1();
+                        for (label, list) in [("Grid", false), ("List", true)] {
+                            layouts = layouts.child(
+                                button(label, label)
+                                    .h_8()
+                                    .when(settings.ui.episode_list == list, |d| {
+                                        self.styles.accent(d.bg(rgb(0x007da5)))
+                                    })
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.store.update(|s| s.ui.episode_list = list);
+                                        cx.notify();
+                                    })),
+                            );
+                        }
                         let mut panel = div()
                             .w_full()
                             .max_w(rems(42.))
@@ -1279,6 +1318,14 @@ impl Render for Desktop {
                                     .justify_between()
                                     .child("Cards per row")
                                     .child(layout),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child("Episode layout")
+                                    .child(layouts),
                             )
                             .child(div().mt_5().mb_1().text_lg().child("Pin to header"));
                         if self.loading {

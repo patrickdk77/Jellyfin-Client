@@ -166,6 +166,7 @@ pub struct WindowBounds {
 #[serde(default)]
 pub struct Ui {
     pub scale: u16,
+    pub episode_list: bool,
     pub media_columns: Option<usize>,
     pub pinned_libraries: BTreeMap<String, Vec<String>>,
     pub theme_colors: BTreeMap<String, BTreeMap<String, u32>>,
@@ -182,6 +183,7 @@ impl Default for Ui {
     fn default() -> Self {
         Self {
             scale: 100,
+            episode_list: false,
             media_columns: None,
             pinned_libraries: BTreeMap::new(),
             theme_colors: BTreeMap::new(),

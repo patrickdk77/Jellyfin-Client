@@ -134,10 +134,13 @@ impl Page {
                 }
                 let (title, items) = match item.kind.as_str() {
                     "Series" => ("Seasons", client.seasons(id)?),
-                    "Season" => (
-                        "Episodes",
-                        client.episodes(item.series_id.as_deref().unwrap_or_default(), Some(id))?,
-                    ),
+                    "Season" => {
+                        let mut episodes = client.episodes(item.series_id.as_deref().unwrap_or_default(), Some(id))?;
+                        for episode in &mut episodes {
+                            episode.overview = episode.overview.take().map(overview_text);
+                        }
+                        ("Episodes", episodes)
+                    }
                     "Playlist" => ("Playlist", client.playlist_items(id)?),
                     "MusicArtist" => ("Albums", client.albums(Some(id), &ItemsQuery::default())?.items),
                     _ if item.is_folder => (
