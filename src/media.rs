@@ -1,0 +1,562 @@
+use super::*;
+use crate::ui::button;
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        input::Input,
+        menu::{PopupMenu, PopupMenuItem},
+    },
+};
+use std::{
+    io::{Read, Write},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+pub(super) enum Dialog {
+    Info(Box<Item>),
+    Queue(Vec<Item>),
+    Playlists(Vec<String>, Vec<Item>),
+}
+
+pub(super) struct Download {
+    progress: String,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
+    let mut queue = Vec::new();
+    for item in items {
+        let episodes = match item.kind.as_str() {
+            "Series" => client.episodes(&item.id, None),
+            "Season" => {
+                let series = match item.series_id.as_ref() {
+                    Some(id) => id.clone(),
+                    None => client
+                        .item(&item.id)
+                        .map_err(|e| e.to_string())?
+                        .series_id
+                        .clone()
+                        .ok_or("Missing series ID")?,
+                };
+                client.episodes(&series, Some(&item.id))
+            }
+            _ => {
+                queue.push(item);
+                continue;
+            }
+        }
+        .map_err(|e| e.to_string())?;
+        queue.extend(episodes);
+    }
+    let mut seen = std::collections::HashSet::new();
+    queue.retain(|item| item.location_type.as_deref() != Some("Virtual") && seen.insert(item.id.clone()));
+    if queue.is_empty() {
+        return Err("No available episodes".into());
+    }
+    Ok(queue)
+}
+
+fn save_item(client: &Client, item: &Item, dir: &Path, cancel: &AtomicBool) -> Result<bool, String> {
+    let label = if item.kind == "Episode" {
+        format!(
+            "{} S{:02}E{:02} - {}",
+            item.series_name.as_deref().unwrap_or("Series"),
+            item.parent_index_number.unwrap_or(0),
+            item.index_number.unwrap_or(0),
+            item.name
+        )
+    } else {
+        item.name.clone()
+    };
+    let clean = |value: &str| {
+        value
+            .chars()
+            .map(|ch| {
+                if ch.is_control() || r#"<>:"/\|?*"#.contains(ch) {
+                    '_'
+                } else {
+                    ch
+                }
+            })
+            .collect::<String>()
+    };
+    let stem = clean(&label).chars().take(90).collect::<String>();
+    let id = clean(&item.id).chars().take(32).collect::<String>();
+    let (ext, mut body) = client.download(item).map_err(|e| e.to_string())?;
+    let dest = dir.join(format!("{} [{id}].{ext}", stem.trim()));
+    if dest.exists() {
+        return Ok(false);
+    }
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    let mut buffer = vec![0; 128 * 1024];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Download cancelled".into());
+        }
+        let n = body.read(&mut buffer).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
+    }
+    if file.as_file().metadata().map_err(|e| e.to_string())?.len() == 0 {
+        return Err("Empty download".into());
+    }
+    file.persist_noclobber(dest).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+impl Desktop {
+    fn media_item(&self, at: Option<(usize, usize)>) -> Option<&Item> {
+        match at {
+            Some((row, n)) => self.content.rows.get(row)?.1.get(n),
+            None => self.content.item.as_ref(),
+        }
+    }
+
+    pub(super) fn toggle_item(&mut self, at: Option<(usize, usize)>, cx: &mut Context<Self>) {
+        let Some(item) = self.media_item(at).cloned() else {
+            return;
+        };
+        if let Some(i) = self.selected_items.iter().position(|v| v.id == item.id) {
+            self.selected_items.remove(i);
+        } else if matches!(item.kind.as_str(), "Movie" | "Series" | "Season" | "Episode") {
+            self.selected_items.push(item);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn media_menu(
+        mut menu: PopupMenu,
+        app: WeakEntity<Self>,
+        at: Option<(usize, usize)>,
+        folder: bool,
+        selected: bool,
+    ) -> PopupMenu {
+        for (label, icon) in [
+            ("Play", IconName::Play),
+            ("Play all from here", IconName::ListStart),
+            (if selected { "Deselect" } else { "Select" }, IconName::SquareCheck),
+            ("Add to playlist", IconName::ListPlus),
+            ("Download", IconName::Download),
+            ("Copy Stream URL", IconName::Copy),
+            ("Media Info", IconName::Info),
+        ] {
+            if (folder && label == "Copy Stream URL") || (at.is_none() && label == "Play all from here") {
+                continue;
+            }
+            if matches!(label, "Select" | "Deselect" | "Media Info") {
+                menu = menu.separator();
+            }
+            let app = app.clone();
+            menu = menu.item(PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
+                let _ = app.update(cx, |app, cx| {
+                    if matches!(label, "Select" | "Deselect") {
+                        app.toggle_item(at, cx);
+                        return;
+                    }
+                    let Some(item) = app.media_item(at).cloned() else {
+                        return;
+                    };
+                    let items = if let Some((row, n)) = at
+                        && label == "Play all from here"
+                    {
+                        app.content.rows[row].1[n..].to_vec()
+                    } else {
+                        vec![item]
+                    };
+                    app.media_action(label, items, at.is_none(), window, cx);
+                });
+            }));
+        }
+        menu
+    }
+
+    fn media_action(
+        &mut self,
+        label: &'static str,
+        items: Vec<Item>,
+        details: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.clone() else { return };
+        let Some(first) = items.first() else { return };
+        let profile = self.cache_dir.clone();
+        let id = first.id.clone();
+        if label == "Copy Stream URL" {
+            let folder = if first.media_type == "Audio" { "Audio" } else { "Videos" };
+            if let Ok(mut url) = client.resolve(&format!("{folder}/{id}/stream")) {
+                url.query_pairs_mut().append_pair("static", "true");
+                if details && let Some(source) = &self.selected_source {
+                    url.query_pairs_mut().append_pair("mediaSourceId", source);
+                }
+                cx.write_to_clipboard(ClipboardItem::new_string(url.into()));
+                self.notice = "Stream URL copied. Sign-in required.".into();
+                cx.notify();
+            }
+            return;
+        }
+        if label == "Download" {
+            if self.download.is_some() {
+                self.notice = "A download is already running".into();
+                cx.notify();
+                return;
+            }
+            let picker = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some("Download here".into()),
+            });
+            cx.spawn(async move |this, cx| {
+                let mut paths = match picker.await {
+                    Ok(Ok(Some(paths))) => paths,
+                    Ok(Ok(None)) => return,
+                    _ => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.notice = "Could not open the folder picker".into();
+                            cx.notify();
+                        });
+                        return;
+                    }
+                };
+                let Some(dir) = paths.pop() else { return };
+                let cancel = Arc::new(AtomicBool::new(false));
+                if !this
+                    .update(cx, |app, cx| {
+                        if app.client.is_none() || !Arc::ptr_eq(&app.cache_dir, &profile) || app.download.is_some() {
+                            return false;
+                        }
+                        app.download = Some(Download {
+                            progress: "Preparing downloads...".into(),
+                            cancel: cancel.clone(),
+                        });
+                        app.selected_items.clear();
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let (tx, rx) = flume::unbounded();
+                let task = cx.background_spawn(async move {
+                    let queue = expand(&client, items)?;
+                    let mut saved = 0;
+                    let mut skipped = 0;
+                    let mut errors = Vec::new();
+                    for (n, item) in queue.iter().enumerate() {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err("Download cancelled".to_owned());
+                        }
+                        let _ = tx.send(format!("Downloading {} of {} · {}", n + 1, queue.len(), item.name));
+                        match save_item(&client, item, &dir, &cancel) {
+                            Ok(true) => saved += 1,
+                            Ok(false) => skipped += 1,
+                            Err(_) if cancel.load(Ordering::Relaxed) => return Err("Download cancelled".into()),
+                            Err(e) => errors.push(format!("{}: {e}", item.name)),
+                        }
+                    }
+                    let mut summary = format!("{saved} downloaded · {skipped} already saved");
+                    if let Some(first) = errors.first() {
+                        summary.push_str(&format!(" · {} failed · {first}", errors.len()));
+                    }
+                    Ok(summary)
+                });
+                while let Ok(progress) = rx.recv_async().await {
+                    let _ = this.update(cx, |app, cx| {
+                        if Arc::ptr_eq(&app.cache_dir, &profile)
+                            && let Some(download) = &mut app.download
+                        {
+                            download.progress = progress;
+                            cx.notify();
+                        }
+                    });
+                }
+                let message = task.await.unwrap_or_else(|e| e);
+                let _ = this.update(cx, |app, cx| {
+                    if app.client.is_some() && Arc::ptr_eq(&app.cache_dir, &profile) {
+                        app.download = None;
+                        app.notice = message;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        let mut options = PlayOptions::default();
+        if details && !first.is_folder {
+            options.media_source_id = self.selected_source.clone();
+            options.audio_stream_index = self.selected_audio;
+            options.subtitle_stream_index = self.selected_subtitle;
+        }
+        if label == "Play" && items.len() == 1 && !matches!(first.kind.as_str(), "Season" | "Series") {
+            self.play_queue(items, options, window, cx);
+            return;
+        }
+        let task = cx.background_spawn(async move {
+            match label {
+                "Media Info" => client
+                    .item(&id)
+                    .map(Box::new)
+                    .map(Dialog::Info)
+                    .map_err(|e| e.to_string()),
+                "Add to playlist" => {
+                    let ids = expand(&client, items)?.into_iter().map(|i| i.id.clone()).collect();
+                    client
+                        .playlists()
+                        .map(|lists| Dialog::Playlists(ids, lists))
+                        .map_err(|e| e.to_string())
+                }
+                _ => expand(&client, items).map(Dialog::Queue),
+            }
+        });
+        let page = self.page.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.page != page || app.client.is_none() || !Arc::ptr_eq(&profile, &app.cache_dir) {
+                    return;
+                }
+                match result {
+                    Ok(Dialog::Queue(items)) => app.play_queue(items, options, window, cx),
+                    Ok(dialog) => app.media_dialog = Some(dialog),
+                    Err(e) => app.notice = e,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn media_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.download.is_none() && self.selected_items.is_empty() {
+            return None;
+        }
+        let mut bar = div()
+            .px_5()
+            .py_2()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .bg(rgb(0x202124));
+        if let Some(job) = &self.download {
+            let cancel = job.cancel.clone();
+            bar = bar
+                .child(div().min_w_0().flex_1().truncate().child(job.progress.clone()))
+                .child(
+                    button("stop-download", "Cancel download")
+                        .on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed)),
+                );
+        }
+        if !self.selected_items.is_empty() {
+            bar = bar.child(format!("{} selected", self.selected_items.len()));
+            for label in ["Play", "Add to playlist", "Download", "Clear"] {
+                bar = bar.child(button(format!("batch-{label}"), label).on_click(cx.listener(
+                    move |app, _, window, cx| {
+                        if label == "Clear" {
+                            app.selected_items.clear();
+                            cx.notify();
+                        } else {
+                            app.media_action(label, app.selected_items.clone(), false, window, cx);
+                        }
+                    },
+                )));
+            }
+        }
+        Some(bar)
+    }
+
+    pub(super) fn media_overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let mut panel = div()
+            .id("media-dialog")
+            .w(rems(32.))
+            .max_w_full()
+            .max_h(relative(0.8))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded_lg()
+            .bg(rgb(0x222326))
+            .p_5();
+        match self.media_dialog.as_ref()? {
+            Dialog::Info(item) => {
+                panel = panel
+                    .child(div().text_xl().child("Media Info"))
+                    .child(item.name.clone());
+                for source in &item.media_sources {
+                    let mut info = source.container.to_uppercase();
+                    if let Some(size) = source.size {
+                        info.push_str(&format!(" · {:.2} GB", size as f64 / 1e9));
+                    }
+                    if let Some(rate) = source.bitrate {
+                        info.push_str(&format!(" · {:.1} Mbps", rate as f64 / 1e6));
+                    }
+                    panel = panel.child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{} {info}", source.name)),
+                    );
+                    for stream in &source.media_streams {
+                        panel = panel.child(div().text_sm().child(format!(
+                            "{} · {}",
+                            stream.kind,
+                            stream.display_title.as_ref().unwrap_or(&stream.codec)
+                        )));
+                    }
+                }
+                if item.media_sources.is_empty() {
+                    for stream in &item.media_streams {
+                        panel = panel.child(div().text_sm().child(format!(
+                            "{} · {}",
+                            stream.kind,
+                            stream.display_title.as_ref().unwrap_or(&stream.codec)
+                        )));
+                    }
+                    if item.media_streams.is_empty() {
+                        panel = panel.child(item.kind.clone()).children(item.overview.clone());
+                    }
+                }
+            }
+            Dialog::Playlists(_, lists) => {
+                let input = window.use_keyed_state("playlist-name", cx, |window, cx| {
+                    InputState::new(window, cx).placeholder("New playlist name")
+                });
+                panel = panel
+                    .child(div().text_xl().child("Add to playlist"))
+                    .child(Input::new(&input));
+                for (n, list) in std::iter::once(None).chain(lists.iter().map(Some)).enumerate() {
+                    let input = input.clone();
+                    let id = list.map(|v| v.id.clone());
+                    panel = panel.child(
+                        button(
+                            ("playlist", n),
+                            list.map_or_else(|| "Create playlist".into(), |v| v.name.clone()),
+                        )
+                        .flex_shrink_0()
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            let name = input.read(cx).value().trim().to_owned();
+                            if id.is_none() && name.is_empty() {
+                                return;
+                            }
+                            let Some(client) = app.client.clone() else { return };
+                            let Some(Dialog::Playlists(ids, _)) = app.media_dialog.take() else {
+                                return;
+                            };
+                            let profile = app.cache_dir.clone();
+                            let id = id.clone();
+                            let task = cx.background_spawn(async move {
+                                if let Some(id) = id {
+                                    client.add_to_playlist(&id, &ids)
+                                } else {
+                                    client.create_playlist(&name, &ids).map(drop)
+                                }
+                            });
+                            cx.spawn(async move |this, cx| {
+                                let result = task.await;
+                                let _ = this.update(cx, |app, cx| {
+                                    if app.client.is_none() || !Arc::ptr_eq(&profile, &app.cache_dir) {
+                                        return;
+                                    }
+                                    match result {
+                                        Ok(()) => {
+                                            app.notice = "Added to playlist".into();
+                                            app.selected_items.clear();
+                                        }
+                                        Err(e) => app.notice = e.to_string(),
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                            cx.notify();
+                        })),
+                    );
+                }
+            }
+            Dialog::Queue(_) => return None,
+        }
+        panel = panel.child(
+            button("close-media", "Close")
+                .flex_shrink_0()
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.media_dialog = None;
+                    cx.notify();
+                })),
+        );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x00000099))
+                .child(panel),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AtomicBool, Client, Item, expand, save_item};
+    use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn downloads_expand_seasons_and_series_without_overwriting_files() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "test").unwrap();
+        client.set_session(Some(jfc_core::api::Session {
+            user_id: "u".into(),
+            user_name: "test".into(),
+            token: "test".into(),
+        }));
+        let server = std::thread::spawn(move || {
+            for i in 0..6 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(&stream).lines();
+                let request = lines.next().unwrap().unwrap();
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                let body = if i < 2 {
+                    assert!(request.starts_with("GET /Shows/show/Episodes?"));
+                    assert_eq!(request.contains("seasonId=s2"), i == 1);
+                    r#"{"Items":[{"Id":"e","Name":"../Title","Type":"Episode","SeriesName":"Show","ParentIndexNumber":2,"IndexNumber":1},{"Id":"missing","LocationType":"Virtual"}]}"#
+                } else {
+                    assert!(request.starts_with("GET /Items/e/Download "));
+                    "movie"
+                };
+                let length = body.len() + usize::from(i == 5);
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=movie.mkv\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}").unwrap();
+            }
+        });
+        let items: Vec<Item> = serde_json::from_str(r#"[{"Type":"Series","Id":"show"},{"Type":"Season","Id":"s2","SeriesId":"show"},{"Type":"Episode","Id":"e"}]"#).unwrap();
+        let episodes = expand(&client, items).unwrap();
+        assert_eq!(episodes.len(), 1);
+        let item = &episodes[0];
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        assert!(save_item(&client, item, dir.path(), &cancel).unwrap());
+        let file = dir.path().join("Show S02E01 - .._Title [e].mkv");
+        assert_eq!(std::fs::read(&file).unwrap(), b"movie");
+        std::fs::write(&file, b"keep").unwrap();
+        assert!(!save_item(&client, item, dir.path(), &cancel).unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+        let scratch = tempfile::tempdir().unwrap();
+        assert!(save_item(&client, item, scratch.path(), &AtomicBool::new(true)).is_err());
+        assert!(save_item(&client, item, scratch.path(), &cancel).is_err());
+        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+        server.join().unwrap();
+    }
+}

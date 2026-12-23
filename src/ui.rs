@@ -276,7 +276,7 @@ impl Desktop {
         .detach();
     }
 
-    fn picture(&mut self, item: &Item, wide: bool, card: Option<&mut Context<Self>>) -> Div {
+    fn picture(&mut self, item: &Item, wide: bool, card: Option<(usize, usize, &mut Context<Self>)>) -> Div {
         let mut frame = div()
             .relative()
             .size_full()
@@ -305,7 +305,7 @@ impl Desktop {
                     .group_hover("media-card", |d| d.bg(rgba(0xffffff12))),
             );
         }
-        if let Some(cx) = card
+        if let Some((row, column, cx)) = card
             && matches!(item.kind.as_str(), "Season" | "Episode" | "Series" | "Movie")
         {
             if matches!(item.kind.as_str(), "Episode" | "Movie") && !item.is_folder {
@@ -358,72 +358,119 @@ impl Desktop {
                 );
             }
             let favorite = item.user_data.is_favorite;
-            let id = item.id.clone();
-            frame = frame.child(
-                div()
-                    .id("quick-favorite")
-                    .absolute()
-                    .top_2()
-                    .left_2()
-                    .size_7()
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .bg(rgba(0x101010dc))
-                    .text_color(rgb(if favorite { 0xffcf57 } else { 0xffffff }))
-                    .invisible()
-                    .group_hover("media-card", |s| s.visible())
-                    .hover(|s| s.bg(rgb(0x383838)))
-                    .child(Icon::new(if favorite { IconName::StarFill } else { IconName::Star }).size_4())
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(if favorite {
-                            "Remove from favorites"
+            let mut controls = div()
+                .absolute()
+                .bottom_2()
+                .right_2()
+                .flex()
+                .items_center()
+                .rounded_full()
+                .bg(rgba(0x101010df))
+                .invisible()
+                .group_hover("media-card", |d| d.visible());
+            for (key, active, glyph, tip) in [
+                (
+                    "favorite",
+                    favorite,
+                    if favorite { IconName::StarFill } else { IconName::Star },
+                    if favorite {
+                        "Remove from favorites"
+                    } else {
+                        "Add to favorites"
+                    },
+                ),
+                (
+                    "watched",
+                    played,
+                    IconName::Check,
+                    if played { "Mark unwatched" } else { "Mark watched" },
+                ),
+            ] {
+                let id = item.id.clone();
+                controls = controls.child(
+                    div()
+                        .id(key)
+                        .size_8()
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_color(if active {
+                            rgb(if key == "favorite" { 0xffcf57 } else { 0x00b4ed })
                         } else {
-                            "Add to favorites"
+                            rgb(0xffffff)
                         })
-                        .build(window, cx)
-                    })
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        cx.stop_propagation();
-                        app.change_flag(id.clone(), true, !favorite, cx);
-                    })),
-            );
-            let id = item.id.clone();
-            let kind = item.kind.to_lowercase();
-            let action = if played { "unwatched" } else { "watched" };
+                        .hover(|d| d.bg(rgba(0xffffff29)))
+                        .child(Icon::new(glyph).size_4())
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            cx.stop_propagation();
+                            app.change_flag(id.clone(), key == "favorite", !active, cx);
+                        })),
+                );
+            }
+            let app = cx.weak_entity();
+            let folder = matches!(item.kind.as_str(), "Season" | "Series");
+            let selected = self.selected_items.iter().any(|m| m.id == item.id);
+            if played {
+                frame = frame.child(
+                    div()
+                        .absolute()
+                        .bottom_2()
+                        .right_2()
+                        .rounded_full()
+                        .size_6()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc)))
+                        .text_color(white())
+                        .child(Icon::new(IconName::Check).size_4())
+                        .group_hover("media-card", |d| d.invisible()),
+                );
+            }
+            if selected {
+                frame = frame.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_2()
+                        .rounded_md()
+                        .border_color(rgb(0x00b4ed))
+                        .bg(rgba(0x00b4ed22))
+                        .child(
+                            div()
+                                .absolute()
+                                .top_2()
+                                .left_2()
+                                .size_6()
+                                .rounded_full()
+                                .bg(rgb(0x007da5))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::new(IconName::Check).size_4()),
+                        ),
+                );
+            }
             frame = frame.child(
-                div()
-                    .id("toggle-watched")
-                    .absolute()
-                    .top_2()
-                    .right_2()
-                    .rounded_full()
-                    .size_7()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_color(white())
-                    .child("✓")
-                    .when_else(
-                        played,
-                        |d| d.bg(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc))),
-                        |d| {
-                            d.bg(rgba(0x101010dc))
-                                .invisible()
-                                .group_hover("media-card", |s| s.visible())
-                        },
-                    )
-                    .hover(|d| d.bg(rgb(0x007da5)))
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(format!("Mark {kind} {action}")).build(window, cx)
-                    })
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        cx.stop_propagation();
-                        app.change_flag(id.clone(), false, !played, cx);
-                    })),
+                controls.child(
+                    div()
+                        .id("more-trigger")
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            Button::new("card-more")
+                                .ghost()
+                                .rounded_full()
+                                .size_8()
+                                .p_0()
+                                .icon(IconName::EllipsisVertical)
+                                .dropdown_menu(move |menu, _, _| {
+                                    Self::media_menu(menu, app.clone(), Some((row, column)), folder, selected)
+                                }),
+                        ),
+                ),
             );
         } else if played {
             frame = frame.child(
@@ -759,6 +806,9 @@ impl Desktop {
         }
         let app = cx.weak_entity();
         let hidden = ui.hidden_episode_info.clone();
+        let folder = matches!(item.kind.as_str(), "Season" | "Series");
+        let playable = matches!(item.kind.as_str(), "Movie" | "Episode") || folder;
+        let is_selected = self.selected_items.iter().any(|m| m.id == item.id);
         actions = actions.child(
             Button::new("detail-more")
                 .when_else(
@@ -772,6 +822,11 @@ impl Desktop {
                 )
                 .dropdown_menu(move |menu, _, _| {
                     let target = app.clone();
+                    let menu = if playable {
+                        Self::media_menu(menu, app.clone(), None, folder, is_selected).separator()
+                    } else {
+                        menu
+                    };
                     let menu = menu.item(PopupMenuItem::new("Settings").on_click(move |_, _, cx| {
                         let _ = target.update(cx, |app, cx| {
                             app.section = SettingsSection::Details;
@@ -1200,7 +1255,7 @@ impl Desktop {
                 } else {
                     (title.clone(), item.production_year.map(|v| v.to_string()), [false; 2])
                 };
-                let picture = self.picture(item, wide, Some(cx));
+                let picture = self.picture(item, wide, Some((index, n, cx)));
                 let path = if wide {
                     "card overflowBackdropCard"
                 } else {
@@ -1288,7 +1343,9 @@ impl Desktop {
                             }),
                     )
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        if library {
+                        if !app.selected_items.is_empty() && !library {
+                            app.toggle_item(Some((index, n)), cx);
+                        } else if library {
                             app.go(Page::Library(id.clone(), title.clone(), Default::default()), cx)
                         } else {
                             app.open(id.clone(), cx)
@@ -1709,6 +1766,7 @@ impl Render for Desktop {
             } else if self.downloading {
                 root = root.child(div().p_3().child("Downloading update..."));
             }
+            root = root.children(self.media_bar(cx));
             if !self.notice.is_empty() {
                 root = root.child(
                     div()
@@ -2328,7 +2386,8 @@ impl Render for Desktop {
             };
             root = root.child(div().flex_1().min_h_0().child(content));
         }
-        root.children(self.plugins.dialog(cx))
+        root.children(self.media_overlay(window, cx))
+            .children(self.plugins.dialog(cx))
     }
 }
 

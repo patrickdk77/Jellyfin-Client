@@ -393,6 +393,52 @@ impl Client {
         })
     }
 
+    pub fn download(&self, item: &Item) -> Result<(String, impl std::io::Read + use<>)> {
+        let url = self.resolve(&format!("Items/{}/Download", item.id))?;
+        let (_, mut response) = self.follow(&Method::GET, url, None, true, Some(""))?;
+        check(&mut response)?;
+        let extension = response
+            .headers()
+            .get("content-disposition")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|header| {
+                header
+                    .split(';')
+                    .filter_map(|part| part.trim().split_once('='))
+                    .find(|(key, _)| key.eq_ignore_ascii_case("filename") || key.eq_ignore_ascii_case("filename*"))
+            })
+            .and_then(|(_, name)| name.trim_matches('"').rsplit_once('.').map(|(_, ext)| ext))
+            .or_else(|| item.raw.get("Container")?.as_str())
+            .or_else(|| item.media_sources.first().map(|s| s.container.as_str()))
+            .map(str::to_ascii_lowercase)
+            .filter(|ext| {
+                matches!(
+                    ext.as_str(),
+                    "mkv"
+                        | "mp4"
+                        | "avi"
+                        | "mov"
+                        | "webm"
+                        | "m4v"
+                        | "ts"
+                        | "m2ts"
+                        | "wmv"
+                        | "mpg"
+                        | "mpeg"
+                        | "flv"
+                        | "ogv"
+                        | "vob"
+                        | "mts"
+                        | "3gp"
+                        | "asf"
+                        | "divx"
+                        | "mxf"
+                )
+            })
+            .unwrap_or_else(|| "bin".into());
+        Ok((extension, response.into_body().into_reader()))
+    }
+
     pub fn playlists(&self) -> Result<Vec<Item>> {
         let query = ItemsQuery {
             types: vec!["Playlist".to_owned()],

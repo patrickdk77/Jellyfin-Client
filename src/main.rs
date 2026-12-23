@@ -2,6 +2,7 @@
 
 mod browse;
 mod cache;
+mod media;
 mod player;
 mod plugins;
 mod styles;
@@ -74,6 +75,9 @@ struct Desktop {
     client: Option<Client>,
     avatar: Option<String>,
     saving_profile: bool,
+    selected_items: Vec<Item>,
+    media_dialog: Option<media::Dialog>,
+    download: Option<media::Download>,
     video: Option<Video>,
     address: Entity<InputState>,
     username: Entity<InputState>,
@@ -251,6 +255,9 @@ impl Desktop {
             client: None,
             avatar: None,
             saving_profile: false,
+            selected_items: Vec::new(),
+            media_dialog: None,
+            download: None,
             video: None,
             address: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -401,6 +408,11 @@ impl Desktop {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.selected_items.clear();
+        self.media_dialog = None;
+        if self.client.is_none() {
+            self.download = None;
+        }
         self.selected_source = None;
         self.selected_audio = None;
         self.selected_subtitle = None;
@@ -526,7 +538,23 @@ impl Desktop {
     }
 }
 
-gpui_kit::assets::icon_assets!(HeaderIcons, [House, Puzzle, LogOut, Power, Server, MonitorCog]);
+gpui_kit::assets::icon_assets!(
+    HeaderIcons,
+    [
+        House,
+        Puzzle,
+        LogOut,
+        Power,
+        Server,
+        MonitorCog,
+        ListStart,
+        ListPlus,
+        SquareCheck,
+        Download,
+        Copy,
+        Info
+    ]
+);
 
 struct ClientAssets;
 
