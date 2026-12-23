@@ -611,6 +611,51 @@ impl Client {
             .map(drop)
     }
 
+    pub fn refresh_item(
+        &self,
+        id: &str,
+        mode: &str,
+        replace_metadata: bool,
+        replace_images: bool,
+        trickplay: bool,
+    ) -> Result<()> {
+        self.call(
+            Method::POST,
+            &format!("Items/{id}/Refresh"),
+            &[
+                ("metadataRefreshMode", mode),
+                ("imageRefreshMode", mode),
+                ("replaceAllMetadata", &replace_metadata.to_string()),
+                ("replaceAllImages", &replace_images.to_string()),
+                ("regenerateTrickplay", &trickplay.to_string()),
+            ],
+            None,
+        )
+        .map(drop)
+    }
+
+    pub fn external_ids(&self, id: &str) -> Result<Vec<ExternalId>> {
+        self.get(&format!("Items/{id}/ExternalIdInfos"), &[])
+    }
+
+    pub fn identify(&self, id: &str, kind: &str, search: Value) -> Result<Vec<Value>> {
+        self.post(
+            &format!("Items/RemoteSearch/{kind}"),
+            &[],
+            Some(&json!({"SearchInfo": search, "ItemId": id})),
+        )
+    }
+
+    pub fn apply_identity(&self, id: &str, result: &Value, replace_images: bool) -> Result<()> {
+        self.call(
+            Method::POST,
+            &format!("Items/RemoteSearch/Apply/{id}"),
+            &[("replaceAllImages", &replace_images.to_string())],
+            Some(result),
+        )
+        .map(drop)
+    }
+
     pub fn special_features(&self, id: &str) -> Result<Vec<Item>> {
         self.get(&format!("Items/{id}/SpecialFeatures"), &[("userId", &self.user_id()?)])
     }

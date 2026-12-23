@@ -20,6 +20,8 @@ pub(super) enum Dialog {
     Queue(Vec<Item>),
     Lists(&'static str, Vec<String>, Vec<Item>),
     Delete(Vec<Item>),
+    Refresh(manage::Refresh),
+    Identify(Box<manage::Identify>),
 }
 
 pub(super) struct Download {
@@ -759,6 +761,8 @@ impl Desktop {
                         })),
                 );
             }
+            Dialog::Refresh(refresh) => panel = self.refresh_panel(panel, refresh, cx),
+            Dialog::Identify(identify) => panel = self.identify_panel(panel, identify, window, cx),
             Dialog::Queue(_) => return None,
         }
         panel = panel.child(

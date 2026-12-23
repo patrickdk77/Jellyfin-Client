@@ -133,6 +133,32 @@ fn collection_edits_and_deletion_send_every_id() {
 }
 
 #[test]
+fn identify_and_refresh_requests() {
+    let (base, log) = fake_server(|line, _| {
+        if line.contains("/ExternalIdInfos") {
+            reply("200 OK", r#"[{"Name":"IMDb","Key":"Imdb","Type":null}]"#)
+        } else if line.contains("/RemoteSearch/Movie ") {
+            reply("200 OK", r#"[{"Name":"Found","Extra":1}]"#)
+        } else {
+            reply("204 No Content", "")
+        }
+    });
+    let client = signed_in(&base);
+    assert_eq!(client.external_ids("film").unwrap()[0].key, "Imdb");
+    let found = client.identify("film", "Movie", json!({"Name": "Fou"})).unwrap();
+    client.apply_identity("film", &found[0], true).unwrap();
+    client.refresh_item("film", "FullRefresh", false, true, false).unwrap();
+    let requests = log.lock().unwrap();
+    assert!(requests[1].contains(r#""SearchInfo":{"Name":"Fou"}"#));
+    assert!(requests[1].contains(r#""ItemId":"film""#));
+    assert!(requests[2].starts_with("POST /stable/Items/RemoteSearch/Apply/film?replaceAllImages=true "));
+    assert!(requests[2].contains(r#""Extra":1"#));
+    assert!(requests[3].starts_with(
+        "POST /stable/Items/film/Refresh?metadataRefreshMode=FullRefresh&imageRefreshMode=FullRefresh&replaceAllMetadata=false&replaceAllImages=true&regenerateTrickplay=false "
+    ));
+}
+
+#[test]
 fn quick_connect_and_channel_listing() {
     let (base, _) = fake_server(|line, request| {
         let body = if line.contains("/QuickConnect/Initiate") {

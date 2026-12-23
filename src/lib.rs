@@ -879,7 +879,9 @@ gpui_kit::assets::icon_assets!(
         SlidersHorizontal,
         FolderPlus,
         FolderMinus,
-        Trash
+        Trash,
+        RefreshCw,
+        FileSearch
     ]
 );
 

@@ -1,9 +1,31 @@
 use super::*;
-use crate::media::Dialog;
+use crate::{media::Dialog, ui::button};
 use gpui_kit::{
     assets::IconName,
-    component::menu::{PopupMenu, PopupMenuItem},
+    component::{
+        checkbox::Checkbox,
+        input::Input,
+        menu::{PopupMenu, PopupMenuItem},
+    },
 };
+use jfc_core::api::ExternalId;
+use serde_json::{Value, json};
+
+pub(super) struct Refresh {
+    items: Vec<Item>,
+    mode: &'static str,
+    images: bool,
+    trickplay: bool,
+}
+
+pub(super) struct Identify {
+    item: Item,
+    ids: Vec<ExternalId>,
+    searching: bool,
+    results: Result<Vec<Value>, String>,
+    picked: Option<usize>,
+    images: bool,
+}
 
 impl Desktop {
     pub(super) fn run_task<T: Send + 'static>(
@@ -56,6 +78,32 @@ impl Desktop {
                 actions.push(("Remove from collection", IconName::FolderMinus));
             }
         }
+        if self.policy.is_administrator {
+            if let [item] = items
+                && matches!(
+                    item.kind.as_str(),
+                    "Movie"
+                        | "Trailer"
+                        | "Series"
+                        | "BoxSet"
+                        | "Person"
+                        | "Book"
+                        | "MusicAlbum"
+                        | "MusicArtist"
+                        | "MusicVideo"
+                )
+            {
+                actions.push(("Identify", IconName::FileSearch));
+            }
+            if !items.iter().any(|item| {
+                matches!(
+                    item.kind.as_str(),
+                    "Program" | "TvChannel" | "RemoteTrailer" | "UserView"
+                )
+            }) {
+                actions.push(("Refresh metadata", IconName::RefreshCw));
+            }
+        }
         if items.iter().all(|item| item.can_delete) {
             actions.push(("Delete", IconName::Trash));
         }
@@ -87,6 +135,35 @@ impl Desktop {
     pub(super) fn manage_action(&mut self, label: &str, items: &[Item], cx: &mut Context<Self>) -> bool {
         match label {
             "Delete" => self.media_dialog = Some(Dialog::Delete(items.to_vec())),
+            "Refresh metadata" => {
+                self.media_dialog = Some(Dialog::Refresh(Refresh {
+                    items: items.to_vec(),
+                    mode: "scan",
+                    images: false,
+                    trickplay: false,
+                }));
+            }
+            "Identify" => {
+                let item = items[0].clone();
+                let id = item.id.clone();
+                let page = self.page.clone();
+                self.run_task(
+                    cx,
+                    move |client| client.external_ids(&id),
+                    move |app, ids, _| {
+                        if app.page == page {
+                            app.media_dialog = Some(Dialog::Identify(Box::new(Identify {
+                                item,
+                                ids,
+                                searching: false,
+                                results: Ok(Vec::new()),
+                                picked: None,
+                                images: true,
+                            })));
+                        }
+                    },
+                );
+            }
             "Remove from collection" => {
                 if let Page::Details(id) = &self.page {
                     let id = id.clone();
@@ -98,5 +175,280 @@ impl Desktop {
         }
         cx.notify();
         true
+    }
+
+    pub(super) fn refresh_panel(
+        &self,
+        panel: Stateful<Div>,
+        refresh: &Refresh,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut panel = panel
+            .child(div().text_xl().child("Refresh metadata"))
+            .child(Self::media_selector(
+                "Mode",
+                vec![
+                    ("scan", "Scan for new and updated files".into()),
+                    ("missing", "Search for missing metadata".into()),
+                    ("all", "Replace all metadata".into()),
+                ],
+                refresh.mode,
+                |app, mode| {
+                    if let Some(Dialog::Refresh(refresh)) = &mut app.media_dialog {
+                        refresh.mode = mode;
+                    }
+                },
+                cx,
+            ));
+        if refresh.mode != "scan" {
+            panel = panel.child(
+                Checkbox::new("refresh-images")
+                    .label("Replace existing images")
+                    .checked(refresh.images)
+                    .on_click(cx.listener(|app, on: &bool, _, cx| {
+                        if let Some(Dialog::Refresh(refresh)) = &mut app.media_dialog {
+                            refresh.images = *on;
+                        }
+                        cx.notify();
+                    })),
+            );
+            if refresh.items.iter().any(|item| {
+                matches!(
+                    item.kind.as_str(),
+                    "Movie" | "Series" | "Season" | "Episode" | "Video" | "MusicVideo" | "CollectionFolder"
+                )
+            }) {
+                panel = panel.child(
+                    Checkbox::new("refresh-trickplay")
+                        .label("Replace existing trickplay images")
+                        .checked(refresh.trickplay)
+                        .on_click(cx.listener(|app, on: &bool, _, cx| {
+                            if let Some(Dialog::Refresh(refresh)) = &mut app.media_dialog {
+                                refresh.trickplay = *on;
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        panel.child(
+            button("refresh-items", "Refresh")
+                .flex_shrink_0()
+                .on_click(cx.listener(|app, _, _, cx| {
+                    let Some(Dialog::Refresh(refresh)) = app.media_dialog.take() else {
+                        return;
+                    };
+                    app.run_task(
+                        cx,
+                        move |client| {
+                            let full = refresh.mode != "scan";
+                            refresh.items.iter().try_for_each(|item| {
+                                client.refresh_item(
+                                    &item.id,
+                                    if full { "FullRefresh" } else { "Default" },
+                                    refresh.mode == "all",
+                                    full && refresh.images,
+                                    full && refresh.trickplay,
+                                )
+                            })
+                        },
+                        |app, (), _| {
+                            app.notice = "Refresh queued".into();
+                            app.selected_items.clear();
+                        },
+                    );
+                })),
+        )
+    }
+
+    pub(super) fn identify_panel(
+        &self,
+        panel: Stateful<Div>,
+        identify: &Identify,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let item = &identify.item;
+        let mut panel = panel.child(div().text_xl().child(format!("Identify {}", item.name)));
+        let mut fields = vec![("Name".to_owned(), "Name".to_owned(), item.name.clone())];
+        if !matches!(item.kind.as_str(), "Person" | "BoxSet") {
+            let year = item.production_year.map(|y| y.to_string()).unwrap_or_default();
+            fields.push(("Year".into(), "Year".into(), year));
+        }
+        fields.extend(identify.ids.iter().map(|id| {
+            let kind = id.kind.as_deref().unwrap_or_default();
+            (
+                format!("id-{}", id.key),
+                format!("{} {kind}", id.name).trim().to_owned() + " ID",
+                String::new(),
+            )
+        }));
+        let mut inputs = Vec::new();
+        for (key, label, initial) in fields {
+            let input = window.use_keyed_state(
+                SharedString::from(format!("identify-{}-{key}", item.id)),
+                cx,
+                |window, cx| InputState::new(window, cx).default_value(initial),
+            );
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_3()
+                    .child(div().w(rems(11.)).flex_shrink_0().child(label))
+                    .child(div().flex_1().child(Input::new(&input))),
+            );
+            inputs.push((key, input));
+        }
+        panel = panel.child(
+            button(
+                "identify-search",
+                if identify.searching { "Searching..." } else { "Search" },
+            )
+            .flex_shrink_0()
+            .on_click(cx.listener(move |app, _, _, cx| {
+                let Some(Dialog::Identify(identify)) = &mut app.media_dialog else {
+                    return;
+                };
+                if identify.searching {
+                    return;
+                }
+                let mut search = json!({"ProviderIds": {}});
+                for (key, input) in &inputs {
+                    let value = input.read(cx).value().trim().to_owned();
+                    if value.is_empty() {
+                        continue;
+                    }
+                    if let Some(id) = key.strip_prefix("id-") {
+                        search["ProviderIds"][id] = value.into();
+                    } else if key == "Year" {
+                        search["Year"] = value.parse::<i32>().ok().into();
+                    } else {
+                        search["Name"] = value.into();
+                    }
+                }
+                identify.searching = true;
+                identify.picked = None;
+                let id = identify.item.id.clone();
+                let kind = identify.item.kind.clone();
+                let searched = id.clone();
+                app.run_task(
+                    cx,
+                    move |client| Ok(client.identify(&id, &kind, search).map_err(|e| e.to_string())),
+                    move |app, results, _| {
+                        if let Some(Dialog::Identify(identify)) = &mut app.media_dialog
+                            && identify.item.id == searched
+                        {
+                            identify.searching = false;
+                            identify.results = match results {
+                                Ok(found) if found.is_empty() => Err("No results".into()),
+                                results => results,
+                            };
+                        }
+                    },
+                );
+            })),
+        );
+        let results = match &identify.results {
+            Ok(results) if results.is_empty() => return panel,
+            Ok(results) => results,
+            Err(e) => return panel.child(e.clone()),
+        };
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .flex_shrink_0()
+                .gap_3()
+                .children(results.iter().enumerate().map(|(n, result)| {
+                    let text = |key: &str| result[key].as_str().unwrap_or_default().to_owned();
+                    let image = result["ImageUrl"]
+                        .as_str()
+                        .filter(|url| !url.is_empty())
+                        .and_then(|url| self.artwork(url.to_owned()));
+                    div()
+                        .id(("identity", n))
+                        .w(rems(6.6))
+                        .p_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(0x404040)))
+                        .when(identify.picked == Some(n), |d| d.bg(rgb(0x505050)))
+                        .child(
+                            div()
+                                .h(rems(9.2))
+                                .rounded_md()
+                                .bg(rgb(0x292929))
+                                .children(image.map(|i| {
+                                    img(i)
+                                        .size_full()
+                                        .max_h_full()
+                                        .rounded_md()
+                                        .object_fit(ObjectFit::Contain)
+                                })),
+                        )
+                        .child(div().text_sm().line_clamp(2).child(text("Name")))
+                        .children(
+                            result["ProductionYear"]
+                                .as_i64()
+                                .map(|year| div().text_xs().child(year.to_string())),
+                        )
+                        .child(div().text_xs().opacity(0.7).child(text("SearchProviderName")))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(Dialog::Identify(identify)) = &mut app.media_dialog {
+                                identify.picked = Some(n);
+                            }
+                            cx.notify();
+                        }))
+                })),
+        );
+        if identify.picked.is_none() {
+            return panel;
+        }
+        panel
+            .child(
+                Checkbox::new("identify-images")
+                    .label("Replace existing images")
+                    .checked(identify.images)
+                    .on_click(cx.listener(|app, on: &bool, _, cx| {
+                        if let Some(Dialog::Identify(identify)) = &mut app.media_dialog {
+                            identify.images = *on;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                button("identify-apply", "Apply")
+                    .flex_shrink_0()
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        let Some(Dialog::Identify(identify)) = app.media_dialog.take() else {
+                            return;
+                        };
+                        let Identify {
+                            item,
+                            picked: Some(n),
+                            results: Ok(mut results),
+                            images,
+                            ..
+                        } = *identify
+                        else {
+                            return;
+                        };
+                        let result = results.swap_remove(n);
+                        let page = app.page.clone();
+                        app.notice = format!("Identifying {}", item.name);
+                        app.run_task(
+                            cx,
+                            move |client| client.apply_identity(&item.id, &result, images),
+                            move |app, (), cx| {
+                                if app.page == page {
+                                    app.reload(cx);
+                                }
+                                app.notice = "Identified".into();
+                            },
+                        );
+                    })),
+            )
     }
 }

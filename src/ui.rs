@@ -196,7 +196,7 @@ impl Desktop {
         cx.refresh_windows();
     }
 
-    fn artwork(&self, url: String) -> Option<Arc<Image>> {
+    pub(super) fn artwork(&self, url: String) -> Option<Arc<Image>> {
         if let Some(image) = self.images.get(&url) {
             return image.clone();
         }

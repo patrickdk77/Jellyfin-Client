@@ -23,6 +23,12 @@ macro_rules! model {
 }
 
 model! {
+    ExternalId {
+        name: String,
+        key: String,
+        #[serde(rename = "Type")]
+        kind: Option<String>,
+    }
     PublicInfo {
         id: String,
         server_name: String,
