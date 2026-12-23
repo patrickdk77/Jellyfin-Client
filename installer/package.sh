@@ -42,7 +42,7 @@ Darwin)
     if [[ "$arch" == arm64 && "$(uname -m)" != arm64 ]]; then
         binary=target/aarch64-apple-darwin/release/jellyfin-client
     fi
-    lipo -verify_arch "$arch" "$binary"
+    lipo "$binary" -verify_arch "$arch"
     app="$stage/Jellyfin Client.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$binary" "$app/Contents/MacOS/"
