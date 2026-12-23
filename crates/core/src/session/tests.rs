@@ -300,6 +300,9 @@ fn reports_and_continues_with_the_next_episode() {
     s.player.emit(Event::Started { id: 1 });
     s.player.emit(Event::Paused(true));
     until("progress", || !s.sent("Sessions/Playing/Progress").is_empty());
+    let reports = s.sent("Sessions/Playing/Progress").len();
+    s.player.emit(Event::VolumeChanged);
+    until("volume", || s.sent("Sessions/Playing/Progress").len() > reports);
     s.player.state.lock().unwrap().ended = true;
     s.player.emit(Event::Ended { id: 1 });
     until("next", || s.loads() == 2);

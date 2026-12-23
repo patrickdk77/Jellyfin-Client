@@ -1,6 +1,92 @@
 use super::*;
-use jfc_core::api::{ItemsQuery, Socket, SocketEvent};
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        Icon,
+        slider::{Slider, SliderEvent, SliderState},
+        tooltip::Tooltip,
+    },
+};
+use jfc_core::api::{ItemsQuery, Socket, SocketEvent, TICKS_PER_SECOND};
 use jfc_core::queue::Repeat;
+use serde_json::{Value, json};
+use std::time::Instant;
+
+const MAX_SENT: usize = 200;
+
+type Command = (&'static str, Vec<(String, String)>, Option<Value>);
+
+pub(super) struct Target {
+    pub id: String,
+    name: String,
+    commands: flume::Sender<Command>,
+    updates: flume::Receiver<Result<Value, String>>,
+    state: Value,
+    item: Option<Item>,
+    changed: Instant,
+    position: f64,
+    seek: Entity<SliderState>,
+    volume: Entity<SliderState>,
+    adjusting: bool,
+}
+
+pub(super) fn devices(client: &Client) -> jfc_core::api::Result<Vec<Value>> {
+    let query = [("controllableByUserId".to_owned(), "{userId}".to_owned())];
+    let mut sessions = client.request("GET", "Sessions", &query, None)?;
+    let mut sessions = sessions.as_array_mut().map(std::mem::take).unwrap_or_default();
+    sessions.retain(|s| s["SupportsRemoteControl"] == true && s["DeviceId"] != client.device_id());
+    Ok(sessions)
+}
+
+fn follow(client: Client, id: &str, commands: flume::Receiver<Command>, updates: flume::Sender<Result<Value, String>>) {
+    let mut missing = 0;
+    while missing < 5 {
+        match commands.recv_timeout(Duration::from_secs(1)) {
+            Ok((path, query, body)) => {
+                if let Err(e) = client.request("POST", &format!("Sessions/{id}/{path}"), &query, body.as_ref()) {
+                    let _ = updates.send(Err(e.to_string()));
+                }
+                continue;
+            }
+            Err(flume::RecvTimeoutError::Timeout) => {}
+            Err(flume::RecvTimeoutError::Disconnected) => return,
+        }
+        let Ok(sessions) = devices(&client) else { continue };
+        missing += 1;
+        if let Some(session) = sessions.into_iter().find(|s| s["Id"] == id) {
+            missing = 0;
+            let _ = updates.send(Ok(session));
+        }
+    }
+}
+
+impl Target {
+    pub(super) fn play(&self, items: &[Item], options: PlayOptions) -> Option<String> {
+        let ids = items.iter().take(MAX_SENT).map(|i| i.id.as_str()).collect::<Vec<_>>();
+        let mut query = vec![
+            ("playCommand".to_owned(), "PlayNow".to_owned()),
+            ("itemIds".to_owned(), ids.join(",")),
+            (
+                "startPositionTicks".to_owned(),
+                ((options.start * TICKS_PER_SECOND) as i64).to_string(),
+            ),
+        ];
+        query.extend(
+            [
+                ("mediaSourceId", options.media_source_id),
+                ("audioStreamIndex", options.audio_stream_index.map(|i| i.to_string())),
+                (
+                    "subtitleStreamIndex",
+                    options.subtitle_stream_index.map(|i| i.to_string()),
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(key, value)| Some((key.to_owned(), value?))),
+        );
+        let _ = self.commands.send(("Playing", query, None));
+        (items.len() > MAX_SENT).then(|| format!("Only the first {MAX_SENT} items were sent to {}", self.name))
+    }
+}
 
 pub(super) struct Remote {
     _connection: Socket,
@@ -52,6 +138,219 @@ impl Remote {
 }
 
 impl Desktop {
+    pub(super) fn play_on(&mut self, session: &Value, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        let id = session["Id"].as_str().unwrap_or_default().to_owned();
+        let (commands, requests) = flume::unbounded();
+        let (tx, updates) = flume::unbounded();
+        let _ = tx.send(Ok(session.clone()));
+        let session_id = id.clone();
+        std::thread::spawn(move || follow(client, &session_id, requests, tx));
+        let seek = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.0001));
+        let volume = cx.new(|_| SliderState::new().min(0.).max(100.).step(1.));
+        cx.subscribe(&seek, |app, _, event: &SliderEvent, cx| {
+            let Some(target) = &mut app.target else { return };
+            target.adjusting = matches!(event, SliderEvent::Change(_));
+            if let SliderEvent::Release(value) = event
+                && let Some(total) = target.item.as_ref().and_then(|i| i.duration())
+            {
+                target.position = f64::from(value.start()) * total;
+                let ticks = (target.position * TICKS_PER_SECOND) as i64;
+                target.state["PositionTicks"] = ticks.into();
+                target.changed = Instant::now();
+                let query = vec![("seekPositionTicks".to_owned(), ticks.to_string())];
+                let _ = target.commands.send(("Playing/Seek", query, None));
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe(&volume, |app, _, event: &SliderEvent, _| {
+            let Some(target) = &mut app.target else { return };
+            target.adjusting = matches!(event, SliderEvent::Change(_));
+            if let SliderEvent::Release(value) = event {
+                let volume = value.start().round().to_string();
+                let body = json!({ "Name": "SetVolume", "Arguments": { "Volume": volume } });
+                let _ = target.commands.send(("Command", vec![], Some(body)));
+            }
+        })
+        .detach();
+        self.theme_song = None;
+        self.target = Some(Target {
+            id,
+            name: session["DeviceName"].as_str().unwrap_or("Unknown").to_owned(),
+            commands,
+            updates,
+            state: Value::Null,
+            item: None,
+            changed: Instant::now(),
+            position: 0.,
+            seek,
+            volume,
+            adjusting: false,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn target_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = &mut self.target else { return };
+        let gone = target.updates.is_disconnected();
+        let mut updated = false;
+        for update in target.updates.try_iter() {
+            updated = true;
+            match update {
+                Ok(mut session) => {
+                    let state = session["PlayState"].take();
+                    let item = serde_json::from_value::<Item>(session["NowPlayingItem"].take()).ok();
+                    if state != target.state || item.as_ref().map(|i| &i.id) != target.item.as_ref().map(|i| &i.id) {
+                        target.changed = Instant::now();
+                    }
+                    target.state = state;
+                    target.item = item;
+                }
+                Err(e) => self.notice = e,
+            }
+        }
+        if gone {
+            self.notice = format!("{} disconnected", target.name);
+            self.target = None;
+            return cx.notify();
+        }
+        if !updated {
+            return;
+        }
+        let total = target.item.as_ref().and_then(|i| i.duration()).unwrap_or_default();
+        target.position = target.state["PositionTicks"].as_f64().unwrap_or_default() / TICKS_PER_SECOND;
+        if target.state["IsPaused"] != true {
+            target.position += target.changed.elapsed().as_secs_f64();
+        }
+        if total > 0. {
+            target.position = target.position.min(total);
+        }
+        if !target.adjusting {
+            let ratio = if total > 0. { target.position / total } else { 0. };
+            target
+                .seek
+                .update(cx, |slider, cx| slider.set_value(ratio as f32, window, cx));
+            let volume = target.state["VolumeLevel"].as_f64().unwrap_or_default();
+            target
+                .volume
+                .update(cx, |slider, cx| slider.set_value(volume as f32, window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn target_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let target = self.target.as_ref()?;
+        let narrow = window.viewport_size().width / window.rem_size() < 36.;
+        let button = |command: &'static str, icon: IconName, label: &'static str| {
+            div()
+                .id(command)
+                .size_10()
+                .flex_shrink_0()
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgba(0xffffff30)))
+                .child(Icon::new(icon).size_5())
+                .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                .on_click(cx.listener(move |app, _, window, cx| match &app.target {
+                    Some(target) if command != "Play on" => {
+                        let _ = target.commands.send((command, vec![], None));
+                    }
+                    _ => app.shortcut(command, window, cx),
+                }))
+        };
+        let mut row =
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_3()
+                .py_2()
+                .child(button("Play on", IconName::Cast, "Play on"));
+        let Some(item) = &target.item else {
+            return Some(
+                div()
+                    .flex_shrink_0()
+                    .bg(rgb(0x101319))
+                    .text_sm()
+                    .child(row.child(div().flex_1().min_w_0().truncate().child(target.name.clone()))),
+            );
+        };
+        let cover = self
+            .client
+            .as_ref()
+            .and_then(|client| browse::artwork(client, item, false, self.store.get().ui.episode_artwork))
+            .and_then(|url| self.artwork(url));
+        let title = match &item.series_name {
+            Some(series) => format!("{series} · {}", item.name),
+            None => item.name.clone(),
+        };
+        let paused = target.state["IsPaused"] == true;
+        let muted = target.state["IsMuted"] == true;
+        row = row
+            .when_some(cover, |d, cover| {
+                d.child(
+                    img(cover)
+                        .size_10()
+                        .flex_shrink_0()
+                        .object_fit(ObjectFit::Cover)
+                        .rounded_md(),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .child(div().truncate().child(title))
+                    .child(div().truncate().opacity(0.7).child(target.name.clone())),
+            )
+            .child(button("Playing/PreviousTrack", IconName::SkipBack, "Previous"))
+            .child(button(
+                "Playing/PlayPause",
+                if paused { IconName::Play } else { IconName::Pause },
+                if paused { "Play" } else { "Pause" },
+            ))
+            .child(button("Playing/NextTrack", IconName::SkipForward, "Next"))
+            .when(!narrow, |d| {
+                d.child(div().px_2().child(format!(
+                    "{} / {}",
+                    player::timestamp(target.position),
+                    player::timestamp(item.duration().unwrap_or_default())
+                )))
+            })
+            .child(button(
+                "Command/ToggleMute",
+                if muted { IconName::VolumeX } else { IconName::Volume2 },
+                if muted { "Unmute" } else { "Mute" },
+            ))
+            .when(!narrow, |d| {
+                d.child(
+                    div()
+                        .w_24()
+                        .child(Slider::new(&target.volume).accessibility_label("Volume")),
+                )
+            })
+            .child(button("Playing/Stop", IconName::Close, "Stop"));
+        Some(
+            div()
+                .flex_shrink_0()
+                .bg(rgb(0x101319))
+                .text_sm()
+                .child(
+                    div().px_5().pt_2().child(
+                        Slider::new(&target.seek)
+                            .disabled(target.state["CanSeek"] != true)
+                            .accessibility_label("Position"),
+                    ),
+                )
+                .child(row),
+        )
+    }
+
     pub(super) fn remote_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(remote) = &self.remote else { return };
         let events = remote.events.clone();

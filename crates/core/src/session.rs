@@ -18,6 +18,7 @@ use crate::skip::{self, Segment, SkipMode};
 use crate::store::{Normalization, Playback, Store, SubtitleMode};
 
 const REPORT_INTERVAL: Duration = Duration::from_secs(10);
+const VOLUME_REPORT_DELAY: Duration = Duration::from_millis(300);
 pub const NO_SUBTITLE: i32 = -1;
 
 pub const LANGUAGES: &[(&str, &[&str])] = &[
@@ -622,6 +623,7 @@ impl Worker {
             Event::Paused(_) => self.progress(),
             Event::Seeked { id } if id == current.id => self.progress(),
             Event::TracksChanged => self.check_size(),
+            Event::VolumeChanged => self.next_report = self.next_report.min(Instant::now() + VOLUME_REPORT_DELAY),
             Event::Ended { id } if id == current.id => {
                 let item = &current.now.item;
                 let episode = item.kind == "Episode";

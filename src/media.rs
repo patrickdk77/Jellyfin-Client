@@ -18,6 +18,7 @@ pub(super) enum Dialog {
     Info(Box<Item>),
     Filters(Box<[Vec<(String, String)>; 7]>, Box<[String; 10]>),
     Queue(Vec<Item>),
+    Devices(Vec<serde_json::Value>),
     Lists(&'static str, Vec<String>, Vec<Item>),
     Delete(Vec<Item>),
     Refresh(manage::Refresh),
@@ -806,6 +807,44 @@ impl Desktop {
                             );
                         })),
                 );
+            }
+            Dialog::Devices(devices) => {
+                panel = panel.child(div().text_xl().child("Play on"));
+                if devices.is_empty() {
+                    panel = panel.child("No other devices");
+                }
+                let current = self.target.as_ref().map(|t| t.id.as_str());
+                for (n, device) in std::iter::once(None)
+                    .filter(|_| current.is_some())
+                    .chain(devices.iter().map(Some))
+                    .enumerate()
+                {
+                    let label = device.map_or_else(
+                        || "This device".to_owned(),
+                        |device| {
+                            ["DeviceName", "Client", "UserName"]
+                                .iter()
+                                .filter_map(|key| device[key].as_str())
+                                .collect::<Vec<_>>()
+                                .join(" · ")
+                        },
+                    );
+                    let active = device.is_some_and(|device| device["Id"].as_str() == current);
+                    let device = device.cloned();
+                    panel = panel.child(
+                        button(("device", n), label)
+                            .flex_shrink_0()
+                            .when(active, |d| d.bg(rgb(0x007da5)))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.media_dialog = None;
+                                match &device {
+                                    Some(device) => app.play_on(device, cx),
+                                    None => app.target = None,
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
             }
             Dialog::Refresh(refresh) => panel = self.refresh_panel(panel, refresh, cx),
             Dialog::Identify(identify) => panel = self.identify_panel(panel, identify, window, cx),

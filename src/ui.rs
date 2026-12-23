@@ -21,6 +21,7 @@ const SHORTCUTS: &[(&str, IconName, Placement)] = &[
     ("Plugins", IconName::Puzzle, Placement::Text),
     ("Settings", IconName::Settings, Placement::Text),
     ("Client Settings", IconName::MonitorCog, Placement::Menu),
+    ("Play on", IconName::Cast, Placement::BesideAvatar),
     ("Fullscreen", IconName::Maximize, Placement::BesideAvatar),
     ("Search", IconName::Search, Placement::BesideAvatar),
 ];
@@ -129,6 +130,11 @@ impl Desktop {
                 }
                 self.search.read(cx).focus_handle(cx).focus(window, cx);
             }
+            "Play on" => self.run_task(
+                cx,
+                |client| remote::devices(&client),
+                |app, devices, _| app.media_dialog = Some(media::Dialog::Devices(devices)),
+            ),
             "Fullscreen" => {
                 window.toggle_fullscreen();
                 cx.notify();
@@ -139,6 +145,7 @@ impl Desktop {
                 }
                 self.group = None;
                 self.remote = None;
+                self.target = None;
                 self.plugins.session(None);
                 let logout = label == "Sign Out";
                 if let Some(client) = self.client.take()
@@ -3794,6 +3801,7 @@ impl Render for Desktop {
         let bar = self.video.as_ref().filter(|v| v.minimized).map(|v| v.bar(window, cx));
         let root = root
             .children(bar)
+            .children(self.target_bar(window, cx).filter(|_| !self.watching()))
             .children(self.photo_view(window, cx))
             .children(self.reader_view(window, cx))
             .children(self.media_overlay(window, cx))

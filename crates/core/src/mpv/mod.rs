@@ -365,6 +365,7 @@ pub enum Event {
     Paused(bool),
     Seeked { id: u64 },
     TracksChanged,
+    VolumeChanged,
     Ended { id: u64 },
     Failed { id: u64, message: String },
     SkipOffered(Segment),
@@ -924,8 +925,14 @@ impl EventLoop {
         let number = value.as_f64();
         let integer = value.as_i64();
         match name {
-            "volume" => shared.update(|state| state.volume = number.unwrap_or(state.volume)),
-            "mute" => shared.update(|state| state.muted = flag),
+            "volume" => {
+                shared.update(|state| state.volume = number.unwrap_or(state.volume));
+                shared.emit(&Event::VolumeChanged);
+            }
+            "mute" => {
+                shared.update(|state| state.muted = flag);
+                shared.emit(&Event::VolumeChanged);
+            }
             "speed" => shared.update(|state| state.rate = number.unwrap_or(1.0)),
             "audio-delay" => shared.update(|state| state.audio_delay = number.unwrap_or_default()),
             "sub-delay" => shared.update(|state| state.subtitle_delay = number.unwrap_or_default()),

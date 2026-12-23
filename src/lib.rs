@@ -101,6 +101,7 @@ struct Desktop {
     plugins: Plugins,
     client: Option<Client>,
     remote: Option<remote::Remote>,
+    target: Option<remote::Target>,
     group: Option<syncplay::Group>,
     avatar: Option<String>,
     policy: jfc_core::api::UserPolicy,
@@ -278,6 +279,7 @@ impl Desktop {
                             .is_some_and(|v| !v.tick(app.client.as_ref(), &app.cache_dir, window, cx));
                         Plugins::tick(app, window, cx);
                         app.remote_events(window, cx);
+                        app.target_events(window, cx);
                         let current = jiff::Timestamp::now().as_second() / 60;
                         if current != minute {
                             minute = current;
@@ -352,6 +354,7 @@ impl Desktop {
             store,
             client: None,
             remote: None,
+            target: None,
             group: None,
             avatar: None,
             policy: Default::default(),
@@ -874,6 +877,7 @@ impl Desktop {
         let settings = self.store.get();
         if !settings.ui.theme_songs
             || self.video.is_some()
+            || self.target.is_some()
             || !matches!(item.kind.as_str(), "Movie" | "Series" | "Season" | "Episode")
         {
             self.theme_song = None;
@@ -956,6 +960,12 @@ impl Desktop {
             }
             return;
         }
+        if let Some(target) = &self.target {
+            if let Some(notice) = target.play(&items, options) {
+                self.notice = notice;
+            }
+            return cx.notify();
+        }
         self.play_from(items, 0, options, window, cx);
     }
 
@@ -995,6 +1005,7 @@ gpui_kit::assets::icon_assets!(
     HeaderIcons,
     [
         House,
+        Cast,
         Puzzle,
         LogOut,
         Power,
