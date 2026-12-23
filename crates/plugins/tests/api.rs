@@ -2,9 +2,7 @@ mod common;
 
 use std::{
     collections::BTreeMap,
-    fs,
-    process::Command,
-    thread,
+    fs, thread,
     time::{Duration, Instant},
 };
 
@@ -705,12 +703,18 @@ fn imports_stay_inside_the_folder() {
     f.write("other", json!({}), &[("index.ts", "")]);
     f.write("i", json!({}), &[("index.ts", "")]);
     let link = f.folder("i").join("link");
-    let linked = Command::new("cmd")
-        .args(["/c", "mklink", "/J"])
-        .arg(&link)
-        .arg(&outside)
-        .output();
-    assert!(linked.unwrap().status.success() && link.join("x.ts").exists());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    #[cfg(windows)]
+    {
+        let linked = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .output();
+        assert!(linked.unwrap().status.success());
+    }
+    assert!(link.join("x.ts").exists());
     let absolute = outside.join("x.ts").display().to_string().replace('\\', "/");
     let paths = [
         "../outside",
