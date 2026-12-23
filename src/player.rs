@@ -25,6 +25,7 @@ use windows_sys::Win32::{
 struct Surface {
     host: HWND,
     top: HWND,
+    background: component::theme::ThemeToken,
 }
 
 #[cfg(windows)]
@@ -67,7 +68,7 @@ pub struct Video {
 }
 
 impl Video {
-    pub fn new(window: &Window, store: Store) -> Result<Self, String> {
+    pub fn new(window: &Window, store: Store, _cx: &mut App) -> Result<Self, String> {
         let options = PlayerOptions::from_settings(&store.get().playback, store.dir());
         #[cfg(windows)]
         let (surface, player) = {
@@ -98,11 +99,11 @@ impl Video {
             let surface = Surface {
                 host,
                 top: h.hwnd.get() as HWND,
+                background: component::Theme::global(_cx).tokens.background,
             };
-            (
-                surface,
-                Player::new(Some(host as isize), options).map_err(|e| e.to_string())?,
-            )
+            let player = Player::new(Some(host as isize), options).map_err(|e| e.to_string())?;
+            component::Theme::global_mut(_cx).tokens.background = transparent_black().into();
+            (surface, player)
         };
         #[cfg(not(windows))]
         let (surface, player) = jfc_core::mpv::SoftwareVideo::new(options).map_err(|e| e.to_string())?;
@@ -286,6 +287,10 @@ impl Video {
             }
         }
         if self.closing {
+            #[cfg(windows)]
+            {
+                component::Theme::global_mut(cx).tokens.background = self.surface.background;
+            }
             #[cfg(not(windows))]
             if let Some(old) = self.frame.take() {
                 let _ = window.drop_image(old);
@@ -342,7 +347,7 @@ impl Video {
         }
         #[cfg(windows)]
         unsafe {
-            let Surface { host, top } = self.surface;
+            let Surface { host, top, .. } = self.surface;
             if IsIconic(top) != 0 || IsWindowVisible(top) == 0 {
                 ShowWindow(host, SW_HIDE);
             } else {

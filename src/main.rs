@@ -523,7 +523,7 @@ impl Desktop {
     fn play_queue(&mut self, items: Vec<Item>, options: PlayOptions, window: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         if self.video.is_none() {
-            match Video::new(window, self.store.clone()) {
+            match Video::new(window, self.store.clone(), cx) {
                 Ok(video) => self.video = Some(video),
                 Err(err) => {
                     self.notice = err;
