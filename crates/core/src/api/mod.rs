@@ -1,4 +1,6 @@
+mod admin;
 mod endpoints;
+pub use admin::AdminEditor;
 mod models;
 mod relay;
 mod socket;

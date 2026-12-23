@@ -754,3 +754,88 @@ fn manage_server_extensions_backups_and_keys() {
     assert!(writes[4].starts_with("DELETE /stable/Auth/Keys/test-key "));
     assert!(writes[5].starts_with("POST /stable/ScheduledTasks/Running/guide "));
 }
+
+#[test]
+fn server_editors_check_current_values_and_send_typed_bodies() {
+    use AdminEditor::*;
+    let (base, log) = fake_server(|line, _| {
+        if !line.starts_with("GET ") {
+            return reply("204 No Content", "");
+        }
+        let body = match line.split_whitespace().nth(1).unwrap().split('?').next().unwrap() {
+            "/stable/Users/Me" => r#"{"Policy":{"IsAdministrator":true}}"#,
+            "/stable/Plugins/abc/Configuration" => r#"{"Port":12,"Options":{"Enabled":false}}"#,
+            "/stable/Backup" => r#"[{"Path":"archive.zip"}]"#,
+            "/stable/Backup/Manifest" => r#"{"Version":"10.11","Path":"archive.zip"}"#,
+            "/stable/Devices/Options" => r#"{"CustomName":null}"#,
+            "/stable/ScheduledTasks/job" => r#"{"Triggers":[]}"#,
+            "/stable/Library/VirtualFolders" => r#"[{"ItemId":"movies","LibraryOptions":{"PathInfos":[]}}]"#,
+            "/stable/LiveTv/ListingProviders/Default" => r#"{"EnableAllTuners":true}"#,
+            "/stable/System/Configuration/livetv" => {
+                r#"{"TunerHosts":[{"Id":"a","Type":"m3u","Url":"http://example.invalid"}],"ListingProviders":[{"Id":"b","Type":"xmltv","Path":"guide.xml"}]}"#
+            }
+            "/stable/System/Logs/Log" => "entry",
+            _ => return reply("404 Not Found", ""),
+        };
+        reply("200 OK", body)
+    });
+    let c = signed_in(&base);
+    assert_eq!(c.editor_data(&Log("server.log".into())).unwrap(), "entry");
+    assert!(c.editor_data(&Backup("unknown.zip".into())).is_err());
+    assert!(c.editor_data(&Plugin("../bad".into())).is_err());
+    let plugin = Plugin("abc".into());
+    let original = c.editor_data(&plugin).unwrap();
+    assert!(c.apply_editor(&plugin, &json!({"Port":0}), &original, false).is_err());
+    for (editor, key, value) in [
+        (plugin, "Port", json!(42)),
+        (Backup("archive.zip".into()), "", Value::Null),
+        (Device("pc".into()), "CustomName", json!("Office")),
+        (Task("job".into()), "Triggers", json!([{"Type":"StartupTrigger"}])),
+        (Library("movies".into()), "EnableRealtimeMonitor", json!(true)),
+        (Tuner(String::new()), "Url", json!("channels.m3u")),
+        (Provider(String::new()), "Path", json!("guide.xml")),
+        (Tuner("a".into()), "", Value::Null),
+        (Provider("b".into()), "", Value::Null),
+    ] {
+        let old = c.editor_data(&editor).unwrap();
+        let mut new = old.clone();
+        if !key.is_empty() {
+            new[key] = value;
+        }
+        c.apply_editor(&editor, &old, &new, key.is_empty() && !matches!(editor, Backup(_)))
+            .unwrap();
+    }
+    let calls = log.lock().unwrap();
+    let writes: Vec<_> = calls.iter().filter(|c| !c.starts_with("GET")).collect();
+    assert_eq!(writes.len(), 9);
+    assert!(writes[0].contains(r#""Options":{"Enabled":false}"#) && writes[0].contains(r#""Port":42"#));
+    assert!(
+        writes[1].starts_with("POST /stable/Backup/Restore ")
+            && writes[1].contains(r#""ArchiveFileName":"archive.zip""#)
+    );
+    assert!(writes[2].starts_with("POST /stable/Devices/Options?id=pc "));
+    assert!(
+        writes[3].starts_with("POST /stable/ScheduledTasks/job/Triggers ")
+            && writes[3].ends_with(r#"[{"Type":"StartupTrigger"}]"#)
+    );
+    let library: Value = serde_json::from_str(writes[4].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        library,
+        json!({"Id":"movies","LibraryOptions":{"EnableRealtimeMonitor":true,"PathInfos":[]}})
+    );
+    assert!(writes[5].starts_with("POST /stable/LiveTv/TunerHosts ") && writes[5].contains("channels.m3u"));
+    assert!(writes[6].starts_with("POST /stable/LiveTv/ListingProviders ") && writes[6].contains("guide.xml"));
+    assert!(writes[7].starts_with("DELETE /stable/LiveTv/TunerHosts?id=a "));
+    assert!(writes[8].starts_with("DELETE /stable/LiveTv/ListingProviders?id=b "));
+}
+
+#[test]
+fn restore_fails_after_admin_access_is_revoked() {
+    let (base, log) = fake_server(|_, _| reply("200 OK", r#"{"Policy":{"IsAdministrator":false}}"#));
+    let c = signed_in(&base);
+    assert!(matches!(
+        c.apply_editor(&AdminEditor::Backup("a.zip".into()), &json!({}), &json!({}), false),
+        Err(Error::Unauthorized)
+    ));
+    assert_eq!(log.lock().unwrap().len(), 1);
+}

@@ -7,6 +7,7 @@ pub enum Page {
     Favorites,
     Playlists,
     Admin(&'static str),
+    Editor(jfc_core::api::AdminEditor, String),
     SyncPlay,
     LiveTv,
     Guide(i64),
@@ -186,7 +187,9 @@ pub struct Content {
     pub item: Option<Item>,
     pub romaji: Option<String>,
     pub rows: Vec<(String, Vec<Item>)>,
+    pub tuners: serde_json::Value,
     pub server_data: serde_json::Value,
+    pub confirm_action: Option<&'static str>,
     pub admin_user: Option<usize>,
     pub admin_edits: serde_json::Map<String, serde_json::Value>,
     pub programs: Vec<Item>,
@@ -231,7 +234,7 @@ impl Page {
             Self::Home => "home",
             Self::Favorites => "favorites",
             Self::Playlists => "playlists",
-            Self::Admin(_) => "admin",
+            Self::Admin(_) | Self::Editor(..) => "admin",
             Self::SyncPlay => "syncplay",
             Self::LiveTv => "live-tv",
             Self::Timers(_) => "recording-schedule",
@@ -438,6 +441,14 @@ impl Page {
                 }
             }
             Self::SyncPlay => content.server_data = client.request("GET", "SyncPlay/List", &[], None)?,
+            Self::Editor(editor, _) => {
+                content.server_data = client.editor_data(editor)?;
+                if matches!(editor, jfc_core::api::AdminEditor::Tuner(_)) {
+                    content.tuners = client
+                        .request("GET", "LiveTv/TunerHosts/Types", &[], None)
+                        .unwrap_or_default();
+                }
+            }
             Self::Admin(section) => content.server_data = client.admin_section(section)?,
             Self::Timers(series) => content.programs = client.recording_schedule(*series)?,
             Self::Guide(time) => {

@@ -487,6 +487,11 @@ impl Desktop {
                 let _ = this.update(cx, |app, cx| {
                     app.loading = false;
                     match result {
+                        Ok(()) if matches!(app.page, Page::Editor(jfc_core::api::AdminEditor::Backup(_), _)) => {
+                            app.back(cx);
+                            app.notice = "Restore requested. The server will restart.".into();
+                        }
+                        Ok(()) if matches!(app.page, Page::Editor(..)) => app.back(cx),
                         Ok(()) => app.reload(cx),
                         Err(e) => {
                             app.notice = e.to_string();

@@ -3023,6 +3023,7 @@ impl Render for Desktop {
                             .into_any_element()
                     }
                     (Page::SyncPlay, _) => self.sync_picker(window, cx),
+                    (Page::Editor(editor, name), _) => self.admin_editor(editor, name, window, cx),
                     (Page::Admin(section), _) => self.admin(section, window, cx),
                     (Page::Timers(series), _) => self.schedule(*series, cx),
                     (Page::Guide(time), _) => self.guide(*time, cx),

@@ -1,5 +1,6 @@
 use super::*;
 use gpui_kit::component::input::{Input, Textarea, TextareaState};
+use jfc_core::api::AdminEditor;
 use serde_json::Value;
 use ui::button;
 
@@ -420,6 +421,23 @@ impl Desktop {
                 view = view.child(button("guide-refresh", "Refresh guide").mt_3().on_click(cx.listener(
                     |app, _, _, cx| app.server_action(cx, |client| client.admin_action("Refresh guide", "", "")),
                 )));
+                view = view.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .mt_3()
+                        .child(button("add-tuner", "Add tuner").on_click(cx.listener(|app, _, _, cx| {
+                            app.go(Page::Editor(AdminEditor::Tuner(String::new()), "New tuner".into()), cx)
+                        })))
+                        .child(
+                            button("add-provider", "Add guide provider").on_click(cx.listener(|app, _, _, cx| {
+                                app.go(
+                                    Page::Editor(AdminEditor::Provider(String::new()), "New guide provider".into()),
+                                    cx,
+                                )
+                            })),
+                        ),
+                );
                 tuners = Value::Array(
                     ["TunerHosts", "ListingProviders"]
                         .iter()
@@ -503,6 +521,40 @@ impl Desktop {
                     .rounded_lg()
                     .bg(rgba(0x80808018))
                     .child(text);
+                let id = value("Id").to_owned();
+                let editor = match section {
+                    "Server Plugins" if !id.is_empty() && value("Status") == "Active" => Some(AdminEditor::Plugin(id)),
+                    "Backups" if !value("Path").is_empty() => Some(AdminEditor::Backup(value("Path").into())),
+                    "Devices" if !id.is_empty() => Some(AdminEditor::Device(id)),
+                    "Scheduled Tasks" if !id.is_empty() => Some(AdminEditor::Task(id)),
+                    "Libraries" if !value("ItemId").is_empty() => Some(AdminEditor::Library(value("ItemId").into())),
+                    "Logs" if !value("Name").is_empty() => Some(AdminEditor::Log(value("Name").into())),
+                    "Live TV settings" if !id.is_empty() => {
+                        if i < self.content.server_data["TunerHosts"].as_array().map_or(0, Vec::len) {
+                            Some(AdminEditor::Tuner(id))
+                        } else {
+                            Some(AdminEditor::Provider(id))
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(editor) = editor {
+                    let action = match editor {
+                        AdminEditor::Backup(_) => "Review restore",
+                        AdminEditor::Log(_) => "View",
+                        AdminEditor::Task(_) => "Triggers",
+                        _ => "Configure",
+                    };
+                    let title = ["Name", "FriendlyName", "Path", "Type"]
+                        .into_iter()
+                        .map(value)
+                        .find(|v| !v.is_empty())
+                        .unwrap_or(section)
+                        .to_owned();
+                    card = card.child(button(("configure", i), action).on_click(
+                        cx.listener(move |app, _, _, cx| app.go(Page::Editor(editor.clone(), title.clone()), cx)),
+                    ));
+                }
                 let actions: &[&str] = match section {
                     "Scheduled Tasks" if value("State") == "Idle" => &["Run"],
                     "Scheduled Tasks" if value("State") == "Running" => &["Stop"],
@@ -612,5 +664,263 @@ impl Desktop {
             }
         }
         div().size_full().flex().child(nav).child(view).into_any_element()
+    }
+}
+
+impl Desktop {
+    pub(super) fn admin_editor(
+        &self,
+        editor: &AdminEditor,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use AdminEditor::*;
+        if !self.policy.is_administrator {
+            return div().child("Administrator access required").into_any_element();
+        }
+        let generation = self.generation.load(std::sync::atomic::Ordering::Relaxed);
+        let mut view = div()
+            .id(("admin-editor", generation))
+            .size_full()
+            .overflow_y_scroll()
+            .p_6()
+            .child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .items_center()
+                    .child(button("back", "Back").on_click(cx.listener(|app, _, _, cx| app.back(cx))))
+                    .child(div().text_xl().flex_1().truncate().child(name.to_owned())),
+            )
+            .child(div().h_4());
+        let data = &self.content.server_data;
+        if self.loading && data.is_null() {
+            return view.child("Loading...").into_any_element();
+        }
+        if matches!(editor, Log(_)) {
+            let text = data.as_str().unwrap_or_default();
+            let tail = text
+                .lines()
+                .rev()
+                .take(500)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n");
+            return view.child(div().text_sm().child(tail)).into_any_element();
+        }
+        let Some(fields) = data.as_object() else {
+            return view.child("No configuration available").into_any_element();
+        };
+        let backup = matches!(editor, Backup(_));
+        let removable = matches!(editor,Tuner(id)|Provider(id) if !id.is_empty());
+        let mut inputs = Vec::new();
+        let mut areas = Vec::new();
+        let mut keys = fields.keys().collect::<Vec<_>>();
+        keys.sort_by_key(|k| match k.as_str() {
+            "Type" => 0,
+            "FriendlyName" => 1,
+            "Url" | "Path" => 2,
+            "Username" | "Password" => 3,
+            _ => 4,
+        });
+        for (index, key) in keys.into_iter().enumerate() {
+            let value = &fields[key];
+            let label = key.to_string();
+            let control = self.content.admin_edits.get(key).unwrap_or(value);
+            let mut row = div()
+                .my_2()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(div().w(rems(17.)).flex_shrink_0().child(label.clone()));
+            if backup || matches!(editor, Tuner(_) | Provider(_)) && key == "Id" {
+                view = view.child(row.child(value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())));
+                continue;
+            }
+            if key == "Type" && matches!(editor, Tuner(_) | Provider(_)) {
+                let mut choices = if matches!(editor, Provider(_)) {
+                    vec![
+                        ("xmltv".to_string(), "XMLTV".to_string()),
+                        ("SchedulesDirect".into(), "Schedules Direct".into()),
+                    ]
+                } else {
+                    self.content
+                        .tuners
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|t| Some((t["Id"].as_str()?.to_string(), t["Name"].as_str()?.to_string())))
+                        .collect()
+                };
+                if choices.is_empty() {
+                    choices = vec![("m3u".into(), "M3U".into()), ("hdhomerun".into(), "HDHomeRun".into())];
+                }
+                let current = control.as_str().unwrap_or_default().to_owned();
+                if !choices.iter().any(|(id, _)| id == &current) {
+                    choices.push((current.clone(), current.clone()));
+                }
+                view = view.child(Self::media_selector(
+                    "Type",
+                    choices,
+                    current,
+                    |app, kind| {
+                        app.content.admin_edits.insert("Type".into(), Value::String(kind));
+                    },
+                    cx,
+                ));
+                continue;
+            }
+            let secret = ["password", "secret", "token", "apikey", "api_key"]
+                .iter()
+                .any(|s| key.to_lowercase().contains(s));
+            if let Some(on) = control.as_bool() {
+                row = row.child(
+                    button(("flag", index), if on { "On" } else { "Off" })
+                        .when(on, |d| self.styles.accent(d))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.content.admin_edits.insert(label.clone(), Value::Bool(!on));
+                            cx.notify();
+                        })),
+                );
+            } else if value.is_array() || value.is_object() {
+                let initial = serde_json::to_string_pretty(value).unwrap_or_default();
+                let area = window.use_keyed_state(
+                    SharedString::from(format!("config-{generation}-{index}")),
+                    cx,
+                    |window, cx| TextareaState::new(window, cx).default_value(initial.clone()),
+                );
+                let height = (initial.lines().count() as f32 * 1.5 + 2.).clamp(5., 18.);
+                row = row.child(div().flex_1().child(Textarea::new(&area).h(rems(height))));
+                areas.push((label, initial, area));
+            } else {
+                let initial = if secret || value.is_null() {
+                    String::new()
+                } else {
+                    value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())
+                };
+                let input = window.use_keyed_state(
+                    SharedString::from(format!("config-{generation}-{index}")),
+                    cx,
+                    |window, cx| {
+                        let field = InputState::new(window, cx)
+                            .masked(secret)
+                            .default_value(initial.clone());
+                        if secret && value.as_str().is_some_and(|s| !s.is_empty()) {
+                            field.placeholder("Unchanged")
+                        } else {
+                            field
+                        }
+                    },
+                );
+                row = row.child(div().flex_1().child(Input::new(&input)));
+                inputs.push((label, initial, input));
+            }
+            view = view.child(row);
+        }
+        if self.loading {
+            return view.child("Saving...").into_any_element();
+        }
+        let mut actions = div().flex().gap_3().mt_4().items_center();
+        if backup {
+            view = view.child(
+                div()
+                    .mt_4()
+                    .child("Restoring replaces server data and restarts Jellyfin."),
+            );
+        }
+        for remove in [false, true] {
+            if remove && !removable {
+                continue;
+            }
+            let label = if backup {
+                "Restore backup"
+            } else if remove {
+                "Remove source"
+            } else {
+                "Save to server"
+            };
+            let confirm = self.content.confirm_action == Some(label);
+            let editor = editor.clone();
+            let inputs = inputs.clone();
+            let areas = areas.clone();
+            actions = actions.child(
+                button(
+                    label,
+                    if confirm {
+                        if backup {
+                            "Confirm restore and restart"
+                        } else {
+                            "Confirm removal"
+                        }
+                    } else {
+                        label
+                    },
+                )
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if (backup || remove) && !confirm {
+                        app.content.confirm_action = Some(label);
+                        cx.notify();
+                        return;
+                    }
+                    app.content.confirm_action = None;
+                    let original = app.content.server_data.clone();
+                    let mut edited = original.clone();
+                    if !remove && !backup {
+                        for (k, v) in &app.content.admin_edits {
+                            edited[k] = v.clone();
+                        }
+                        for (key, initial, input) in &inputs {
+                            let text = input.read(cx).value().to_string();
+                            if &text == initial {
+                                continue;
+                            }
+                            edited[key] = if original[key].is_number() {
+                                let Ok(number) = text.parse::<serde_json::Number>() else {
+                                    app.notice = format!("Invalid number for {key}");
+                                    cx.notify();
+                                    return;
+                                };
+                                Value::Number(number)
+                            } else {
+                                Value::String(text)
+                            };
+                        }
+                        for (key, initial, area) in &areas {
+                            let text = area.read(cx).value().to_string();
+                            if &text == initial {
+                                continue;
+                            }
+                            match serde_json::from_str::<Value>(&text) {
+                                Ok(v)
+                                    if v.is_array() == original[key].is_array()
+                                        && v.is_object() == original[key].is_object() =>
+                                {
+                                    edited[key] = v
+                                }
+                                _ => {
+                                    app.notice = format!("Check the JSON for {key}");
+                                    cx.notify();
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    let editor = editor.clone();
+                    app.server_action(cx, move |client| {
+                        client.apply_editor(&editor, &original, &edited, remove)
+                    });
+                })),
+            );
+        }
+        if self.content.confirm_action.is_some() {
+            actions = actions.child(button("cancel-action", "Cancel").on_click(cx.listener(|app, _, _, cx| {
+                app.content.confirm_action = None;
+                cx.notify();
+            })));
+        }
+        view.child(actions).into_any_element()
     }
 }
