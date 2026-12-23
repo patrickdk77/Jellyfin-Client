@@ -3,6 +3,7 @@ use crate::ui::button;
 use gpui_kit::{
     assets::IconName,
     component::{
+        Icon,
         input::Input,
         menu::{PopupMenu, PopupMenuItem},
     },
@@ -28,6 +29,83 @@ impl Drop for Download {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
+}
+
+fn media_fields(data: &serde_json::Value) -> Vec<(&'static str, String)> {
+    let mut fields = Vec::new();
+    for (key, label) in [
+        ("Container", "Container"),
+        ("Size", "Size"),
+        ("DisplayTitle", "Title"),
+        ("Language", "Language"),
+        ("Codec", "Codec"),
+        ("CodecTag", "Codec tag"),
+        ("IsAVC", "AVC"),
+        ("Profile", "Profile"),
+        ("Level", "Level"),
+        ("Width", "Resolution"),
+        ("AspectRatio", "Aspect ratio"),
+        ("IsAnamorphic", "Anamorphic"),
+        ("IsInterlaced", "Interlaced"),
+        ("RealFrameRate", "Framerate"),
+        ("ChannelLayout", "Layout"),
+        ("Channels", "Channels"),
+        ("BitRate", "Bitrate"),
+        ("BitDepth", "Bit depth"),
+        ("SampleRate", "Sample rate"),
+        ("VideoRange", "Video range"),
+        ("VideoRangeType", "Video range type"),
+        ("ColorSpace", "Color space"),
+        ("ColorTransfer", "Color transfer"),
+        ("ColorPrimaries", "Color primaries"),
+        ("PixelFormat", "Pixel format"),
+        ("RefFrames", "Ref frames"),
+        ("IsDefault", "Default"),
+        ("IsForced", "Forced"),
+        ("IsHearingImpaired", "Hearing impaired"),
+        ("IsExternal", "External"),
+        ("IsTextSubtitleStream", "Text subtitle"),
+        ("DvProfile", "Dolby Vision profile"),
+        ("DvLevel", "Dolby Vision level"),
+    ] {
+        let mut value = &data[key];
+        if value.is_null() {
+            value = match key {
+                "DisplayTitle" => &data["Title"],
+                "RealFrameRate" => &data["AverageFrameRate"],
+                "IsAVC" => &data["IsAvc"],
+                _ => continue,
+            };
+        }
+        let text = match value {
+            serde_json::Value::Bool(v) => if *v { "Yes" } else { "No" }.into(),
+            serde_json::Value::String(v) if !v.trim().is_empty() => {
+                if key == "Codec" {
+                    v.to_uppercase()
+                } else {
+                    v.clone()
+                }
+            }
+            serde_json::Value::Number(n) => match key {
+                "Size" => format!("{:.1} MiB", n.as_f64().unwrap_or_default() / 1048576.),
+                "Width" => {
+                    if let Some(h) = data["Height"].as_u64() {
+                        format!("{n}x{h}")
+                    } else {
+                        continue;
+                    }
+                }
+                "Channels" => format!("{n} ch"),
+                "BitRate" => format!("{:.0} kbps", n.as_f64().unwrap_or_default() / 1000.),
+                "BitDepth" => format!("{n} bit"),
+                "SampleRate" => format!("{n} Hz"),
+                _ => n.to_string(),
+            },
+            _ => continue,
+        };
+        fields.push((label, text));
+    }
+    fields
 }
 
 fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
@@ -442,40 +520,71 @@ impl Desktop {
         match self.media_dialog.as_ref()? {
             Dialog::Info(item) => {
                 panel = panel
+                    .w(rems(68.))
                     .child(div().text_xl().child("Media Info"))
                     .child(item.name.clone());
-                for source in &item.media_sources {
-                    let mut info = source.container.to_uppercase();
-                    if let Some(size) = source.size {
-                        info.push_str(&format!(" · {:.2} GB", size as f64 / 1e9));
+                let sources = item.raw["MediaSources"]
+                    .as_array()
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| std::slice::from_ref(item.raw.as_ref()), Vec::as_slice);
+                let mut index = 0usize;
+                for source in sources {
+                    let mut header = div().flex().flex_wrap().items_center().gap_3().flex_shrink_0();
+                    if sources.len() > 1
+                        && let Some(name) = source["Name"].as_str()
+                    {
+                        header = header.child(name.to_owned());
                     }
-                    if let Some(rate) = source.bitrate {
-                        info.push_str(&format!(" · {:.1} Mbps", rate as f64 / 1e6));
+                    for (label, value) in media_fields(source) {
+                        header = header.child(div().text_sm().child(format!("{label}  {value}")));
                     }
-                    panel = panel.child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{} {info}", source.name)),
-                    );
-                    for stream in &source.media_streams {
-                        panel = panel.child(div().text_sm().child(format!(
-                            "{} · {}",
-                            stream.kind,
-                            stream.display_title.as_ref().unwrap_or(&stream.codec)
-                        )));
+                    panel = panel.child(header);
+                    let mut columns = div().flex().flex_wrap().items_start().gap_4().flex_shrink_0();
+                    let streams = source["MediaStreams"]
+                        .as_array()
+                        .filter(|v| !v.is_empty())
+                        .or_else(|| item.raw["MediaStreams"].as_array().filter(|_| sources.len() == 1));
+                    for stream in streams.into_iter().flatten() {
+                        let title = stream["Type"].as_str().unwrap_or("Stream").to_owned();
+                        let fields = media_fields(stream);
+                        let mut copy = title.clone();
+                        let mut rows = div().text_sm();
+                        for (label, value) in fields {
+                            copy.push_str(&format!("\n{label}: {value}"));
+                            rows = rows.child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .py_0p5()
+                                    .child(div().w(rems(7.)).flex_shrink_0().opacity(0.72).child(label))
+                                    .child(div().flex_1().min_w_0().child(value)),
+                            );
+                        }
+                        let heading = div().flex().items_center().gap_2().mb_2().text_lg().child(title).child(
+                            div()
+                                .id(("copy-stream", index))
+                                .size_8()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(rgba(0xffffff22)))
+                                .child(Icon::new(IconName::Copy).size_4())
+                                .tooltip(|w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new("Copy stream info").build(w, cx)
+                                })
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                                }),
+                        );
+                        columns = columns.child(div().w(rems(20.)).max_w_full().child(heading).child(rows));
+                        index += 1;
                     }
+                    panel = panel.child(columns);
                 }
-                if item.media_sources.is_empty() {
-                    for stream in &item.media_streams {
-                        panel = panel.child(div().text_sm().child(format!(
-                            "{} · {}",
-                            stream.kind,
-                            stream.display_title.as_ref().unwrap_or(&stream.codec)
-                        )));
-                    }
-                    if item.media_streams.is_empty() {
-                        panel = panel.child(item.kind.clone()).children(item.overview.clone());
-                    }
+                if index == 0 {
+                    panel = panel.child("No stream details available");
                 }
             }
             Dialog::Playlists(_, lists) => {
@@ -562,6 +671,23 @@ impl Desktop {
 mod tests {
     use super::{AtomicBool, Client, Item, expand, save_item};
     use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn stream_fields_preserve_false_and_exclude_paths() {
+        let fields = super::media_fields(
+            &serde_json::json!({"IsAVC":false,"BitDepth":10,"Width":1920,"Height":1080,"BitRate":1001000,"Path":"private","AverageFrameRate":23.976025}),
+        );
+        assert_eq!(
+            fields,
+            [
+                ("AVC", "No".into()),
+                ("Resolution", "1920x1080".into()),
+                ("Framerate", "23.976025".into()),
+                ("Bitrate", "1001 kbps".into()),
+                ("Bit depth", "10 bit".into())
+            ]
+        );
+    }
 
     #[test]
     fn downloads_expand_seasons_and_series_without_overwriting_files() {
