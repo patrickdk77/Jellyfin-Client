@@ -37,7 +37,7 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub fn home(dir: &Path) -> Option<Content> {
-    let bytes = read(&dir.join("home"), DAY)?;
+    let bytes = read(&dir.join("home-v2"), DAY)?;
     let data: Secret = serde_json::from_slice(&bytes).ok()?;
     let content = Content {
         rows: serde_json::from_str(&data.0).ok()?,
@@ -50,7 +50,7 @@ pub fn save_home(dir: &Path, content: &Content) {
     if let Ok(rows) = serde_json::to_string(&content.rows)
         && let Ok(bytes) = serde_json::to_vec(&Secret(rows))
     {
-        let _ = write(&dir.join("home"), &bytes);
+        let _ = write(&dir.join("home-v2"), &bytes);
     }
 }
 
@@ -130,7 +130,7 @@ mod tests {
         assert_eq!(home(&dir).unwrap().rows[0].1[0].id, "test");
         assert!(home(&directory(tmp.path(), "server", "other", "url")).is_none());
         assert!(home(&directory(tmp.path(), "other", "user", "url")).is_none());
-        write(&dir.join("home"), b"broken").unwrap();
+        write(&dir.join("home-v2"), b"broken").unwrap();
         assert!(home(&dir).is_none());
     }
 }

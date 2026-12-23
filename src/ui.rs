@@ -1277,6 +1277,8 @@ impl Desktop {
                         (!second.trim().is_empty()).then_some(second),
                         lines.map(|line| !series.is_empty() && line.contains("{series}")),
                     )
+                } else if home && name.starts_with("Latest ") && item.kind == "Series" {
+                    (title.clone(), Some("Updated".into()), [false; 2])
                 } else {
                     (title.clone(), item.production_year.map(|v| v.to_string()), [false; 2])
                 };

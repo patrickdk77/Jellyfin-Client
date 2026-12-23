@@ -120,6 +120,37 @@ pub struct Content {
     pub more: bool,
 }
 
+fn latest_shows(items: Vec<Item>, fetch: impl FnOnce(Vec<String>) -> Vec<Item>) -> Vec<Item> {
+    let series_id = |item: &Item| {
+        match item.kind.as_str() {
+            "Episode" => item.series_id.clone(),
+            "Season" => item.series_id.clone().or_else(|| item.parent_id.clone()),
+            _ => None,
+        }
+        .filter(|id| !id.is_empty())
+    };
+    let mut ids = Vec::new();
+    for id in items.iter().filter_map(series_id) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let shows = if ids.is_empty() { Vec::new() } else { fetch(ids) };
+    let mut seen = std::collections::HashSet::new();
+    items.into_iter().filter_map(|item| {
+        let entry = if matches!(item.kind.as_str(), "Episode" | "Season") {
+            let id = series_id(&item)?;
+            if let Some(show) = shows.iter().find(|s| s.id == id) {
+                show.clone()
+            } else {
+                let name = item.series_name.as_ref().filter(|n| !n.is_empty())?;
+                serde_json::from_value(serde_json::json!({"Type":"Series","IsFolder":true,"Name":name,"Id":id,"ImageTags":{"Primary":item.series_primary_image_tag.as_deref().unwrap_or_default()}})).ok()?
+            }
+        } else { item };
+        seen.insert(entry.id.clone()).then_some(entry)
+    }).collect()
+}
+
 impl Page {
     pub fn route(&self) -> &str {
         match self {
@@ -163,7 +194,18 @@ impl Page {
                                 if tx.is_disconnected() {
                                     break;
                                 }
-                                let _ = tx.send(client.latest(&id, 16));
+                                let _ = tx.send(client.latest(&id, 16).map(|items| {
+                                    latest_shows(items, |ids| {
+                                        client
+                                            .items(&ItemsQuery {
+                                                ids,
+                                                recursive: true,
+                                                ..Default::default()
+                                            })
+                                            .map(|r| r.items)
+                                            .unwrap_or_default()
+                                    })
+                                }));
                             }
                         });
                     }
@@ -385,6 +427,20 @@ pub fn artwork(client: &Client, item: &Item, wide: bool, preference: EpisodeArtw
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latest_shows_keep_update_order_and_group_seasons_with_episodes() {
+        let items = serde_json::from_str(r#"[{"Type":"Episode","Id":"e","SeriesId":"b"},{"Type":"Movie","Id":"m"},{"Type":"Season","Id":"s","ParentId":"a"},{"Type":"Episode","Id":"e2","SeriesId":"a"},{"Type":"Series","Id":"b"}]"#).unwrap();
+        let result = latest_shows(items, |ids| {
+            assert_eq!(ids, ["b", "a"]);
+            serde_json::from_str(r#"[{"Id":"a","Type":"Series"},{"Id":"b","Type":"Series"}]"#).unwrap()
+        });
+        assert_eq!(
+            result.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["b", "m", "a"]
+        );
+        assert_eq!(result[0].kind, "Series");
+    }
 
     #[test]
     fn episode_details_load_the_same_season() {
