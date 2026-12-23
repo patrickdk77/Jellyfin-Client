@@ -533,6 +533,183 @@ impl Video {
     }
 }
 
+fn playback_stats(state: &jfc_core::mpv::State, now: Option<&NowPlaying>) -> Vec<(&'static str, String)> {
+    use jfc_core::api::PlayMethod;
+    let mut lines = vec![("Player", String::new())];
+    let mut server = Vec::new();
+    let mut query = Vec::new();
+    if let Some(now) = now {
+        let method = match now.method {
+            PlayMethod::DirectPlay => "Direct play",
+            PlayMethod::DirectStream => "Direct stream",
+            PlayMethod::Transcode => "Transcoding",
+        };
+        server.push(("Server", String::new()));
+        server.push(("Method", method.into()));
+        if now.method != PlayMethod::DirectPlay
+            && let Some((_, params)) = now
+                .source
+                .transcoding_url
+                .as_deref()
+                .and_then(|url| url.split_once('?'))
+        {
+            query.extend(url::form_urlencoded::parse(params.as_bytes()));
+        }
+    }
+    for (kind, label, bitrate) in [
+        ("video", "Video", state.video_bitrate),
+        ("audio", "Audio", state.audio_bitrate),
+        ("sub", "Subtitles", None),
+    ] {
+        let Some(track) = state.tracks.iter().find(|t| t.selected && t.kind == kind) else {
+            if kind == "sub" && now.is_some() {
+                let burned = query
+                    .iter()
+                    .any(|(k, v)| k.eq_ignore_ascii_case("SubtitleMethod") && v.eq_ignore_ascii_case("Encode"));
+                server.push((label, if burned { "Burned in" } else { "Off" }.into()));
+            }
+            continue;
+        };
+        let mut parts = vec![track.codec.to_uppercase(), track.lang.clone()];
+        let mut source = None;
+        if let Some(now) = now {
+            let key = format!("{label}Codec");
+            let target = query
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+                .map(|(_, v)| v.as_ref());
+            let direct = now.method == PlayMethod::DirectPlay
+                || (now.method == PlayMethod::DirectStream && now.source.transcoding_url.is_none());
+            let copy = direct || target.is_some_and(|v| v.eq_ignore_ascii_case("copy"));
+            let streams = now
+                .source
+                .media_streams
+                .iter()
+                .filter(|s| s.kind == label && !s.is_external);
+            let original = if direct {
+                streams.clone().nth(track.id.saturating_sub(1) as usize)
+            } else {
+                streams
+                    .into_iter()
+                    .find(|s| kind == "video" || Some(s.index) == now.audio_stream_index)
+            };
+            if copy {
+                source = original;
+            }
+            let codec = original
+                .map(|s| s.codec.to_uppercase())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if copy {
+                        track.codec.to_uppercase()
+                    } else {
+                        "Unknown".into()
+                    }
+                });
+            let desc = if kind == "sub" {
+                format!(
+                    "{} {}",
+                    if track.external { "External" } else { "Embedded" },
+                    track.codec.to_uppercase()
+                )
+            } else if copy {
+                format!("Direct, {codec}")
+            } else if target.is_some() {
+                format!("Transcoded, {codec} to {}", track.codec.to_uppercase())
+            } else {
+                format!("Source, {codec}")
+            };
+            server.push((label, desc));
+        }
+        if kind == "video" {
+            if state.width > 0 {
+                parts.push(format!("{} × {}", state.width, state.height));
+            }
+            if let Some(depth) = source.and_then(|s| s.bit_depth) {
+                parts.push(format!("{depth}-bit"));
+            }
+            if let Some(range) = source.and_then(|s| s.video_range_type.as_ref().or(s.video_range.as_ref())) {
+                parts.push(range.clone());
+            } else if let Some(transfer) = &state.transfer {
+                parts.push(transfer.to_uppercase());
+            }
+            if let Some(fps) = state.fps {
+                parts.push(format!("{fps:.3} fps"));
+            }
+        } else if kind == "audio" {
+            if let Some(layout) = state
+                .audio_layout
+                .as_ref()
+                .or_else(|| source.and_then(|s| s.channel_layout.as_ref()))
+            {
+                parts.push(layout.clone());
+            } else if track.demux_channel_count > 0 {
+                parts.push(format!("{} ch", track.demux_channel_count));
+            }
+            if let Some(rate) = state
+                .sample_rate
+                .or_else(|| source.and_then(|s| s.sample_rate.map(i64::from)))
+            {
+                parts.push(format!("{rate} Hz"));
+            }
+        }
+        if let Some(rate) = bitrate
+            .or_else(|| source.and_then(|s| s.bit_rate).map(|n| n as f64))
+            .filter(|n| *n > 0.)
+        {
+            parts.push(if rate >= 1e6 {
+                format!("{:.2} Mbps", rate / 1e6)
+            } else {
+                format!("{:.0} kbps", rate / 1e3)
+            });
+        }
+        parts.retain(|p| !p.is_empty());
+        if !parts.is_empty() {
+            lines.push((label, parts.join(", ")));
+        }
+    }
+    if let Some(format) = &state.pixel_format {
+        lines.push(("Pixel format", format.clone()));
+    }
+    lines.push((
+        "Decoder",
+        state
+            .hwdec
+            .as_ref()
+            .map_or_else(|| "CPU".into(), |hw| format!("GPU ({hw})")),
+    ));
+    if let Some(vo) = &state.video_output {
+        lines.push(("Video output", vo.clone()));
+    }
+    lines.push((
+        "Dropped frames",
+        format!(
+            "{} by decoder, {} by output",
+            state.decoder_dropped_frames, state.dropped_frames
+        ),
+    ));
+    lines.push(("Speed", format!("{}×", state.rate)));
+    if let Some(end) = state.cached_until {
+        lines.push(("Buffered", format!("{:.1} s", (end - state.position).max(0.))));
+    }
+    if let Some(now) = now {
+        let container = now.source.container.to_uppercase();
+        if !container.is_empty() {
+            let value = match now.source.transcoding_container.as_ref() {
+                _ if now.method == PlayMethod::DirectPlay => format!("Direct, {container}"),
+                Some(out) if !out.is_empty() => format!("{container} to {}", out.to_uppercase()),
+                _ => container,
+            };
+            server.push(("Container", value));
+        }
+        if let Some(rate) = now.source.bitrate {
+            server.push(("Source bitrate", format!("{:.2} Mbps", rate as f64 / 1e6)));
+        }
+    }
+    lines.extend(server);
+    lines
+}
+
 fn timestamp(seconds: f64) -> String {
     let s = seconds as u64;
     if s >= 3600 {
@@ -734,57 +911,14 @@ impl Video {
                 ));
         }
         if self.stats {
-            let mut lines = Vec::new();
-            if let Some(now) = self.session.as_ref().and_then(PlaybackSession::now_playing) {
-                let method = match now.method {
-                    jfc_core::api::PlayMethod::DirectPlay => "Direct play",
-                    jfc_core::api::PlayMethod::DirectStream => "Direct stream",
-                    jfc_core::api::PlayMethod::Transcode => "Transcoding",
-                };
-                lines.push(("Playback", method.to_string()));
-                lines.push(("Container", now.source.container.to_uppercase()));
-                if let Some(rate) = now.source.bitrate {
-                    lines.push(("Source bitrate", format!("{:.2} Mbps", rate as f64 / 1e6)));
-                }
-            }
-            for track in state.tracks.iter().filter(|t| t.selected) {
-                let kind = match track.kind.as_str() {
-                    "video" => "Video",
-                    "audio" => "Audio",
-                    "sub" => "Subtitles",
-                    _ => continue,
-                };
-                let desc = format!("{} {}", track.codec.to_uppercase(), track.lang);
-                lines.push((kind, desc.trim().to_owned()));
-            }
-            if state.width > 0 {
-                lines.push(("Resolution", format!("{} × {}", state.width, state.height)));
-            }
-            if let Some(fps) = state.fps {
-                lines.push(("Frame rate", format!("{fps:.3} fps")));
-            }
-            lines.push((
-                "Decoder",
-                state
-                    .hwdec
-                    .clone()
-                    .map_or_else(|| "CPU".into(), |hw| format!("GPU ({hw})")),
-            ));
-            if let Some(vo) = &state.video_output {
-                lines.push(("Video output", vo.clone()));
-            }
-            lines.push(("Dropped frames", state.dropped_frames.to_string()));
-            lines.push(("Decoder drops", state.decoder_dropped_frames.to_string()));
-            lines.push(("Speed", format!("{}×", state.rate)));
-            if let Some(end) = state.cached_until {
-                lines.push(("Buffered", format!("{:.1} s", (end - state.position).max(0.))));
-            }
+            let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+            let lines = playback_stats(&state, now.as_deref());
             let mut panel = div()
                 .id("playback-stats")
                 .absolute()
                 .right_4()
                 .top(rems(4.5))
-                .w(rems(21.))
+                .w(rems(34.))
                 .max_w_full()
                 .max_h((window.viewport_size().height - window.rem_size() * 10.).max(px(80.)))
                 .overflow_y_scroll()
@@ -804,14 +938,24 @@ impl Video {
                         .child(self.button("i", IconName::Close, "Close stats", cx)),
                 );
             for (label, value) in lines {
+                if value.is_empty() {
+                    panel = panel.child(
+                        div()
+                            .mt_1()
+                            .text_color(rgb(0x56c9ed))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label),
+                    );
+                    continue;
+                }
                 panel = panel.child(
                     div()
                         .flex()
                         .flex_shrink_0()
                         .justify_between()
                         .gap_2()
-                        .child(div().opacity(0.72).child(label))
-                        .child(value),
+                        .child(div().w(rems(8.)).flex_shrink_0().opacity(0.72).child(label))
+                        .child(div().flex_1().min_w_0().child(value)),
                 );
             }
             view = view.child(panel);
@@ -1125,5 +1269,61 @@ impl Video {
             "videoOsdBottom",
         ))
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, NO_SUBTITLE, NowPlaying, json, playback_stats};
+
+    #[test]
+    fn playback_stats_distinguish_source_and_selected_tracks() {
+        use jfc_core::api::PlayMethod;
+        let mut now = NowPlaying {
+            entry_id: 1,
+            sync_entry: None,
+            item: Default::default(),
+            source: serde_json::from_value(json!({
+                "Container":"mkv",
+                "MediaStreams":[
+                    {"Type":"Video","Codec":"av1","BitDepth":10,"VideoRange":"SDR"},
+                    {"Type":"Audio","Index":1,"Codec":"aac"},
+                    {"Type":"Audio","Index":2,"Codec":"ac3"}
+                ]
+            }))
+            .unwrap(),
+            method: PlayMethod::DirectPlay,
+            play_session_id: String::new(),
+            audio_stream_index: Some(2),
+            subtitle_stream_index: NO_SUBTITLE,
+            external_subtitles: Vec::new(),
+            fell_back: false,
+        };
+        let state = jfc_core::mpv::State {
+            tracks: Arc::new(
+                serde_json::from_value(json!([
+                    {"type":"video","id":1,"selected":true,"codec":"av1"},
+                    {"type":"audio","id":1,"selected":true,"codec":"aac"}
+                ]))
+                .unwrap(),
+            ),
+            video_bitrate: Some(1_400_000.),
+            audio_bitrate: Some(326_000.),
+            audio_layout: Some("5.1".into()),
+            ..Default::default()
+        };
+        let direct = playback_stats(&state, Some(&now));
+        assert!(direct.contains(&("Video", "AV1, 10-bit, SDR, 1.40 Mbps".into())));
+        assert!(direct.contains(&("Audio", "AAC, 5.1, 326 kbps".into())));
+        assert!(direct.contains(&("Audio", "Direct, AAC".into())));
+        assert!(direct.contains(&("Subtitles", "Off".into())));
+        now.method = PlayMethod::Transcode;
+        now.source.transcoding_url =
+            Some("/stream?videoCodec=copy&AudioCodec=aac&SubtitleMethod=Encode&api_key=secret".into());
+        let mixed = playback_stats(&state, Some(&now));
+        assert!(mixed.contains(&("Video", "Direct, AV1".into())));
+        assert!(mixed.contains(&("Audio", "Transcoded, AC3 to AAC".into())));
+        assert!(mixed.contains(&("Subtitles", "Burned in".into())));
+        assert!(!mixed.iter().any(|(_, value)| value.contains("secret")));
     }
 }

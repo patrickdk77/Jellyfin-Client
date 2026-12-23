@@ -119,6 +119,9 @@ fn plays_a_clip() {
     let state = until(&player, |state| state.tracks.len() == 5 && state.position > 5.2);
     assert!(state.position < 9.0 && (state.duration.unwrap() - 20.0).abs() < 0.5);
     assert_eq!((state.width, state.height), (320, 180));
+    assert!(state.pixel_format.is_some());
+    assert!(state.audio_layout.is_some());
+    assert_eq!(state.sample_rate, Some(44100));
     let selected: Vec<_> = state
         .tracks
         .iter()

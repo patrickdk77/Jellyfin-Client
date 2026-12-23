@@ -40,6 +40,10 @@ const OBSERVED: &[(&str, i32)] = &[
     ("dwidth", ffi::FORMAT_INT64),
     ("dheight", ffi::FORMAT_INT64),
     ("container-fps", ffi::FORMAT_DOUBLE),
+    ("video-bitrate", ffi::FORMAT_DOUBLE),
+    ("audio-bitrate", ffi::FORMAT_DOUBLE),
+    ("video-params", ffi::FORMAT_NODE),
+    ("audio-params", ffi::FORMAT_NODE),
     ("hwdec-current", ffi::FORMAT_STRING),
     ("current-vo", ffi::FORMAT_STRING),
     ("frame-drop-count", ffi::FORMAT_INT64),
@@ -309,6 +313,12 @@ pub struct State {
     pub width: i64,
     pub height: i64,
     pub fps: Option<f64>,
+    pub video_bitrate: Option<f64>,
+    pub audio_bitrate: Option<f64>,
+    pub pixel_format: Option<String>,
+    pub transfer: Option<String>,
+    pub audio_layout: Option<String>,
+    pub sample_rate: Option<i64>,
     pub hwdec: Option<String>,
     pub video_output: Option<String>,
     pub dropped_frames: i64,
@@ -891,6 +901,19 @@ impl EventLoop {
             "dwidth" => shared.update(|state| state.width = integer.unwrap_or_default()),
             "dheight" => shared.update(|state| state.height = integer.unwrap_or_default()),
             "container-fps" => shared.update(|state| state.fps = number),
+            "video-bitrate" => shared.update(|state| state.video_bitrate = number.filter(|n| *n > 0.)),
+            "audio-bitrate" => shared.update(|state| state.audio_bitrate = number.filter(|n| *n > 0.)),
+            "video-params" => shared.update(|state| {
+                state.pixel_format = value["pixelformat"].as_str().map(str::to_owned);
+                state.transfer = value["gamma"].as_str().map(str::to_owned);
+            }),
+            "audio-params" => shared.update(|state| {
+                state.audio_layout = value["hr-channels"]
+                    .as_str()
+                    .or_else(|| value["channels"].as_str())
+                    .map(str::to_owned);
+                state.sample_rate = value["samplerate"].as_i64();
+            }),
             "hwdec-current" => {
                 let hwdec = value
                     .as_str()
