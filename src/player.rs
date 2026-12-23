@@ -1,5 +1,9 @@
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
+#[cfg(not(windows))]
+use jfc_core::mpv::SoftwareVideo;
+#[cfg(target_os = "linux")]
+use jfc_core::mpv::{DmaBuf, Error, GpuVideo};
 use jfc_core::{
     api::{Client, Item, TrickplayTile},
     mpv::{Event as MpvEvent, Player, PlayerOptions},
@@ -14,6 +18,8 @@ use serde_json::{Value, json};
 use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection,
 };
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -42,6 +48,80 @@ impl Drop for Surface {
     }
 }
 
+#[cfg(target_os = "linux")]
+static SOFTWARE_ONLY: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+struct GpuSurface {
+    video: GpuVideo,
+    frame: Option<Arc<DmaBufFrame>>,
+    error: Option<String>,
+    _frames: Task<()>,
+}
+
+#[cfg(target_os = "linux")]
+impl GpuSurface {
+    fn new(window: &Window, options: PlayerOptions, cx: &mut Context<super::Desktop>) -> Result<(Self, Player), Error> {
+        let support = window
+            .gpu_specs()
+            .and_then(|specs| specs.dma_buf)
+            .ok_or_else(|| Error::Setup("the graphics driver cannot share video memory".into()))?;
+        let share = |buffer: DmaBuf| DmaBufFrame {
+            size: size((buffer.width as i32).into(), (buffer.height as i32).into()),
+            fd: buffer.fd,
+            stride: buffer.stride,
+            offset: buffer.offset,
+            modifier: buffer.modifier,
+            rgb10: buffer.rgb10,
+            import_error: Default::default(),
+        };
+        let (video, player, frames) = GpuVideo::new(
+            options,
+            support.render_node,
+            support.modifiers,
+            support.rgb10_modifiers,
+            share,
+        )?;
+        let task = cx.spawn(async move |this, cx| {
+            while let Ok(frame) = frames.recv_async().await {
+                let frame = frames.drain().last().unwrap_or(frame);
+                let shown = this.update(cx, |app, cx| {
+                    if let Some(gpu) = app.video.as_mut().and_then(|video| video.gpu.as_mut()) {
+                        match frame {
+                            Ok(frame) => gpu.frame = Some(frame),
+                            Err(Error::Setup(reason)) => gpu.error = Some(reason),
+                            Err(e) => gpu.error = Some(e.to_string()),
+                        }
+                        cx.notify();
+                    }
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        });
+        let surface = Self {
+            video,
+            frame: None,
+            error: None,
+            _frames: task,
+        };
+        Ok((surface, player))
+    }
+
+    fn error(&self) -> Option<&String> {
+        self.error.as_ref().or_else(|| self.frame.as_ref()?.import_error.get())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn use_software(reason: &str, from_now_on: bool) {
+    eprintln!("Video is drawn in software: {reason}");
+    if from_now_on {
+        SOFTWARE_ONLY.store(true, Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
 struct TrackInfo {
     item: Option<Item>,
@@ -57,8 +137,10 @@ pub struct Video {
     track_request: Option<flume::Receiver<TrackInfo>>,
     #[cfg(windows)]
     surface: Surface,
+    #[cfg(target_os = "linux")]
+    gpu: Option<GpuSurface>,
     #[cfg(not(windows))]
-    surface: jfc_core::mpv::SoftwareVideo,
+    surface: Option<SoftwareVideo>,
     #[cfg(not(windows))]
     frame: Option<Arc<RenderImage>>,
     store: Store,
@@ -141,8 +223,31 @@ impl Video {
             component::Theme::global_mut(cx).tokens.background = transparent_black().into();
             (surface, player)
         };
+        #[cfg(target_os = "linux")]
+        let gpu = if SOFTWARE_ONLY.load(Ordering::Relaxed) {
+            None
+        } else {
+            match GpuSurface::new(window, options.clone(), cx) {
+                Ok(gpu) => Some(gpu),
+                Err(Error::Setup(reason)) => {
+                    use_software(&reason, true);
+                    None
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        #[cfg(target_os = "linux")]
+        let (gpu, player) = gpu.unzip();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let player = None;
         #[cfg(not(windows))]
-        let (surface, player) = jfc_core::mpv::SoftwareVideo::new(options).map_err(|e| e.to_string())?;
+        let (surface, player) = match player {
+            Some(player) => (None, player),
+            None => {
+                let (surface, player) = SoftwareVideo::new(options).map_err(|e| e.to_string())?;
+                (Some(surface), player)
+            }
+        };
         let player = Arc::new(player);
         let (tx, control_events) = flume::unbounded();
         let controls = MediaControls::new(PlatformConfig {
@@ -185,6 +290,8 @@ impl Video {
             track_info: Default::default(),
             track_request: None,
             surface,
+            #[cfg(target_os = "linux")]
+            gpu,
             #[cfg(not(windows))]
             frame: None,
             store,
@@ -687,11 +794,24 @@ impl Video {
         if !visible {
             self.seek_hover = None;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(gpu) = &mut self.gpu {
+            if gpu.error().is_some() {
+                self.continue_in_software();
+            } else {
+                let viewport = window.viewport_size();
+                let scale = window.scale_factor();
+                gpu.video.resize(
+                    (f32::from(viewport.width) * scale).round() as u32,
+                    (f32::from(viewport.height) * scale).round() as u32,
+                );
+            }
+        }
         #[cfg(not(windows))]
-        {
+        if let Some(surface) = &mut self.surface {
             let viewport = window.viewport_size();
             let scale = window.scale_factor();
-            if let Some((width, height, bytes)) = self.surface.frame(
+            if let Some((width, height, bytes)) = surface.frame(
                 (f32::from(viewport.width) * scale) as u32,
                 (f32::from(viewport.height) * scale) as u32,
             ) && let Some(pixels) = ::image::RgbaImage::from_raw(width, height, bytes)
@@ -758,6 +878,30 @@ impl Video {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn continue_in_software(&mut self) {
+        let Some(gpu) = self.gpu.take() else { return };
+        let is_unsupported = gpu.error.is_none() || gpu.frame.is_none();
+        use_software(gpu.error().map_or("", String::as_str), is_unsupported);
+        self.player.stop();
+        drop(gpu);
+        match SoftwareVideo::attach((*self.player).clone()) {
+            Ok(surface) => {
+                self.surface = Some(surface);
+                if self.store.get().playback.hwdec == "auto-safe" {
+                    self.player.set_hwdec("auto-copy");
+                }
+                if let Some(session) = &self.session {
+                    session.restart();
+                }
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                self.closing = true;
+            }
+        }
+    }
+
     pub fn key(&mut self, key: &str, window: &mut Window) {
         let state = self.player.state();
         let settings = self.store.get();
@@ -818,10 +962,14 @@ impl Video {
                 let gpu = settings.playback.hwdec == "no";
                 self.store
                     .update(|s| s.playback.hwdec = if gpu { "auto-safe" } else { "no" }.into());
-                self.player.set_hwdec(match (gpu, cfg!(windows)) {
+                #[cfg(windows)]
+                let copies = false;
+                #[cfg(not(windows))]
+                let copies = self.surface.is_some();
+                self.player.set_hwdec(match (gpu, copies) {
                     (false, _) => "no",
-                    (true, true) => "auto-safe",
-                    (true, false) => "auto-copy",
+                    (true, false) => "auto-safe",
+                    (true, true) => "auto-copy",
                 });
             }
             "space" | "k" => self.player.set_paused(!state.paused),
@@ -1307,6 +1455,10 @@ impl Video {
                         .object_fit(ObjectFit::Contain),
                 )
             });
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(frame) = self.gpu.as_ref().and_then(|gpu| gpu.frame.clone()) {
+            view = view.child(surface(frame).absolute().inset_0().size_full());
         }
         if self.controls_visible {
             let status = if !state.loaded {

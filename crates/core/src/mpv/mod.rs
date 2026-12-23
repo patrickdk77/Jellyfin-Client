@@ -1,5 +1,10 @@
+#[macro_use]
 mod ffi;
+#[cfg(target_os = "linux")]
+mod gpu;
 mod render;
+#[cfg(target_os = "linux")]
+pub use gpu::{DmaBuf, GpuVideo};
 pub use render::SoftwareVideo;
 
 use std::collections::HashMap;
@@ -645,9 +650,10 @@ impl Player {
         let id = shared.requested.fetch_add(1, Ordering::SeqCst) + 1;
         lock(&shared.skipper).reset();
         shared.update(|state| {
-            let (volume, muted, rate) = (state.volume, state.muted, state.rate);
+            let (paused, volume, muted, rate) = (state.paused, state.volume, state.muted, state.rate);
             *state = State {
                 id,
+                paused,
                 volume,
                 muted,
                 rate,

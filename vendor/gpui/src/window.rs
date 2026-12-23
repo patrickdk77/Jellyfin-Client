@@ -6051,6 +6051,26 @@ impl Window {
         });
     }
 
+    /// Paint a surface into the scene for the next frame at the current z-index.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    #[cfg(target_os = "linux")]
+    pub fn paint_surface(&mut self, bounds: Bounds<Pixels>, frame: Arc<crate::DmaBufFrame>) {
+        self.invalidator.debug_assert_paint();
+
+        let surface = crate::PaintSurface {
+            order: 0,
+            bounds: self.snap_bounds(bounds),
+            content_mask: self.snapped_content_mask(),
+            corner_radii: Default::default(),
+            blur_radius: Default::default(),
+            color_matrix: [0.; 20],
+            opacity: self.element_opacity(),
+            frame: Some(frame),
+        };
+        self.next_frame.scene.insert_primitive(surface);
+    }
+
     /// Filters the content already painted under `bounds` in this frame.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
@@ -6072,6 +6092,8 @@ impl Window {
             blur_radius: filter.blur_radius.scale(scale_factor),
             color_matrix: filter.color_matrix,
             opacity: self.element_opacity(),
+            #[cfg(target_os = "linux")]
+            frame: None,
         };
         self.next_frame.scene.insert_primitive(surface);
     }

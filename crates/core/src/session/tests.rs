@@ -237,6 +237,29 @@ fn group_playback_keeps_the_server_queue_and_playlist_id() {
 }
 
 #[test]
+fn restart_keeps_the_position_the_pause_and_the_source() {
+    let s = setup();
+    s.session.restart();
+    s.session.play(vec![episode("e1")], 0, PlayOptions::default());
+    until("first load", || s.loads() == 1);
+    s.player.emit(Event::Started { id: 1 });
+    s.player.emit(Event::Position { id: 1, position: 42.0 });
+    until("start report", || s.sent("Sessions/Playing ").len() == 1);
+    s.player.state.lock().unwrap().paused = true;
+    s.player.stop();
+    s.player.emit(Event::Failed {
+        id: 2,
+        message: "stopped".into(),
+    });
+    s.session.restart();
+    until("second load", || s.loads() == 2);
+    let load = s.player.loads.lock().unwrap()[1].clone();
+    assert!(load.start == 42.0 && load.paused);
+    until("playing", || s.session.now_playing().is_some());
+    assert!(!s.session.now_playing().unwrap().fell_back);
+}
+
+#[test]
 fn reports_and_continues_with_the_next_episode() {
     let s = setup();
     s.session.play(vec![episode("e1")], 0, PlayOptions::default());

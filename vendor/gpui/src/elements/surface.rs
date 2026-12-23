@@ -7,6 +7,44 @@ use objc2_core_foundation::CFRetained;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use objc2_core_video::{CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetWidth};
 use refineable::Refineable;
+#[cfg(target_os = "linux")]
+use std::{
+    os::fd::OwnedFd,
+    sync::{Arc, OnceLock},
+};
+
+/// A single-plane RGBA image in a DMA-BUF, which the renderer samples in place.
+///
+/// The image must be finished before it is painted, and must not change until every other owner has
+/// dropped its [`Arc`]. The renderer keeps one for as long as the GPU reads the image.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct DmaBufFrame {
+    /// The DMA-BUF that holds the image.
+    pub fd: OwnedFd,
+    /// The size of the image.
+    pub size: crate::Size<crate::DevicePixels>,
+    /// The bytes from one row to the next.
+    pub stride: u32,
+    /// The offset of the first row in bytes.
+    pub offset: u32,
+    /// The DRM format modifier of the image.
+    pub modifier: u64,
+    /// Whether the image is RGB10A2 instead of RGBA8.
+    pub rgb10: bool,
+    /// Set by the renderer when it cannot import the image.
+    pub import_error: OnceLock<String>,
+}
+
+#[cfg(target_os = "linux")]
+impl PartialEq for DmaBufFrame {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Eq for DmaBufFrame {}
 
 /// A source of a surface's content.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,12 +52,22 @@ pub enum SurfaceSource {
     /// A CoreVideo image buffer
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     Surface(CFRetained<CVPixelBuffer>),
+    /// A DMA-BUF
+    #[cfg(target_os = "linux")]
+    DmaBuf(Arc<DmaBufFrame>),
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 impl From<CFRetained<CVPixelBuffer>> for SurfaceSource {
     fn from(value: CFRetained<CVPixelBuffer>) -> Self {
         SurfaceSource::Surface(value)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl From<Arc<DmaBufFrame>> for SurfaceSource {
+    fn from(value: Arc<DmaBufFrame>) -> Self {
+        SurfaceSource::DmaBuf(value)
     }
 }
 
@@ -31,7 +79,7 @@ pub struct Surface {
 }
 
 /// Create a new surface element.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 pub fn surface(source: impl Into<SurfaceSource>) -> Surface {
     Surface {
         source: source.into(),
@@ -112,6 +160,11 @@ impl Element for Surface {
                 let new_bounds = self.object_fit.get_bounds(bounds, size);
                 // TODO: Add support for corner_radii
                 window.paint_surface(new_bounds, surface.clone());
+            }
+            #[cfg(target_os = "linux")]
+            SurfaceSource::DmaBuf(frame) => {
+                let new_bounds = self.object_fit.get_bounds(bounds, frame.size);
+                window.paint_surface(new_bounds, frame.clone());
             }
             #[allow(unreachable_patterns)]
             _ => {}

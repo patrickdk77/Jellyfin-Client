@@ -97,6 +97,7 @@ impl Backend for Player {
 pub struct PlayOptions {
     pub sync_entry: Option<String>,
     pub start: f64,
+    pub paused: bool,
     pub media_source_id: Option<String>,
     pub audio_stream_index: Option<i32>,
     pub subtitle_stream_index: Option<i32>,
@@ -135,6 +136,7 @@ enum Command {
     Next,
     Previous,
     Stop,
+    Restart,
     Audio(i32),
     Subtitle(i32),
     PluginSegments {
@@ -283,6 +285,10 @@ impl PlaybackSession {
         self.send(Command::Stop);
     }
 
+    pub fn restart(&self) {
+        self.send(Command::Restart);
+    }
+
     pub fn select_audio(&self, stream_index: i32) {
         self.send(Command::Audio(stream_index));
     }
@@ -400,6 +406,12 @@ impl Worker {
                 }
             }
             Command::Stop => self.stop(),
+            Command::Restart => {
+                if self.current.is_some() {
+                    let (options, forced) = self.resume_options();
+                    self.start(options, forced);
+                }
+            }
             Command::Audio(index) => {
                 let Some(current) = &mut self.current else { return };
                 if current.direct {
@@ -564,6 +576,7 @@ impl Worker {
             } else {
                 current.position
             },
+            paused: state.paused,
             media_source_id: Some(current.now.source.id.clone()),
             audio_stream_index: current.now.audio_stream_index,
             subtitle_stream_index: Some(current.now.subtitle_stream_index),
@@ -772,7 +785,7 @@ impl Worker {
             headers: Vec::new(),
             start: options.start,
             gain: gain.unwrap_or_default(),
-            paused: false,
+            paused: options.paused,
             audio: audio_track.unwrap_or(TrackChoice::Auto),
             subtitle: subtitle_track.unwrap_or(TrackChoice::Off),
             subtitle_files,

@@ -350,4 +350,19 @@ pub struct GpuSpecs {
     pub driver_name: String,
     /// Further information about the driver, as reported by Vulkan.
     pub driver_info: String,
+    /// How to allocate a [`DmaBufFrame`], or `None` when the renderer cannot import one.
+    #[cfg(target_os = "linux")]
+    pub dma_buf: Option<DmaBufSupport>,
+}
+
+/// What the renderer accepts in a [`DmaBufFrame`].
+#[cfg(target_os = "linux")]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
+pub struct DmaBufSupport {
+    /// The DRM render node of the GPU that draws the window.
+    pub render_node: std::path::PathBuf,
+    /// The single-plane DRM format modifiers the GPU can sample as RGBA8.
+    pub modifiers: Vec<u64>,
+    /// The single-plane DRM format modifiers the GPU can sample as RGB10A2.
+    pub rgb10_modifiers: Vec<u64>,
 }
