@@ -281,6 +281,36 @@ impl Desktop {
                 let Some(value) = values.get(key).filter(|v| !v.is_null()) else {
                     continue;
                 };
+                if key == "SyncPlayAccess" {
+                    let current = self.content.admin_edits.get(key).unwrap_or(value).clone();
+                    let mut choices = vec![
+                        (Value::from("None"), "Disabled".into()),
+                        (Value::from("JoinGroups"), "Join groups".into()),
+                        (Value::from("CreateAndJoinGroups"), "Create and join groups".into()),
+                    ];
+                    if !choices.iter().any(|(id, _)| id == &current) {
+                        choices.push((current.clone(), "Unknown".into()));
+                    }
+                    view = view.child(
+                        Self::media_selector(
+                            "SyncPlay Access",
+                            choices,
+                            current,
+                            |app, access| {
+                                let Some(index) = app.content.admin_user else { return };
+                                if app.content.server_data[index]["Policy"]["SyncPlayAccess"] == access {
+                                    app.content.admin_edits.remove("SyncPlayAccess");
+                                } else {
+                                    app.content.admin_edits.insert("SyncPlayAccess".into(), access);
+                                }
+                            },
+                            cx,
+                        )
+                        .justify_between()
+                        .py_2(),
+                    );
+                    continue;
+                }
                 let mut label = String::new();
                 for c in key.chars() {
                     if c.is_uppercase() && label.ends_with(char::is_lowercase) {
