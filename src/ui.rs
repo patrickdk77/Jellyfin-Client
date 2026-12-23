@@ -65,6 +65,21 @@ fn brand(window: &mut Window, cx: &mut App) -> Div {
 }
 
 impl Desktop {
+    fn series_link(label: Div, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+        let Some(id) = item.series_id.clone().filter(|id| !id.is_empty() && id != &item.id) else {
+            return label.into_any_element();
+        };
+        label
+            .id("series-link")
+            .cursor_pointer()
+            .hover(|d| d.underline())
+            .on_click(cx.listener(move |app, _, _, cx| {
+                cx.stop_propagation();
+                app.open(id.clone(), cx);
+            }))
+            .into_any_element()
+    }
+
     pub(super) fn change_scale(&mut self, delta: i16, cx: &mut Context<Self>) {
         let current = self.store.get().ui.scale.clamp(75, 200);
         let next = if delta == 0 {
@@ -408,7 +423,10 @@ impl Desktop {
                     ),
             );
         } else {
-            info = info.children(item.series_name.clone()).child(
+            if let Some(name) = &item.series_name {
+                info = info.child(Self::series_link(div().child(name.clone()), &item, cx));
+            }
+            info = info.child(
                 self.styles.apply(
                     div()
                         .text_3xl()
@@ -674,21 +692,30 @@ impl Desktop {
                             .h(px(width * scale * if wide { 0.5625 } else { 1.5 }))
                             .child(picture),
                     )
-                    .child(
-                        self.styles
-                            .apply(div().mt_1().text_ellipsis().child(caption), "card > cardBox > cardText"),
-                    )
+                    .child({
+                        let label = self
+                            .styles
+                            .apply(div().mt_1().text_ellipsis().child(caption), "card > cardBox > cardText");
+                        if !wide && item.kind == "Episode" && sub.is_some() {
+                            Self::series_link(label, item, cx)
+                        } else {
+                            label.into_any_element()
+                        }
+                    })
                     .when_some(sub, |el, subtitle| {
-                        el.child(
-                            self.styles.apply(
-                                div()
-                                    .text_sm()
-                                    .text_ellipsis()
-                                    .text_color(rgb(0xa9a9a9))
-                                    .child(subtitle),
-                                "card > cardBox > cardText cardText-secondary",
-                            ),
-                        )
+                        let label = self.styles.apply(
+                            div()
+                                .text_sm()
+                                .text_ellipsis()
+                                .text_color(rgb(0xa9a9a9))
+                                .child(subtitle),
+                            "card > cardBox > cardText cardText-secondary",
+                        );
+                        if wide && item.kind == "Episode" {
+                            el.child(Self::series_link(label, item, cx))
+                        } else {
+                            el.child(label)
+                        }
                     })
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if library {
