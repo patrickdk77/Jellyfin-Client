@@ -154,7 +154,53 @@ impl Desktop {
             .ok()
     }
 
-    fn picture(&mut self, item: &Item, wide: bool) -> Div {
+    fn change_flag(&mut self, id: String, favorite: bool, value: bool, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        let target = id.clone();
+        let profile = self.cache_dir.clone();
+        let task = cx.background_spawn(async move {
+            if favorite {
+                client.set_favorite(&target, value)
+            } else {
+                client.set_played(&target, value)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.client.is_none() || !Arc::ptr_eq(&profile, &app.cache_dir) {
+                    return;
+                }
+                match result {
+                    Ok(data) => {
+                        let content = &mut app.content;
+                        for item in content
+                            .item
+                            .iter_mut()
+                            .chain(content.rows.iter_mut().flat_map(|(_, items)| items))
+                        {
+                            if item.id == id {
+                                item.user_data = data.clone();
+                            }
+                        }
+                        if !favorite
+                            && content
+                                .item
+                                .as_ref()
+                                .is_some_and(|i| i.id == id && matches!(i.kind.as_str(), "Season" | "Series"))
+                        {
+                            app.reload(cx);
+                        }
+                    }
+                    Err(e) => app.notice = e.to_string(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn picture(&mut self, item: &Item, wide: bool, card: Option<&mut Context<Self>>) -> Div {
         let mut frame = div()
             .relative()
             .size_full()
@@ -168,7 +214,46 @@ impl Desktop {
         {
             frame = self.image_frame(frame, url, false);
         }
-        if item.user_data.played {
+        let played = item.user_data.played;
+        if let Some(cx) = card
+            && matches!(item.kind.as_str(), "Season" | "Episode" | "Series")
+        {
+            let id = item.id.clone();
+            let kind = item.kind.to_lowercase();
+            let action = if played { "unwatched" } else { "watched" };
+            frame = frame.child(
+                div()
+                    .id("toggle-watched")
+                    .absolute()
+                    .top_2()
+                    .right_2()
+                    .rounded_full()
+                    .size_7()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(white())
+                    .child("✓")
+                    .when_else(
+                        played,
+                        |d| d.bg(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc))),
+                        |d| {
+                            d.bg(rgba(0x101010dc))
+                                .invisible()
+                                .group_hover("media-card", |s| s.visible())
+                        },
+                    )
+                    .hover(|d| d.bg(rgb(0x007da5)))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(format!("Mark {kind} {action}")).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        cx.stop_propagation();
+                        app.change_flag(id.clone(), false, !played, cx);
+                    })),
+            );
+        } else if played {
             frame = frame.child(
                 div()
                     .absolute()
@@ -182,7 +267,8 @@ impl Desktop {
                     .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc)))
                     .child("✓"),
             );
-        } else if let Some(progress) = item.user_data.played_percentage {
+        }
+        if !played && let Some(progress) = item.user_data.played_percentage {
             frame = frame.child(
                 div()
                     .absolute()
@@ -314,31 +400,7 @@ impl Desktop {
                         b.text_color(rgb(if favorite { 0xff5465 } else { 0x00b4ed }))
                     })
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        let Some(client) = app.client.clone() else { return };
-                        let id = id.clone();
-                        let target = id.clone();
-                        let task = cx.background_spawn(async move {
-                            if favorite {
-                                client.set_favorite(&target, !active)
-                            } else {
-                                client.set_played(&target, !active)
-                            }
-                        });
-                        cx.spawn(async move |this, cx| {
-                            let result = task.await;
-                            let _ = this.update(cx, |app, cx| {
-                                if let Some(item) = &mut app.content.item
-                                    && item.id == id
-                                {
-                                    match result {
-                                        Ok(data) => item.user_data = data,
-                                        Err(e) => app.notice = e.to_string(),
-                                    }
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .detach();
+                        app.change_flag(id.clone(), favorite, !active, cx);
                     })),
             );
         }
@@ -393,7 +455,7 @@ impl Desktop {
                     .flex_shrink_0()
                     .w(px(if wide { 260. } else { 185. }) * scale)
                     .h(px(if wide { 146. } else { 278. }) * scale)
-                    .child(self.picture(&item, wide)),
+                    .child(self.picture(&item, wide, None)),
             );
         }
         let mut info = div()
@@ -680,7 +742,7 @@ impl Desktop {
                 {
                     std::mem::swap(&mut caption, series);
                 }
-                let picture = self.picture(item, wide);
+                let picture = self.picture(item, wide, Some(cx));
                 let path = if wide {
                     "card overflowBackdropCard"
                 } else {
@@ -923,7 +985,14 @@ impl Render for Desktop {
                     .when(!self.history.is_empty(), |d| {
                         d.child(icon("back", "\u{e72b}").on_click(cx.listener(|app, _, _, cx| app.back(cx))))
                     })
-                    .when(!compact, |d| d.child(brand(window, cx)));
+                    .when(!compact, |d| {
+                        d.child(
+                            brand(window, cx)
+                                .id("brand-home")
+                                .cursor_pointer()
+                                .on_click(cx.listener(|app, _, _, cx| app.go(Page::Home, cx))),
+                        )
+                    });
                 let mut tabs = div()
                     .flex()
                     .items_center()

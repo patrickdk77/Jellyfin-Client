@@ -71,6 +71,24 @@ pub(crate) fn signed_in(base: &str) -> Client {
 }
 
 #[test]
+fn watched_changes_target_the_selected_item() {
+    let (base, log) = fake_server(|line, _| reply("200 OK", &json!({"Played": line.starts_with("POST ")}).to_string()));
+    let client = signed_in(&base);
+    for id in ["series", "season", "episode"] {
+        for (method, played) in [("POST", true), ("DELETE", false)] {
+            assert_eq!(client.set_played(id, played).unwrap().played, played);
+            assert!(
+                log.lock()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .starts_with(&format!("{method} /stable/UserPlayedItems/{id}?userId=u1 "))
+            );
+        }
+    }
+}
+
+#[test]
 fn addresses_are_normalized() {
     let list = |address: &str| {
         address_candidates(address)
