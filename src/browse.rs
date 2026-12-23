@@ -9,6 +9,7 @@ pub enum Page {
     Admin(&'static str),
     Editor(jfc_core::api::AdminEditor, String),
     Metadata(String),
+    Images(String),
     SyncPlay,
     LiveTv,
     Guide(i64),
@@ -246,7 +247,7 @@ impl Page {
             Self::Home => "home",
             Self::Favorites => "favorites",
             Self::Playlists => "playlists",
-            Self::Admin(_) | Self::Editor(..) | Self::Metadata(_) => "admin",
+            Self::Admin(_) | Self::Editor(..) | Self::Metadata(_) | Self::Images(_) => "admin",
             Self::SyncPlay => "syncplay",
             Self::LiveTv => "live-tv",
             Self::Timers(_) => "recording-schedule",
@@ -555,6 +556,13 @@ impl Page {
                 content.admin_edits.insert("People".into(), people.into());
                 let editor = client.request("GET", &format!("Items/{id}/MetadataEditor"), &[], None)?;
                 content.server_data = serde_json::json!({"Item": item, "Editor": editor});
+            }
+            Self::Images(id) => {
+                let user = [("userId".into(), "{userId}".into())];
+                let item = client.request("GET", &format!("Items/{id}"), &user, None)?;
+                let images = client.request("GET", &format!("Items/{id}/Images"), &[], None)?;
+                let providers = client.request("GET", &format!("Items/{id}/RemoteImages/Providers"), &[], None)?;
+                content.server_data = serde_json::json!({"Item": item, "Images": images, "Providers": providers});
             }
             Self::Admin(section) => {
                 content.server_data = client.admin_section(section)?;

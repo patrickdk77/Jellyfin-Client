@@ -101,8 +101,11 @@ impl Desktop {
                     "Program" | "TvChannel" | "RemoteTrailer" | "UserView"
                 )
             }) {
-                if items.len() == 1 {
+                if let [item] = items {
                     actions.push(("Edit metadata", IconName::Pencil));
+                    if item.kind != "Photo" {
+                        actions.push(("Edit images", IconName::Image));
+                    }
                 }
                 actions.push(("Refresh metadata", IconName::RefreshCw));
             }
@@ -139,6 +142,7 @@ impl Desktop {
         match label {
             "Delete" => self.media_dialog = Some(Dialog::Delete(items.to_vec())),
             "Edit metadata" => self.go(Page::Metadata(items[0].id.clone()), cx),
+            "Edit images" => self.go(Page::Images(items[0].id.clone()), cx),
             "Refresh metadata" => {
                 self.media_dialog = Some(Dialog::Refresh(Refresh {
                     items: items.to_vec(),

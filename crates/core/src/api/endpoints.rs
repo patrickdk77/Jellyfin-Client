@@ -743,6 +743,16 @@ impl Client {
     }
 
     pub fn set_avatar(&self, bytes: &[u8]) -> Result<()> {
+        let mut url = self.resolve("UserImage")?;
+        url.query_pairs_mut().append_pair("userId", &self.user_id()?);
+        self.upload_image(url, bytes)
+    }
+
+    pub fn set_item_image(&self, id: &str, kind: &str, bytes: &[u8]) -> Result<()> {
+        self.upload_image(self.resolve(&format!("Items/{id}/Images/{kind}"))?, bytes)
+    }
+
+    fn upload_image(&self, url: Url, bytes: &[u8]) -> Result<()> {
         use base64::{Engine, engine::general_purpose::STANDARD};
         let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             "image/png"
@@ -753,8 +763,6 @@ impl Client {
         } else {
             return Err(Error::Refused("Choose a PNG, JPEG or WebP image".into()));
         };
-        let mut url = self.resolve("UserImage")?;
-        url.query_pairs_mut().append_pair("userId", &self.user_id()?);
         let body = STANDARD.encode(bytes);
         let (_, mut response) = self.follow(&Method::POST, url, Some((mime, body.as_bytes())), false, None)?;
         check(&mut response)

@@ -6,6 +6,7 @@ mod cache;
 #[cfg(windows)]
 mod display;
 mod guide;
+mod images;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod keys;
@@ -883,7 +884,8 @@ gpui_kit::assets::icon_assets!(
         Trash,
         RefreshCw,
         Pencil,
-        FileSearch
+        FileSearch,
+        Image
     ]
 );
 

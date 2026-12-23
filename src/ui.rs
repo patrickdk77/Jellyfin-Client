@@ -1933,41 +1933,11 @@ impl Desktop {
         if self.loading {
             view = view.child(div().py_4().text_color(rgb(0xaaaaaa)).child("Loading..."))
         }
-        let requests = self.requests.clone();
-        let art = self.art.clone();
-        let dir = self.cache_dir.clone();
-        let client = self.client.clone().unwrap();
-        let epoch = self.generation.load(std::sync::atomic::Ordering::Relaxed);
         div()
             .size_full()
             .flex()
             .child(view.flex_1().min_w_0())
             .children(index_bar)
-            .on_children_prepainted(move |_, _, _| {
-                let mut batch = requests.borrow_mut();
-                let Requests {
-                    visible,
-                    nearby,
-                    pending,
-                } = &mut *batch;
-                for url in visible.drain(..).chain(nearby.drain(..)) {
-                    if pending.contains(&url) {
-                        continue;
-                    }
-                    if art
-                        .try_send(Artwork {
-                            client: client.clone(),
-                            url: url.clone(),
-                            dir: dir.clone(),
-                            epoch,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                    pending.insert(url);
-                }
-            })
             .into_any_element()
     }
 }
@@ -3484,6 +3454,7 @@ impl Render for Desktop {
                     (Page::SyncPlay, _) => self.sync_picker(window, cx),
                     (Page::Editor(editor, name), _) => self.admin_editor(editor, name, window, cx),
                     (Page::Metadata(id), _) => self.metadata_editor(id, window, cx),
+                    (Page::Images(id), _) => self.image_editor(id, cx),
                     (Page::Admin(section), _) => self.admin(section, window, cx),
                     (Page::Timers(series), _) => self.schedule(*series, cx),
                     (Page::Guide(time), _) => self.guide(*time, cx),
@@ -3548,7 +3519,39 @@ impl Render for Desktop {
                     view
                 }
             };
-            root = root.child(div().flex_1().min_h_0().child(content));
+            let mut page = div().flex_1().min_h_0().child(content);
+            if let Some(client) = self.client.clone() {
+                let requests = self.requests.clone();
+                let art = self.art.clone();
+                let dir = self.cache_dir.clone();
+                let epoch = self.generation.load(std::sync::atomic::Ordering::Relaxed);
+                page = page.on_children_prepainted(move |_, _, _| {
+                    let mut batch = requests.borrow_mut();
+                    let Requests {
+                        visible,
+                        nearby,
+                        pending,
+                    } = &mut *batch;
+                    for url in visible.drain(..).chain(nearby.drain(..)) {
+                        if pending.contains(&url) {
+                            continue;
+                        }
+                        if art
+                            .try_send(Artwork {
+                                client: client.clone(),
+                                url: url.clone(),
+                                dir: dir.clone(),
+                                epoch,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        pending.insert(url);
+                    }
+                });
+            }
+            root = root.child(page);
         }
         let bar = self.video.as_ref().filter(|v| v.minimized).map(|v| v.bar(window, cx));
         let root = root

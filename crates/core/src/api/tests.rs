@@ -196,14 +196,18 @@ fn profile_changes_use_the_signed_in_user() {
     assert!(client.set_avatar(b"text").is_err());
     client.change_password("old", "new").unwrap();
     client.set_avatar(b"\x89PNG\r\n\x1a\n").unwrap();
+    client.set_item_image("film", "Backdrop", b"\xff\xd8\xff").unwrap();
     let requests = log.lock().unwrap();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     assert!(requests[0].starts_with("POST /stable/Users/Password?userId=u1 HTTP"));
     let body: serde_json::Value = serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(body, json!({"CurrentPw":"old","NewPw":"new","ResetPassword":false}));
     assert!(requests[1].starts_with("POST /stable/UserImage?userId=u1 HTTP"));
     assert!(requests[1].to_lowercase().contains("content-type: image/png"));
     assert!(requests[1].ends_with("iVBORw0KGgo="));
+    assert!(requests[2].starts_with("POST /stable/Items/film/Images/Backdrop HTTP"));
+    assert!(requests[2].to_lowercase().contains("content-type: image/jpeg"));
+    assert!(requests[2].ends_with("/9j/"));
 }
 
 #[test]
