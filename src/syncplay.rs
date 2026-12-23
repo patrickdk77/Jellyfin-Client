@@ -250,9 +250,8 @@ impl Desktop {
                 })),
             );
         }
-        view = view.child(
-            tools.child(button("refresh", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx)))),
-        );
+        view =
+            view.child(tools.child(button("refresh", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx)))));
         if let Some(groups) = self.content.server_data.as_array() {
             if groups.is_empty() {
                 view = view.child(div().mt_4().child("No groups"));

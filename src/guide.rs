@@ -20,9 +20,7 @@ impl Desktop {
             .size_full()
             .overflow_y_scroll()
             .p_6()
-            .child(
-                tools.child(button("refresh-dvr", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx)))),
-            );
+            .child(tools.child(button("refresh-dvr", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx)))));
         if self.loading {
             return view.child(div().mt_4().child("Loading...")).into_any_element();
         }
