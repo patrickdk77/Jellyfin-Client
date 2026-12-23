@@ -68,6 +68,7 @@ pub struct Video {
     fullscreen: bool,
     active: Instant,
     controls_visible: bool,
+    last_controls: Option<(Instant, Arc<jfc_core::mpv::State>)>,
     stats: bool,
     seek_hover: Option<f32>,
     mouse: Point<Pixels>,
@@ -161,6 +162,7 @@ impl Video {
             fullscreen: window.is_fullscreen(),
             active: Instant::now(),
             controls_visible: true,
+            last_controls: None,
             stats: false,
             seek_hover: None,
             mouse: window.mouse_position(),
@@ -401,6 +403,7 @@ impl Video {
             && let Ok(info) = rx.try_recv()
         {
             self.track_info = info;
+            cx.notify();
             self.track_request = None;
         }
         let visible = self.track.is_some()
@@ -411,7 +414,15 @@ impl Video {
             || state.buffering
             || !state.loaded
             || self.skip.is_some();
-        if visible || self.controls_visible || self.stats {
+        if visible != self.controls_visible
+            || ((visible || self.stats)
+                && self.last_controls.as_ref().is_none_or(|(at, previous)| {
+                    state.paused != previous.paused
+                        || state.loaded != previous.loaded
+                        || (at.elapsed() >= Duration::from_millis(100) && !Arc::ptr_eq(previous, &state))
+                }))
+        {
+            self.last_controls = Some((Instant::now(), state));
             cx.notify();
         }
         self.controls_visible = visible;
