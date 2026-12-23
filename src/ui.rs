@@ -672,13 +672,14 @@ impl Desktop {
                 };
                 let card = div()
                     .id(("card", n))
+                    .group("media-card")
                     .flex_shrink_0()
                     .cursor_pointer()
                     .w(px(width * scale))
                     .rounded_md()
                     .hover(|s| {
                         self.styles.apply_state(
-                            s.bg(rgb(0x303030)).text_color(rgb(0x43c9f7)),
+                            s,
                             path,
                             jfc_css::State {
                                 hover: true,
@@ -701,7 +702,16 @@ impl Desktop {
                         div()
                             .w_full()
                             .h(px(width * scale * if wide { 0.5625 } else { 1.5 }))
-                            .child(picture),
+                            .child(
+                                picture.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .rounded_md()
+                                        .when(self.styles.elegant, |d| d.rounded_xl())
+                                        .group_hover("media-card", |d| d.bg(rgba(0xffffff12))),
+                                ),
+                            ),
                     )
                     .child({
                         let label = self
