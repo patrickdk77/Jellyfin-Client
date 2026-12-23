@@ -64,7 +64,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Set `JELLYFIN_CLIENT_DIR` to an empty folder to keep test runs away from your own settings.
 
-More: [architecture](docs/architecture.md), [packaging and releases](docs/releases.md), [vendored crates](vendor/README.md).
+More: [rules for contributors and coding agents](AGENTS.md), [architecture](docs/architecture.md), [packaging and releases](docs/releases.md), [vendored crates](vendor/README.md).
 
 ## Your data
 

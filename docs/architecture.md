@@ -26,6 +26,23 @@ plugins/<id>/index.ts
 plugins/<id>/data.json
 ```
 
+## Settings
+
+A setting belongs to the user, so it lives in the Jellyfin profile on the server. The user signs in on another computer and finds the app as they left it. Jellyfin Web and the Android TV app keep home sections and skip lengths in the same place, so a change in one of them shows up in the others.
+
+| Kind | Where | Examples |
+| --- | --- | --- |
+| Jellyfin has a field | User configuration | Audio and subtitle language, subtitle mode, libraries left out of Latest |
+| Jellyfin Web has a key | Display preferences `usersettings`, client `emby` | `homesection0` to `homesection9`, `skipBackLength`, `skipForwardLength` |
+| Only this app has it | Display preferences with the app's own client name | Subtitle style, header buttons, episode captions |
+| It depends on the computer | `settings.json` only | Window, scale, audio device, decoder, cache size, bitrate limit |
+
+`settings.json` also holds a copy of the profile settings. The app uses it when the server does not answer. When the server answers, the profile wins.
+
+Not every setting has moved yet. Home sections were the first.
+
+Server tokens, plugins and their settings stay in `settings.json` and the plugin folders. They can hold secrets.
+
 ## Playback never waits for JavaScript
 
 - mpv decodes on its own threads. On Windows it renders into its own window, with the gpui window transparent above it to draw the controls. On Linux and macOS it renders frames that gpui draws.
