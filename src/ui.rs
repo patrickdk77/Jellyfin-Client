@@ -1,4 +1,5 @@
 use super::*;
+use browse::HomeEdit;
 use gpui_kit::component::{
     Disableable, Icon,
     button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -157,6 +158,7 @@ impl Desktop {
                 self.avatar = None;
                 self.policy = Default::default();
                 self.libraries.clear();
+                self.home_sync = None;
                 self.search.update(cx, |field, cx| field.set_value("", window, cx));
                 self.go(Page::Home, cx);
             }
@@ -2583,38 +2585,46 @@ impl Render for Desktop {
                                 let mut sections = browse::HOME_SECTIONS.to_vec();
                                 sections
                                     .sort_by_key(|(key, _)| shown.iter().position(|s| s == key).unwrap_or(shown.len()));
+                                let order: Vec<_> = sections.iter().take(shown.len()).map(|(key, _)| *key).collect();
                                 panel.child(div().text_2xl().mb_3().child("Home")).children(
                                     sections.into_iter().enumerate().map(|(i, (key, label))| {
-                                        let visible = i < shown.len();
-                                        div()
+                                        let visible = i < shown.len() && key != "resume_book";
+                                        let here = |key: &&&str| **key != "resume_book";
+                                        let row = div()
                                             .flex()
                                             .items_center()
                                             .gap_2()
-                                            .child(div().flex_1().when(!visible, |d| d.opacity(0.5)).child(label))
-                                            .children(
-                                                [(IconName::ArrowUp, i.wrapping_sub(1)), (IconName::ArrowDown, i + 1)]
-                                                    .map(|(glyph, to)| {
-                                                        Button::new(format!("{key}-{to}"))
-                                                            .ghost()
-                                                            .icon(Icon::new(glyph))
-                                                            .disabled(!visible || to >= shown.len())
-                                                            .on_click(cx.listener(move |app, _, _, cx| {
-                                                                app.store.update(|s| s.ui.home_sections.swap(i, to));
-                                                                cx.notify();
-                                                            }))
-                                                    }),
-                                            )
-                                            .child(Switch::new(key).checked(visible).on_click(cx.listener(
+                                            .child(div().flex_1().when(!visible, |d| d.opacity(0.5)).child(label));
+                                        if key == "resume_book" {
+                                            return row.child(div().opacity(0.5).child("Not available here"));
+                                        }
+                                        row.children(
+                                            [
+                                                ("up", IconName::ArrowUp, order.iter().take(i).rfind(here)),
+                                                ("down", IconName::ArrowDown, order.iter().skip(i + 1).find(here)),
+                                            ]
+                                            .map(|(name, glyph, other)| {
+                                                let other = other.copied().filter(|_| visible);
+                                                Button::new(format!("{key}-{name}"))
+                                                    .ghost()
+                                                    .icon(Icon::new(glyph))
+                                                    .disabled(other.is_none())
+                                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                                        app.sync_home(
+                                                            other.map(|other| HomeEdit::Swap(key, other)),
+                                                            cx,
+                                                        );
+                                                    }))
+                                            }),
+                                        )
+                                        .child(
+                                            Switch::new(key).checked(visible).on_click(cx.listener(
                                                 move |app, checked, _, cx| {
-                                                    app.store.update(|s| {
-                                                        s.ui.home_sections.retain(|s| s != key);
-                                                        if *checked {
-                                                            s.ui.home_sections.push(key.into());
-                                                        }
-                                                    });
-                                                    cx.notify();
+                                                    let edit = if *checked { HomeEdit::Show } else { HomeEdit::Hide };
+                                                    app.sync_home(Some(edit(key)), cx);
                                                 },
-                                            )))
+                                            )),
+                                        )
                                     }),
                                 )
                             }

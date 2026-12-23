@@ -1,5 +1,6 @@
 use jfc_core::api::{Client, ImageKind, ImageOptions, Item, ItemData, ItemsQuery, Result};
 use jfc_core::store::EpisodeArtwork;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
@@ -80,13 +81,25 @@ pub const EPISODE_PRESETS: &[(&str, [&str; 2])] = &[
     ("Title only", ["{title}", ""]),
 ];
 
-pub const HOME_SECTIONS: [(&str, &str); 6] = [
+pub const HOME_SECTIONS: [(&str, &str); 8] = [
     ("views", "My Media"),
     ("resume", "Continue Watching"),
     ("resume_audio", "Continue Listening"),
+    ("resume_book", "Continue Reading"),
     ("live_tv", "On Now"),
     ("next_up", "Next Up"),
     ("latest", "Latest"),
+    ("active_recordings", "Active Recordings"),
+];
+const PROFILE_SECTIONS: [&str; 8] = [
+    "smalllibrarytiles",
+    "resume",
+    "resumeaudio",
+    "resumebook",
+    "livetv",
+    "nextup",
+    "latestmedia",
+    "activerecordings",
 ];
 pub const DATE_FORMATS: &[&str] = &["%m/%d/%Y", "%d/%m/%Y", "%Y-%m-%d", "%B %-d, %Y", "%-d %B %Y", "%Y"];
 
@@ -266,6 +279,7 @@ pub struct Content {
     pub item: Option<Item>,
     pub romaji: Option<String>,
     pub rows: Vec<(String, Vec<Item>)>,
+    pub sections: Option<Vec<String>>,
     pub tuners: serde_json::Value,
     pub server_data: serde_json::Value,
     pub log_offset: usize,
@@ -276,6 +290,100 @@ pub struct Content {
     pub programs: Vec<Item>,
     pub total: usize,
     pub more: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum HomeEdit {
+    Show(&'static str),
+    Hide(&'static str),
+    Swap(&'static str, &'static str),
+}
+
+impl HomeEdit {
+    fn apply(self, slots: &mut Vec<String>) {
+        let find = |key| slots.iter().position(|slot| section_key(slot) == Some(key));
+        match self {
+            Self::Swap(a, b) => {
+                if let (Some(a), Some(b)) = (find(a), find(b)) {
+                    slots.swap(a, b);
+                }
+            }
+            Self::Hide(key) => {
+                for slot in slots.iter_mut().filter(|slot| section_key(slot) == Some(key)) {
+                    *slot = "none".into();
+                }
+            }
+            Self::Show(key) => {
+                let used = slots.iter().rposition(|slot| slot != "none").map_or(0, |last| last + 1);
+                let free = slots.iter().position(|slot| slot == "none");
+                if find(key).is_none()
+                    && let Some(free) = free
+                    && let Some(n) = HOME_SECTIONS.iter().position(|(name, _)| *name == key)
+                {
+                    slots.remove(if used == slots.len() { free } else { used });
+                    slots.insert(used.min(slots.len()), PROFILE_SECTIONS[n].into());
+                }
+            }
+        }
+    }
+
+    pub fn preview(self, sections: &mut Vec<String>) {
+        let name = |key: &String| HOME_SECTIONS.iter().position(|(name, _)| name == key);
+        let mut slots: Vec<_> = sections
+            .iter()
+            .filter_map(|key| Some(PROFILE_SECTIONS[name(key)?].to_owned()))
+            .collect();
+        slots.resize(10, "none".into());
+        self.apply(&mut slots);
+        *sections = section_keys(&slots);
+    }
+}
+
+fn section_key(slot: &str) -> Option<&'static str> {
+    let slot = if slot == "librarybuttons" {
+        PROFILE_SECTIONS[0]
+    } else {
+        slot
+    };
+    let n = PROFILE_SECTIONS.iter().position(|section| *section == slot)?;
+    Some(HOME_SECTIONS[n].0)
+}
+
+fn section_keys(slots: &[String]) -> Vec<String> {
+    let mut keys = Vec::new();
+    for key in slots.iter().filter_map(|slot| section_key(slot)) {
+        if !keys.iter().any(|k| k == key) {
+            keys.push(key.to_owned());
+        }
+    }
+    keys
+}
+
+fn home_slots<'a>(stored: impl Fn(&str) -> Option<&'a str>) -> Vec<String> {
+    (0..10)
+        .map(|slot| match stored(&format!("homesection{slot}")).unwrap_or_default() {
+            "" => PROFILE_SECTIONS[..7].get(slot).copied().unwrap_or("none").to_owned(),
+            "folders" => PROFILE_SECTIONS[0].to_owned(),
+            section => section.to_owned(),
+        })
+        .collect()
+}
+
+pub fn home_sections(client: &Client) -> Result<Vec<String>> {
+    let preferences = client.display_preferences("usersettings", "emby")?;
+    Ok(section_keys(&home_slots(|key| {
+        preferences.custom_prefs.get(key)?.as_deref()
+    })))
+}
+
+pub fn edit_home(client: &Client, edit: HomeEdit) -> Result<()> {
+    client.edit_display_preferences("usersettings", "emby", |custom| {
+        let mut slots = home_slots(|key| custom.get(key)?.as_str());
+        edit.apply(&mut slots);
+        for (slot, section) in slots.into_iter().enumerate() {
+            custom.insert(format!("homesection{slot}"), section.into());
+        }
+    })
 }
 
 fn latest_shows(items: Vec<Item>, fetch: impl FnOnce(Vec<String>) -> Vec<Item>) -> Vec<Item> {
@@ -357,36 +465,55 @@ impl Page {
         sections: &[String],
         mut publish: impl FnMut(&Content) -> bool,
     ) -> Result<Content> {
-        let shown = |section: &str| sections.iter().any(|s| s == section);
         let mut content = Content::default();
         match self {
             Self::Settings => content.rows.push(("My Media".into(), client.views()?)),
             Self::Home => {
                 std::thread::scope(|scope| -> Result<()> {
-                    let resume = shown("resume").then(|| scope.spawn(|| client.resume("Video", 16)));
-                    let listening = shown("resume_audio").then(|| scope.spawn(|| client.resume("Audio", 16)));
-                    let live = shown("live_tv").then(|| {
-                        scope.spawn(|| {
-                            let mut channels = client
-                                .live_channels(&ItemsQuery {
-                                    limit: Some(16),
-                                    extra: vec![("enableCurrentProgram".into(), "true".into())],
-                                    ..Default::default()
-                                })?
-                                .items;
-                            channels.retain(|channel| channel.current_program.is_some());
-                            Ok(channels)
-                        })
-                    });
-                    let next = shown("next_up").then(|| scope.spawn(|| client.next_up(None, 16)));
+                    let fetch = |section: &str| {
+                        let items: fn(&Client) -> Result<Vec<Item>> = match section {
+                            "resume" => |client| client.resume("Video", 16),
+                            "resume_audio" => |client| client.resume("Audio", 16),
+                            "live_tv" => |client| {
+                                let mut channels = client
+                                    .live_channels(&ItemsQuery {
+                                        limit: Some(16),
+                                        extra: vec![("enableCurrentProgram".into(), "true".into())],
+                                        ..Default::default()
+                                    })?
+                                    .items;
+                                channels.retain(|channel| channel.current_program.is_some());
+                                Ok(channels)
+                            },
+                            "next_up" => |client| client.next_up(None, 16),
+                            "active_recordings" => |client| client.active_recordings(16),
+                            _ => return None,
+                        };
+                        Some(scope.spawn(move || items(client)))
+                    };
+                    let profile = scope.spawn(|| home_sections(client));
+                    let user = scope.spawn(|| client.me());
+                    let mut tasks: HashMap<_, _> = sections.iter().map(|s| (s.clone(), fetch(s))).collect();
                     let views = client.views()?;
+                    content.sections = profile.join().ok().and_then(Result::ok);
+                    let sections = content.sections.as_deref().unwrap_or(sections);
+                    for section in sections {
+                        tasks.entry(section.clone()).or_insert_with(|| fetch(section));
+                    }
                     content.rows.push(("My Media".into(), views));
                     if !publish(&content) {
                         return Ok(());
                     }
                     let (work, jobs) = flume::unbounded();
                     let mut shelves = Vec::new();
-                    for view in content.rows[0].1.iter().filter(|_| shown("latest")) {
+                    let user = user.join().ok().and_then(Result::ok).unwrap_or_default();
+                    let show_latest = sections.iter().any(|s| s == "latest");
+                    for view in content.rows[0].1.iter().filter(|view| {
+                        let kind = view.collection_type.as_deref();
+                        show_latest
+                            && !user.configuration.latest_items_excludes.contains(&view.id)
+                            && !matches!(kind, Some("playlists" | "livetv" | "boxsets" | "channels" | "folders"))
+                    }) {
                         let (tx, rx) = flume::bounded(1);
                         work.send((view.id.clone(), tx)).unwrap();
                         shelves.push((format!("Latest {}", view.name), rx));
@@ -403,28 +530,27 @@ impl Page {
                             }
                         });
                     }
-                    for (name, task) in [
-                        ("Continue Watching", resume),
-                        ("Continue Listening", listening),
-                        ("On Now", live),
-                        ("Next Up", next),
-                    ] {
-                        if let Some(Ok(Ok(items))) = task.map(|task| task.join())
+                    for section in sections {
+                        if let Some(task) = tasks.remove(section).flatten()
+                            && let Some((_, name)) = HOME_SECTIONS.iter().find(|(key, _)| key == section)
+                            && let Ok(Ok(items)) = task.join()
                             && !items.is_empty()
                         {
-                            content.rows.push((name.into(), items));
+                            content.rows.push(((*name).into(), items));
                             if !publish(&content) {
                                 return Ok(());
                             }
                         }
-                    }
-                    for (name, rx) in shelves {
-                        if let Ok(Ok(items)) = rx.recv()
-                            && !items.is_empty()
-                        {
-                            content.rows.push((name, items));
-                            if !publish(&content) {
-                                break;
+                        if section == "latest" {
+                            for (name, rx) in shelves.drain(..) {
+                                if let Ok(Ok(items)) = rx.recv()
+                                    && !items.is_empty()
+                                {
+                                    content.rows.push((name, items));
+                                    if !publish(&content) {
+                                        return Ok(());
+                                    }
+                                }
                             }
                         }
                     }
@@ -970,6 +1096,170 @@ mod tests {
             ["b", "m", "a"]
         );
         assert_eq!(result[0].kind, "Series");
+    }
+
+    fn serve(answer: impl Fn(&str, &str) -> (&'static str, String) + Send + 'static) -> Client {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "test").unwrap();
+        client.set_session(Some(jfc_core::api::Session {
+            user_id: "viewer".into(),
+            user_name: "viewer".into(),
+            token: "test".into(),
+        }));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(&stream);
+                let (mut request, mut length) = (String::new(), 0);
+                reader.read_line(&mut request).unwrap();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let (status, body) = answer(&request, str::from_utf8(&body).unwrap());
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        client
+    }
+
+    #[test]
+    fn home_edits_keep_the_other_slots() {
+        let slots = |stored: &'static [&'static str]| {
+            home_slots(|key| {
+                stored
+                    .get(key.strip_prefix("homesection")?.parse::<usize>().ok()?)
+                    .copied()
+            })
+        };
+        let default = slots(&[]);
+        assert_eq!(default[..7], PROFILE_SECTIONS[..7]);
+        assert_eq!(default[7..], ["none", "none", "none"]);
+        assert_eq!(
+            slots(&["folders", "", "none"])[..3],
+            ["smalllibrarytiles", "resume", "none"]
+        );
+
+        let mut edited = slots(&[
+            "librarybuttons",
+            "resume",
+            "later",
+            "resumebook",
+            "none",
+            "nextup",
+            "resume",
+        ]);
+        assert_eq!(section_keys(&edited), ["views", "resume", "resume_book", "next_up"]);
+        HomeEdit::Swap("next_up", "views").apply(&mut edited);
+        HomeEdit::Hide("resume").apply(&mut edited);
+        HomeEdit::Show("latest").apply(&mut edited);
+        assert_eq!(edited[..4], ["nextup", "none", "later", "resumebook"]);
+        assert_eq!(
+            edited[4..],
+            ["none", "librarybuttons", "latestmedia", "none", "none", "none"]
+        );
+        for _ in 0..4 {
+            HomeEdit::Hide("latest").apply(&mut edited);
+            HomeEdit::Show("live_tv").apply(&mut edited);
+            HomeEdit::Hide("live_tv").apply(&mut edited);
+            HomeEdit::Show("latest").apply(&mut edited);
+        }
+        edited[9] = "later".into();
+        HomeEdit::Show("resume").apply(&mut edited);
+        assert_eq!(edited.len(), 10);
+        assert_eq!(edited.last().unwrap(), "resume");
+        assert_eq!(edited.iter().filter(|slot| *slot == "later").count(), 2);
+
+        let mut shown = section_keys(&default);
+        HomeEdit::Swap("views", "resume").preview(&mut shown);
+        HomeEdit::Hide("live_tv").preview(&mut shown);
+        HomeEdit::Show("active_recordings").preview(&mut shown);
+        assert_eq!(
+            shown.join(" "),
+            "resume views resume_audio resume_book next_up latest active_recordings"
+        );
+    }
+
+    #[test]
+    fn home_edits_send_back_the_whole_profile() {
+        let mut stored = serde_json::json!({
+            "Id": "p", "SortBy": "SortName", "ShowSidebar": true, "Later": {"a": [1]},
+            "CustomPrefs": {"skipBackLength": "10000", "tvhome": null, "homesection0": "resumebook", "homesection1": "later"}
+        });
+        let (tx, posted) = flume::unbounded();
+        let answer = stored.to_string();
+        let client = serve(move |request, body| {
+            assert!(request.contains("/DisplayPreferences/usersettings?userId=viewer&client=emby"));
+            if request.starts_with("POST") {
+                tx.send(body.to_owned()).unwrap();
+                return ("204 No Content", String::new());
+            }
+            ("200 OK", answer.clone())
+        });
+        edit_home(&client, HomeEdit::Hide("live_tv")).unwrap();
+        let slots = "resumebook later resumeaudio resumebook none nextup latestmedia none none none";
+        for (slot, section) in slots.split(' ').enumerate() {
+            stored["CustomPrefs"][format!("homesection{slot}")] = section.into();
+        }
+        let posted: serde_json::Value = serde_json::from_str(&posted.recv().unwrap()).unwrap();
+        assert_eq!(posted, stored);
+        assert!(edit_home(&serve(|_, _| ("200 OK", "{}".into())), HomeEdit::Hide("views")).is_err());
+    }
+
+    #[test]
+    fn home_loads_the_sections_of_the_profile() {
+        let load = |preferences: Option<&'static str>| {
+            let client = serve(move |request, _| {
+                let body = match request.split([' ', '?']).nth(1).unwrap() {
+                    "/DisplayPreferences/usersettings" => match preferences {
+                        Some(body) => body,
+                        None => return ("500 Internal Server Error", String::new()),
+                    },
+                    "/Users/Me" => r#"{"Configuration":{"LatestItemsExcludes":["b"]}}"#,
+                    "/UserViews" => {
+                        r#"{"Items":[{"Id":"a","Name":"A","CollectionType":"movies"},{"Id":"b","Name":"B"},
+                        {"Id":"c","Name":"C","CollectionType":"boxsets"},{"Id":"d","Name":"D"}]}"#
+                    }
+                    "/Items/Latest" => r#"[{"Id":"new","Type":"Movie"}]"#,
+                    _ => r#"{"Items":[{"Id":"item","CurrentProgram":{}}]}"#,
+                };
+                ("200 OK", body.into())
+            });
+            let mut shown = 0;
+            let content = Page::Home.load(&client, 0, &["latest", "next_up"].map(str::to_owned), |content| {
+                shown += 1;
+                assert_eq!(content.rows.len(), shown);
+                true
+            });
+            let content = content.unwrap();
+            let rows = content.rows.into_iter().map(|row| row.0).collect::<Vec<_>>();
+            (content.sections, rows.join(", "))
+        };
+        assert_eq!(load(None), (None, "My Media, Latest A, Latest D, Next Up".into()));
+        let preferences = r#"{"CustomPrefs":{"homesection0":"activerecordings","homesection5":"none"}}"#;
+        let (sections, rows) = load(Some(preferences));
+        assert_eq!(
+            sections.unwrap().join(" "),
+            "active_recordings resume resume_audio resume_book live_tv latest"
+        );
+        assert_eq!(
+            rows,
+            "My Media, Active Recordings, Continue Watching, Continue Listening, On Now, Latest A, Latest D"
+        );
     }
 
     #[test]
