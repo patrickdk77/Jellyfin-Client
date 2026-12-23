@@ -466,7 +466,7 @@ impl Video {
                     continue;
                 }
                 MediaControlEvent::Quit => {
-                    cx.quit();
+                    window.remove_window();
                     continue;
                 }
                 event => {
