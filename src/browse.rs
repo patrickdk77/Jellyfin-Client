@@ -349,6 +349,10 @@ impl Page {
                 let (title, items) = match item.kind.as_str() {
                     "Series" | "Movie" => {
                         std::thread::scope(|scope| {
+                            let trailers =
+                                (item.local_trailer_count > 0).then(|| scope.spawn(|| client.local_trailers(id)));
+                            let extras =
+                                (item.special_feature_count > 0).then(|| scope.spawn(|| client.special_features(id)));
                             let similar = scope.spawn(|| client.similar(id, 16));
                             let collections = scope.spawn(|| client.item_collections(id));
                             if item.kind == "Series" {
@@ -369,6 +373,13 @@ impl Page {
                             }
                             if !publish(&content) {
                                 return;
+                            }
+                            for (label, task) in [("Trailers", trailers), ("Special Features", extras)] {
+                                if let Some(Ok(Ok(items))) = task.map(|t| t.join())
+                                    && !items.is_empty()
+                                {
+                                    content.rows.push((label.into(), items));
+                                }
                             }
                             if let Ok(Ok(items)) = similar.join()
                                 && !items.is_empty()
@@ -401,6 +412,8 @@ impl Page {
                         ("Episodes", episodes)
                     }
                     "Playlist" => ("Playlist", client.playlist_items(id)?),
+                    "Person" => ("Appears in", client.items_by_person(id)?.items),
+                    "MusicAlbum" => ("Tracks", client.album_tracks(id)?),
                     "MusicArtist" => ("Albums", client.albums(Some(id), &ItemsQuery::default())?.items),
                     _ if item.is_folder || item.kind == "BoxSet" => (
                         "Items",
@@ -547,6 +560,11 @@ pub fn artwork(client: &Client, item: &Item, wide: bool, preference: EpisodeArtw
         && let Some(image) = preferred
     {
         image
+    } else if item.kind == "Audio"
+        && !item.image_tags.contains_key("Primary")
+        && let Some(album) = &item.album_id
+    {
+        (album, ImageKind::Primary, item.album_primary_image_tag.as_ref())
     } else if !wide
         && item.kind == "Episode"
         && let Some(series) = &item.series_id
@@ -732,6 +750,23 @@ mod tests {
         assert_eq!(options.query("anime", 0).name_less_than.as_deref(), Some("A"));
         options.letter = None;
         assert_eq!(options.query("anime", 0).name_starts_with, None);
+    }
+
+    #[test]
+    fn album_art_is_a_fallback_for_tracks() {
+        let client = Client::new("https://example.invalid", "test").unwrap();
+        let mut track: Item = serde_json::from_value(
+            serde_json::json!({"Type":"Audio","Id":"track","AlbumId":"album","AlbumPrimaryImageTag":"cover"}),
+        )
+        .unwrap();
+        let url = artwork(&client, &track, false, EpisodeArtwork::Still).unwrap();
+        assert!(url.contains("/Items/album/Images/Primary?") && url.contains("tag=cover"));
+        track.image_tags.insert("Primary".into(), "single".into());
+        assert!(
+            artwork(&client, &track, false, EpisodeArtwork::Still)
+                .unwrap()
+                .contains("/Items/track/Images/Primary?")
+        );
     }
 
     #[test]

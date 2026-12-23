@@ -230,7 +230,10 @@ impl Desktop {
                 cx.background_executor().timer(Duration::from_millis(delay)).await;
                 if this
                     .update_in(cx, |app, window, cx| {
-                        let finished = app.video.as_mut().is_some_and(|v| !v.tick(window, cx));
+                        let finished = app
+                            .video
+                            .as_mut()
+                            .is_some_and(|v| !v.tick(app.client.as_ref(), &app.cache_dir, window, cx));
                         Plugins::tick(app, window, cx);
                         app.remote_events(window, cx);
                         let current = jiff::Timestamp::now().as_second() / 60;

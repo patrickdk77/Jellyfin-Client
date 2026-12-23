@@ -959,6 +959,18 @@ impl Client {
         Ok(self.page("LiveTv/Programs", &query)?.items)
     }
 
+    pub fn album_tracks(&self, id: &str) -> Result<Vec<Item>> {
+        Ok(self
+            .items(&ItemsQuery {
+                parent_id: Some(id.to_owned()),
+                types: vec!["Audio".into()],
+                recursive: true,
+                sort_by: vec!["ParentIndexNumber".into(), "IndexNumber".into(), "SortName".into()],
+                ..Default::default()
+            })?
+            .items)
+    }
+
     pub fn albums(&self, artist_id: Option<&str>, query: &ItemsQuery) -> Result<ItemsPage> {
         self.items(&ItemsQuery {
             types: vec!["MusicAlbum".to_owned()],

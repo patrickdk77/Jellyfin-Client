@@ -114,6 +114,7 @@ fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
     for item in items {
         let episodes = match item.kind.as_str() {
             "Playlist" => client.playlist_items(&item.id),
+            "MusicAlbum" => client.album_tracks(&item.id),
             "Series" => client.episodes(&item.id, None),
             "Season" => {
                 let series = match item.series_id.as_ref() {
@@ -138,7 +139,7 @@ fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
     let mut seen = std::collections::HashSet::new();
     queue.retain(|item| item.location_type.as_deref() != Some("Virtual") && seen.insert(item.id.clone()));
     if queue.is_empty() {
-        return Err("No available episodes".into());
+        return Err("No playable items".into());
     }
     Ok(queue)
 }
@@ -381,12 +382,15 @@ impl Desktop {
             return;
         }
         let mut options = PlayOptions::default();
-        if details && !first.is_folder {
+        if details && !first.is_folder && label != "Instant Mix" {
             options.media_source_id = self.selected_source.clone();
             options.audio_stream_index = self.selected_audio;
             options.subtitle_stream_index = self.selected_subtitle;
         }
-        if label == "Play" && items.len() == 1 && !matches!(first.kind.as_str(), "Season" | "Series" | "Playlist") {
+        if label == "Play"
+            && items.len() == 1
+            && !matches!(first.kind.as_str(), "Season" | "Series" | "Playlist" | "MusicAlbum")
+        {
             self.play_queue(items, options, window, cx);
             return;
         }
@@ -400,6 +404,13 @@ impl Desktop {
         let start = generation.load(Ordering::Relaxed);
         let task = cx.background_spawn(async move {
             match label {
+                "Instant Mix" => {
+                    let mix = client.instant_mix(&id, 50).map_err(|e| e.to_string())?;
+                    if mix.is_empty() {
+                        return Err("No matching tracks".into());
+                    }
+                    Ok(Dialog::Queue(mix))
+                }
                 "Media Info" => client
                     .item(&id)
                     .map(Box::new)

@@ -38,7 +38,16 @@ impl Drop for Surface {
     }
 }
 
+#[derive(Default)]
+struct TrackInfo {
+    cover: Option<Arc<Image>>,
+    lyrics: jfc_core::api::Lyrics,
+}
+
 pub struct Video {
+    track: Option<Item>,
+    track_info: TrackInfo,
+    track_request: Option<flume::Receiver<TrackInfo>>,
     #[cfg(windows)]
     surface: Surface,
     #[cfg(not(windows))]
@@ -133,6 +142,9 @@ impl Video {
         Ok(Self {
             volume,
             adjusting_volume: false,
+            track: None,
+            track_info: Default::default(),
+            track_request: None,
             surface,
             #[cfg(not(windows))]
             frame: None,
@@ -285,12 +297,42 @@ impl Video {
         }
     }
 
-    pub fn tick(&mut self, window: &mut Window, cx: &mut Context<super::Desktop>) -> bool {
+    pub fn tick(
+        &mut self,
+        client: Option<&Client>,
+        cache: &Arc<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<super::Desktop>,
+    ) -> bool {
         if let Some(events) = &self.events {
             for event in events.try_iter() {
                 match event {
                     SessionEvent::Loading(item) => {
                         self.title = item.name.clone();
+                        self.track_request = None;
+                        self.track_info = Default::default();
+                        self.track = (item.media_type == "Audio").then_some(item);
+                        if let (Some(track), Some(client)) = (self.track.clone(), client.cloned()) {
+                            let (tx, rx) = flume::bounded(1);
+                            self.track_request = Some(rx);
+                            let cache = cache.clone();
+                            cx.background_spawn(async move {
+                                let cover = super::browse::artwork(
+                                    &client,
+                                    &track,
+                                    false,
+                                    jfc_core::store::EpisodeArtwork::Still,
+                                )
+                                .and_then(|url| super::cache::artwork(&cache, &client, &url));
+                                let lyrics = if track.has_lyrics || track.kind == "Audio" {
+                                    client.lyrics(&track.id).unwrap_or_default()
+                                } else {
+                                    Default::default()
+                                };
+                                let _ = tx.send(TrackInfo { cover, lyrics });
+                            })
+                            .detach();
+                        }
                         self.skip = None;
                     }
                     SessionEvent::Failed { message, .. } => {
@@ -348,7 +390,14 @@ impl Video {
             self.volume
                 .update(cx, |slider, cx| slider.set_value(state.volume as f32, window, cx));
         }
-        let visible = self.adjusting_volume
+        if let Some(rx) = &self.track_request
+            && let Ok(info) = rx.try_recv()
+        {
+            self.track_info = info;
+            self.track_request = None;
+        }
+        let visible = self.track.is_some()
+            || self.adjusting_volume
             || self.menu.is_some()
             || self.active.elapsed() < Duration::from_secs(3)
             || state.paused
@@ -563,7 +612,68 @@ impl Video {
                     .child(status),
             );
         }
-        view = view.child(div().id("screen").flex_1().on_click(cx.listener(|this, _, window, cx| {
+        let mut screen = div().id("screen").flex_1().min_h_0();
+        if let Some(track) = &self.track {
+            let size = (window.viewport_size().height * 0.42)
+                .min(window.viewport_size().width * 0.35)
+                .min(px(420.));
+            let mut album = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .max_w(rems(30.))
+                .when_some(self.track_info.cover.clone(), |d, cover| {
+                    d.child(img(cover).size(size).object_fit(ObjectFit::Contain).rounded_lg())
+                })
+                .child(div().text_xl().child(track.name.clone()))
+                .child(track.artists.join(", "));
+            if let Some(title) = &track.album {
+                album = album.child(div().opacity(0.7).child(title.clone()));
+            }
+            screen = screen
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_6()
+                .bg(rgb(0x101319))
+                .p_6()
+                .child(album);
+            let lines = &self.track_info.lyrics.lyrics;
+            if !lines.is_empty() {
+                let timed = lines.iter().any(|line| line.start.is_some());
+                let current = lines.iter().rposition(|line| {
+                    line.start
+                        .is_some_and(|start| start as f64 <= state.position * 10_000_000.)
+                });
+                let mut lyrics = div()
+                    .id("lyrics")
+                    .max_h_full()
+                    .max_w(rems(34.))
+                    .when(!timed, |d| d.overflow_y_scroll());
+                let start = if timed {
+                    current.unwrap_or(0).saturating_sub(2)
+                } else {
+                    0
+                };
+                for (i, line) in lines
+                    .iter()
+                    .enumerate()
+                    .skip(start)
+                    .take(if timed { 6 } else { usize::MAX })
+                {
+                    lyrics = lyrics.child(
+                        div()
+                            .py_1()
+                            .text_lg()
+                            .when(timed && current != Some(i), |d| d.opacity(0.55))
+                            .child(line.text.clone()),
+                    );
+                }
+                screen = screen.child(lyrics);
+            }
+        }
+        view = view.child(screen.on_click(cx.listener(|this, _, window, cx| {
             if let Some(video) = this.video.as_mut() {
                 video.key("space", window);
                 cx.notify();

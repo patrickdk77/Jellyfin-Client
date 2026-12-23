@@ -355,10 +355,23 @@ impl Desktop {
             && (item.playlist_item_id.is_some()
                 || matches!(
                     item.kind.as_str(),
-                    "Season" | "Episode" | "Series" | "Movie" | "Playlist"
+                    "Season"
+                        | "Episode"
+                        | "Series"
+                        | "Movie"
+                        | "Playlist"
+                        | "Audio"
+                        | "MusicAlbum"
+                        | "Trailer"
+                        | "Video"
+                        | "MusicVideo"
                 ))
         {
-            if matches!(item.kind.as_str(), "Episode" | "Movie") && !item.is_folder {
+            if matches!(
+                item.kind.as_str(),
+                "Episode" | "Movie" | "Audio" | "Trailer" | "Video" | "MusicVideo"
+            ) && !item.is_folder
+            {
                 let id = item.id.clone();
                 let resume = self.store.get().ui.resume_quick_play && item.resume_position() > 0.;
                 frame = frame.child(
@@ -464,7 +477,7 @@ impl Desktop {
                 );
             }
             let app = cx.weak_entity();
-            let folder = matches!(item.kind.as_str(), "Season" | "Series" | "Playlist");
+            let folder = matches!(item.kind.as_str(), "Season" | "Series" | "Playlist" | "MusicAlbum");
             let entry = self
                 .content
                 .item
@@ -888,7 +901,15 @@ impl Desktop {
                 ));
             }
         }
-        if matches!(item.kind.as_str(), "Series" | "Season" | "Playlist") {
+        if matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio") {
+            let media = item.clone();
+            actions = actions.child(
+                action("Instant Mix", IconName::ListMusic, "Instant Mix").on_click(cx.listener(
+                    move |app, _, window, cx| app.media_action("Instant Mix", vec![media.clone()], true, window, cx),
+                )),
+            );
+        }
+        if matches!(item.kind.as_str(), "Series" | "Season" | "Playlist" | "MusicAlbum") {
             for (label, icon) in [("Play All", IconName::Play), ("Shuffle", IconName::Shuffle)] {
                 let media = item.clone();
                 actions = actions.child(
@@ -938,8 +959,10 @@ impl Desktop {
             );
         }
         let app = cx.weak_entity();
-        let folder = matches!(item.kind.as_str(), "Season" | "Series" | "Playlist");
-        let playable = matches!(item.kind.as_str(), "Movie" | "Episode") || folder;
+        let folder = matches!(item.kind.as_str(), "Season" | "Series" | "Playlist" | "MusicAlbum");
+        let stream_info = matches!(item.kind.as_str(), "Movie" | "Episode");
+        let playable =
+            stream_info || folder || matches!(item.kind.as_str(), "Audio" | "Video" | "MusicVideo" | "Trailer");
         let is_selected = self.selected_items.iter().any(|m| m.id == item.id);
         actions = actions.child(
             div()
@@ -960,7 +983,7 @@ impl Desktop {
                         .dropdown_menu(move |menu, _, _| {
                             let target = app.clone();
                             let menu = if playable {
-                                Self::media_menu(menu, app.clone(), None, folder, is_selected, episode, !folder)
+                                Self::media_menu(menu, app.clone(), None, folder, is_selected, episode, stream_info)
                                     .separator()
                             } else {
                                 menu
@@ -1162,6 +1185,28 @@ impl Desktop {
                 })
             })
             .child(self.plugins.slot("details", Some(&item), cx));
+        if !item.remote_trailers.is_empty() {
+            let mut trailers = div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .mt_2()
+                .when(centered, |d| d.justify_center());
+            for (i, link) in item.remote_trailers.iter().enumerate() {
+                if let Ok(url) = url::Url::parse(&link.url)
+                    && matches!(url.scheme(), "https" | "http")
+                {
+                    trailers = trailers.child(
+                        button(
+                            ("trailer", i),
+                            format!("Trailer {} ({})", i + 1, url.host_str().unwrap_or_default()),
+                        )
+                        .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                    );
+                }
+            }
+            page = page.child(trailers);
+        }
         if show("Provider links") {
             let mut links = div()
                 .mt_2()
@@ -1518,7 +1563,7 @@ impl Desktop {
                 .restrict_scroll_to_axis()
                 .gap_4()
                 .py_3();
-            for person in item.people.iter().take(24) {
+            for (index, person) in item.people.iter().enumerate() {
                 let mut face = div()
                     .size(rems(6.5))
                     .rounded_full()
@@ -1538,8 +1583,15 @@ impl Desktop {
                 } else {
                     face = face.child(person.name.chars().take(1).collect::<String>());
                 }
+                let person_id = person.id.clone();
                 cast = cast.child(
                     div()
+                        .id(("person", index))
+                        .when(!person_id.is_empty(), |d| {
+                            d.cursor_pointer()
+                                .hover(|d| d.text_color(white()))
+                                .on_click(cx.listener(move |app, _, _, cx| app.open(person_id.clone(), cx)))
+                        })
                         .w(rems(7.75))
                         .flex_shrink_0()
                         .flex()
@@ -1584,7 +1636,10 @@ impl Desktop {
             let wide = self.page == Page::LiveTv
                 || library
                 || season_row
-                || matches!(name.as_str(), "Continue Watching" | "Next Up" | "Episodes");
+                || matches!(
+                    name.as_str(),
+                    "Continue Watching" | "Next Up" | "Episodes" | "Trailers" | "Special Features"
+                );
             if season_row
                 && index >= previous_rows
                 && let Some(current) = self.content.item.as_ref()
@@ -1594,8 +1649,9 @@ impl Desktop {
             }
             let scale = window.rem_size() / px(16.);
             let area = f32::from(window.viewport_size().width) / scale - if index_bar.is_some() { 112. } else { 64. };
-            let list =
-                (name == "Episodes" && settings.ui.episode_list) || matches!(&self.page,Page::Library(_,_,o) if o.list);
+            let list = name == "Tracks"
+                || (name == "Episodes" && settings.ui.episode_list)
+                || matches!(&self.page,Page::Library(_,_,o) if o.list);
             let columns = settings.ui.media_columns;
             let cols = match (library, columns) {
                 (true, Some(n)) => {
@@ -1683,6 +1739,8 @@ impl Desktop {
                         })
                         .into_any_element()
                 };
+                let square = matches!(item.kind.as_str(), "Audio" | "MusicAlbum" | "MusicArtist");
+                let image_width = if square && list { 72. } else { image_width };
                 let picture = self.picture(item, wide, Some((index, n, cx)));
                 let path = if wide {
                     "card overflowBackdropCard"
@@ -1725,7 +1783,15 @@ impl Desktop {
                         div()
                             .flex_shrink_0()
                             .w(px(image_width * scale))
-                            .h(px(image_width * scale * if wide { 0.5625 } else { 1.5 }))
+                            .h(px(image_width
+                                * scale
+                                * if wide {
+                                    0.5625
+                                } else if square {
+                                    1.
+                                } else {
+                                    1.5
+                                }))
                             .child(picture),
                     )
                     .child(
