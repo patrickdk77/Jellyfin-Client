@@ -24,6 +24,7 @@ libmpv is included. On macOS and Android, install a new version over the old one
 - Music keeps playing in a bar while you browse, with media key support
 - Books, PDFs and comics open in the app, and the position is saved on the server
 - SyncPlay groups, playing on another device, and remote control from other Jellyfin apps
+- Screensaver, always on top, closing to the tray, and playback controls on the Windows taskbar
 - Admin Panel for users, libraries, tasks, backups and server plugins
 - [Themes](docs/themes.md) written in CSS, including existing Jellyfin themes
 - [Plugins](docs/plugins.md) written in TypeScript or JavaScript

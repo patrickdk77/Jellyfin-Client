@@ -674,7 +674,8 @@ impl Video {
                     continue;
                 }
                 MediaControlEvent::Raise => {
-                    window.activate_window();
+                    #[cfg(not(target_os = "android"))]
+                    cx.defer_in(window, |app, window, cx| app.show_from_tray(window, cx));
                     continue;
                 }
                 MediaControlEvent::Quit => {

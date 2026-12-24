@@ -25,6 +25,8 @@ mod subtitles;
 mod syncplay;
 #[cfg(windows)]
 mod taskbar;
+#[cfg(not(target_os = "android"))]
+mod tray;
 mod ui;
 #[cfg(any(windows, target_os = "linux"))]
 mod update;
@@ -176,6 +178,10 @@ struct Desktop {
     taskbar: Option<Option<taskbar::Taskbar>>,
     #[cfg(not(target_os = "android"))]
     on_top: bool,
+    #[cfg(not(target_os = "android"))]
+    tray: Option<tray::Tray>,
+    #[cfg(not(target_os = "android"))]
+    hidden: Option<tray::Hidden>,
 }
 
 impl Desktop {
@@ -326,6 +332,8 @@ impl Desktop {
                         }
                         app.sync_events(window, cx);
                         app.remember_window(window);
+                        #[cfg(not(target_os = "android"))]
+                        app.tray_tick(window, cx);
                         app.screensaver_tick(window, cx);
                         #[cfg(windows)]
                         app.taskbar_tick(window, cx);
@@ -457,7 +465,19 @@ impl Desktop {
             taskbar: None,
             #[cfg(not(target_os = "android"))]
             on_top: false,
+            #[cfg(not(target_os = "android"))]
+            tray: None,
+            #[cfg(not(target_os = "android"))]
+            hidden: None,
         };
+        #[cfg(not(target_os = "android"))]
+        {
+            let this = cx.weak_entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                this.update(cx, |app, cx| !app.close_to_tray(window, cx))
+                    .unwrap_or(true)
+            });
+        }
         let this = cx.weak_entity();
         cx.intercept_keystrokes(move |_event, _window, cx| {
             let _ = this.update(cx, |app, cx| {
@@ -705,6 +725,10 @@ impl Desktop {
     }
 
     fn remember_window(&mut self, window: &Window) {
+        #[cfg(not(target_os = "android"))]
+        if self.hidden.is_some() {
+            return;
+        }
         let bounds = window.window_bounds();
         if window.is_fullscreen() || self.bounds.is_none_or(|(_, last)| last != bounds) {
             self.bounds = Some((std::time::Instant::now(), bounds));
@@ -1260,6 +1284,12 @@ fn first_bounds(saved: Option<SavedWindow>, displays: &[Bounds<Pixels>], keep_pl
 }
 
 pub fn run(app: Application) {
+    #[cfg(not(target_os = "android"))]
+    if jfc_core::store::data_dir().is_ok_and(|dir| tray::show_running(&dir)) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    app.on_reopen(|_| tray::REOPENED.store(true, std::sync::atomic::Ordering::Relaxed));
     app.with_assets(ClientAssets).run(|cx| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);

@@ -3667,8 +3667,22 @@ impl Render for Desktop {
                             Display => {
                                 let panel = panel.child(div().text_2xl().mb_3().child("Display"));
                                 #[cfg(not(target_os = "android"))]
-                                let panel = panel.when(super::window::can_stay_on_top(window), |d| {
+                                let panel = panel.when(super::window::can_control(window), |d| {
                                     d.child(
+                                        Self::media_selector(
+                                            if cfg!(target_os = "macos") {
+                                                "Close to menu bar"
+                                            } else {
+                                                "Close to tray"
+                                            },
+                                            vec![(true, "On".into()), (false, "Off".into())],
+                                            settings.ui.close_to_tray,
+                                            |app, on| app.store.update(|s| s.ui.close_to_tray = on),
+                                            cx,
+                                        )
+                                        .justify_between(),
+                                    )
+                                    .child(
                                         Self::media_selector(
                                             "Always on top",
                                             vec![(true, "On".into()), (false, "Off".into())],
