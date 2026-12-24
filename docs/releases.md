@@ -1,6 +1,6 @@
 # Desktop and Android releases
 
-The [release workflow](../.github/workflows/windows.yml) builds an x64 NSIS installer. The installer includes libmpv and installs in `%LOCALAPPDATA%\Programs\Jellyfin Client`. It adds a Start menu shortcut and an entry in Installed apps. Uninstall leaves the profile in place.
+The [release workflow](../.github/workflows/windows.yml) builds an NSIS installer for x64 and one for arm64. The installer includes libmpv and installs in `%LOCALAPPDATA%\Programs\Jellyfin Client`. It adds a Start menu shortcut and an entry in Installed apps. Uninstall leaves the profile in place.
 
 ## Signing setup
 
@@ -24,7 +24,7 @@ Keep the same signing key across releases. Installed clients trust the public ke
 
 Set the package version in the root Cargo.toml, update Cargo.lock and commit both. Push the commit and a matching stable tag such as `v0.1.0`. The workflow runs the tests, builds the installer, signs it with the version in the trusted comment and verifies the resulting files before publishing a GitHub release. Manual runs on a branch build a test artifact without publishing.
 
-At startup the Windows app checks [latest.json](https://github.com/thororen1234/Jellyfin-Client/releases/latest/download/latest.json) and the Linux app checks `latest-linux.json` next to it. Linux only checks when it runs from the installed package. Release assets must be publicly readable. A newer stable version shows a download arrow in the header. The download is verified before the arrow changes to restart and install. On Windows the installer waits for the old process to exit and relaunches the client. On Linux pkexec asks for the password, apt installs the package and the client restarts.
+At startup the Windows app checks [latest.json](https://github.com/thororen1234/Jellyfin-Client/releases/latest/download/latest.json) and the Linux app checks `latest-linux.json` next to it. The arm64 builds check `latest-arm64.json` and `latest-linux-arm64.json`. Linux only checks when it runs from the installed package. Release assets must be publicly readable. A newer stable version shows a download arrow in the header. The download is verified before the arrow changes to restart and install. On Windows the installer waits for the old process to exit and relaunches the client. On Linux pkexec asks for the password, apt installs the package and the client restarts.
 
 ## Local package
 
@@ -54,7 +54,7 @@ cargo build --locked --release
 bash installer/package.sh
 ```
 
-The package script writes a Debian package or an ad hoc signed macOS application ZIP for the host architecture to `target/dist`. Packaging needs network access. Linux extracts libmpv from the apt package and carries over its dependencies. macOS verifies a pinned IINA disk image, extracts the playback libraries and signs them for the target architecture. The workflow tests Linux and Intel macOS natively and cross-compiles the Apple silicon package on Intel macOS. Pushes to `ci/desktop-*` branches produce test artifacts only. Tagged releases wait for every platform.
+The package script writes a Debian package or an ad hoc signed macOS application ZIP for the host architecture to `target/dist`. Packaging needs network access. Linux extracts libmpv from the apt package and carries over its dependencies. macOS verifies a pinned IINA disk image, extracts the playback libraries and signs them for the target architecture. The workflow tests Linux on x64 and arm64 and Intel macOS natively and cross-compiles the Apple silicon package on Intel macOS. Pushes to `ci/desktop-*` branches produce test artifacts only. Tagged releases wait for every platform.
 
 ## Android
 

@@ -10,8 +10,8 @@ Download the latest version from [Releases](https://github.com/thororen1234/Jell
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| Windows x64 | `-x64-setup.exe` | Offers updates in the app |
-| Ubuntu 24.04 x64 | `-amd64.deb` | `sudo apt install ./Jellyfin-Client-*-amd64.deb`, then offers updates in the app |
+| Windows | `-x64-setup.exe` or `-arm64-setup.exe` | Offers updates in the app |
+| Ubuntu 24.04 | `-amd64.deb` or `-arm64.deb` | `sudo apt install ./Jellyfin-Client-*.deb`, then offers updates in the app |
 | macOS | `-macOS-arm64.zip` or `-macOS-x86_64.zip` | Not notarized, so Gatekeeper may block it |
 | Android or Android TV 8 or later | `JellyfinClient-release.apk` | ARM devices only |
 

@@ -14,10 +14,14 @@ pub struct Installer {
 #[cfg(target_os = "linux")]
 pub struct Installer(Vec<u8>);
 
-#[cfg(windows)]
+#[cfg(all(windows, not(target_arch = "aarch64")))]
 const TARGET: (&str, &str, &str) = ("latest.json", "windows-x86_64", "x64-setup.exe");
-#[cfg(target_os = "linux")]
+#[cfg(all(windows, target_arch = "aarch64"))]
+const TARGET: (&str, &str, &str) = ("latest-arm64.json", "windows-aarch64", "arm64-setup.exe");
+#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
 const TARGET: (&str, &str, &str) = ("latest-linux.json", "linux-x86_64", "amd64.deb");
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const TARGET: (&str, &str, &str) = ("latest-linux-arm64.json", "linux-aarch64", "arm64.deb");
 #[cfg(target_os = "linux")]
 pub const INSTALLED: &str = "/usr/lib/jellyfin-client/jellyfin-client";
 

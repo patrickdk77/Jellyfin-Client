@@ -11,7 +11,15 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     env:
       JFC_UPDATE_PUBLIC_KEY: ${{ vars.JFC_UPDATE_PUBLIC_KEY }}
       JELLYFIN_CLIENT_DIR: ${{ github.workspace }}\target\test-profile
@@ -32,7 +40,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --locked --workspace
-      - name: Build Windows x64 client
+      - name: Build Windows client
         run: cargo build --locked --release
       - name: Package test installer
         if: github.ref_type != 'tag'
@@ -50,7 +58,7 @@ jobs:
         run: cargo test --locked -p jellyfin-client update::tests::signed_release -- --exact --ignored
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-x64
+          name: windows-${{ matrix.arch }}
           path: target/dist/*
           if-no-files-found: error
 
@@ -106,6 +114,10 @@ jobs:
         include:
           - runner: ubuntu-24.04
             arch: x86_64
+            manifest: latest-linux.json
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            manifest: latest-linux-arm64.json
           - runner: macos-15-intel
             arch: x86_64
           - runner: macos-15-intel
@@ -128,13 +140,13 @@ jobs:
         with:
           key: ${{ matrix.arch }}
       - name: Test native client
-        if: matrix.arch == 'x86_64'
+        if: runner.os == 'Linux' || matrix.arch == 'x86_64'
         run: cargo test --locked --release --workspace
       - name: Verify video rendering
         if: runner.os == 'Linux'
         run: cargo test --locked --release -p jfc-core software_frames -- --ignored
       - name: Package native client
-        if: matrix.arch == 'x86_64'
+        if: runner.os == 'Linux' || matrix.arch == 'x86_64'
         run: |
           cargo build --locked --release
           bash installer/package.sh
@@ -149,19 +161,19 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           version=${GITHUB_REF_NAME#v}
-          name=Jellyfin-Client-$version-amd64.deb
+          name=Jellyfin-Client-$version-$(dpkg --print-architecture).deb
           pnpm dlx @tauri-apps/cli@2.13.1 signer sign --app-version "$version" "target/dist/$name"
-          jq -n --arg version "$version" --rawfile signature "target/dist/$name.sig" \
+          jq -n --arg version "$version" --arg platform "linux-$(uname -m)" --rawfile signature "target/dist/$name.sig" \
             --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/$name" \
-            '{version: $version, platforms: {"linux-x86_64": {signature: ($signature | rtrimstr("\n")), url: $url}}}' \
-            > target/dist/latest-linux.json
+            '{version: $version, platforms: {($platform): {signature: ($signature | rtrimstr("\n")), url: $url}}}' \
+            > target/dist/${{ matrix.manifest }}
       - name: Verify signed package
         if: runner.os == 'Linux' && github.ref_type == 'tag'
         env:
           JFC_VERIFY_RELEASE: ${{ github.workspace }}/target/dist
         run: cargo test --locked --release -p jellyfin-client update::tests::signed_release -- --exact --ignored
       - name: Package Apple silicon client
-        if: matrix.arch == 'arm64'
+        if: runner.os == 'macOS' && matrix.arch == 'arm64'
         run: |
           rustup target add aarch64-apple-darwin
           cargo build --locked --release --target aarch64-apple-darwin
@@ -186,4 +198,4 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*.exe dist/*.exe.sig dist/latest.json dist/release/*.apk dist/*.deb dist/*.deb.sig dist/latest-linux.json dist/*.zip
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*.exe dist/*.exe.sig dist/latest*.json dist/release/*.apk dist/*.deb dist/*.deb.sig dist/*.zip
