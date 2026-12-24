@@ -23,6 +23,8 @@ mod screensaver;
 mod styles;
 mod subtitles;
 mod syncplay;
+#[cfg(windows)]
+mod taskbar;
 mod ui;
 #[cfg(any(windows, target_os = "linux"))]
 mod update;
@@ -170,6 +172,8 @@ struct Desktop {
     screensaver: Option<screensaver::Showing>,
     idle: std::time::Instant,
     pointer: Option<Point<Pixels>>,
+    #[cfg(windows)]
+    taskbar: Option<Option<taskbar::Taskbar>>,
     #[cfg(not(target_os = "android"))]
     on_top: bool,
 }
@@ -323,6 +327,8 @@ impl Desktop {
                         app.sync_events(window, cx);
                         app.remember_window(window);
                         app.screensaver_tick(window, cx);
+                        #[cfg(windows)]
+                        app.taskbar_tick(window, cx);
                         if app.watching() && !watching {
                             app.focus.focus(window, cx);
                         }
@@ -447,6 +453,8 @@ impl Desktop {
             screensaver: None,
             idle: std::time::Instant::now(),
             pointer: None,
+            #[cfg(windows)]
+            taskbar: None,
             #[cfg(not(target_os = "android"))]
             on_top: false,
         };
