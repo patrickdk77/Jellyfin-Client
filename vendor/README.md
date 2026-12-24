@@ -1,6 +1,6 @@
 # Vendored crates
 
-`gpui`, `gpui_renderer_d3d11` and `gpui_renderer_wgpu` 0.3.0 from crates.io, Apache-2.0, examples removed.
+`gpui`, `gpui_platform_linux`, `gpui_renderer_d3d11` and `gpui_renderer_wgpu` 0.3.0 from crates.io, Apache-2.0, examples removed.
 
 `gpui-mobile` from [itsbalamurali/gpui-mobile](https://github.com/itsbalamurali/gpui-mobile) at `a6d4262a4d2b5cb75faf609b9e325e4df08f78c4`, used under Apache-2.0, screenshots removed. The activity in `android/src/main/java/dev/gpui/mobile` comes from the same commit.
 
