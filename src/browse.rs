@@ -115,6 +115,8 @@ pub fn release_date(item: &Item, format: &str) -> Option<String> {
         .as_deref()
         .and_then(|date| date.get(..10))
         .and_then(|date| date.parse::<jiff::civil::Date>().ok())
+        // The server sends 0001-01-01 for a song without a date.
+        .filter(|date| date.year() > 1)
         .map(|date| {
             date.strftime(if DATE_FORMATS.contains(&format) {
                 format
@@ -2049,6 +2051,12 @@ mod tests {
         item.premiere_date = None;
         item.production_year = Some(2026);
         assert_eq!(release_date(&item, DATE_FORMATS[0]).as_deref(), Some("2026"));
+        item.premiere_date = Some("0001-01-01T05:00:00.0000000Z".into());
+        assert_eq!(release_date(&item, DATE_FORMATS[0]).as_deref(), Some("2026"));
+        item.production_year = None;
+        assert_eq!(release_date(&item, DATE_FORMATS[0]), None);
+        item.premiere_date = Some("0999-01-01T05:00:00.0000000Z".into());
+        assert_eq!(release_date(&item, "%Y-%m-%d").as_deref(), Some("0999-01-01"));
         let now: jiff::Zoned = "2026-04-17T23:55:00Z[UTC]".parse().unwrap();
         assert_eq!(end_time(&now, 1440., 600.).as_deref(), Some("Ends at 12:09 AM"));
         assert_eq!(end_time(&now, 20., 20.), None);
