@@ -209,6 +209,18 @@ struct TrackInfo {
     lyrics: jfc_core::api::Lyrics,
 }
 
+impl TrackInfo {
+    /// gpui keeps the decoded cover until it is told to drop it.
+    fn replace(&mut self, new: Self, cx: &mut App) {
+        if let Some(cover) = &new.cover {
+            cover.claim_asset(cx);
+        }
+        if let Some(old) = std::mem::replace(self, new).cover {
+            old.release_asset(cx);
+        }
+    }
+}
+
 pub struct Video {
     pub sync: Option<super::syncplay::Control>,
     pub(super) track: Option<Item>,
@@ -583,7 +595,7 @@ impl Video {
                     SessionEvent::Loading(item) => {
                         self.title = item.name.clone();
                         self.track_request = None;
-                        self.track_info = Default::default();
+                        self.track_info.replace(Default::default(), cx);
                         self.track = (item.media_type == "Audio").then(|| item.clone());
                         self.minimized &= self.track.is_some();
                         self.next_dismissed = false;
@@ -720,6 +732,7 @@ impl Video {
             if let Some((_, Some(sheet))) = self.sheet.take() {
                 sheet.remove_asset(cx);
             }
+            self.track_info.replace(Default::default(), cx);
             if !self.minimized && window.is_fullscreen() != self.fullscreen {
                 window.toggle_fullscreen();
             }
@@ -795,7 +808,7 @@ impl Video {
         if let Some(rx) = &self.track_request
             && let Ok(info) = rx.try_recv()
         {
-            self.track_info = info;
+            self.track_info.replace(info, cx);
             if let (Some(controls), Some(item), Some(art)) =
                 (&mut self.controls, &self.track_info.item, &self.track_info.art)
             {

@@ -569,7 +569,9 @@ impl Styles {
             pane = pane.child(heading.child(
                 super::ui::button("refresh", if loaded.loading { "Loading..." } else { "Refresh" }).on_click(
                     cx.listener(|app, _, _, cx| {
-                        app.styles.preview = None;
+                        if let Some((_, Some(old))) = app.styles.preview.take() {
+                            old.remove_asset(cx);
+                        }
                         app.styles.themes.refresh();
                         app.styles.dirty = true;
                         cx.notify();
@@ -580,7 +582,9 @@ impl Styles {
                 pane = pane.child(div().text_sm().opacity(0.75).mb_4().child(format!("By {}", t.author)));
                 if let Some(url) = t.previews.first().and_then(|p| themes::normalize_link(p)) {
                     if self.preview.as_ref().is_none_or(|(key, _)| key != &url) {
-                        self.preview = Some((url.clone(), None));
+                        if let Some((_, Some(old))) = self.preview.replace((url.clone(), None)) {
+                            old.remove_asset(cx);
+                        }
                         let request = url.clone();
                         let task = cx.background_spawn(async move {
                             let agent: ureq::Agent = ureq::Agent::config_builder()

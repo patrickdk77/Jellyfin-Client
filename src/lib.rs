@@ -754,6 +754,7 @@ impl Desktop {
                             &server.user_id,
                             client.base_url().as_str(),
                         ));
+                        app.free_pictures(cx);
                         app.images.clear();
                         app.libraries.clear();
                         app.last_played = Default::default();
@@ -911,6 +912,16 @@ impl Desktop {
         }));
     }
 
+    /// gpui keeps the decoded form of every picture until it is told to drop it. `images` has the small compressed one.
+    fn free_pictures(&self, cx: &mut Context<Self>) {
+        let avatar = self.avatar.as_ref();
+        for (_, image) in self.images.iter().filter(|(url, _)| Some(*url) != avatar) {
+            if let Some(image) = image.clone() {
+                image.release_asset(cx);
+            }
+        }
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.selected_items.clear();
         self.media_dialog = None;
@@ -930,6 +941,7 @@ impl Desktop {
         self.scanning = false;
         self.scan_progress = None;
         self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.free_pictures(cx);
         if self.client.is_none()
             || self.images.len() > 300
             || self
