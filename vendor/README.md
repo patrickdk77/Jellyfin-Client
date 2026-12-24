@@ -8,6 +8,7 @@ Modified for this project:
 
 - `backdrop_filter` style, with a blur and color matrix pass in the D3D11 renderer. The wgpu renderer ignores it.
 - `has_system_feature` in `gpui-mobile`, which asks Android's package manager.
+- `set_logical_width` in `gpui-mobile`, which gives the window the same width in logical pixels in every mode of a TV.
 - 10-bit video output in the wgpu renderer.
 - In the wgpu renderer, OpenGL ES outside of a browser: RGBA pictures, and drawing data in a texture if the driver wants blocks of 16 bytes. On Android it asks for Vulkan or OpenGL ES, never for both.
 - `surface` on Linux, which draws an RGBA image from a DMA-BUF. The wgpu renderer imports the buffer through Vulkan. `gpu_specs` returns the render node and the format modifiers to allocate it with.
