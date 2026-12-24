@@ -738,6 +738,10 @@ impl Player {
         self.inner.core.set("sid", &json!(track.value()));
     }
 
+    pub fn select_second_subtitle(&self, track: TrackChoice) {
+        self.inner.core.set("secondary-sid", &json!(track.value()));
+    }
+
     pub fn add_subtitle(&self, file: &SubtitleFile) {
         let flag = if file.selected { "select" } else { "auto" };
         self.inner

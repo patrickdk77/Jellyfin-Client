@@ -63,6 +63,7 @@ pub trait Backend: Send + Sync {
     fn events(&self) -> Receiver<Event>;
     fn select_audio(&self, track: TrackChoice);
     fn select_subtitle(&self, track: TrackChoice);
+    fn select_second_subtitle(&self, track: TrackChoice);
     fn set_segments(&self, segments: Vec<Segment>);
 }
 
@@ -91,6 +92,10 @@ impl Backend for Player {
         self.select_subtitle(track);
     }
 
+    fn select_second_subtitle(&self, track: TrackChoice) {
+        self.select_second_subtitle(track);
+    }
+
     fn set_segments(&self, segments: Vec<Segment>) {
         self.set_segments(segments);
     }
@@ -117,6 +122,7 @@ pub struct NowPlaying {
     pub play_session_id: String,
     pub audio_stream_index: Option<i32>,
     pub subtitle_stream_index: i32,
+    pub second_subtitle_index: i32,
     pub external_subtitles: Vec<ExternalSubtitle>,
     pub fell_back: bool,
 }
@@ -125,6 +131,7 @@ pub struct NowPlaying {
 pub struct LastPlayed {
     now: ArcSwapOption<NowPlaying>,
     subtitles_off: ArcSwapOption<String>,
+    second_subtitle: ArcSwapOption<NowPlaying>,
 }
 
 impl LastPlayed {
@@ -151,6 +158,17 @@ impl LastPlayed {
         }
     }
 
+    fn second_subtitle(&self, now: &NowPlaying, remember: bool) -> i32 {
+        let same = |last: &Arc<NowPlaying>| {
+            let series = &now.item.series_id;
+            last.item.id == now.item.id || remember && series.is_some() && *series == last.item.series_id
+        };
+        let last = self.second_subtitle.load_full().filter(same);
+        last.and_then(|last| same_track(&last.source, &now.source, "Subtitle", Some(last.second_subtitle_index)))
+            .filter(|index| now.second_subtitles().any(|s| s.index == *index))
+            .unwrap_or(NO_SUBTITLE)
+    }
+
     fn subtitle(&self, last: &NowPlaying, source: &MediaSource) -> Option<i32> {
         let index = last.subtitle_stream_index;
         if index == NO_SUBTITLE {
@@ -160,6 +178,18 @@ impl LastPlayed {
         let forced = |source: &MediaSource, index| source.media_streams.iter().any(|s| s.index == index && s.is_forced);
         same_track(&last.source, source, "Subtitle", Some(index))
             .filter(|found| forced(source, *found) == forced(&last.source, index))
+    }
+}
+
+impl NowPlaying {
+    /// The player can show text subtitles in a second place, if they reach it as a track of their own.
+    pub fn second_subtitles(&self) -> impl Iterator<Item = &MediaStream> {
+        let streams = self.source.media_streams.iter().filter(|s| s.kind == "Subtitle");
+        streams.filter(|s| {
+            s.is_text_subtitle_stream
+                && s.index != self.subtitle_stream_index
+                && (self.source.is_direct() || self.external_subtitles.iter().any(|file| file.index == s.index))
+        })
     }
 }
 
@@ -186,6 +216,7 @@ enum Command {
     Restart,
     Audio(i32),
     Subtitle(i32),
+    SecondSubtitle(i32),
     Version(String),
     Quality(Option<Quality>),
     PluginSegments {
@@ -281,6 +312,7 @@ impl PlaybackSession {
             last,
             quality: None,
             picked: BTreeMap::new(),
+            second_shown: false,
             next_report: Instant::now(),
         };
         thread::spawn(move || worker.run(reporter));
@@ -356,6 +388,10 @@ impl PlaybackSession {
 
     pub fn select_subtitle(&self, stream_index: i32) {
         self.send(Command::Subtitle(stream_index));
+    }
+
+    pub fn select_second_subtitle(&self, stream_index: i32) {
+        self.send(Command::SecondSubtitle(stream_index));
     }
 
     pub fn select_version(&self, media_source_id: String) {
@@ -445,6 +481,7 @@ struct Worker {
     last: Arc<LastPlayed>,
     quality: Option<Quality>,
     picked: BTreeMap<String, String>,
+    second_shown: bool,
     next_report: Instant,
 }
 
@@ -542,29 +579,21 @@ impl Worker {
                 let Some(current) = &self.current else { return };
                 let now = &current.now;
                 self.last.chose_subtitle(&now.item, index);
-                let file = now.external_subtitles.iter().find(|s| s.index == index);
-                let url = file.and_then(|file| self.relay.as_ref()?.url(&file.url));
-                let state = self.backend.state();
-                let loaded = state
-                    .tracks
-                    .iter()
-                    .find(|t| t.kind == "sub" && t.external_filename == url.as_deref().unwrap_or("-"));
                 let burned_in = !current.direct
                     && now.subtitle_stream_index != NO_SUBTITLE
                     && now
                         .external_subtitles
                         .iter()
                         .all(|s| s.index != now.subtitle_stream_index);
-                let track = match loaded {
-                    Some(track) => Some(TrackChoice::Id(track.id)),
-                    None if index == NO_SUBTITLE => Some(TrackChoice::Off),
-                    None if current.direct => embedded_track(&now.source, "Subtitle", index),
-                    None => None,
-                };
-                if let Some(track) = track.filter(|_| !burned_in) {
+                if let Some(track) = self.subtitle_track(current, index).filter(|_| !burned_in) {
+                    let second = Some(now.second_subtitle_index).filter(|second| *second != index);
+                    if second.is_none() && std::mem::take(&mut self.second_shown) {
+                        self.backend.select_second_subtitle(TrackChoice::Off);
+                    }
                     self.backend.select_subtitle(track);
                     let now = NowPlaying {
                         subtitle_stream_index: index,
+                        second_subtitle_index: second.unwrap_or(NO_SUBTITLE),
                         ..NowPlaying::clone(now)
                     };
                     self.show(now);
@@ -573,6 +602,19 @@ impl Worker {
                     options.subtitle_stream_index = Some(index);
                     self.switch(&options, self.quality, forced);
                 }
+            }
+            Command::SecondSubtitle(index) => {
+                let Some(current) = &self.current else { return };
+                let now = NowPlaying {
+                    second_subtitle_index: index,
+                    ..NowPlaying::clone(&current.now)
+                };
+                let chosen = (index != NO_SUBTITLE).then(|| Arc::new(now.clone()));
+                self.last.second_subtitle.store(chosen);
+                self.backend.select_second_subtitle(TrackChoice::Off);
+                self.second_shown = false;
+                self.show(now);
+                self.show_second_subtitle();
             }
             Command::Version(id) => {
                 let Some(current) = &self.current else { return };
@@ -627,7 +669,11 @@ impl Worker {
             Event::Position { id, position } if id == current.id => current.position = position,
             Event::Paused(_) => self.progress(),
             Event::Seeked { id } if id == current.id => self.progress(),
-            Event::TracksChanged => self.check_size(),
+            Event::Loaded { id } if id == current.id => self.show_second_subtitle(),
+            Event::TracksChanged => {
+                self.check_size();
+                self.show_second_subtitle();
+            }
             Event::VolumeChanged => self.next_report = self.next_report.min(Instant::now() + VOLUME_REPORT_DELAY),
             Event::Ended { id } if id == current.id => {
                 let item = &current.now.item;
@@ -807,6 +853,39 @@ impl Worker {
         self.shared.emit(&SessionEvent::Notice(message));
     }
 
+    fn subtitle_track(&self, current: &Current, index: i32) -> Option<TrackChoice> {
+        let now = &current.now;
+        let file = now.external_subtitles.iter().find(|s| s.index == index);
+        let url = file.and_then(|file| self.relay.as_ref()?.url(&file.url));
+        let state = self.backend.state();
+        let loaded = state
+            .tracks
+            .iter()
+            .find(|t| t.kind == "sub" && t.external_filename == url.as_deref().unwrap_or("-"));
+        match loaded {
+            Some(track) => Some(TrackChoice::Id(track.id)),
+            None if index == NO_SUBTITLE => Some(TrackChoice::Off),
+            None if current.direct => embedded_track(&now.source, "Subtitle", index),
+            None => None,
+        }
+    }
+
+    /// An external file has a track only some time after the video is open, so this is called again when tracks appear.
+    fn show_second_subtitle(&mut self) {
+        let Some(current) = &self.current else { return };
+        let index = current.now.second_subtitle_index;
+        let state = self.backend.state();
+        if index != NO_SUBTITLE
+            && !self.second_shown
+            && state.id == current.id
+            && state.loaded
+            && let Some(track) = self.subtitle_track(current, index)
+        {
+            self.backend.select_second_subtitle(track);
+            self.second_shown = true;
+        }
+    }
+
     fn check_size(&mut self) {
         let Some(current) = &self.current else { return };
         let (Some(quality), Some(source)) = (current.now.quality, current.now.source.video()) else {
@@ -894,6 +973,9 @@ impl Worker {
 
     fn begin(&mut self, now: NowPlaying, load: Load) {
         let (position, item) = (load.start, now.item.clone());
+        if std::mem::take(&mut self.second_shown) {
+            self.backend.select_second_subtitle(TrackChoice::Off);
+        }
         let id = self.backend.load(load);
         self.shared.queue(|queue| queue.update(now.entry_id, item.clone()));
         if item.series_id.is_some() {
@@ -1080,7 +1162,7 @@ impl Worker {
             subtitle_files,
             segments: Vec::new(),
         };
-        let now = NowPlaying {
+        let mut now = NowPlaying {
             sync_entry: options.sync_entry.clone(),
             entry_id: entry.id,
             item,
@@ -1090,9 +1172,11 @@ impl Worker {
             play_session_id,
             audio_stream_index: audio,
             subtitle_stream_index: subtitle,
+            second_subtitle_index: NO_SUBTITLE,
             external_subtitles,
             fell_back: forced,
         };
+        now.second_subtitle_index = self.last.second_subtitle(&now, playback.remember_subtitles);
         Ok((now, load))
     }
 }

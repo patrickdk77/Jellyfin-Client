@@ -7,7 +7,7 @@ use jfc_core::mpv::SoftwareVideo;
 #[cfg(target_os = "linux")]
 use jfc_core::mpv::{DmaBuf, Error, GpuVideo};
 use jfc_core::{
-    api::{Client, Item, SessionInfo, TranscodingInfo, TrickplayTile},
+    api::{Client, Item, MediaStream, SessionInfo, TranscodingInfo, TrickplayTile},
     mpv::{Event as MpvEvent, Player, PlayerOptions},
     quality::{self, Quality},
     session::{LastPlayed, NO_SUBTITLE, NowPlaying, PlayOptions, PlaybackSession, SessionEvent},
@@ -2039,6 +2039,7 @@ impl Video {
                 Version(String),
                 Quality(Option<Quality>),
                 Track(i32),
+                SecondSubtitle(i32),
                 Seek(f64),
                 Speed(f64),
                 Queue(u64),
@@ -2049,6 +2050,7 @@ impl Video {
                 Sleep(Option<Sleep>),
             }
             let mut choices = Vec::new();
+            let mut second = usize::MAX;
             match kind {
                 "Version" if self.sync.is_none() => {
                     let sources = &now.item.media_sources;
@@ -2129,15 +2131,24 @@ impl Video {
                         let on = self.store.get().playback.audio_night_mode;
                         choices.push((Choice::NightMode, "Night mode".into(), on));
                     }
+                    let title = |stream: &MediaStream| {
+                        let title = stream.display_title.clone().or_else(|| stream.title.clone());
+                        title.unwrap_or_else(|| {
+                            format!("{} {}", stream.language.as_deref().unwrap_or(kind), stream.index)
+                        })
+                    };
                     for stream in now.source.media_streams.iter().filter(|s| s.kind == kind) {
-                        let title = stream
-                            .display_title
-                            .clone()
-                            .or_else(|| stream.title.clone())
-                            .unwrap_or_else(|| {
-                                format!("{} {}", stream.language.as_deref().unwrap_or(kind), stream.index)
-                            });
-                        choices.push((Choice::Track(stream.index), title, selected == Some(stream.index)));
+                        let choice = Choice::Track(stream.index);
+                        choices.push((choice, title(stream), selected == Some(stream.index)));
+                    }
+                    if kind == "Subtitle" && now.second_subtitles().next().is_some() {
+                        second = choices.len();
+                        let shown = now.second_subtitle_index;
+                        choices.push((Choice::SecondSubtitle(NO_SUBTITLE), "Off".into(), shown == NO_SUBTITLE));
+                        for stream in now.second_subtitles() {
+                            let choice = Choice::SecondSubtitle(stream.index);
+                            choices.push((choice, title(stream), shown == stream.index));
+                        }
                     }
                 }
             }
@@ -2204,6 +2215,17 @@ impl Video {
                 );
             }
             for (index, (choice, label, selected)) in choices.into_iter().enumerate() {
+                if index == second {
+                    menu = menu.child(
+                        div()
+                            .px_3()
+                            .pt_3()
+                            .pb_1()
+                            .text_sm()
+                            .opacity(0.72)
+                            .child("Second subtitle, at the top"),
+                    );
+                }
                 menu = menu.child(
                     div()
                         .id(("track", index as u32))
@@ -2224,6 +2246,7 @@ impl Video {
                                     Choice::Quality(quality) => s.select_quality(quality),
                                     Choice::Track(n) if kind == "Audio" => s.select_audio(n),
                                     Choice::Track(n) => s.select_subtitle(n),
+                                    Choice::SecondSubtitle(n) => s.select_second_subtitle(n),
                                     Choice::Seek(time) => video.seek(time),
                                     Choice::Fit(fit) => {
                                         video.player.set_fit(fit == "Fill", fit == "Cover");
@@ -2407,6 +2430,7 @@ mod tests {
             play_session_id: String::new(),
             audio_stream_index: Some(2),
             subtitle_stream_index: NO_SUBTITLE,
+            second_subtitle_index: NO_SUBTITLE,
             external_subtitles: Vec::new(),
             fell_back: false,
         };
@@ -2466,6 +2490,7 @@ mod tests {
             play_session_id: String::new(),
             audio_stream_index: Some(1),
             subtitle_stream_index: 2,
+            second_subtitle_index: NO_SUBTITLE,
             external_subtitles: [(2, "subrip"), (3, "srt")]
                 .map(|(index, format)| jfc_core::api::ExternalSubtitle {
                     index,
