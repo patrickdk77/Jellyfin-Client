@@ -767,6 +767,7 @@ impl Desktop {
             .items_center()
             .gap_3()
             .p_3()
+            .map(clear_top)
             .bg(rgba(0x090b10cc))
             .child(Self::reader_control("escape", IconName::ArrowLeft, "Back", cx))
             .child(
@@ -924,6 +925,7 @@ impl Desktop {
             .items_center()
             .gap_3()
             .p_3()
+            .map(clear_top)
             .border_b_1()
             .border_color(ink.opacity(0.15))
             .child(Self::reader_control("escape", IconName::ArrowLeft, "Back", cx))

@@ -403,6 +403,8 @@ impl Desktop {
                             100
                         };
                         app.settings_tick(window, cx);
+                        #[cfg(target_os = "android")]
+                        app.aim(window, cx);
                     })
                     .is_err()
                 {
@@ -487,6 +489,9 @@ impl Desktop {
             device_name,
             rename: None,
             focus: cx.focus_handle(),
+            #[cfg(target_os = "android")]
+            steer: is_tv(),
+            #[cfg(not(target_os = "android"))]
             steer: false,
             #[cfg(any(target_os = "android", test))]
             binding: None,
@@ -546,6 +551,20 @@ impl Desktop {
                 this.update(cx, |app, cx| !app.close_to_tray(window, cx))
                     .unwrap_or(true)
             });
+        }
+        #[cfg(target_os = "android")]
+        if is_tv() {
+            let this = cx.weak_entity();
+            let leave = move |visibility: WindowVisibility, _: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |app, _| {
+                    if let Some(video) = app.video.as_ref().filter(|_| !visibility.is_visible())
+                        && video.showing_video()
+                    {
+                        video.hide();
+                    }
+                });
+            };
+            window.observe_window_visibility(leave).detach();
         }
         let this = cx.weak_entity();
         cx.intercept_keystrokes(move |event, window, cx| {
@@ -1505,6 +1524,40 @@ fn first_bounds(saved: Option<SavedWindow>, displays: &[Bounds<Pixels>], keep_pl
     })
 }
 
+/// Android TV reports the UI mode of a television. Amazon names the feature of Fire TV as the way to tell.
+#[cfg(target_os = "android")]
+fn is_tv() -> bool {
+    use android_activity::ndk::configuration::UiModeType;
+    use gpui_mobile::android::jni;
+    static IS_TV: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        jni::android_app().is_some_and(|app| app.config().ui_mode_type() == UiModeType::Television)
+            || jni::has_system_feature("amazon.hardware.fire_tv")
+    });
+    *IS_TV
+}
+
+#[cfg(not(target_os = "android"))]
+fn is_tv() -> bool {
+    false
+}
+
+/// The frame of a TV may hide 48 dp at the sides and 27 dp at the top and bottom.
+const TV_SIDE: f32 = 48.;
+const TV_END: f32 = 27.;
+
+/// The space to an edge of the window, on a TV at least what its frame may hide.
+fn margin(own: Pixels, hidden: f32) -> Pixels {
+    if is_tv() { own.max(px(hidden)) } else { own }
+}
+
+fn clear_top(bar: Div) -> Div {
+    bar.when(is_tv(), |d| d.px(px(TV_SIDE)).pt(px(TV_END)))
+}
+
+fn clear_bottom(bar: Div) -> Div {
+    bar.when(is_tv(), |d| d.px(px(TV_SIDE)).pb(px(TV_END)))
+}
+
 pub fn run(app: Application) {
     #[cfg(not(target_os = "android"))]
     if jfc_core::store::data_dir().is_ok_and(|dir| tray::show_running(&dir)) {
@@ -1515,7 +1568,13 @@ pub fn run(app: Application) {
     app.with_assets(ClientAssets).run(|cx| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
+        #[cfg(target_os = "android")]
+        let is_new = jfc_core::store::data_dir().is_ok_and(|dir| !dir.join("settings.json").exists());
         let store = Store::open().expect("Open settings");
+        #[cfg(target_os = "android")]
+        if is_new && is_tv() {
+            store.update(|s| s.ui.scale = 115);
+        }
         Theme::global_mut(cx).font_size = px(0.16 * f32::from(store.get().ui.scale.clamp(75, 200)));
         cx.set_quit_mode(QuitMode::Explicit);
         let displays = cx.primary_display().into_iter().chain(cx.displays());

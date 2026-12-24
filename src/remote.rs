@@ -262,14 +262,14 @@ impl Desktop {
                     _ => app.shortcut(command, window, cx),
                 }))
         };
-        let mut row =
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_3()
-                .py_2()
-                .child(button("Play on", IconName::Cast, "Play on"));
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .map(clear_bottom)
+            .child(button("Play on", IconName::Cast, "Play on"));
         let Some(item) = &target.item else {
             return Some(
                 div()

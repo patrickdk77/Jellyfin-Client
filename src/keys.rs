@@ -178,6 +178,31 @@ impl Desktop {
             && self.reader.as_ref().is_none_or(|r| r.controls)
     }
 
+    /// With a remote something is always selected, also on a page that just opened.
+    pub(super) fn aim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_busy = self.loading
+            || self.watching()
+            || self.photos.is_some()
+            || self.reader.is_some()
+            || self.screensaver_view(window).is_some()
+            || window.has_focused_input(cx)
+            || window.context_stack().iter().any(|c| c.contains("PopupMenu"));
+        if is_busy || !(self.steer || is_tv()) {
+            return;
+        }
+        if self.current(window).is_some() {
+            if !std::mem::replace(&mut self.steer, true) {
+                cx.notify();
+            }
+            return;
+        }
+        let stops = stops(window.click_targets(None), window.viewport_size());
+        let on_page = |t: &ClickTarget| self.client.is_none() || t.scroller.is_some();
+        if stops.iter().any(|t| on_page(t) && !t.visible.is_empty()) {
+            self.step("down", window, cx);
+        }
+    }
+
     fn step(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let view = window.viewport_size();
         let mut stops = stops(window.click_targets(None), view);

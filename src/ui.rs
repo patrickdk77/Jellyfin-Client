@@ -1175,10 +1175,11 @@ impl Desktop {
                 .as_ref()
                 .zip(item.parent_logo_image_tag.as_ref())
         });
+        let side = margin(px(32.) * scale, TV_SIDE);
         let mut hero = div()
             .relative()
-            .mx(-px(32.) * scale)
-            .px_8()
+            .mx(-side)
+            .px(side)
             .py_6()
             .flex()
             .items_end()
@@ -1434,7 +1435,7 @@ impl Desktop {
             .size_full()
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
-            .px_8()
+            .px(margin(window.rem_size() * 2., TV_SIDE))
             .pb_8();
         if let Page::Library(_, _, options) = &self.page {
             let tab = options.tab();
@@ -1696,6 +1697,7 @@ impl Desktop {
                 index_bar = Some(
                     div()
                         .id("alphabet")
+                        .mr(margin(px(0.), TV_SIDE))
                         .w_12()
                         .h_full()
                         .flex_shrink_0()
@@ -1855,7 +1857,10 @@ impl Desktop {
                 self.shelves[index].scroll_to_item(position);
             }
             let scale = window.rem_size() / px(16.);
+            let hidden = (margin(px(32.) * scale, TV_SIDE) - px(32.) * scale) * 2.;
+            let hidden = f32::from(hidden + index_bar.as_ref().map_or(px(0.), |_| margin(px(0.), TV_SIDE))) / scale;
             let area = f32::from(window.viewport_size().width) / scale - if index_bar.is_some() { 112. } else { 64. };
+            let area = area - hidden;
             let list = match &self.page {
                 Page::Library(_, _, options) => options.list,
                 _ => name == "Tracks" || (name == "Episodes" && settings.ui.episode_list),
@@ -2516,6 +2521,9 @@ impl Render for Desktop {
                 } else {
                     header.child(left).child(tabs).child(right)
                 };
+                if is_tv() {
+                    header = header.h_auto().px(px(TV_SIDE)).pt(px(TV_END)).pb_2();
+                }
                 root = root.child(
                     self.styles.apply(header, "skinHeader").when_some(
                         self.styles
@@ -2540,7 +2548,7 @@ impl Render for Desktop {
                 root = root.child(
                     div()
                         .id("notice")
-                        .mx_8()
+                        .mx(margin(window.rem_size() * 2., TV_SIDE))
                         .my_2()
                         .p_3()
                         .rounded_md()
@@ -2697,9 +2705,9 @@ impl Render for Desktop {
                     .flex()
                     .justify_center()
                     .when_else(
-                        window.viewport_size().height / window.rem_size() > 27.,
+                        !is_tv() && window.viewport_size().height / window.rem_size() > 27.,
                         |d| d.items_center(),
-                        |d| d.items_start().py_4(),
+                        |d| d.items_start().py(margin(window.rem_size(), TV_END)),
                     )
                     .id("login-scroll")
                     .overflow_y_scroll()
@@ -2710,6 +2718,8 @@ impl Render for Desktop {
                 let in_settings = self.page == Page::Settings;
                 let narrow = window.viewport_size().width / window.rem_size() < 43.;
                 let sidebar_width = if in_settings && !narrow { 12. } else { 0. };
+                // Those pages keep 24 or more to the edge themselves, a library keeps the whole margin.
+                let mut rest = margin(window.rem_size() * 1.5, TV_SIDE) - window.rem_size() * 1.5;
                 let view = match (&self.page, self.section) {
                     (Page::Themes, _) | (Page::Settings, Themes) => self.styles.view(window, cx),
                     (Page::Plugins, _) | (Page::Settings, Plugins) => div()
@@ -4004,9 +4014,12 @@ impl Render for Desktop {
                         .py_4()
                         .child(self.plugins.slot(&format!("page/{route}"), None, cx))
                         .into_any_element(),
-                    _ => self.library(window, cx),
+                    _ => {
+                        rest = px(0.);
+                        self.library(window, cx)
+                    }
                 };
-                if in_settings {
+                let view = if in_settings {
                     let mut nav = div()
                         .id("sections")
                         .flex()
@@ -4054,6 +4067,11 @@ impl Render for Desktop {
                         .child(nav)
                         .child(div().flex_1().min_w_0().min_h_0().child(view))
                         .into_any_element()
+                } else {
+                    view
+                };
+                if rest > px(0.) {
+                    div().size_full().px(rest).child(view).into_any_element()
                 } else {
                     view
                 }

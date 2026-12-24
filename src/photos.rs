@@ -407,6 +407,7 @@ impl Desktop {
                         .items_center()
                         .gap_3()
                         .p_3()
+                        .map(clear_top)
                         .bg(rgba(0x090b10cc))
                         .child(control("escape", IconName::ArrowLeft, "Back"))
                         .child(div().flex_1().min_w_0().truncate().text_lg().child(item.name.clone()))

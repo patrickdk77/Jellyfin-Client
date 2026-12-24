@@ -1049,6 +1049,33 @@ fn display_mode_spec(env: &mut jni::Env<'_>, mode: &JObject<'_>) -> Option<(i32,
     Some((w, h, hz))
 }
 
+/// Whether `PackageManager.hasSystemFeature` knows this feature.
+pub fn has_system_feature(name: &str) -> bool {
+    with_env(|env| {
+        let activity = activity(env)?;
+        let packages = call_obj(
+            env,
+            &activity,
+            jni::jni_str!("getPackageManager"),
+            jni::jni_sig!("()Landroid/content/pm/PackageManager;"),
+        )
+        .ok_or("no package manager")?;
+        let name = env.new_string(name).e()?;
+        env.call_method(
+            &packages,
+            jni::jni_str!("hasSystemFeature"),
+            jni::jni_sig!("(Ljava/lang/String;)Z"),
+            &[JValue::Object(&name)],
+        )
+        .and_then(|v| v.z())
+        .map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })
+    })
+    .unwrap_or(false)
+}
+
 /// Queries the active display's `(current_hz, max_supported_hz)` at the
 /// current physical resolution via JNI. Uses `Activity.getDisplay()` on
 /// API 30 (accurate on foldables and multi-display devices) with a fallback

@@ -7,6 +7,7 @@
 Modified for this project:
 
 - `backdrop_filter` style, with a blur and color matrix pass in the D3D11 renderer. The wgpu renderer ignores it.
+- `has_system_feature` in `gpui-mobile`, which asks Android's package manager.
 - 10-bit video output in the wgpu renderer.
 - `surface` on Linux, which draws an RGBA image from a DMA-BUF. The wgpu renderer imports the buffer through Vulkan. `gpu_specs` returns the render node and the format modifiers to allocate it with.
 - `Window::monitors` and `Window::set_fullscreen_monitor`, on X11 and Wayland.
