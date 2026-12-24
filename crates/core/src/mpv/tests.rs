@@ -372,3 +372,29 @@ fn tls_certificates_are_checked() {
         );
     }
 }
+
+#[test]
+#[ignore = "needs libmpv and ffmpeg"]
+fn night_mode_goes_on_and_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let player = quiet_player();
+    let events = player.events();
+    let id = player.load(Load {
+        url: clip(dir.path()).to_string_lossy().into_owned(),
+        ..Default::default()
+    });
+    wait(&events, |event| *event == Event::Started { id });
+    for on in [true, false, true] {
+        let playback = Playback {
+            audio_night_mode: on,
+            audio_passthrough: "ac3".into(),
+            ..Default::default()
+        };
+        player.set_night_mode(&playback);
+        let position = player.state().position;
+        until(&player, |state| state.position > position + 0.3);
+        let filters = player.get("af").unwrap().to_string();
+        assert_eq!(filters.contains("acompressor"), on, "{filters}");
+    }
+    assert!(!events.try_iter().any(|event| matches!(event, Event::Log(_))));
+}

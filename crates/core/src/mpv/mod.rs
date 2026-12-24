@@ -212,6 +212,19 @@ impl PlayerOptions {
     }
 }
 
+/// Makes speech louder and loud scenes quieter.
+const NIGHT_MODE: &str = "@night:lavfi=[acompressor=threshold=-30dB:ratio=4:attack=10:release=300:makeup=12dB,\
+     alimiter=limit=0.9:level=disabled]";
+
+/// The formats that go to the receiver as they are. It would play them without night mode.
+fn passthrough(playback: &Playback) -> String {
+    if playback.audio_night_mode {
+        String::new()
+    } else {
+        playback.audio_passthrough.clone()
+    }
+}
+
 fn live_options(playback: &Playback) -> Vec<(String, String)> {
     let style = &playback.subtitle_style;
     [
@@ -242,7 +255,7 @@ fn live_options(playback: &Playback) -> Vec<(String, String)> {
             "audio-exclusive",
             if playback.audio_exclusive { "yes" } else { "no" }.to_owned(),
         ),
-        ("audio-spdif", playback.audio_passthrough.clone()),
+        ("audio-spdif", passthrough(playback)),
         ("deinterlace", playback.deinterlace.clone()),
         ("demuxer-max-bytes", format!("{}MiB", playback.cache_mib)),
     ]
@@ -730,6 +743,16 @@ impl Player {
         self.inner
             .core
             .command(0, &["sub-add", &file.url, flag, &file.title, &file.language]);
+    }
+
+    pub fn set_night_mode(&self, playback: &Playback) {
+        let change = if playback.audio_night_mode {
+            ["af", "add", NIGHT_MODE]
+        } else {
+            ["af", "remove", "@night"]
+        };
+        self.inner.core.set("audio-spdif", &json!(passthrough(playback)));
+        self.inner.core.command(0, &change);
     }
 
     pub fn apply_settings(&self, playback: &Playback) {
