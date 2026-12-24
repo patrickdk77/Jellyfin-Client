@@ -15,6 +15,8 @@ A native Jellyfin client in Rust and gpui. Themes and plugins run in the client,
 
 The app connects CSS, plugins and the Jellyfin API. The plugin runtime and core share the secret storage crate.
 
+Before `jfc-core` opens a TLS connection to the Jellyfin server, it asks the DNS for a key for Encrypted Client Hello (ECH). With a key, the handshake does not show the server's name. API requests, the live connection and the relay that mpv plays from all work this way, and `crates/core/src/api/ech.rs` has the rules.
+
 User data lives in `%APPDATA%/jellyfin-client`, or in `JELLYFIN_CLIENT_DIR` when set. Tests always set it.
 
 ```text

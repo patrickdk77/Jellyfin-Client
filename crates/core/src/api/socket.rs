@@ -12,6 +12,7 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::http::header;
 use tungstenite::{Connector, Message, WebSocket, client_tls_with_config, stream::MaybeTlsStream};
 
+use super::ech::Hidden;
 use super::*;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -130,34 +131,50 @@ impl Client {
         request
             .headers_mut()
             .insert(header::USER_AGENT, header::HeaderValue::from_static(USER_AGENT));
-        let stream = addresses
-            .iter()
-            .flat_map(ToSocketAddrs::to_socket_addrs)
-            .flatten()
-            .find_map(|address| TcpStream::connect_timeout(&address, Duration::from_secs(6)).ok())
-            .ok_or(Closed::Lost)?;
-        let _ = stream.set_nodelay(true);
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
-        let connector = if secure {
-            let config = rustls::ClientConfig::builder_with_provider(CRYPTO.clone())
-                .with_safe_default_protocol_versions()
-                .and_then(BuilderVerifierExt::with_platform_verifier)
-                .map_err(|_| Closed::Lost)?
-                .with_no_client_auth();
-            Connector::Rustls(Arc::new(config))
-        } else {
-            Connector::Plain
+        let open = || {
+            let stream = addresses
+                .iter()
+                .flat_map(ToSocketAddrs::to_socket_addrs)
+                .flatten()
+                .find_map(|address| TcpStream::connect_timeout(&address, Duration::from_secs(6)).ok())
+                .ok_or(ErrorKind::NotConnected)?;
+            let _ = stream.set_nodelay(true);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+            Ok(stream)
         };
-        let (socket, _) =
-            client_tls_with_config(request, stream, None, Some(connector)).map_err(|error| match error {
-                tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response))
-                    if matches!(response.status().as_u16(), 401 | 403) =>
-                {
-                    Closed::SignedOut
-                }
-                _ => Closed::Lost,
-            })?;
+        let hidden = match (url.host_str(), url.port_or_known_default()) {
+            (Some(host), Some(port)) if secure => Hidden::find(host, port).map_err(|_| Closed::Lost)?,
+            _ => None,
+        };
+        let hidden = match hidden {
+            Some(hidden) => hidden.connect(open).map_err(|_| Closed::Lost)?,
+            None => None,
+        };
+        let opened = if let Some(stream) = hidden {
+            tungstenite::client(request, MaybeTlsStream::Rustls(stream))
+        } else {
+            let connector = if secure {
+                let config = rustls::ClientConfig::builder_with_provider(CRYPTO.clone())
+                    .with_safe_default_protocol_versions()
+                    .and_then(BuilderVerifierExt::with_platform_verifier)
+                    .map_err(|_| Closed::Lost)?
+                    .with_no_client_auth();
+                Connector::Rustls(Arc::new(config))
+            } else {
+                Connector::Plain
+            };
+            let stream = open().map_err(|_| Closed::Lost)?;
+            client_tls_with_config(request, stream, None, Some(connector))
+        };
+        let (socket, _) = opened.map_err(|error| match error {
+            tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response))
+                if matches!(response.status().as_u16(), 401 | 403) =>
+            {
+                Closed::SignedOut
+            }
+            _ => Closed::Lost,
+        })?;
         let tcp = match socket.get_ref() {
             MaybeTlsStream::Plain(stream) => stream,
             MaybeTlsStream::Rustls(stream) => stream.get_ref(),
