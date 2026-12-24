@@ -817,7 +817,7 @@ impl Desktop {
         } else {
             (IconName::Maximize, "Fullscreen")
         };
-        (!cfg!(target_os = "android")).then(|| Self::reader_control("f11", icon, label, cx))
+        (!cfg!(mobile)).then(|| Self::reader_control("f11", icon, label, cx))
     }
 
     fn text_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {

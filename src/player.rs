@@ -1,5 +1,5 @@
-#[cfg(target_os = "android")]
-use android_activity::WindowManagerFlags;
+#[cfg(mobile)]
+pub(super) use super::mobile::{Awake, stay_awake};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 #[cfg(not(windows))]
@@ -54,22 +54,10 @@ impl Drop for Surface {
     }
 }
 
-#[cfg(target_os = "android")]
-pub(super) struct Awake;
-
-#[cfg(target_os = "android")]
-impl Drop for Awake {
-    fn drop(&mut self) {
-        if let Some(app) = gpui_mobile::android::jni::android_app() {
-            app.set_window_flags(WindowManagerFlags::empty(), WindowManagerFlags::KEEP_SCREEN_ON);
-        }
-    }
-}
-
-#[cfg(not(target_os = "android"))]
+#[cfg(not(mobile))]
 pub(super) type Awake = flume::Sender<()>;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(mobile))]
 pub(super) fn stay_awake(display: bool) -> Awake {
     let (tx, rx) = flume::bounded(0);
     std::thread::spawn(move || {
@@ -84,14 +72,6 @@ pub(super) fn stay_awake(display: bool) -> Awake {
         let _ = rx.recv();
     });
     tx
-}
-
-#[cfg(target_os = "android")]
-pub(super) fn stay_awake(_: bool) -> Awake {
-    if let Some(app) = gpui_mobile::android::jni::android_app() {
-        app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
-    }
-    Awake
 }
 
 #[cfg(target_os = "linux")]
@@ -276,9 +256,9 @@ pub struct Video {
     completed: bool,
     seeked: bool,
     paused: bool,
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(mobile))]
     awake: Option<(bool, Awake)>,
-    #[cfg(target_os = "android")]
+    #[cfg(mobile)]
     awake: Option<Awake>,
     controls: Option<MediaControls>,
     control_events: flume::Receiver<MediaControlEvent>,
@@ -712,7 +692,7 @@ impl Video {
                     continue;
                 }
                 MediaControlEvent::Raise => {
-                    #[cfg(not(target_os = "android"))]
+                    #[cfg(not(mobile))]
                     cx.defer_in(window, |app, window, cx| app.show_from_tray(window, cx));
                     continue;
                 }
@@ -771,7 +751,7 @@ impl Video {
         }
         if window.mouse_position() != self.mouse {
             self.mouse = window.mouse_position();
-            self.has_pointer = !cfg!(target_os = "android");
+            self.has_pointer = !cfg!(mobile);
             self.active = Instant::now();
             self.unattended = 0;
         }
@@ -793,11 +773,11 @@ impl Video {
             let _ = controls.set_volume(state.volume / 100.);
         }
         let awake = (state.loaded && !state.paused).then_some(self.track.is_none());
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(mobile))]
         if self.awake.as_ref().map(|(display, _)| *display) != awake {
             self.awake = awake.map(|display| (display, stay_awake(display)));
         }
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         if self.awake.is_some() != (awake == Some(true)) {
             self.awake = (awake == Some(true)).then(|| stay_awake(true));
         }
