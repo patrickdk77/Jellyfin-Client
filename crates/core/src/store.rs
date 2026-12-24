@@ -35,7 +35,7 @@ pub const JELLYFIN_SETTINGS: [(&str, &str); 10] = [
     ("home_sections", "homesection0"), // to homesection9, one per slot
 ];
 /// Settings of the Jellyfin profile that only this app has.
-pub const APP_SETTINGS: [&str; 26] = [
+pub const APP_SETTINGS: [&str; 31] = [
     "subtitle_style",
     "normalization",
     "remote_control",
@@ -62,9 +62,14 @@ pub const APP_SETTINGS: [&str; 26] = [
     "theme_song_volume",
     "reader_theme",
     "reader_font_size",
+    "screensaver",
+    "screensaver_time",
+    "backdrop_screensaver_interval",
+    "screensaver_agerating_max",
+    "screensaver_library",
 ];
 /// Settings that stay on this computer.
-pub const LOCAL_SETTINGS: [&str; 29] = [
+pub const LOCAL_SETTINGS: [&str; 26] = [
     "device_id",
     "device_name",
     "servers",
@@ -90,9 +95,6 @@ pub const LOCAL_SETTINGS: [&str; 29] = [
     "window",
     "always_on_top",
     "close_to_tray",
-    "screensaver",
-    "screensaver_time",
-    "backdrop_screensaver_interval",
     "keys",
 ];
 
@@ -287,8 +289,8 @@ pub enum EpisodeArtwork {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Screensaver {
-    #[default]
     None,
+    #[default]
     Backdrops,
     Logo,
 }
@@ -342,6 +344,9 @@ pub struct Ui {
     pub screensaver: Screensaver,
     pub screensaver_time: u64,
     pub backdrop_screensaver_interval: u64,
+    pub screensaver_agerating_max: i64,
+    /// Empty for the library of what is open, "all", or the id of a library.
+    pub screensaver_library: String,
     pub keys: BTreeMap<String, String>,
     #[serde(flatten)]
     pub other: Map<String, Value>,
@@ -377,9 +382,11 @@ impl Default for Ui {
             window: None,
             always_on_top: false,
             close_to_tray: false,
-            screensaver: Screensaver::None,
-            screensaver_time: 180,
-            backdrop_screensaver_interval: 5,
+            screensaver: Screensaver::Backdrops,
+            screensaver_time: 1800,
+            backdrop_screensaver_interval: 30,
+            screensaver_agerating_max: 10,
+            screensaver_library: String::new(),
             keys: BTreeMap::new(),
             other: Map::new(),
         }

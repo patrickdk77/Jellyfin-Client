@@ -2184,7 +2184,8 @@ impl Render for Desktop {
                     cx.stop_propagation();
                     app.back(cx)
                 }
-            }));
+            }))
+            .child(screensaver::mouse(cx));
         if let Some(video) = self.video.as_ref().filter(|v| !v.minimized) {
             let now = video.session.as_ref().and_then(|session| session.now_playing());
             let slot = self.plugins.slot("player", now.as_ref().map(|n| &n.item), cx);
@@ -3759,6 +3760,9 @@ impl Render for Desktop {
                                             .justify_between(),
                                         )
                                     })
+                                    .when(settings.ui.screensaver == Screensaver::Backdrops, |d| {
+                                        self.screensaver_settings(d, cx)
+                                    })
                             }
                             Header => {
                                 let mut panel = panel.child(div().text_2xl().mb_3().child("Header"));
@@ -3969,7 +3973,7 @@ impl Render for Desktop {
             .children(self.plugins.dialog(cx));
         #[cfg(target_os = "android")]
         let root = root.child(self.ring(cx));
-        root.child(self.screensaver_view(window, cx))
+        root.children(self.screensaver_view(window))
     }
 }
 

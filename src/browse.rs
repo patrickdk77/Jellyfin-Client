@@ -1424,7 +1424,7 @@ pub fn artwork(client: &Client, item: &Item, wide: bool, preference: EpisodeArtw
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1441,7 +1441,7 @@ mod tests {
         assert_eq!(result[0].kind, "Series");
     }
 
-    fn serve(mut answer: impl FnMut(&str, &str) -> (&'static str, String) + Send + 'static) -> Client {
+    pub(crate) fn serve(mut answer: impl FnMut(&str, &str) -> (&'static str, String) + Send + 'static) -> Client {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "test").unwrap();

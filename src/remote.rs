@@ -355,6 +355,20 @@ impl Desktop {
         let Some(remote) = &self.remote else { return };
         let events = remote.events.clone();
         for (event, result) in events.try_iter().take(32) {
+            if let SocketEvent::Command(command) = &event
+                && matches!(
+                    command.name.as_str(),
+                    "ToggleFullscreen"
+                        | "DisplayMessage"
+                        | "Back"
+                        | "GoHome"
+                        | "GoToSettings"
+                        | "GoToSearch"
+                        | "DisplayContent"
+                )
+            {
+                self.close_screensaver(window, cx);
+            }
             match event {
                 SocketEvent::SignedOut => {
                     self.shortcut("Select Server", window, cx);

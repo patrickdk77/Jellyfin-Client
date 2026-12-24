@@ -453,6 +453,10 @@ impl Client {
         self.get(&format!("Items/{id}"), &[("userId", &self.user_id()?)])
     }
 
+    pub fn ancestors(&self, id: &str) -> Result<Vec<Item>> {
+        self.get(&format!("Items/{id}/Ancestors"), &[("userId", &self.user_id()?)])
+    }
+
     pub fn seasons(&self, series_id: &str) -> Result<Vec<Item>> {
         let query = [("userId", self.user_id()?), ("fields", FIELDS.to_owned())];
         let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
@@ -1384,6 +1388,10 @@ impl Client {
         let (_, mut response) = self.follow(&Method::POST, url, Some(("text/plain", bytes)), false, None)?;
         check(&mut response)?;
         serde_json::from_str(&read_text(&mut response)?).map_err(|e| Error::Unreadable(e.to_string()))
+    }
+
+    pub fn parental_ratings(&self) -> Result<Vec<ParentalRating>> {
+        self.get("Localization/ParentalRatings", &[])
     }
 
     pub fn display_preferences(&self, id: &str, client: &str) -> Result<DisplayPreferences> {

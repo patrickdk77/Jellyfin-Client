@@ -259,6 +259,10 @@ model! {
         client: Option<String>,
         custom_prefs: BTreeMap<String, Option<String>>,
     }
+    ParentalRating {
+        name: String,
+        value: Option<i64>,
+    }
     ItemsPage {
         items: Vec<Item>,
         total_record_count: i64,
