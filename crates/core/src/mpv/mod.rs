@@ -397,13 +397,50 @@ struct Shared {
     secrets: Mutex<Vec<String>>,
     answers: Mutex<HashMap<u64, Sender<Value>>>,
     requested: AtomicU64,
+    ids: AtomicU64,
+    /// What mpv plays by itself after this file. The lock also covers `requested` and the id in `state`.
+    next: Mutex<Option<(u64, Load)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+impl Load {
+    fn command(&self, flags: &str) -> Value {
+        let mut options = json!({
+            "start": format!("{:.3}", self.start.max(0.0)),
+            "aid": self.audio.value(),
+            "sid": self.subtitle.value(),
+        });
+        // Older versions of mpv do not have it.
+        if self.gain != 0.0 {
+            options["volume-gain"] = json!(self.gain.to_string());
+        }
+        if self.url.contains(".m3u8") {
+            // FFmpeg goes to the HLS segment after the wanted time. Converted video has segments of 3 seconds.
+            options["hr-seek-demuxer-offset"] = json!("3");
+        }
+        json!({ "name": "loadfile", "url": self.url, "flags": flags, "options": options })
+    }
+}
+
 impl Shared {
+    fn new_id(&self) -> u64 {
+        self.ids.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn begin(&self, load: &Load) {
+        {
+            let mut skipper = lock(&self.skipper);
+            skipper.reset();
+            skipper.set(load.segments.clone());
+        }
+        *lock(&self.chosen_tracks) = [load.audio, load.subtitle];
+        *lock(&self.subtitle_files) = load.subtitle_files.clone();
+        *lock(&self.secrets) = load.headers.iter().map(|(_, value)| value.clone()).collect();
+    }
+
     fn update(&self, change: impl Fn(&mut State)) {
         self.state.rcu(|state| {
             let mut state = State::clone(state);
@@ -519,6 +556,7 @@ impl Player {
             ("save-position-on-quit", "no"),
             ("sub-auto", "no"),
             ("audio-file-auto", "no"),
+            ("prefetch-playlist", "yes"),
         ] {
             settings.push((name, value.to_owned()));
         }
@@ -567,6 +605,8 @@ impl Player {
             secrets: Mutex::default(),
             answers: Mutex::default(),
             requested: AtomicU64::new(0),
+            ids: AtomicU64::new(0),
+            next: Mutex::default(),
         });
         let (alive, released) = flume::bounded::<()>(0);
         let (done, finished) = flume::bounded::<()>(1);
@@ -611,20 +651,15 @@ impl Player {
     pub fn load(&self, load: Load) -> u64 {
         let (core, shared) = (self.inner.core, &self.inner.shared);
         let _guard = lock(&self.inner.load);
-        let id = shared.requested.fetch_add(1, Ordering::SeqCst) + 1;
-        {
-            let mut skipper = lock(&shared.skipper);
-            skipper.reset();
-            skipper.set(load.segments);
-        }
-        *lock(&shared.chosen_tracks) = [load.audio, load.subtitle];
-        *lock(&shared.subtitle_files) = load.subtitle_files;
-        *lock(&shared.secrets) = load.headers.iter().map(|(_, value)| value.clone()).collect();
-        let start = load.start.max(0.0);
+        let mut next = lock(&shared.next);
+        *next = None;
+        let id = shared.new_id();
+        shared.requested.store(id, Ordering::SeqCst);
+        shared.begin(&load);
         shared.update(|state| {
             *state = State {
                 id,
-                position: start,
+                position: load.start.max(0.0),
                 paused: load.paused,
                 buffering: true,
                 volume: state.volume,
@@ -636,6 +671,7 @@ impl Player {
                 ..Default::default()
             };
         });
+        drop(next);
         let headers: Vec<_> = load
             .headers
             .iter()
@@ -643,27 +679,36 @@ impl Player {
             .collect();
         core.set("http-header-fields", &json!(headers));
         core.set("pause", &json!(load.paused));
-        core.set("volume-gain", &json!(load.gain));
-        let mut options = json!({
-            "start": format!("{start:.3}"),
-            "aid": load.audio.value(),
-            "sid": load.subtitle.value(),
-        });
-        if load.url.contains(".m3u8") {
-            // FFmpeg goes to the HLS segment after the wanted time. Converted video has segments of 3 seconds.
-            options["hr-seek-demuxer-offset"] = json!("3");
-        }
-        core.command_node(
-            id,
-            &json!({ "name": "loadfile", "url": load.url, "flags": "replace", "options": options }),
-        );
+        core.command_node(id, &load.command("replace"));
         id
+    }
+
+    /// mpv plays this after the file of now, without a gap between two songs. The next `load` or `stop` forgets it.
+    pub fn load_next(&self, load: Load) -> u64 {
+        let shared = &self.inner.shared;
+        let mut next = lock(&shared.next);
+        let id = shared.new_id();
+        if next.is_some() {
+            self.inner.core.command(0, &["playlist-clear"]);
+        }
+        self.inner.core.command_node(0, &load.command("append"));
+        *next = Some((id, load));
+        id
+    }
+
+    pub fn forget_next(&self) {
+        if lock(&self.inner.shared.next).take().is_some() {
+            self.inner.core.command(0, &["playlist-clear"]);
+        }
     }
 
     pub fn stop(&self) {
         let shared = &self.inner.shared;
         let _guard = lock(&self.inner.load);
-        let id = shared.requested.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut next = lock(&shared.next);
+        *next = None;
+        let id = shared.new_id();
+        shared.requested.store(id, Ordering::SeqCst);
         lock(&shared.skipper).reset();
         shared.update(|state| {
             let (paused, volume, muted, rate) = (state.paused, state.volume, state.muted, state.rate);
@@ -903,7 +948,10 @@ impl EventLoop {
                     if std::mem::take(&mut self.active) && self.replied == id {
                         match end.reason {
                             ffi::END_FILE_ERROR => self.fail(id, end.error),
-                            ffi::END_FILE_EOF => self.end(id),
+                            ffi::END_FILE_EOF => {
+                                self.end(id);
+                                self.go_on();
+                            }
                             _ => {}
                         }
                     }
@@ -943,6 +991,23 @@ impl EventLoop {
         if !std::mem::replace(&mut self.ended, true) {
             self.shared.update(|state| state.ended = true);
             self.shared.emit(&Event::Ended { id });
+        }
+    }
+
+    /// mpv goes on with the next file, so its events belong to that one now.
+    fn go_on(&mut self) {
+        let mut next = lock(&self.shared.next);
+        if self.shared.requested.load(Ordering::SeqCst) == self.replied
+            && let Some((id, load)) = next.take()
+        {
+            self.shared.requested.store(id, Ordering::SeqCst);
+            self.shared.begin(&load);
+            // The rest stays. mpv reports only what is different in the new file, and two songs can have the same length.
+            self.shared.update(|state| {
+                (state.id, state.position) = (id, load.start.max(0.0));
+                (state.loaded, state.ended) = (false, false);
+            });
+            self.replied = id;
         }
     }
 

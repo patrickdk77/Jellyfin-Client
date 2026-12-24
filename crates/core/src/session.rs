@@ -18,6 +18,8 @@ use crate::skip::{self, Segment, SkipMode};
 use crate::store::{Normalization, Playback, Store, SubtitleMode};
 
 const REPORT_INTERVAL: Duration = Duration::from_secs(10);
+/// How many seconds before its end the next song is made ready.
+const PREPARE_NEXT: f64 = 20.;
 const VOLUME_REPORT_DELAY: Duration = Duration::from_millis(300);
 pub const NO_SUBTITLE: i32 = -1;
 
@@ -58,6 +60,8 @@ pub const LANGUAGES: &[(&str, &[&str])] = &[
 
 pub trait Backend: Send + Sync {
     fn load(&self, load: Load) -> u64;
+    fn load_next(&self, load: Load) -> u64;
+    fn forget_next(&self);
     fn stop(&self);
     fn state(&self) -> Arc<State>;
     fn events(&self) -> Receiver<Event>;
@@ -70,6 +74,14 @@ pub trait Backend: Send + Sync {
 impl Backend for Player {
     fn load(&self, load: Load) -> u64 {
         self.load(load)
+    }
+
+    fn load_next(&self, load: Load) -> u64 {
+        self.load_next(load)
+    }
+
+    fn forget_next(&self) {
+        self.forget_next();
     }
 
     fn stop(&self) {
@@ -210,6 +222,7 @@ enum Command {
         options: PlayOptions,
     },
     PlayCurrent,
+    CheckNext,
     Next,
     Previous,
     Stop,
@@ -313,6 +326,7 @@ impl PlaybackSession {
             quality: None,
             picked: BTreeMap::new(),
             second_shown: false,
+            next: None,
             next_report: Instant::now(),
         };
         thread::spawn(move || worker.run(reporter));
@@ -357,9 +371,11 @@ impl PlaybackSession {
             before != queue.current().map(|entry| entry.id)
         });
         self.shared.emit(&SessionEvent::QueueChanged);
-        if moved {
-            self.send(Command::PlayCurrent);
-        }
+        self.send(if moved {
+            Command::PlayCurrent
+        } else {
+            Command::CheckNext
+        });
     }
 
     pub fn play(&self, items: Vec<Item>, index: usize, options: PlayOptions) {
@@ -404,6 +420,7 @@ impl PlaybackSession {
 
     pub fn stop_after_current(&self, stop: bool) {
         self.shared.stop_after_current.store(stop, Ordering::Relaxed);
+        self.send(Command::CheckNext);
     }
 
     pub fn may_convert(&self) -> bool {
@@ -461,6 +478,13 @@ impl Current {
     }
 }
 
+/// The song that mpv plays after the one of now.
+struct Next {
+    after: u64,
+    /// Nothing if the server did not give it. It gets asked again at the end of the song.
+    loaded: Option<(u64, NowPlaying)>,
+}
+
 struct Choice {
     options: PlayOptions,
     quality: Option<Quality>,
@@ -482,6 +506,7 @@ struct Worker {
     quality: Option<Quality>,
     picked: BTreeMap<String, String>,
     second_shown: bool,
+    next: Option<Next>,
     next_report: Instant,
 }
 
@@ -540,6 +565,7 @@ impl Worker {
                 self.start(options, false);
             }
             Command::PlayCurrent => self.start(PlayOptions::default(), false),
+            Command::CheckNext => self.check_next(),
             Command::Next => {
                 if self.shared.queue(|queue| queue.go_next().is_some()) {
                     self.start(PlayOptions::default(), false);
@@ -666,7 +692,10 @@ impl Worker {
                     self.next_report = Instant::now() + REPORT_INTERVAL;
                 }
             }
-            Event::Position { id, position } if id == current.id => current.position = position,
+            Event::Position { id, position } if id == current.id => {
+                current.position = position;
+                self.prepare_next();
+            }
             Event::Paused(_) => self.progress(),
             Event::Seeked { id } if id == current.id => self.progress(),
             Event::Loaded { id } if id == current.id => self.show_second_subtitle(),
@@ -678,12 +707,9 @@ impl Worker {
             Event::Ended { id } if id == current.id => {
                 let item = &current.now.item;
                 let episode = item.kind == "Episode";
-                current.position = self
-                    .backend
-                    .state()
-                    .duration
-                    .or(item.duration())
-                    .unwrap_or(current.position);
+                let state = self.backend.state();
+                let duration = state.duration.filter(|_| state.id == id);
+                current.position = duration.or(item.duration()).unwrap_or(current.position);
                 self.finish(false);
                 let auto_play = self.store.get().playback.auto_play_next;
                 let stop = self.shared.stop_after_current.swap(false, Ordering::Relaxed);
@@ -691,7 +717,7 @@ impl Worker {
                     (auto_play || !episode || queue.repeat != Repeat::Off) && queue.finished().is_some()
                 });
                 if next && !stop {
-                    self.start(PlayOptions::default(), false);
+                    self.start_next(id);
                 } else {
                     self.stop();
                 }
@@ -971,12 +997,64 @@ impl Worker {
         }
     }
 
+    /// What plays after the current song, if mpv can go on with it by itself.
+    fn next_song(&self) -> Option<Entry> {
+        let current = &self.current.as_ref()?.now;
+        let next = self.shared.queue(|queue| queue.peek_finished().cloned())?;
+        let songs = [&current.item, &next.item]
+            .iter()
+            .all(|item| item.media_type == "Audio");
+        let stop = self.shared.stop_after_current.load(Ordering::Relaxed);
+        (songs && !stop && current.sync_entry.is_none()).then_some(next)
+    }
+
+    fn prepare_next(&mut self) {
+        let Some(current) = &self.current else { return };
+        let state = self.backend.state();
+        let left = state.duration.map_or(f64::MAX, |duration| duration - state.position);
+        if state.id != current.id || left > PREPARE_NEXT || self.next.is_some() {
+            return;
+        }
+        let after = current.id;
+        let Some(entry) = self.next_song() else { return };
+        let opened = self.open_or_convert(&entry, &PlayOptions::default(), false);
+        let loaded = opened.ok().map(|(now, load)| (self.backend.load_next(load), now));
+        self.next = Some(Next { after, loaded });
+    }
+
+    fn check_next(&mut self) {
+        let wanted = self.next_song().map(|entry| entry.id);
+        let loaded = self.next.as_ref().and_then(|next| next.loaded.as_ref());
+        if loaded.is_some_and(|(_, now)| Some(now.entry_id) != wanted) {
+            self.next = None;
+            self.backend.forget_next();
+        }
+    }
+
+    fn start_next(&mut self, ended: u64) {
+        let entry = self.shared.queue(|queue| queue.current().map(|entry| entry.id));
+        let next = self.next.take().filter(|next| next.after == ended);
+        match next.and_then(|next| next.loaded) {
+            Some((id, now)) if Some(now.entry_id) == entry => {
+                self.shared.emit(&SessionEvent::Loading(now.item.clone()));
+                self.began(now, id, 0.);
+            }
+            _ => self.start(PlayOptions::default(), false),
+        }
+    }
+
     fn begin(&mut self, now: NowPlaying, load: Load) {
-        let (position, item) = (load.start, now.item.clone());
+        let position = load.start;
         if std::mem::take(&mut self.second_shown) {
             self.backend.select_second_subtitle(TrackChoice::Off);
         }
+        self.next = None;
         let id = self.backend.load(load);
+        self.began(now, id, position);
+    }
+
+    fn began(&mut self, now: NowPlaying, id: u64, position: f64) {
+        let item = now.item.clone();
         self.shared.queue(|queue| queue.update(now.entry_id, item.clone()));
         if item.series_id.is_some() {
             self.picked.remove(&item.id);

@@ -15,6 +15,7 @@ struct FakePlayer {
     segments: Mutex<Vec<Segment>>,
     subtitles: Mutex<Vec<TrackChoice>>,
     second_subtitles: Mutex<Vec<TrackChoice>>,
+    next: Mutex<Vec<Option<Load>>>,
 }
 
 impl FakePlayer {
@@ -36,6 +37,15 @@ impl Backend for FakePlayer {
         };
         self.loads.lock().unwrap().push(load);
         state.id
+    }
+
+    fn load_next(&self, load: Load) -> u64 {
+        self.next.lock().unwrap().push(Some(load));
+        self.state.lock().unwrap().id + 1
+    }
+
+    fn forget_next(&self) {
+        self.next.lock().unwrap().push(None);
     }
 
     fn stop(&self) {
@@ -433,6 +443,53 @@ fn a_second_subtitle_stays_for_the_next_episode() {
     until("moved", || second().len() == 5 && second()[4] == TrackChoice::Off);
     let now = s.session.now_playing().unwrap();
     assert_eq!((now.subtitle_stream_index, now.second_subtitle_index), (3, NO_SUBTITLE));
+}
+
+#[test]
+fn the_next_song_is_ready_before_the_end() {
+    let s = setup();
+    let song = |id: &str| -> Item {
+        serde_json::from_value(
+            json!({ "Id": id, "Type": "Audio", "MediaType": "Audio", "RunTimeTicks": 1_000_000_000_i64 }),
+        )
+        .unwrap()
+    };
+    let next = || s.player.next.lock().unwrap().clone();
+    let position = |id: u64, position: f64| {
+        s.player.state.lock().unwrap().position = position;
+        s.player.emit(Event::Position { id, position });
+    };
+    let goes_on = || s.player.state.lock().unwrap().id += 1;
+    s.session
+        .play(["a", "b", "c"].map(song).to_vec(), 0, PlayOptions::default());
+    until("first", || s.loads() == 1);
+    s.player.emit(Event::Started { id: 1 });
+    position(1, 70.);
+    position(1, 85.);
+    position(1, 86.);
+    until("prepared", || next().len() == 1);
+    assert!(next()[0].as_ref().unwrap().url.contains("/Audio/b/"));
+    goes_on();
+    s.player.emit(Event::Ended { id: 1 });
+    until("second", || {
+        s.session.now_playing().is_some_and(|now| now.item.id == "b")
+    });
+    assert_eq!(s.loads(), 1);
+    until("reported", || s.sent("Sessions/Playing/Stopped").len() == 1);
+    assert!(s.sent("Sessions/Playing/Stopped")[0].contains(r#""PositionTicks":1000000000"#));
+
+    position(2, 90.);
+    until("third prepared", || next().len() == 2);
+    s.session.edit_queue(|queue| queue.repeat = Repeat::One);
+    until("dropped", || next().len() == 3 && next()[2].is_none());
+    position(2, 91.);
+    until("again", || next().len() == 4);
+    assert!(next()[3].as_ref().unwrap().url.contains("/Audio/b/"));
+    s.session.stop_after_current(true);
+    until("sleep timer", || next().len() == 5 && next()[4].is_none());
+    s.player.emit(Event::Ended { id: 2 });
+    assert!(s.events.iter().any(|event| matches!(event, SessionEvent::Stopped)));
+    assert_eq!(s.loads(), 1);
 }
 
 #[test]

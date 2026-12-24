@@ -180,6 +180,15 @@ impl Queue {
         self.jump(self.step(false)?)
     }
 
+    /// What `finished` goes to.
+    pub fn peek_finished(&self) -> Option<&Entry> {
+        if self.repeat == Repeat::One {
+            self.current()
+        } else {
+            self.peek_next()
+        }
+    }
+
     pub fn finished(&mut self) -> Option<&Entry> {
         if self.repeat == Repeat::One {
             self.current()
