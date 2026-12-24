@@ -268,6 +268,7 @@ pub struct Video {
     pub(super) menu: Option<&'static str>,
     fit: &'static str,
     night_mode: bool,
+    sleep: Option<Sleep>,
     started: Option<Arc<NowPlaying>>,
     change: Option<Event>,
     progress: Option<Instant>,
@@ -426,6 +427,7 @@ impl Video {
             menu: None,
             fit: "Auto",
             night_mode: false,
+            sleep: None,
             started: None,
             change: None,
             progress: None,
@@ -687,6 +689,13 @@ impl Video {
             }
         }
         self.follow_night_mode();
+        if let Some(Sleep::At(at)) = self.sleep.filter(|_| self.sync.is_none())
+            && at <= Instant::now()
+        {
+            self.sleep = None;
+            self.player.set_paused(true);
+            self.notice = Some((Instant::now(), "Paused by the sleep timer".into()));
+        }
         let limit = self.store.get().playback.ask_after_episodes;
         if started && limit > 0 && self.unattended >= limit && self.sync.is_none() {
             self.asking = true;
@@ -1121,9 +1130,9 @@ impl Video {
             "down" => self.player.set_volume(state.volume - 5.),
             "left" | "j" => self.player.seek_by(-settings.playback.seek_back),
             "right" | "l" => self.player.seek_by(settings.playback.seek_forward),
-            "Version" | "Quality" | "Audio" | "Subtitle" | "Chapters" | "Speed" | "Queue" | "Aspect" => {
+            "Version" | "Quality" | "Audio" | "Subtitle" | "Chapters" | "Speed" | "Queue" | "Aspect" | "Sleep" => {
                 self.menu = [
-                    "Version", "Quality", "Audio", "Subtitle", "Chapters", "Speed", "Queue", "Aspect",
+                    "Version", "Quality", "Audio", "Subtitle", "Chapters", "Speed", "Queue", "Aspect", "Sleep",
                 ]
                 .into_iter()
                 .find(|v| *v == key && self.menu != Some(*v));
@@ -1144,6 +1153,13 @@ impl Video {
             _ => (),
         }
     }
+}
+
+/// When the sleep timer stops playback.
+#[derive(Clone, Copy, PartialEq)]
+enum Sleep {
+    At(Instant),
+    End,
 }
 
 fn subtitle_conversion(now: &NowPlaying) -> Option<(String, String)> {
@@ -1414,6 +1430,7 @@ impl Video {
             .items_center()
             .justify_center()
             .cursor_pointer()
+            .when(key == "Sleep" && self.sleep.is_some(), |d| d.text_color(rgb(0x00a4dc)))
             .when(self.menu == Some(key) || (key == "i" && self.stats), |d| {
                 d.bg(rgba(0xffffff26))
             })
@@ -2029,6 +2046,7 @@ impl Video {
                 Repeat,
                 Fit(&'static str),
                 NightMode,
+                Sleep(Option<Sleep>),
             }
             let mut choices = Vec::new();
             match kind {
@@ -2053,6 +2071,18 @@ impl Video {
                             format!("{rate}×"),
                             (state.rate - rate).abs() < 0.001,
                         ));
+                    }
+                }
+                "Sleep" => {
+                    choices.push((Choice::Sleep(None), "Off".into(), self.sleep.is_none()));
+                    if state.duration.is_some() {
+                        let end = Some(Sleep::End);
+                        choices.push((Choice::Sleep(end), "When this ends".into(), self.sleep == end));
+                    }
+                    let now = Instant::now();
+                    for minutes in [15, 30, 45, 60, 90, 120] {
+                        let at = Sleep::At(now + Duration::from_secs(minutes * 60));
+                        choices.push((Choice::Sleep(Some(at)), format!("{minutes} minutes"), false));
                     }
                 }
                 "Aspect" => {
@@ -2200,6 +2230,10 @@ impl Video {
                                         video.fit = fit;
                                     }
                                     Choice::Speed(rate) => video.player.set_rate(rate),
+                                    Choice::Sleep(sleep) => {
+                                        s.stop_after_current(sleep == Some(Sleep::End));
+                                        video.sleep = sleep;
+                                    }
                                     Choice::NightMode => video.store.update(|s| {
                                         s.playback.audio_night_mode = !s.playback.audio_night_mode;
                                     }),
@@ -2242,6 +2276,14 @@ impl Video {
         });
         let settings = self.store.get();
         let has_chapters = self.chapters().len() > 1;
+        let sleep = match self.sleep {
+            None => "Sleep timer".into(),
+            Some(Sleep::End) => "Sleep timer: when this ends".into(),
+            Some(Sleep::At(at)) => {
+                let left = at.saturating_duration_since(Instant::now()).as_secs().div_ceil(60);
+                format!("Sleep timer: {left} min left")
+            }
+        };
         let row = div()
             .flex()
             .flex_wrap()
@@ -2302,6 +2344,7 @@ impl Video {
             .child(self.button("Chapters", IconName::BookOpen, "Chapters", cx))
             .when(self.sync.is_none(), |d| {
                 d.child(self.button("Queue", IconName::ListVideo, "Play queue", cx))
+                    .child(self.button("Sleep", IconName::Moon, sleep, cx))
             })
             .when(self.track.is_none(), |d| {
                 d.child(self.button("Aspect", IconName::Proportions, "Aspect ratio", cx))
