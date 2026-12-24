@@ -174,7 +174,7 @@ impl Desktop {
             }
         })
         .detach();
-        self.theme_song = None;
+        self.stop_theme(cx);
         self.target = Some(Target {
             id,
             name: session["DeviceName"].as_str().unwrap_or("Unknown").to_owned(),

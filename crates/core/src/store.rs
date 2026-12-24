@@ -35,7 +35,7 @@ pub const JELLYFIN_SETTINGS: [(&str, &str); 10] = [
     ("home_sections", "homesection0"), // to homesection9, one per slot
 ];
 /// Settings of the Jellyfin profile that only this app has.
-pub const APP_SETTINGS: [&str; 36] = [
+pub const APP_SETTINGS: [&str; 37] = [
     "subtitle_style",
     "normalization",
     "audio_night_mode",
@@ -64,6 +64,7 @@ pub const APP_SETTINGS: [&str; 36] = [
     "theme_colors",
     "backdrops",
     "theme_songs",
+    "theme_videos",
     "theme_song_volume",
     "reader_theme",
     "reader_font_size",
@@ -367,6 +368,7 @@ pub struct Ui {
     pub rewatching_in_next_up: bool,
     pub backdrops: bool,
     pub theme_songs: bool,
+    pub theme_videos: bool,
     pub theme_song_volume: f64,
     pub reader_theme: String,
     pub reader_font_size: u16,
@@ -411,6 +413,7 @@ impl Default for Ui {
             rewatching_in_next_up: false,
             backdrops: true,
             theme_songs: false,
+            theme_videos: false,
             theme_song_volume: 30.0,
             reader_theme: "Dark".into(),
             reader_font_size: 18,
