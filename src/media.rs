@@ -535,6 +535,7 @@ impl Desktop {
         }
         let mut bar = div()
             .px_5()
+            .when(is_tv(), |d| d.px(px(TV_SIDE)))
             .py_2()
             .flex()
             .flex_wrap()

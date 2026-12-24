@@ -1646,6 +1646,7 @@ impl Video {
                     .gap_1()
                     .px_3()
                     .pb_2()
+                    .map(super::clear_bottom)
                     .child(
                         div()
                             .id("expand")
@@ -1782,6 +1783,7 @@ impl Video {
                     .items_center()
                     .gap_3()
                     .p_3()
+                    .map(super::clear_top)
                     .bg(rgba(0x090b10cc))
                     .child(self.bar_area(0))
                     .child(self.button("back", IconName::ArrowLeft, "Back", cx))
@@ -1875,7 +1877,7 @@ impl Video {
         let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
         if let Some((_, message)) = &self.notice {
             view = view.child(
-                div().flex().justify_end().p_4().child(
+                div().flex().justify_end().p_4().map(super::clear_bottom).child(
                     div()
                         .rounded_lg()
                         .px_4()
@@ -1894,7 +1896,7 @@ impl Video {
                 skip.label.clone()
             };
             view =
-                view.child(div().flex().justify_end().p_4().child(
+                view.child(div().flex().justify_end().p_4().map(super::clear_bottom).child(
                     div().rounded_lg().bg(rgb(0x007da9)).child(
                         super::ui::button("skip", label).bg(rgb(0x007da9)).on_click(cx.listener(
                             |app, _, window, cx| {
@@ -1914,7 +1916,7 @@ impl Video {
                 _ => next.name.clone(),
             };
             view = view.child(
-                div().flex().justify_end().p_4().child(
+                div().flex().justify_end().p_4().map(super::clear_bottom).child(
                     div()
                         .max_w(rems(26.))
                         .rounded_lg()
@@ -1993,14 +1995,18 @@ impl Video {
                 .as_ref()
                 .and_then(|stats| stats.transcoding(now.as_ref()?));
             let lines = playback_stats(&state, now.as_deref(), transcoding);
+            let hidden = super::margin(px(0.), super::TV_END);
             let mut panel = div()
                 .id("playback-stats")
                 .absolute()
                 .right_4()
                 .top(rems(4.5))
+                .when(super::is_tv(), |d| {
+                    d.right(px(super::TV_SIDE)).top(window.rem_size() * 4.5 + hidden)
+                })
                 .w(rems(34.))
                 .max_w_full()
-                .max_h((window.viewport_size().height - window.rem_size() * 10.).max(px(80.)))
+                .max_h((window.viewport_size().height - window.rem_size() * 10. - hidden * 2.).max(px(80.)))
                 .overflow_y_scroll()
                 .occlude()
                 .rounded_lg()
@@ -2292,7 +2298,14 @@ impl Video {
                         })),
                 );
             }
-            view = view.child(div().flex().justify_end().px_4().child(menu));
+            view = view.child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .px_4()
+                    .when(super::is_tv(), |d| d.px(px(super::TV_SIDE)))
+                    .child(menu),
+            );
         }
         let total = state.duration.unwrap_or_default();
         let video = now
@@ -2326,6 +2339,7 @@ impl Video {
             .items_center()
             .px_3()
             .pb_3()
+            .map(super::clear_bottom)
             .child(self.button("previous", IconName::SkipBack, "Previous", cx))
             .when(has_chapters, |d| {
                 d.child(self.button("pagedown", IconName::ChevronFirst, "Previous chapter", cx))
@@ -2393,20 +2407,23 @@ impl Video {
             .children(quality)
             .child(self.button("Audio", IconName::AudioLines, "Audio", cx))
             .child(self.button("Subtitle", IconName::Captions, "Subtitles", cx))
-            .child(self.button(
-                "f",
-                if window.is_fullscreen() {
-                    IconName::Minimize
-                } else {
-                    IconName::Maximize
-                },
-                if window.is_fullscreen() {
-                    "Exit fullscreen"
-                } else {
-                    "Fullscreen"
-                },
-                cx,
-            ));
+            // The app always fills a TV.
+            .when(!super::is_tv(), |d| {
+                d.child(self.button(
+                    "f",
+                    if window.is_fullscreen() {
+                        IconName::Minimize
+                    } else {
+                        IconName::Maximize
+                    },
+                    if window.is_fullscreen() {
+                        "Exit fullscreen"
+                    } else {
+                        "Fullscreen"
+                    },
+                    cx,
+                ))
+            });
         view.child(
             styles.apply(
                 div()
