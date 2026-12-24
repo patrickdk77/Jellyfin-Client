@@ -862,7 +862,10 @@ impl Desktop {
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         self.close_photos(cx);
         self.close_reader(cx);
-        let page = self.with_view(page);
+        let page = match page {
+            Page::Library(_, _, options) if options.kind == "livetv" => Page::LiveTv,
+            page => self.with_view(page),
+        };
         if page == Page::Home {
             self.history.clear()
         } else if self.page != page {

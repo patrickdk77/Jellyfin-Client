@@ -1334,7 +1334,8 @@ impl Client {
         self.page("LiveTv/Channels", query)
     }
 
-    pub fn live_programs(&self, channel_ids: &[String], from: &str, until: &str) -> Result<Vec<Item>> {
+    /// `category` is the name of a filter like `isMovie`, or empty.
+    pub fn live_programs(&self, channel_ids: &[String], from: &str, until: &str, category: &str) -> Result<Vec<Item>> {
         let mut query = ItemsQuery {
             sort_by: vec!["StartDate".to_owned()],
             ..Default::default()
@@ -1347,6 +1348,9 @@ impl Client {
             if !value.is_empty() {
                 query.extra.push((key.to_owned(), value));
             }
+        }
+        if !category.is_empty() {
+            query.extra.push((category.to_owned(), "true".to_owned()));
         }
         Ok(self.page("LiveTv/Programs", &query)?.items)
     }

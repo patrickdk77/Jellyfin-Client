@@ -731,7 +731,7 @@ fn guide_and_recording_requests_preserve_server_defaults() {
         reply("204 No Content", "")
     });
     let client = signed_in(&base);
-    let programs = client.live_programs(&["c".into()], "start", "end").unwrap();
+    let programs = client.live_programs(&["c".into()], "start", "end", "").unwrap();
     assert_eq!(programs[0].raw["TimerId"], "t");
     client.record_program("p", false).unwrap();
     client.record_program("p", true).unwrap();

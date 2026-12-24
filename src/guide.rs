@@ -120,6 +120,37 @@ impl Desktop {
                     .on_click(cx.listener(|app, _, _, cx| app.go(Page::Timers(false), cx))),
             );
         }
+        let chosen = &self.store.get().ui.guide_categories;
+        let mut filters = div().flex().items_center().gap_2().flex_wrap().pt_3();
+        for (category, label) in [("", "All")].into_iter().chain(browse::GUIDE_CATEGORIES) {
+            let on = if category.is_empty() {
+                chosen.is_empty()
+            } else {
+                chosen.iter().any(|c| c == category)
+            };
+            filters = filters.child(
+                button(label, label)
+                    .h_8()
+                    .text_sm()
+                    .rounded_full()
+                    .when(on, |d| self.styles.accent(d.bg(rgb(0x007da5))))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.store.update(|s| {
+                            let chosen = &mut s.ui.guide_categories;
+                            if category.is_empty() {
+                                chosen.clear();
+                            } else if on {
+                                chosen.retain(|c| c != category);
+                            } else {
+                                chosen.push(category.into());
+                            }
+                        });
+                        app.offset = 0;
+                        app.reload(cx);
+                    })),
+            );
+        }
+        let tools = div().child(tools).child(filters);
         let mut view = div().id("guide").size_full().overflow_y_scroll().p_6().child(tools);
         if self.loading {
             view = view.child(div().py_3().child("Loading..."));
@@ -128,7 +159,12 @@ impl Desktop {
             return view.into_any_element();
         };
         if channels.is_empty() {
-            return view.child(div().py_3().child("No channels")).into_any_element();
+            let text = if chosen.is_empty() {
+                "No channels"
+            } else {
+                "Nothing of this kind at this time"
+            };
+            return view.child(div().py_3().child(text)).into_any_element();
         }
         let mut pages = div().flex().items_center().gap_3().py_4().child(format!(
             "Channels {} - {} of {}",
@@ -137,8 +173,12 @@ impl Desktop {
             self.content.total
         ));
         for (name, enabled, offset) in [
-            ("Previous", self.offset > 0, self.offset.saturating_sub(12)),
-            ("Next", self.content.more, self.offset + 12),
+            (
+                "Previous",
+                self.offset > 0,
+                self.offset.saturating_sub(browse::GUIDE_CHANNELS),
+            ),
+            ("Next", self.content.more, self.offset + browse::GUIDE_CHANNELS),
         ] {
             if enabled {
                 pages = pages.child(button(name, name).on_click(cx.listener(move |app, _, _, cx| {

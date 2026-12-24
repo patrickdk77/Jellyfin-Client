@@ -144,6 +144,8 @@ pub struct LastPlayed {
     now: ArcSwapOption<NowPlaying>,
     subtitles_off: ArcSwapOption<String>,
     second_subtitle: ArcSwapOption<NowPlaying>,
+    /// The TV channel of now and the one before.
+    channels: Mutex<[Option<Item>; 2]>,
 }
 
 impl LastPlayed {
@@ -160,6 +162,11 @@ impl LastPlayed {
     fn keep(&self, now: &Arc<NowPlaying>) {
         if now.item.series_id.is_some() {
             self.now.store(Some(now.clone()));
+        }
+        let mut channels = self.channels.lock().unwrap_or_else(PoisonError::into_inner);
+        if now.item.kind == "TvChannel" && channels[0].as_ref().is_none_or(|channel| channel.id != now.item.id) {
+            channels.swap(0, 1);
+            channels[0] = Some(now.item.clone());
         }
     }
 
@@ -284,6 +291,7 @@ impl Shared {
 pub struct PlaybackSession {
     shared: Arc<Shared>,
     commands: Sender<Command>,
+    last: Arc<LastPlayed>,
 }
 
 impl PlaybackSession {
@@ -322,7 +330,7 @@ impl PlaybackSession {
             extras: flume::unbounded(),
             reports,
             current: None,
-            last,
+            last: last.clone(),
             quality: None,
             picked: BTreeMap::new(),
             second_shown: false,
@@ -330,7 +338,7 @@ impl PlaybackSession {
             next_report: Instant::now(),
         };
         thread::spawn(move || worker.run(reporter));
-        Self { shared, commands }
+        Self { shared, commands, last }
     }
 
     fn send(&self, command: Command) {
@@ -349,6 +357,13 @@ impl PlaybackSession {
 
     pub fn now_playing(&self) -> Option<Arc<NowPlaying>> {
         self.shared.now.load_full()
+    }
+
+    /// The TV channel before the one that plays.
+    pub fn last_channel(&self) -> Option<Item> {
+        let playing = self.now_playing()?;
+        let channels = self.last.channels.lock().unwrap_or_else(PoisonError::into_inner);
+        channels[1].clone().filter(|_| playing.item.kind == "TvChannel")
     }
 
     pub fn queue(&self) -> Queue {

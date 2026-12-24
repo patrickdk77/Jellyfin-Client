@@ -9,7 +9,9 @@ use gpui_kit::component::{
 };
 use jfc_core::api::{ImageKind, ImageOptions};
 use jfc_core::skip::SkipMode;
-use jfc_core::store::{EpisodeArtwork, Normalization, OriginalTitle, Placement, Screensaver, SubtitleMode};
+use jfc_core::store::{
+    ChannelOrder, EpisodeArtwork, Normalization, OriginalTitle, Placement, Screensaver, SubtitleMode,
+};
 
 use gpui_kit::assets::IconName;
 
@@ -3866,6 +3868,30 @@ impl Render for Desktop {
                                     .when(settings.ui.screensaver == Screensaver::Backdrops, |d| {
                                         self.screensaver_settings(d, cx)
                                     })
+                                    .child(div().mt_5().mb_1().text_lg().child("Live TV"))
+                                    .child(
+                                        Self::media_selector(
+                                            "Favorite channels first",
+                                            vec![(true, "On".into()), (false, "Off".into())],
+                                            settings.ui.favorite_channels_first,
+                                            |app, on| app.store.update(|s| s.ui.favorite_channels_first = on),
+                                            cx,
+                                        )
+                                        .justify_between(),
+                                    )
+                                    .child(
+                                        Self::media_selector(
+                                            "Order of channels",
+                                            vec![
+                                                (ChannelOrder::Number, "Number".into()),
+                                                (ChannelOrder::DatePlayed, "Last watched first".into()),
+                                            ],
+                                            settings.ui.channel_order,
+                                            |app, order| app.store.update(|s| s.ui.channel_order = order),
+                                            cx,
+                                        )
+                                        .justify_between(),
+                                    )
                             }
                             Header => {
                                 let mut panel = panel.child(div().text_2xl().mb_3().child("Header"));

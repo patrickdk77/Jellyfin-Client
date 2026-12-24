@@ -46,6 +46,7 @@ On Linux, mpv draws video on the graphics card at the size of the window. This n
 | Home, End | Jump to the start or end |
 | Page Up, Page Down | Next or previous chapter |
 | N, P | Next or previous item |
+| Backspace | TV channel before this one |
 | , and . | Step one frame |
 | Up, Down | Volume |
 | M | Mute |
