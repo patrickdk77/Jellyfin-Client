@@ -9,7 +9,7 @@ use jfc_core::mpv::SoftwareVideo;
 #[cfg(target_os = "linux")]
 use jfc_core::mpv::{DmaBuf, Error, GpuVideo};
 use jfc_core::{
-    api::{Client, Item, MediaStream, SessionInfo, TranscodingInfo, TrickplayTile},
+    api::{Client, Item, MediaStream, SessionInfo, TranscodingInfo, TrickplayInfo, TrickplayTile},
     mpv::{Event as MpvEvent, Player, PlayerOptions},
     quality::{self, Quality},
     session::{LastPlayed, NO_SUBTITLE, NowPlaying, PlayOptions, PlaybackSession, SessionEvent},
@@ -27,7 +27,7 @@ use souvlaki::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -249,6 +249,9 @@ pub struct Video {
     preview: Option<TrickplayTile>,
     sheet: Option<(String, Option<Arc<Image>>)>,
     sheet_request: Option<flume::Receiver<(String, Option<Arc<Image>>)>>,
+    /// The sizes of the preview pictures for every version of the title.
+    previews: Previews,
+    previews_request: Option<flume::Receiver<Previews>>,
     mouse: Point<Pixels>,
     pub(super) skip: Option<Segment>,
     next: Option<Item>,
@@ -433,6 +436,8 @@ impl Video {
             preview: None,
             sheet: None,
             sheet_request: None,
+            previews: Default::default(),
+            previews_request: None,
             mouse: window.mouse_position(),
             skip: None,
             next: None,
@@ -626,6 +631,22 @@ impl Video {
                         self.track = (item.media_type == "Audio").then(|| item.clone());
                         self.minimized &= self.track.is_some();
                         self.next_dismissed = false;
+                        self.previews = item.trickplay.clone();
+                        self.previews_request = None;
+                        if let Some(client) = client.cloned()
+                            && item.media_type == "Video"
+                            && item.trickplay.is_empty()
+                        {
+                            let (tx, rx) = flume::bounded(1);
+                            self.previews_request = Some(rx);
+                            let id = item.id.clone();
+                            cx.background_spawn(async move {
+                                if let Ok(item) = client.item(&id) {
+                                    let _ = tx.send(item.trickplay.clone());
+                                }
+                            })
+                            .detach();
+                        }
                         #[cfg(windows)]
                         {
                             component::Theme::global_mut(cx).tokens.background = if self.track.is_some() {
@@ -912,8 +933,14 @@ impl Video {
             self.next = next;
             cx.notify();
         }
+        if let Some(rx) = &self.previews_request
+            && let Ok(previews) = rx.try_recv()
+        {
+            self.previews = previews;
+            self.previews_request = None;
+        }
         let preview = self.seek_hover.zip(client).zip(now).and_then(|((ratio, client), now)| {
-            let sizes = now.item.trickplay.get(&now.source.id)?.values();
+            let sizes = self.previews.get(&now.source.id)?.values();
             let info = sizes
                 .clone()
                 .filter(|i| i.width >= limit)
@@ -1328,6 +1355,8 @@ fn subtitle(text: &str, style: &jfc_core::store::SubtitleStyle, position: i64, h
     };
     area.when(!text.is_empty(), |d| d.child(block))
 }
+
+type Previews = BTreeMap<String, BTreeMap<String, TrickplayInfo>>;
 
 /// When the sleep timer stops playback.
 #[derive(Clone, Copy, PartialEq)]

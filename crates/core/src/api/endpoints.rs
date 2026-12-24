@@ -6,7 +6,8 @@ use url::Url;
 
 use super::*;
 
-const FIELDS: &str = "Overview,Genres,Tags,Studios,PrimaryImageAspectRatio,DateCreated,OriginalTitle,SortName,ParentId,ChildCount,RecursiveItemCount,ProviderIds,Trickplay,ChannelInfo,CanDelete";
+/// `Trickplay` is not here, because the server needs as long for it as for the rest of a list.
+const FIELDS: &str = "Overview,Genres,Tags,Studios,PrimaryImageAspectRatio,DateCreated,OriginalTitle,SortName,ParentId,ChildCount,RecursiveItemCount,ProviderIds,ChannelInfo,CanDelete";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stream {
