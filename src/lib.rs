@@ -206,6 +206,8 @@ struct Desktop {
     screensaver: screensaver::Screensaver,
     #[cfg(windows)]
     taskbar: Option<Option<taskbar::Taskbar>>,
+    #[cfg(mobile)]
+    awake: Option<player::Awake>,
     #[cfg(not(mobile))]
     on_top: bool,
     #[cfg(not(mobile))]
@@ -540,6 +542,8 @@ impl Desktop {
             screensaver: screensaver::Screensaver::new(),
             #[cfg(windows)]
             taskbar: None,
+            #[cfg(mobile)]
+            awake: None,
             #[cfg(not(mobile))]
             on_top: false,
             #[cfg(not(mobile))]

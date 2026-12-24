@@ -12,6 +12,7 @@ use gpui_kit::{
 use gpui_mobile::android::jni;
 use jfc_core::mpv::Player;
 use std::ffi::{c_int, c_void};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 #[unsafe(no_mangle)]
@@ -57,18 +58,25 @@ pub(super) fn is_tv() -> bool {
     *IS_TV
 }
 
+/// The screen stays on as long as one of these exists.
 pub(super) struct Awake;
+
+static AWAKE: AtomicUsize = AtomicUsize::new(0);
 
 impl Drop for Awake {
     fn drop(&mut self) {
-        if let Some(app) = jni::android_app() {
+        if AWAKE.fetch_sub(1, Ordering::Relaxed) == 1
+            && let Some(app) = jni::android_app()
+        {
             app.set_window_flags(WindowManagerFlags::empty(), WindowManagerFlags::KEEP_SCREEN_ON);
         }
     }
 }
 
 pub(super) fn stay_awake(_: bool) -> Awake {
-    if let Some(app) = jni::android_app() {
+    if AWAKE.fetch_add(1, Ordering::Relaxed) == 0
+        && let Some(app) = jni::android_app()
+    {
         app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
     }
     Awake

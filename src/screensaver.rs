@@ -944,6 +944,13 @@ impl Desktop {
         let wanted = wanted(self.has_slideshow(), playing);
         let egg = self.screensaver.egg;
         let is_off = ui.screensaver == store::Screensaver::None && egg.is_none();
+        #[cfg(mobile)]
+        {
+            let stays_on = is_tv() && ui.keep_tv_on && self.client.is_some() && !is_off;
+            if self.awake.is_some() != stays_on {
+                self.awake = stays_on.then(|| player::stay_awake(true));
+            }
+        }
         if self.client.is_none() || hidden || is_off || wanted == Wanted::Nothing {
             return self.close_screensaver(window, cx);
         }
