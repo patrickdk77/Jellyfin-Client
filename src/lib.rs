@@ -45,7 +45,7 @@ use gpui_kit::{
 };
 use jfc_core::{
     api::{Client, FoundServer, Item, Relay, Session},
-    mpv::{AudioDevice, Load, Player, PlayerOptions},
+    mpv::{AudioDevice, Load, Player, PlayerOptions, SoftwareVideo},
     session::{LastPlayed, PlayOptions},
     store::{Secret, Server, Settings, Store},
 };
@@ -110,6 +110,15 @@ enum SettingsSection {
     Keys,
 }
 
+/// The theme song or theme video of the title that is open.
+struct ThemeMedia {
+    id: String,
+    player: Player,
+    picture: Option<SoftwareVideo>,
+    frame: Option<Arc<RenderImage>>,
+    _relay: Relay,
+}
+
 struct Desktop {
     store: Store,
     styles: Styles,
@@ -127,7 +136,7 @@ struct Desktop {
     video: Option<Video>,
     photos: Option<photos::Photos>,
     reader: Option<reader::Reader>,
-    theme_song: Option<(String, Player, Relay)>,
+    theme: Option<ThemeMedia>,
     home_sync: Option<Task<()>>,
     home_serial: usize,
     home_edited: bool,
@@ -373,6 +382,7 @@ impl Desktop {
                         #[cfg(not(target_os = "android"))]
                         app.tray_tick(window, cx);
                         app.screensaver_tick(window, cx);
+                        app.theme_tick(window, cx);
                         #[cfg(windows)]
                         app.taskbar_tick(window, cx);
                         if app.watching() && !watching {
@@ -381,6 +391,8 @@ impl Desktop {
                         watching = app.watching();
                         delay = if watching {
                             if cfg!(windows) { 33 } else { 16 }
+                        } else if app.theme.as_ref().is_some_and(|theme| theme.picture.is_some()) {
+                            33
                         } else {
                             100
                         };
@@ -442,7 +454,7 @@ impl Desktop {
             video: None,
             photos: None,
             reader: None,
-            theme_song: None,
+            theme: None,
             home_sync: None,
             home_serial: 0,
             home_edited: false,
@@ -935,7 +947,7 @@ impl Desktop {
         self.selected_subtitle = None;
         self.request = None;
         if !matches!(self.page, Page::Details(_)) {
-            self.theme_song = None;
+            self.stop_theme(cx);
         }
         self.scan_task = None;
         self.scanning = false;
@@ -1058,7 +1070,7 @@ impl Desktop {
                                     app.plugins.engine.post(Event::ItemView {
                                         item: (*item.raw).clone(),
                                     });
-                                    app.play_theme_song(item, cx);
+                                    app.play_theme(item, cx);
                                 }
                                 app.content = content;
                                 if app.selected_source.is_none()
@@ -1200,58 +1212,104 @@ impl Desktop {
         }));
     }
 
-    fn play_theme_song(&mut self, item: &Item, cx: &mut Context<Self>) {
+    fn stop_theme(&mut self, cx: &mut Context<Self>) {
+        if let Some(frame) = self.theme.take().and_then(|theme| theme.frame) {
+            cx.drop_image(frame, None);
+        }
+    }
+
+    fn play_theme(&mut self, item: &Item, cx: &mut Context<Self>) {
         let settings = self.store.get();
-        if !settings.ui.theme_songs
+        let videos = settings.ui.theme_videos && settings.ui.backdrops;
+        if !(settings.ui.theme_songs || videos)
             || self.video.is_some()
             || self.target.is_some()
             || !matches!(item.kind.as_str(), "Movie" | "Series" | "Season" | "Episode")
         {
-            self.theme_song = None;
+            self.stop_theme(cx);
             return;
         }
         let Some(client) = self.client.clone() else { return };
         let (id, dir) = (item.id.clone(), self.store.dir().to_owned());
-        let current = self.theme_song.as_ref().map(|(song, ..)| song.clone());
+        let current = self.theme.as_ref().map(|theme| theme.id.clone());
         let task = cx.background_spawn(async move {
-            let song = client.theme_songs(&id).ok()?.first()?.id.clone();
-            if Some(&song) == current.as_ref() {
-                return Some((song, None));
+            let first = |items: jfc_core::api::Result<Vec<Item>>| Some(items.ok()?.first()?.id.clone());
+            let video = videos.then(|| first(client.theme_videos(&id))).flatten();
+            let is_video = video.is_some();
+            let id = video.or_else(|| first(client.theme_songs(&id)).filter(|_| settings.ui.theme_songs))?;
+            if Some(&id) == current.as_ref() {
+                return Some(None);
             }
             let relay = client.open_relay().ok()?;
+            let kind = if is_video { "Videos" } else { "Audio" };
             let url = client
                 .base_url()
-                .join(&format!("Audio/{song}/stream?static=true"))
+                .join(&format!("{kind}/{id}/stream?static=true"))
                 .ok()?;
-            let player = Player::new(
-                None,
-                PlayerOptions {
-                    volume: settings.ui.theme_song_volume,
-                    ..PlayerOptions::from_settings(&settings.playback, &dir)
-                },
-            )
-            .ok()?;
+            let options = PlayerOptions {
+                volume: settings.ui.theme_song_volume,
+                ..PlayerOptions::from_settings(&settings.playback, &dir)
+            };
+            let (picture, player) = if is_video {
+                let (picture, player) = SoftwareVideo::new(options).ok()?;
+                (Some(picture), player)
+            } else {
+                (None, Player::new(None, options).ok()?)
+            };
             player.load(Load {
                 url: relay.url(url.as_str())?,
                 ..Default::default()
             });
-            Some((song, Some((player, relay))))
+            Some(Some(ThemeMedia {
+                id,
+                player,
+                picture,
+                frame: None,
+                _relay: relay,
+            }))
         });
         let page = self.page.clone();
         cx.spawn(async move |this, cx| {
-            let song = task.await;
-            let _ = this.update(cx, |app, _| {
+            let theme = task.await;
+            let _ = this.update(cx, |app, cx| {
                 if app.page != page || app.video.is_some() {
                     return;
                 }
-                match song {
-                    Some((song, Some((player, relay)))) => app.theme_song = Some((song, player, relay)),
-                    Some(_) => {}
-                    None => app.theme_song = None,
+                match theme {
+                    Some(Some(theme)) => {
+                        app.stop_theme(cx);
+                        app.theme = Some(theme);
+                    }
+                    Some(None) => {}
+                    None => app.stop_theme(cx),
                 }
             });
         })
         .detach();
+    }
+
+    fn theme_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(theme) = &mut self.theme else { return };
+        let Some(picture) = &mut theme.picture else { return };
+        let state = theme.player.state();
+        if state.ended {
+            self.stop_theme(cx);
+            cx.notify();
+            return;
+        }
+        let (Ok(width @ 1..), Ok(height @ 1..)) = (u32::try_from(state.width), u32::try_from(state.height)) else {
+            return;
+        };
+        let wide = (f32::from(window.viewport_size().width) * window.scale_factor()).min(1280.) as u32;
+        let wide = wide.min(width);
+        if let Some((width, height, bytes)) = picture.frame(wide, (wide * height).div_ceil(width))
+            && let Some(frame) = player::software_frame(width, height, bytes)
+        {
+            if let Some(old) = theme.frame.replace(frame) {
+                let _ = window.drop_image(old);
+            }
+            cx.notify();
+        }
     }
 
     fn load_audio_devices(&mut self, cx: &mut Context<Self>) {
@@ -1305,7 +1363,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let Some(client) = self.client.clone() else { return };
-        self.theme_song = None;
+        self.stop_theme(cx);
         self.close_photos(cx);
         self.close_reader(cx);
         if self.video.is_none() {

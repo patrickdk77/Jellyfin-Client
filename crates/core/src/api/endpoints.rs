@@ -768,9 +768,17 @@ impl Client {
     }
 
     pub fn theme_songs(&self, id: &str) -> Result<Vec<Item>> {
+        self.theme_media(id, "ThemeSongs")
+    }
+
+    pub fn theme_videos(&self, id: &str) -> Result<Vec<Item>> {
+        self.theme_media(id, "ThemeVideos")
+    }
+
+    fn theme_media(&self, id: &str, kind: &str) -> Result<Vec<Item>> {
         let query = [("userId", self.user_id()?), ("inheritFromParent", "true".to_owned())];
         let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
-        Ok(self.get::<ItemsPage>(&format!("Items/{id}/ThemeSongs"), &query)?.items)
+        Ok(self.get::<ItemsPage>(&format!("Items/{id}/{kind}"), &query)?.items)
     }
 
     pub fn search_hints(&self, term: &str, types: &[&str], limit: usize) -> Result<Vec<SearchHint>> {

@@ -1205,7 +1205,16 @@ impl Desktop {
                     .left_0()
                     .w_full()
                     .when_else(classic, |d| d.h(rems(17.)), |d| d.h_full())
-                    .child(img(image).absolute().inset_0().size_full().object_fit(ObjectFit::Cover))
+                    .child(
+                        match self.theme.as_ref().and_then(|theme| theme.frame.clone()) {
+                            Some(frame) => img(frame),
+                            None => img(image),
+                        }
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                    )
                     .child(
                         div().absolute().inset_0().bg(linear_gradient(
                             180.,
@@ -2885,10 +2894,20 @@ impl Render for Desktop {
                                     )
                                     .justify_between(),
                                 )
-                                .when(settings.ui.theme_songs, |d| {
+                                .child(
+                                    Self::media_selector(
+                                        "Theme videos",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.ui.theme_videos,
+                                        |app, enabled| app.store.update(|s| s.ui.theme_videos = enabled),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
+                                .when(settings.ui.theme_songs || settings.ui.theme_videos, |d| {
                                     d.child(
                                         Self::media_selector(
-                                            "Theme song volume",
+                                            "Theme volume",
                                             [10., 20., 30., 40., 50., 60., 70., 80., 90., 100.]
                                                 .into_iter()
                                                 .map(|volume| (volume, format!("{volume}%")))

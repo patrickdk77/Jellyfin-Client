@@ -962,13 +962,8 @@ impl Video {
             if let Some((width, height, bytes)) = surface.frame(
                 (f32::from(viewport.width) * scale) as u32,
                 (f32::from(viewport.height) * scale) as u32,
-            ) && let Some(pixels) = ::image::RgbaImage::from_raw(width, height, bytes)
+            ) && let Some(frame) = software_frame(width, height, bytes)
             {
-                let mut image = RenderImage::new([::image::Frame::new(pixels)]);
-                if cfg!(target_os = "linux") {
-                    image.id.0 |= RGB10_IMAGE;
-                }
-                let frame = Arc::new(image);
                 if let Some(old) = self.frame.replace(frame) {
                     let _ = window.drop_image(old);
                 }
@@ -1160,6 +1155,15 @@ impl Video {
 enum Sleep {
     At(Instant),
     End,
+}
+
+pub(super) fn software_frame(width: u32, height: u32, bytes: Vec<u8>) -> Option<Arc<RenderImage>> {
+    let pixels = ::image::RgbaImage::from_raw(width, height, bytes)?;
+    let mut image = RenderImage::new([::image::Frame::new(pixels)]);
+    if cfg!(target_os = "linux") {
+        image.id.0 |= RGB10_IMAGE;
+    }
+    Some(Arc::new(image))
 }
 
 fn subtitle_conversion(now: &NowPlaying) -> Option<(String, String)> {

@@ -24,6 +24,7 @@ libmpv is included. On macOS and Android, install a new version over the old one
 - Night mode, which makes speech louder and loud scenes quieter
 - Sleep timer, by minutes or at the end of what is playing
 - A second subtitle at the top of the picture
+- Theme songs and theme videos on the pages of movies and shows
 - Music keeps playing in a bar while you browse, with media key support
 - Books, PDFs and comics open in the app, and the position is saved on the server
 - SyncPlay groups, playing on another device, and remote control from other Jellyfin apps

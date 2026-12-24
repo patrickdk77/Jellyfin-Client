@@ -257,7 +257,7 @@ impl Desktop {
     pub(super) fn open_reader(&mut self, item: Item, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         self.close_reader(cx);
-        self.theme_song = None;
+        self.stop_theme(cx);
         self.focus.focus(window, cx);
         self.steer = false;
         let ui = &self.store.get().ui;
