@@ -195,9 +195,45 @@ jobs:
           path: target/dist/*
           if-no-files-found: error
 
+  rpm:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [fedora, el]
+        arch: [x86_64, aarch64]
+        include:
+          - system: fedora
+            image: fedora:44
+          - system: el
+            image: rockylinux/rockylinux:9
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          dnf -y install dnf-plugins-core rpm-build rpmdevtools
+          if [ ${{ matrix.system }} = el ]; then dnf config-manager --set-enabled crb; fi
+          dnf -y builddep --define 'app_version 0' installer/jellyfin-client.spec
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build package
+        run: bash installer/package-rpm.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rpm-${{ matrix.system }}-${{ matrix.arch }}
+          path: target/dist/*
+          if-no-files-found: error
+
   publish:
     if: github.ref_type == 'tag'
-    needs: [build, android, desktop]
+    needs: [build, android, desktop, rpm]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -209,4 +245,4 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*.exe dist/*.exe.sig dist/latest*.json dist/release/*.apk dist/*.deb dist/*.deb.sig dist/*.zip
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*.exe dist/*.exe.sig dist/latest*.json dist/release/*.apk dist/*.deb dist/*.deb.sig dist/*.rpm dist/*.zip

@@ -24,17 +24,8 @@ Linux)
     install -Dm644 assets/jellyfin.png "$stage/usr/share/icons/hicolor/512x512/apps/jellyfin-client.png"
     install -Dm644 assets/jellyfin.svg "$stage/usr/share/icons/hicolor/scalable/apps/jellyfin-client.svg"
     install -Dm644 LICENSE "$stage/usr/share/doc/jellyfin-client/copyright"
-    mkdir -p "$stage/DEBIAN" "$stage/usr/share/applications"
-    cat > "$stage/usr/share/applications/jellyfin-client.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Jellyfin Client
-Exec=jellyfin-client
-Icon=jellyfin-client
-Categories=AudioVideo;Player;
-Terminal=false
-StartupWMClass=jellyfin-client
-EOF
+    install -Dm644 installer/jellyfin-client.desktop "$stage/usr/share/applications/jellyfin-client.desktop"
+    mkdir -p "$stage/DEBIAN"
     cat > "$stage/DEBIAN/control" <<EOF
 Package: jellyfin-client
 Version: $version
