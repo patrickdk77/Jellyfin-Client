@@ -486,7 +486,12 @@ impl Desktop {
                                     .find(|i| i.id == id)
                                     .cloned()
                                 {
-                                    let start = if resume { media.resume_position() } else { 0. };
+                                    let playback = &app.store.get().playback;
+                                    let start = if resume {
+                                        playback.resume_from(media.resume_position())
+                                    } else {
+                                        0.
+                                    };
                                     app.play_queue(
                                         vec![media],
                                         PlayOptions {
@@ -918,10 +923,11 @@ impl Desktop {
                             self.styles.accent(d.bg(rgb(0x007da5)).text_color(white()))
                         })
                         .on_click(cx.listener(move |app, _, window, cx| {
+                            let resumed = app.store.get().playback.resume_from(start);
                             app.play_queue(
                                 vec![media.clone()],
                                 PlayOptions {
-                                    start: if restart { 0. } else { start },
+                                    start: if restart { 0. } else { resumed },
                                     media_source_id: source.clone(),
                                     audio_stream_index: app.selected_audio,
                                     subtitle_stream_index: app.selected_subtitle,
@@ -3183,6 +3189,26 @@ impl Render for Desktop {
                                         )
                                         .justify_between()
                                     }),
+                                )
+                                .child(
+                                    Self::media_selector(
+                                        "Resume earlier",
+                                        [0, 3, 5, 7, 10, 20, 30, 60, 120, 300]
+                                            .map(|seconds| {
+                                                let name = match seconds {
+                                                    0 => "Off".into(),
+                                                    60 => "1 minute".into(),
+                                                    61.. => format!("{} minutes", seconds / 60),
+                                                    _ => format!("{seconds} seconds"),
+                                                };
+                                                (seconds, name)
+                                            })
+                                            .to_vec(),
+                                        settings.playback.resume_preroll,
+                                        |app, seconds| app.store.update(|s| s.playback.resume_preroll = seconds),
+                                        cx,
+                                    )
+                                    .justify_between(),
                                 )
                                 .children(
                                     [

@@ -35,12 +35,13 @@ pub const JELLYFIN_SETTINGS: [(&str, &str); 10] = [
     ("home_sections", "homesection0"), // to homesection9, one per slot
 ];
 /// Settings of the Jellyfin profile that only this app has.
-pub const APP_SETTINGS: [&str; 32] = [
+pub const APP_SETTINGS: [&str; 33] = [
     "subtitle_style",
     "normalization",
     "remote_control",
     "next_episode_popup",
     "ask_after_episodes",
+    "resume_preroll",
     "cinema_mode",
     "skip",
     "episode_list",
@@ -215,6 +216,8 @@ pub struct Playback {
     pub auto_play_next: bool,
     pub next_episode_popup: bool,
     pub ask_after_episodes: u32,
+    /// Seconds that a video, song or audiobook starts before the saved position.
+    pub resume_preroll: u32,
     pub cinema_mode: bool,
     pub skip: BTreeMap<String, SkipMode>,
     #[serde(rename = "seek_backward")]
@@ -224,6 +227,12 @@ pub struct Playback {
     pub discord_presence: bool,
     #[serde(flatten)]
     pub other: Map<String, Value>,
+}
+
+impl Playback {
+    pub fn resume_from(&self, position: f64) -> f64 {
+        (position - f64::from(self.resume_preroll)).max(0.)
+    }
 }
 
 impl Default for Playback {
@@ -253,6 +262,7 @@ impl Default for Playback {
             auto_play_next: true,
             next_episode_popup: true,
             ask_after_episodes: 0,
+            resume_preroll: 0,
             cinema_mode: false,
             skip: [
                 ("Intro", SkipMode::Ask),
@@ -707,6 +717,14 @@ mod tests {
 
     fn open(dir: &Path) -> Store {
         Store::open_at(dir.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn resuming_starts_earlier() {
+        let mut playback = Playback::default();
+        assert_eq!(playback.resume_from(90.), 90.);
+        playback.resume_preroll = 30;
+        assert_eq!((playback.resume_from(90.), playback.resume_from(10.)), (60., 0.));
     }
 
     #[test]
