@@ -8,18 +8,19 @@ It works with a gamepad, on a TV also with a remote. The buttons can be changed 
 
 Download the latest version from [Releases](https://github.com/thororen1234/Jellyfin-Client/releases/latest).
 
-| Platform | File | Notes |
+| System | File ends in | How |
 | --- | --- | --- |
-| Windows | `-x64-setup.exe` or `-arm64-setup.exe` | Offers updates in the app |
-| Ubuntu 24.04 | `-amd64.deb` or `-arm64.deb` | `sudo apt install ./Jellyfin-Client-*.deb`, then offers updates in the app |
+| Windows 10 or later | `-x64-setup.exe` or `-arm64-setup.exe` | Run it. The app offers updates |
+| Ubuntu 24.04, Linux Mint 22 | `-amd64.deb` or `-arm64.deb` | `sudo apt install ./Jellyfin-Client-*.deb`. The app offers updates |
 | Fedora 44 or later | `-fedora-x86_64.rpm` or `-fedora-aarch64.rpm` | `sudo dnf install ./Jellyfin-Client-*.rpm` |
 | Rocky Linux, AlmaLinux and RHEL 9 or later | `-el-x86_64.rpm` or `-el-aarch64.rpm` | `sudo dnf install ./Jellyfin-Client-*.rpm` |
-| SteamOS and other Linux | `-x86_64.flatpak` or `-aarch64.flatpak` | `flatpak install ./Jellyfin-Client-*.flatpak` |
-| macOS | `-macOS-arm64.zip` or `-macOS-x86_64.zip` | Not notarized, so Gatekeeper may block it |
-| Android or Android TV 8 or later | `JellyfinClient-release.apk` | ARM, so nearly every phone, tablet and TV box |
-| Chromebooks and other Android devices with Intel or AMD | `JellyfinClient-x86_64-release.apk` | Android 8 or later |
+| Newer Ubuntu and Mint, Debian, SteamOS, other Linux | `-x86_64.flatpak` or `-aarch64.flatpak` | `flatpak install --user ./Jellyfin-Client-*.flatpak` |
+| macOS 12 or later | `-macOS-arm64.zip` or `-macOS-x86_64.zip` | Move it to Applications, then allow it under Privacy & Security |
+| Android and Android TV 8 or later | `JellyfinClient-release.apk` | Open it on the device, or use `adb install` |
+| Chromebooks with Intel or AMD | `JellyfinClient-x86_64-release.apk` | `adb install` |
+| Fire TV with Fire OS 7 or later, alpha | `JellyfinClient-release.apk` | `adb install` |
 
-libmpv is included. On systems without updates in the app, install a new version over the old one.
+libmpv is included. [The install guide](docs/install.md) has every step for each system, how to update and remove the app, what does not work, and what was tested.
 
 ## Features
 
