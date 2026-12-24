@@ -290,6 +290,11 @@ impl Client {
         self.post("QuickConnect/Initiate", &[], None)
     }
 
+    /// The page of Jellyfin Web that approves the code.
+    pub fn quick_connect_url(&self, code: &str) -> String {
+        format!("{}web/#/quickconnect?code={code}", self.base_url())
+    }
+
     pub fn quick_connect_poll(&self, secret: &str) -> Result<QuickConnect> {
         self.get("QuickConnect/Connect", &[("secret", secret)])
     }

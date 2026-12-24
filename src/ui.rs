@@ -2606,6 +2606,9 @@ impl Render for Desktop {
                         } else {
                             code.clone()
                         }))
+                        .children(self.quick_url.clone().map(|url| {
+                            button("quick-browser", "Open Browser").on_click(move |_, _, cx| cx.open_url(&url))
+                        }))
                         .child(button("cancel-quick", "Cancel").on_click(cx.listener(|app, _, _, cx| {
                             app.request = None;
                             app.quick_code = None;
@@ -2656,8 +2659,16 @@ impl Render for Desktop {
                                 .on_click(cx.listener(|app, _, window, cx| app.login(None, false, window, cx))),
                         )
                         .child(
-                            button("quick", "Quick Connect")
-                                .on_click(cx.listener(|app, _, window, cx| app.login(None, true, window, cx))),
+                            button("quick", "Quick Connect").on_click(cx.listener(|app, _, window, cx| {
+                                app.quick_browser = false;
+                                app.login(None, true, window, cx)
+                            })),
+                        )
+                        .child(
+                            button("browser", "Sign In with Browser").on_click(cx.listener(|app, _, window, cx| {
+                                app.quick_browser = true;
+                                app.login(None, true, window, cx)
+                            })),
                         )
                         .child(
                             button("forgot", "Forgot Password")
