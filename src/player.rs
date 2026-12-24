@@ -24,7 +24,9 @@ use souvlaki::{
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
+    cell::Cell,
     collections::HashMap,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -236,6 +238,8 @@ pub struct Video {
     fullscreen: bool,
     pub(super) active: Instant,
     pub(super) controls_visible: bool,
+    bars: Rc<Cell<[Bounds<Pixels>; 2]>>,
+    has_pointer: bool,
     last_controls: Option<(Instant, Arc<jfc_core::mpv::State>)>,
     stats: bool,
     server_stats: Option<ServerStats>,
@@ -391,6 +395,8 @@ impl Video {
             fullscreen: window.is_fullscreen(),
             active: Instant::now(),
             controls_visible: true,
+            bars: Default::default(),
+            has_pointer: false,
             last_controls: None,
             stats: false,
             server_stats: None,
@@ -732,6 +738,7 @@ impl Video {
         }
         if window.mouse_position() != self.mouse {
             self.mouse = window.mouse_position();
+            self.has_pointer = !cfg!(target_os = "android");
             self.active = Instant::now();
             self.unattended = 0;
         }
@@ -875,7 +882,10 @@ impl Video {
             .detach();
         }
         let interval = Duration::from_millis(if self.minimized { 1000 } else { 100 });
+        let is_on_bar =
+            self.controls_visible && self.has_pointer && window.is_window_hovered() && self.is_on_bar(self.mouse);
         let visible = self.track.is_some()
+            || is_on_bar
             || self.adjusting_volume
             || self.menu.is_some()
             || self.notice.is_some()
@@ -1654,6 +1664,20 @@ impl Video {
             .into_any_element()
     }
 
+    fn is_on_bar(&self, position: Point<Pixels>) -> bool {
+        self.bars.get().iter().any(|bar| bar.contains(&position))
+    }
+
+    fn bar_area(&self, index: usize) -> impl IntoElement + use<> {
+        let bars = self.bars.clone();
+        let measure = move |bounds, _: &mut Window, _: &mut App| {
+            let mut areas = bars.get();
+            areas[index] = bounds;
+            bars.set(areas);
+        };
+        canvas(measure, |_, _, _, _| ()).absolute().inset_0()
+    }
+
     fn original_label(&self, now: &NowPlaying) -> String {
         let converts = self.session.as_ref().is_some_and(PlaybackSession::may_convert);
         let limit = self.store.get().playback.max_bitrate.filter(|_| converts);
@@ -1707,6 +1731,7 @@ impl Video {
                     .gap_3()
                     .p_3()
                     .bg(rgba(0x090b10cc))
+                    .child(self.bar_area(0))
                     .child(self.button("back", IconName::ArrowLeft, "Back", cx))
                     .child(div().flex_1().truncate().text_lg().child(self.title.clone()))
                     .when(state.width > 0, |d| {
@@ -1784,9 +1809,14 @@ impl Video {
                 screen = screen.child(lyrics);
             }
         }
-        view = view.child(screen.on_click(cx.listener(|this, _, window, cx| {
+        view = view.child(screen.on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
             if let Some(video) = this.video.as_mut() {
-                video.key("space", window);
+                let is_touch = matches!(event, ClickEvent::Touch(_));
+                if !video.controls_visible && (is_touch || video.is_on_bar(event.position())) {
+                    video.active = Instant::now();
+                } else {
+                    video.key("space", window);
+                }
                 cx.notify();
             }
         })));
@@ -2260,6 +2290,7 @@ impl Video {
             styles.apply(
                 div()
                     .bg(rgba(0x090b10dd))
+                    .child(self.bar_area(1))
                     .child(slot)
                     .child(self.seek_bar(&state, window, cx))
                     .child(row),
