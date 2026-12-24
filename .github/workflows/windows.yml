@@ -63,6 +63,15 @@ jobs:
           if-no-files-found: error
 
   android:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm
+            targets: aarch64-linux-android armv7-linux-androideabi
+          - arch: x86_64
+            targets: x86_64-linux-android
+            abis: -Pabis=x86_64
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -78,15 +87,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libclang-dev
           rustup update stable && rustup default stable
-          rustup target add aarch64-linux-android armv7-linux-androideabi
+          rustup target add ${{ matrix.targets }}
           cargo install cargo-ndk --locked --version 4.1.2
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
       - uses: gradle/actions/setup-gradle@v6
       - name: Build native libraries
-        run: bash android/gradlew -p android buildNative
+        run: bash android/gradlew -p android buildNative ${{ matrix.abis }}
       - name: Build test APK
         if: github.ref_type != 'tag'
-        run: bash android/gradlew -p android assembleDebug
+        run: bash android/gradlew -p android assembleDebug ${{ matrix.abis }}
       - name: Sign Android release
         if: github.ref_type == 'tag'
         env:
@@ -98,12 +109,12 @@ jobs:
           trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
           unset ANDROID_KEYSTORE_BASE64
-          bash android/gradlew -p android assembleRelease
+          bash android/gradlew -p android assembleRelease ${{ matrix.abis }}
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs android/build/outputs/apk/release/*.apk |
             grep -Fx "Signer #1 certificate SHA-256 digest: 563dc6069fa69ba47d97b3ab4489d1999e63ce59c80bc517d61ed02a139ca269"
       - uses: actions/upload-artifact@v7
         with:
-          name: android
+          name: android-${{ matrix.arch }}
           path: android/build/outputs/apk/*/*.apk
           if-no-files-found: error
 
