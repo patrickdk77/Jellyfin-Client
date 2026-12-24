@@ -211,7 +211,7 @@ struct TrackInfo {
 
 pub struct Video {
     pub sync: Option<super::syncplay::Control>,
-    track: Option<Item>,
+    pub(super) track: Option<Item>,
     track_info: TrackInfo,
     track_request: Option<flume::Receiver<TrackInfo>>,
     #[cfg(windows)]
@@ -975,7 +975,7 @@ impl Video {
         }
     }
 
-    fn chapters(&self) -> Vec<(f64, String)> {
+    pub(super) fn chapters(&self) -> Vec<(f64, String)> {
         let mut chapters: Vec<_> = match self.session.as_ref().and_then(PlaybackSession::now_playing) {
             Some(now) if !now.item.chapters.is_empty() => now
                 .item

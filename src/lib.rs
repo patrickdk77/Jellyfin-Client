@@ -5,6 +5,7 @@ mod browse;
 mod cache;
 #[cfg(windows)]
 mod display;
+mod egg;
 mod guide;
 mod images;
 #[cfg(any(target_os = "android", test))]
@@ -184,9 +185,7 @@ struct Desktop {
     generation: Arc<std::sync::atomic::AtomicUsize>,
     bounds: Option<(std::time::Instant, WindowBounds)>,
     maximize: bool,
-    screensaver: Option<screensaver::Showing>,
-    idle: std::time::Instant,
-    pointer: Option<Point<Pixels>>,
+    screensaver: screensaver::Screensaver,
     #[cfg(windows)]
     taskbar: Option<Option<taskbar::Taskbar>>,
     #[cfg(not(target_os = "android"))]
@@ -512,9 +511,7 @@ impl Desktop {
             generation,
             bounds: None,
             maximize: settings.ui.window.is_some_and(|window| window.maximized),
-            screensaver: None,
-            idle: std::time::Instant::now(),
-            pointer: None,
+            screensaver: screensaver::Screensaver::new(),
             #[cfg(windows)]
             taskbar: None,
             #[cfg(not(target_os = "android"))]
@@ -533,17 +530,13 @@ impl Desktop {
             });
         }
         let this = cx.weak_entity();
-        cx.intercept_keystrokes(move |_event, _window, cx| {
-            let _ = this.update(cx, |app, cx| {
-                let woke = app.wake(cx);
-                if woke {
-                    cx.stop_propagation();
-                }
-                #[cfg(target_os = "android")]
-                if !woke {
-                    app.press(&_event.keystroke, _window, cx);
-                }
-            });
+        cx.intercept_keystrokes(move |event, window, cx| {
+            let key = screensaver::Input::Key(event.keystroke.key.clone());
+            let _held_back = screensaver::input(&this, key, window, cx);
+            #[cfg(target_os = "android")]
+            if !_held_back {
+                let _ = this.update(cx, |app, cx| app.press(&event.keystroke, window, cx));
+            }
         })
         .detach();
         #[cfg(any(windows, target_os = "linux"))]

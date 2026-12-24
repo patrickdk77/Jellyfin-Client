@@ -24,12 +24,16 @@ pub(super) struct Photos {
     swipe: Option<Pixels>,
     pub(super) controls: bool,
     hide: Task<()>,
-    slideshow: Option<(player::Awake, Task<()>)>,
+    pub(super) slideshow: Option<(player::Awake, Task<()>)>,
     _rest: Task<()>,
     fullscreen: bool,
 }
 
 impl Photos {
+    pub(super) fn current(&self) -> &Item {
+        &self.items[self.index]
+    }
+
     fn zoom_to(&mut self, zoom: f32, at: Point<Pixels>, view: Size<Pixels>) {
         let zoom = zoom.clamp(1., 8.);
         let from = at - point(view.width / 2., view.height / 2.);

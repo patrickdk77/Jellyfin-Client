@@ -20,6 +20,7 @@ Put every new setting in one of the lists `JELLYFIN_SETTINGS`, `APP_SETTINGS` an
 
 - `crates/` must not depend on gpui. Only `src` may.
 - Playback never waits for a plugin.
+- What may hold the screensaver off, what closes it and which titles it may show is in [Screensaver](docs/architecture.md#screensaver).
 - `vendor/` has changed copies of other crates. List every change in [vendor/README.md](vendor/README.md).
 - A test must never touch real user data. Set `JELLYFIN_CLIENT_DIR` to an empty folder.
 

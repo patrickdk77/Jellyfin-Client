@@ -72,7 +72,7 @@ struct TextBook {
 }
 
 pub(super) struct Reader {
-    item: Item,
+    pub(super) item: Item,
     state: State,
     look: Look,
     saved: Look,

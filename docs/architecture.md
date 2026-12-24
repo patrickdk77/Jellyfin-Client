@@ -38,13 +38,26 @@ A setting belongs to the user, so it lives in the Jellyfin profile on the server
 | Jellyfin has a field | User configuration | Audio and subtitle language, subtitle mode, libraries left out of Latest |
 | Jellyfin Web has a key | Display preferences `usersettings`, client `emby` | `homesection0` to `homesection9`, `skipBackLength`, `skipForwardLength` |
 | Only this app has it | Display preferences `usersettings`, client `Jellyfin Client` | Subtitle style, header buttons, episode captions |
-| It depends on the computer | `settings.json` only | Device name, window, tray, scale, screensaver, audio device, decoder, cache size, bitrate limit |
+| It depends on the computer | `settings.json` only | Device name, window, tray, scale, audio device, decoder, cache size, bitrate limit |
 
 `settings.json` also holds a copy of the profile settings. The app uses it when the server does not answer. When the server answers, the profile wins.
 
 Three lists in `crates/core/src/store.rs` say where each setting lives. A test fails if a new setting is in none of them.
 
 Server tokens, plugins and their settings stay in `settings.json` and the plugin folders. They can hold secrets.
+
+## Screensaver
+
+"Backdrops" shows artwork from the library, "Logo" the moving logo on black. Both start and stop by the same rules. The points about artwork, songs and age limits are for "Backdrops". Titles are movies and shows.
+
+- Only a playing video, a running photo slideshow and user input hold it off. A paused video, an open photo and an open book do not.
+- The input that closes it does nothing else. A paused video is still paused afterwards, at the same position.
+- It never stops music or audiobooks. While they play, it shows the cover, title and artist or author, and changes with each song or chapter.
+- By default it starts after 30 minutes and shows only titles rated up to PG or TV-PG.
+- The age limit counts NC-17, X and titles marked as unrated as 18, above R and TV-MA, although the server gives some of them 17 or no number. Titles without any rating, with one the server does not know, or above 18 only appear with no limit.
+- The age limit uses the rating names from the server (`Localization/ParentalRatings`). `maxOfficialRating` with `hasParentalRating` lets unrated titles through on Jellyfin 10.11.
+- Artwork comes from the same library as what is open, from all libraries, or from one the user picks.
+- Its settings are in the Jellyfin profile.
 
 ## Playback never waits for JavaScript
 
