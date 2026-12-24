@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use serde_json::json;
 
 use super::*;
@@ -93,6 +95,8 @@ struct Setup {
     player: Arc<FakePlayer>,
     log: Arc<Mutex<Vec<String>>>,
     events: Receiver<SessionEvent>,
+    changes: Receiver<SessionEvent>,
+    loading: Cell<bool>,
     store: Store,
     _dir: tempfile::TempDir,
 }
@@ -111,12 +115,14 @@ fn setup_after(last: Arc<LastPlayed>, answer: impl Fn(&str, &str) -> String + Se
     let store = Store::open_at(dir.path().to_owned()).unwrap();
     let player = Arc::new(FakePlayer::default());
     let session = PlaybackSession::new(signed_in(&base), store.clone(), player.clone(), last);
-    let events = session.events();
+    let (events, changes) = (session.events(), session.events());
     Setup {
         session,
         player,
         log,
         events,
+        changes,
+        loading: Cell::new(false),
         store,
         _dir: dir,
     }
@@ -490,7 +496,19 @@ impl Setup {
     }
 
     fn now(&self) -> Arc<NowPlaying> {
-        until("playing", || self.session.now_playing().is_some());
+        // The player gets a file before `now_playing` changes.
+        until("playing", || {
+            for event in self.changes.try_iter() {
+                match event {
+                    SessionEvent::Loading(_) => self.loading.set(true),
+                    SessionEvent::Playing(_) | SessionEvent::Failed { .. } | SessionEvent::Stopped => {
+                        self.loading.set(false)
+                    }
+                    _ => {}
+                }
+            }
+            !self.loading.get() && self.session.now_playing().is_some()
+        });
         self.session.now_playing().unwrap()
     }
 
@@ -606,6 +624,7 @@ fn a_switch_keeps_the_position_the_pause_and_the_tracks() {
     s.session.select_version("e1-hd".into());
     s.session.select_version("other".into());
     s.session.select_quality(s.now().quality);
+    until("next episode", || s.session.up_next().is_some());
     s.session.next();
     until("next", || s.session.queue().current().unwrap().item.id == "e2");
     until("next load", || s.loads() == 4);
