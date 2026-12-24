@@ -398,3 +398,70 @@ fn night_mode_goes_on_and_off() {
     }
     assert!(!events.try_iter().any(|event| matches!(event, Event::Log(_))));
 }
+
+#[test]
+#[ignore = "needs libmpv and ffmpeg"]
+fn two_songs_join_without_a_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    let ffmpeg = |arguments: &[&str]| {
+        let arguments = ["-v", "error", "-y"].iter().chain(arguments);
+        assert!(Command::new("ffmpeg").args(arguments).status().unwrap().success());
+    };
+    let whole = "aevalsrc=sin(2*PI*441*t):s=44100:d=6";
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        whole,
+        "-af",
+        "atrim=end_sample=132325",
+        &path("a.flac"),
+    ]);
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        whole,
+        "-af",
+        "atrim=start_sample=132325",
+        &path("b.flac"),
+    ]);
+    let options = PlayerOptions {
+        audio_output: "pcm".into(),
+        extra: [
+            ("ao-pcm-file", path("out.wav")),
+            ("ao-pcm-waveheader", "no".into()),
+            ("audio-format", "s16".into()),
+            ("audio-channels", "mono".into()),
+        ]
+        .map(|(name, value)| (name.to_owned(), value))
+        .into(),
+        ..Default::default()
+    };
+    let player = Player::new(None, options).unwrap();
+    let events = player.events();
+    let song = |name: &str| Load {
+        url: path(name),
+        ..Default::default()
+    };
+    let first = player.load(song("a.flac"));
+    let second = player.load_next(song("b.flac"));
+    wait(&events, |event| *event == Event::Started { id: first });
+    wait(&events, |event| *event == Event::Ended { id: first });
+    wait(&events, |event| *event == Event::Started { id: second });
+    let state = until(&player, |state| state.position > 0.);
+    assert_eq!((state.id, state.duration.map(f64::round)), (second, Some(3.)));
+    wait(&events, |event| *event == Event::Ended { id: second });
+    assert!(player.shutdown(Duration::from_secs(5)));
+    let bytes = fs::read(path("out.wav")).unwrap();
+    let samples: Vec<_> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|two| f64::from(i16::from_le_bytes(*two)))
+        .collect();
+    assert_eq!(samples.len(), 6 * 44100);
+    let jump = samples.windows(2).map(|two| (two[1] - two[0]).abs()).fold(0., f64::max);
+    assert!(jump < 2100., "{jump}");
+}
