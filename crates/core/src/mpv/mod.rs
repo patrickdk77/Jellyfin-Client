@@ -27,6 +27,8 @@ use ffi::{Api, Handle, text};
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_WAITING_POSITIONS: usize = 32;
 const VIDEO_CHECK: u64 = 1 << 31;
+/// The first subtitle. The second one has the number after it.
+const SUBTITLE_PICTURES: u64 = 1 << 30;
 
 const OBSERVED: &[(&str, i32)] = &[
     ("time-pos", ffi::FORMAT_DOUBLE),
@@ -60,6 +62,10 @@ const OBSERVED: &[(&str, i32)] = &[
     ("sub-text", ffi::FORMAT_STRING),
     #[cfg(target_os = "android")]
     ("secondary-sub-text", ffi::FORMAT_STRING),
+    #[cfg(target_os = "android")]
+    ("sub-start", ffi::FORMAT_DOUBLE),
+    #[cfg(target_os = "android")]
+    ("secondary-sub-start", ffi::FORMAT_DOUBLE),
 ];
 
 pub const PLUGIN_WRITABLE: &[&str] = &[
@@ -376,6 +382,30 @@ pub struct State {
     /// The text subtitles of this moment, on Android only.
     pub subtitle: String,
     pub second_subtitle: String,
+    /// The picture subtitles of this moment, for the area from `set_subtitle_area`.
+    pub subtitle_pictures: [Arc<Vec<SubtitlePicture>>; 2],
+}
+
+/// A part of a picture subtitle. The place and the shown size are pixels of the subtitle area.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubtitlePicture {
+    pub left: i32,
+    pub top: i32,
+    pub shown_width: i32,
+    pub shown_height: i32,
+    pub width: u32,
+    pub height: u32,
+    /// BGRA, already multiplied by the opacity.
+    pub pixels: Vec<u8>,
+}
+
+/// Where the app draws picture subtitles, in pixels: the size of the window and the width of the black bars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubtitleArea {
+    pub width: i32,
+    pub height: i32,
+    pub side_bars: i32,
+    pub upper_bar: i32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -403,6 +433,7 @@ struct Shared {
     listeners: Mutex<Vec<Sender<Event>>>,
     chosen_tracks: Mutex<[TrackChoice; 2]>,
     subtitle_files: Mutex<Vec<SubtitleFile>>,
+    subtitle_area: Mutex<Option<SubtitleArea>>,
     secrets: Mutex<Vec<String>>,
     answers: Mutex<HashMap<u64, Sender<Value>>>,
     requested: AtomicU64,
@@ -500,6 +531,20 @@ impl Core {
         let name = text(name);
         let data = (&raw mut node).cast();
         unsafe { (self.api.mpv_set_property_async)(self.handle, 0, name.as_ptr(), ffi::FORMAT_NODE, data) };
+    }
+
+    /// The answer comes with the id `SUBTITLE_PICTURES` plus `track`.
+    fn request_subtitle_pictures(self, track: usize, area: SubtitleArea) {
+        let name = ["primary", "secondary"][track];
+        let command = json!([
+            "sub-image",
+            name,
+            area.width,
+            area.height,
+            area.side_bars,
+            area.upper_bar
+        ]);
+        self.command_node(SUBTITLE_PICTURES + track as u64, &command);
     }
 
     /// mpv turns the video track off when the output or the decoder cannot show it.
@@ -618,6 +663,7 @@ impl Player {
             listeners: Mutex::default(),
             chosen_tracks: Mutex::default(),
             subtitle_files: Mutex::default(),
+            subtitle_area: Mutex::default(),
             secrets: Mutex::default(),
             answers: Mutex::default(),
             requested: AtomicU64::new(0),
@@ -878,6 +924,19 @@ impl Player {
         true
     }
 
+    /// Asks for picture subtitles in `State::subtitle_pictures`, for a video output that does not draw them.
+    /// mpv needs the command `sub-image` for that, see `android/libmpv`.
+    pub fn set_subtitle_area(&self, area: Option<SubtitleArea>) {
+        let shared = &self.inner.shared;
+        if std::mem::replace(&mut *lock(&shared.subtitle_area), area) == area {
+            return;
+        }
+        match area {
+            Some(area) => [0, 1].map(|track| self.inner.core.request_subtitle_pictures(track, area)),
+            None => [0, 1].map(|track| shared.update(|state| state.subtitle_pictures[track] = Default::default())),
+        };
+    }
+
     pub fn plugin_set(&self, name: &str, value: &Value) -> Result<(), Error> {
         let scalar = matches!(value, Value::Bool(_) | Value::Number(_) | Value::String(_));
         if !scalar || !PLUGIN_WRITABLE.contains(&name) {
@@ -961,6 +1020,20 @@ impl EventLoop {
                         let property = unsafe { &*event.data.cast::<ffi::EventProperty>() };
                         let _ = answer.try_send(unsafe { ffi::read(property.format, property.data) });
                     }
+                }
+                ffi::EVENT_COMMAND_REPLY
+                    if (SUBTITLE_PICTURES..SUBTITLE_PICTURES + 2).contains(&event.reply_userdata) =>
+                {
+                    let track = (event.reply_userdata - SUBTITLE_PICTURES) as usize;
+                    let is_wanted = event.error >= 0 && lock(&self.shared.subtitle_area).is_some();
+                    let pictures = if is_wanted && !event.data.is_null() {
+                        unsafe { ffi::pictures(&*event.data.cast()) }
+                    } else {
+                        Vec::new()
+                    };
+                    let pictures = Arc::new(pictures);
+                    self.shared
+                        .update(|state| state.subtitle_pictures[track] = pictures.clone());
                 }
                 ffi::EVENT_COMMAND_REPLY if event.reply_userdata > 0 => {
                     self.replied = event.reply_userdata;
@@ -1092,6 +1165,12 @@ impl EventLoop {
             "current-vo" => shared.update(|state| state.video_output = value.as_str().map(str::to_owned)),
             "dwidth" => shared.update(|state| state.width = integer.unwrap_or_default()),
             "dheight" => shared.update(|state| state.height = integer.unwrap_or_default()),
+            "sub-start" | "secondary-sub-start" => {
+                if let Some(area) = *lock(&shared.subtitle_area) {
+                    let track = usize::from(name == "secondary-sub-start");
+                    self.core.request_subtitle_pictures(track, area);
+                }
+            }
             _ if !self.active => {}
             "time-pos" => {
                 let Some(position) = number else { return };

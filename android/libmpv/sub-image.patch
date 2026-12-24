@@ -1,0 +1,72 @@
+--- a/player/command.c
++++ b/player/command.c
+@@ -7605,6 +7605,53 @@
+     mp_notify_property(mpctx, cmd->args[0].v.s);
+ }
+ 
++// Returns the picture subtitle of this moment (PGS, VobSub, DVB). For clients
++// that draw above a video output which cannot show subtitles.
++static void cmd_sub_image(void *p)
++{
++    struct mp_cmd_ctx *cmd = p;
++    struct MPContext *mpctx = cmd->mpctx;
++    struct mp_osd_res dim = {
++        .w = cmd->args[1].v.i,
++        .h = cmd->args[2].v.i,
++        .ml = cmd->args[3].v.i,
++        .mr = cmd->args[3].v.i,
++        .mt = cmd->args[4].v.i,
++        .mb = cmd->args[4].v.i,
++        .display_par = 1,
++    };
++    struct track *track = mpctx->current_track[cmd->args[0].v.i][STREAM_SUB];
++    const AVCodecDescriptor *desc = !track || !track->stream ? NULL :
++        avcodec_descriptor_get(mp_codec_to_av_codec_id(track->stream->codec->codec));
++    bool is_picture = desc && (desc->props & AV_CODEC_PROP_BITMAP_SUB);
++    struct sub_bitmaps *imgs = NULL;
++
++    if (is_picture && track->d_sub && mpctx->playback_pts != MP_NOPTS_VALUE) {
++        imgs = sub_get_bitmaps(track->d_sub, dim, SUBBITMAP_BGRA,
++                               mpctx->playback_pts);
++    }
++
++    node_init(&cmd->result, MPV_FORMAT_NODE_ARRAY, NULL);
++    for (int n = 0; imgs && n < imgs->num_parts; n++) {
++        struct sub_bitmap *part = &imgs->parts[n];
++        struct mpv_node *entry =
++            node_array_add(&cmd->result, MPV_FORMAT_NODE_MAP);
++        node_map_add_int64(entry, "x", part->x);
++        node_map_add_int64(entry, "y", part->y);
++        node_map_add_int64(entry, "dw", part->dw);
++        node_map_add_int64(entry, "dh", part->dh);
++        node_map_add_int64(entry, "w", part->w);
++        node_map_add_int64(entry, "h", part->h);
++        struct mpv_byte_array *ba =
++            node_map_add(entry, "data", MPV_FORMAT_BYTE_ARRAY)->u.ba;
++        ba->size = part->w * 4 * part->h;
++        ba->data = talloc_size(ba, ba->size);
++        memcpy_pic(ba->data, part->bitmap, part->w * 4, part->h,
++                   part->w * 4, part->stride);
++    }
++    talloc_free(imgs);
++}
++
+ /* This array defines all known commands.
+  * The first field the command name used in libmpv and input.conf.
+  * The second field is the handler function (see mp_cmd_def.handler and
+@@ -7898,6 +7945,15 @@
+                 OPTDEF_INT(0)},
+         },
+     },
++    { "sub-image", cmd_sub_image,
++        {
++            {"track", OPT_CHOICE(v.i, {"primary", 0}, {"secondary", 1})},
++            {"width", OPT_INT(v.i)},
++            {"height", OPT_INT(v.i)},
++            {"margin-x", OPT_INT(v.i), OPTDEF_INT(0)},
++            {"margin-y", OPT_INT(v.i), OPTDEF_INT(0)},
++        },
++    },
+     { "loadfile", cmd_loadfile,
+         {
+             {"url", OPT_STRING(v.s)},

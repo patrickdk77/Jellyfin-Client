@@ -8,6 +8,8 @@ use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_core::mpv::SoftwareVideo;
 #[cfg(target_os = "linux")]
 use jfc_core::mpv::{DmaBuf, Error, GpuVideo};
+#[cfg(target_os = "android")]
+use jfc_core::mpv::{SubtitleArea, SubtitlePicture};
 use jfc_core::{
     api::{Client, Item, MediaStream, SessionInfo, TranscodingInfo, TrickplayInfo, TrickplayTile},
     mpv::{Event as MpvEvent, Player, PlayerOptions},
@@ -220,6 +222,8 @@ pub struct Video {
     /// The subtitles that the app draws itself.
     #[cfg(target_os = "android")]
     subtitles: [String; 2],
+    #[cfg(target_os = "android")]
+    subtitle_pictures: [SubtitlePictures; 2],
     #[cfg(not(windows))]
     surface: Option<SoftwareVideo>,
     #[cfg(not(windows))]
@@ -411,6 +415,8 @@ impl Video {
             refused: None,
             #[cfg(target_os = "android")]
             subtitles: Default::default(),
+            #[cfg(target_os = "android")]
+            subtitle_pictures: Default::default(),
             #[cfg(not(windows))]
             frame: None,
             store,
@@ -788,8 +794,11 @@ impl Video {
                 component::Theme::global_mut(cx).tokens.background = self.surface.background;
             }
             #[cfg(target_os = "android")]
-            if let Some(layer) = &mut self.layer {
-                layer.hide(cx);
+            {
+                if let Some(layer) = &mut self.layer {
+                    layer.hide(cx);
+                }
+                self.show_subtitle_pictures(None, &Default::default(), window, cx);
             }
             #[cfg(not(windows))]
             if let Some(old) = self.frame.take() {
@@ -1051,7 +1060,15 @@ impl Video {
                     self.subtitles = subtitles;
                     cx.notify();
                 }
+                let pixels = |length: Pixels| (f32::from(length) * window.scale_factor()).round() as i32;
+                let area = (!is_drawn).then(|| SubtitleArea {
+                    width: pixels(view.size.width),
+                    height: pixels(view.size.height),
+                    side_bars: pixels(shown.left()),
+                    upper_bar: pixels(shown.top()),
+                });
                 layer.show(if is_drawn { view.size } else { shown.size }, window, cx);
+                self.show_subtitle_pictures(area, &state.subtitle_pictures, window, cx);
             }
         }
         #[cfg(windows)]
@@ -1129,6 +1146,7 @@ impl Video {
         if failed && layer.output() == DRAWN {
             layer.hide(cx);
             self.player.stop();
+            self.player.set_subtitle_area(None);
             self.layer = None;
             self.attach_software();
             let message = "The graphics chip cannot show this video. The processor draws it, which is slow.";
@@ -1152,6 +1170,26 @@ impl Video {
         layer.set_output(if is_direct { DIRECT } else { DRAWN });
         if failed {
             session.restart();
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn show_subtitle_pictures(
+        &mut self,
+        area: Option<SubtitleArea>,
+        pictures: &[Arc<Vec<SubtitlePicture>>; 2],
+        window: &mut Window,
+        cx: &mut Context<super::Desktop>,
+    ) {
+        self.player.set_subtitle_area(area);
+        for (old, new) in self.subtitle_pictures.iter_mut().zip(pictures) {
+            if !Arc::ptr_eq(&old.source, new) {
+                let pictures = SubtitlePictures::new(new.clone());
+                for (_, image) in std::mem::replace(old, pictures).images {
+                    let _ = window.drop_image(image);
+                }
+                cx.notify();
+            }
         }
     }
 
@@ -1287,8 +1325,8 @@ impl Video {
     }
 }
 
-/// Whether the decoder may write the video straight to the screen. The app draws text subtitles on top.
-/// Pictures need mpv, and so does the look of styled text. HDR and 4K are worth more than that look.
+/// Whether the decoder may write the video straight to the screen. The app draws the subtitles on top.
+/// Only mpv has the look of styled text, but HDR and 4K are worth more than that look.
 #[cfg(any(test, target_os = "android"))]
 fn fits_direct(now: &NowPlaying) -> bool {
     let is_better = now.source.video().is_some_and(|video| {
@@ -1298,10 +1336,48 @@ fn fits_direct(now: &NowPlaying) -> bool {
     let shown = [now.subtitle_stream_index, now.second_subtitle_index];
     let streams = now.source.media_streams.iter();
     let mut subtitles = streams.filter(|s| s.kind == "Subtitle" && shown.contains(&s.index));
-    subtitles.all(|s| {
-        let is_styled = matches!(s.codec.as_str(), "ass" | "ssa");
-        s.is_text_subtitle_stream && (is_better || !is_styled)
-    })
+    is_better || !subtitles.any(|s| matches!(s.codec.as_str(), "ass" | "ssa"))
+}
+
+/// Picture subtitles and where they stand on the screen, in its pixels.
+#[cfg(target_os = "android")]
+#[derive(Default)]
+struct SubtitlePictures {
+    source: Arc<Vec<SubtitlePicture>>,
+    images: Vec<(Bounds<i32>, Arc<RenderImage>)>,
+}
+
+#[cfg(target_os = "android")]
+impl SubtitlePictures {
+    fn new(source: Arc<Vec<SubtitlePicture>>) -> Self {
+        let images = source.iter().filter_map(|picture| {
+            let place = Bounds::new(
+                point(picture.left, picture.top),
+                size(picture.shown_width, picture.shown_height),
+            );
+            let pixels = without_opacity(&picture.pixels);
+            Some((place, software_frame(picture.width, picture.height, pixels)?))
+        });
+        let images = images.collect();
+        Self { source, images }
+    }
+}
+
+/// mpv multiplies the colors by the opacity. The renderer does that itself.
+#[cfg(any(test, target_os = "android"))]
+fn without_opacity(pixels: &[u8]) -> Vec<u8> {
+    let divide = |pixel: &[u8; 4]| {
+        let [colors @ .., alpha] = *pixel;
+        let alpha = u32::from(alpha);
+        let [b, g, r] = colors.map(|c| {
+            (u32::from(c) * 255 + alpha / 2)
+                .checked_div(alpha)
+                .unwrap_or(0)
+                .min(255) as u8
+        });
+        [b, g, r, alpha as u8]
+    };
+    pixels.as_chunks().0.iter().flat_map(divide).collect()
 }
 
 /// Draws a subtitle as mpv does: sizes are for a window 720 units high, `position` 100 is the bottom and 0 the top.
@@ -1971,8 +2047,20 @@ impl Video {
             let style = &self.store.get().playback.subtitle_style;
             let height = window.viewport_size().height;
             let [first, second] = &self.subtitles;
+            let scale = window.scale_factor();
+            let pictures = self.subtitle_pictures.iter().flat_map(|pictures| &pictures.images);
             view = view
                 .bg(rgba(0x00000001))
+                .children(pictures.map(|(place, image)| {
+                    let place = place.map(|pixels| px(pixels as f32 / scale));
+                    img(image.clone())
+                        .absolute()
+                        .left(place.left())
+                        .top(place.top())
+                        .w(place.size.width)
+                        .h(place.size.height)
+                        .object_fit(ObjectFit::Fill)
+                }))
                 .child(subtitle(first, style, style.position, height))
                 .child(subtitle(second, style, 0, height));
         }
@@ -2654,6 +2742,7 @@ impl Video {
 mod tests {
     use super::{
         ANSWER_LIFETIME, Arc, Instant, NO_SUBTITLE, NowPlaying, ServerStats, Value, fits_direct, json, playback_stats,
+        without_opacity,
     };
 
     #[test]
@@ -2686,11 +2775,18 @@ mod tests {
         for video in [&small, &large, &hdr] {
             assert!(is_direct(video.clone(), "", false));
             assert!(is_direct(video.clone(), "subrip", true));
-            assert!(!is_direct(video.clone(), "pgssub", false));
+            assert!(is_direct(video.clone(), "pgssub", false));
         }
         assert!(!is_direct(small, "ass", true));
         assert!(is_direct(large, "ass", true));
         assert!(is_direct(hdr, "ass", true));
+    }
+
+    #[test]
+    fn subtitle_pictures_get_their_colors_back() {
+        let pixels = [0, 0, 0, 0, 10, 20, 30, 255, 64, 32, 0, 128, 9, 0, 0, 3];
+        let expected = [0, 0, 0, 0, 10, 20, 30, 255, 128, 64, 0, 128, 255, 0, 0, 3];
+        assert_eq!(without_opacity(&pixels), expected);
     }
 
     #[test]

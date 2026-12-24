@@ -69,8 +69,10 @@ jobs:
         include:
           - arch: arm
             targets: aarch64-linux-android armv7-linux-androideabi
+            libraries: arm64-v8a armeabi-v7a
           - arch: x86_64
             targets: x86_64-linux-android
+            libraries: x86_64
             abis: -Pabis=x86_64
     runs-on: ubuntu-latest
     steps:
@@ -85,7 +87,7 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0"
           sudo apt-get update
-          sudo apt-get install -y libclang-dev
+          sudo apt-get install -y libclang-dev gperf nasm ninja-build python3-jinja2
           rustup update stable && rustup default stable
           rustup target add ${{ matrix.targets }}
           cargo install cargo-ndk --locked --version 4.1.2
@@ -93,6 +95,14 @@ jobs:
         with:
           key: ${{ matrix.arch }}
       - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/cache@v6
+        id: libmpv
+        with:
+          path: android/build/native/*/libmpv.so
+          key: libmpv-${{ matrix.arch }}-${{ hashFiles('android/libmpv/*') }}
+      - name: Build libmpv
+        if: steps.libmpv.outputs.cache-hit != 'true'
+        run: bash android/libmpv/build.sh ${{ matrix.libraries }}
       - name: Build native libraries
         run: bash android/gradlew -p android buildNative ${{ matrix.abis }}
       - name: Build test APK
@@ -112,6 +122,11 @@ jobs:
           bash android/gradlew -p android assembleRelease ${{ matrix.abis }}
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs android/build/outputs/apk/release/*.apk |
             grep -Fx "Signer #1 certificate SHA-256 digest: 563dc6069fa69ba47d97b3ab4489d1999e63ce59c80bc517d61ed02a139ca269"
+      - name: Check that the APK has this libmpv
+        run: |
+          for library in ${{ matrix.libraries }}; do
+            unzip -p android/build/outputs/apk/*/*.apk "lib/$library/libmpv.so" | grep -ac sub-image
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: android-${{ matrix.arch }}
