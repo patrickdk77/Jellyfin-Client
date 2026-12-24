@@ -988,7 +988,8 @@ impl Desktop {
         }
         let offset = self.offset;
         let home = (page == Page::Home).then(|| self.cache_dir.clone());
-        let sections = self.store.get().ui.home_sections.clone();
+        let settings = self.store.get();
+        let limits = browse::next_up_limits(&settings.ui);
         let reported = self.reported.clone();
         let serial = self.home_sync.is_none().then_some(self.home_serial);
         self.loading = true;
@@ -1004,7 +1005,7 @@ impl Desktop {
             if let Some(reported) = reported {
                 let _ = reported.recv_timeout(REPORT_WAIT);
             }
-            let result = page.load(&client, offset, &sections, |content| {
+            let result = page.load(&client, offset, &settings.ui, |content| {
                 if cached {
                     !tx.is_disconnected()
                 } else {
@@ -1064,6 +1065,14 @@ impl Desktop {
                                     && let Some(item) = &app.content.item
                                 {
                                     app.selected_source = app.last_played.version(item);
+                                }
+                                // The profile had other limits than this computer.
+                                if done
+                                    && app.page == Page::Home
+                                    && browse::next_up_limits(&app.store.get().ui) != limits
+                                {
+                                    app.reload(cx);
+                                    return;
                                 }
                                 if done && app.page == Page::Admin("Libraries") {
                                     app.library_scan(false, cx);

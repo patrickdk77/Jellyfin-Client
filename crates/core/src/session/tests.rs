@@ -1139,7 +1139,7 @@ fn demo_server_answers_every_read() {
         check!("latest", client.latest(&view.id, 3), list);
     }
     check!("resume", client.resume("Video", 3), list);
-    check!("next up", client.next_up(None, 3), list);
+    check!("next up", client.next_up(None, 3, &[]), list);
     check!("genres", client.genres(&some), page);
     check!("music genres", client.music_genres(&some), page);
     check!("studios", client.studios(&some), page);

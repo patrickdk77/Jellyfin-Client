@@ -375,7 +375,7 @@ impl Client {
         Ok(self.get::<ItemsPage>("UserItems/Resume", &query)?.items)
     }
 
-    pub fn next_up(&self, series_id: Option<&str>, limit: usize) -> Result<Vec<Item>> {
+    pub fn next_up(&self, series_id: Option<&str>, limit: usize, more: &[(String, String)]) -> Result<Vec<Item>> {
         let (user, limit) = (self.user_id()?, limit.to_string());
         let mut query = vec![
             ("userId", user.as_str()),
@@ -384,6 +384,7 @@ impl Client {
             ("enableTotalRecordCount", "false"),
         ];
         query.extend(series_id.map(|id| ("seriesId", id)));
+        query.extend(more.iter().map(|(key, value)| (key.as_str(), value.as_str())));
         Ok(self.get::<ItemsPage>("Shows/NextUp", &query)?.items)
     }
 
