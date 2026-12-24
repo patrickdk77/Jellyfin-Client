@@ -6,6 +6,7 @@ def releaseVersion = (file('../Cargo.toml').text =~ /(?m)^version = "([0-9.]+)"/
 def parts = releaseVersion.tokenize('.').collect { it.toInteger() }
 assert parts[1] < 1000 && parts[2] < 1000
 def abis = (findProperty('abis') ?: 'arm64-v8a,armeabi-v7a').tokenize(',')
+if (hasProperty('abis')) base.archivesName = "${rootProject.name}-${abis.join('-')}"
 
 android {
     namespace 'io.github.thororen1234.jellyfin'
