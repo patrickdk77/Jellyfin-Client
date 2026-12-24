@@ -14,6 +14,7 @@ struct FakePlayer {
     listeners: Mutex<Vec<Sender<Event>>>,
     segments: Mutex<Vec<Segment>>,
     subtitles: Mutex<Vec<TrackChoice>>,
+    second_subtitles: Mutex<Vec<TrackChoice>>,
 }
 
 impl FakePlayer {
@@ -55,6 +56,10 @@ impl Backend for FakePlayer {
 
     fn select_subtitle(&self, track: TrackChoice) {
         self.subtitles.lock().unwrap().push(track);
+    }
+
+    fn select_second_subtitle(&self, track: TrackChoice) {
+        self.second_subtitles.lock().unwrap().push(track);
     }
 
     fn set_segments(&self, segments: Vec<Segment>) {
@@ -360,6 +365,74 @@ fn the_sleep_timer_stops_after_the_current_entry() {
     s.player.emit(Event::Ended { id: 2 });
     assert!(s.events.iter().any(|event| matches!(event, SessionEvent::Stopped)));
     assert_eq!(s.loads(), 2);
+}
+
+#[test]
+fn a_second_subtitle_stays_for_the_next_episode() {
+    let last = Arc::new(LastPlayed::default());
+    let s = setup_after(last, |line, text| {
+        let answered = answer(line, text);
+        let text_stream = |index: i32| format!(r#""Index":{index},"IsTextSubtitleStream":true,"#);
+        if line.contains("/PlaybackInfo") {
+            let (_, body) = answered.split_once("\r\n\r\n").unwrap();
+            let body = body
+                .replace(r#""Index":2,"#, &format!(r#"{}"Language":"ger","#, text_stream(2)))
+                .replace(r#""Index":3,"#, &format!(r#"{}"Language":"eng","#, text_stream(3)));
+            return reply("200 OK", &body);
+        }
+        answered
+    });
+    s.session
+        .play(vec![episode("e1"), episode("e2")], 0, PlayOptions::default());
+    until("first", || s.loads() == 1);
+    let second = || s.player.second_subtitles.lock().unwrap().clone();
+    let load = |id, url: Option<String>| {
+        let mut state = s.player.state.lock().unwrap();
+        state.loaded = true;
+        state.tracks = Arc::new(Vec::from_iter(url.map(|url| Track {
+            id: 7,
+            kind: "sub".into(),
+            external_filename: url,
+            ..Default::default()
+        })));
+        drop(state);
+        s.player.emit(Event::Loaded { id });
+    };
+    load(1, None);
+    s.session.select_subtitle(2);
+    until("one", || s.session.now_playing().unwrap().subtitle_stream_index == 2);
+    let offered: Vec<_> = s
+        .session
+        .now_playing()
+        .unwrap()
+        .second_subtitles()
+        .map(|s| s.index)
+        .collect();
+    assert_eq!(offered, [3]);
+    s.session.select_second_subtitle(3);
+    until("chosen", || second() == [TrackChoice::Off]);
+    let file = |at: usize| s.player.loads.lock().unwrap()[at].subtitle_files[0].url.clone();
+    load(1, Some(file(0)));
+    until("shown", || second().last() == Some(&TrackChoice::Id(7)));
+    s.player.emit(Event::TracksChanged);
+
+    s.player.emit(Event::Ended { id: 1 });
+    until("next", || s.loads() == 2);
+    assert_eq!(second(), [TrackChoice::Off, TrackChoice::Id(7), TrackChoice::Off]);
+    until("kept", || {
+        s.session
+            .now_playing()
+            .is_some_and(|now| now.second_subtitle_index == 3)
+    });
+    load(2, Some(file(1)));
+    until("shown again", || {
+        second().len() == 4 && second()[3] == TrackChoice::Id(7)
+    });
+
+    s.session.select_subtitle(3);
+    until("moved", || second().len() == 5 && second()[4] == TrackChoice::Off);
+    let now = s.session.now_playing().unwrap();
+    assert_eq!((now.subtitle_stream_index, now.second_subtitle_index), (3, NO_SUBTITLE));
 }
 
 #[test]
