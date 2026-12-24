@@ -6386,6 +6386,8 @@ impl Window {
             let hit = frame.hit_test(position);
             hit.ids.iter().take(hit.hover_hitbox_count).any(|hit| *hit == id)
         };
+        // Everything scrolled out of view shares a few containers, and a hit test looks at every hitbox.
+        let mut containers: SmallVec<[(Bounds<Pixels>, bool); 4]> = SmallVec::new();
         frame
             .hitboxes
             .iter()
@@ -6398,9 +6400,17 @@ impl Window {
                     while let Some(parent) = &outer.parent {
                         outer = parent;
                     }
-                    frame.hitboxes.iter().any(|other| {
-                        other.bounds == outer.bounds && uncovered(other.id, outer.bounds.center())
-                    })
+                    let bounds = outer.bounds;
+                    let known = containers.iter().find(|(known, _)| *known == bounds);
+                    if let Some((_, reachable)) = known {
+                        *reachable
+                    } else {
+                        let reachable = frame.hitboxes.iter().any(|other| {
+                            other.bounds == bounds && uncovered(other.id, bounds.center())
+                        });
+                        containers.push((bounds, reachable));
+                        reachable
+                    }
                 } else {
                     uncovered(hitbox.id, visible.center())
                 };

@@ -15,6 +15,8 @@ use jfc_core::store::{
 
 use gpui_kit::assets::IconName;
 
+/// How far outside the window cards are built and their pictures loaded, in rems.
+const NEARBY: f32 = 19.;
 const SHORTCUTS: &[(&str, IconName, Placement)] = &[
     ("Home", IconName::House, Placement::Text),
     ("Favorites", IconName::Star, Placement::Text),
@@ -102,6 +104,29 @@ fn brand(window: &mut Window, cx: &mut App, name: &str) -> Div {
         .child(div().min_w_0().truncate().child(name.to_owned()))
         .text_lg()
         .font_weight(FontWeight::SEMIBOLD)
+}
+
+/// Builds its content only for the visible part of the window and what is close to it, because a page can have
+/// hundreds of cards. The content learns whether it is visible.
+fn near(build: impl FnOnce(bool, &mut App) -> AnyElement + 'static) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let view = Bounds::new(Point::default(), window.viewport_size());
+            if !view.dilate(window.rem_size() * NEARBY).intersects(&bounds) {
+                return None;
+            }
+            let is_visible = view.intersects(&bounds) && window.content_mask().bounds.intersects(&bounds);
+            let mut content = build(is_visible, cx);
+            content.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+            Some(content)
+        },
+        |_, content, window, cx| {
+            if let Some(mut content) = content {
+                content.paint(window, cx);
+            }
+        },
+    )
+    .size_full()
 }
 
 impl Desktop {
@@ -297,7 +322,7 @@ impl Desktop {
                             let viewport = Bounds::new(Point::default(), window.viewport_size());
                             if viewport.intersects(&bounds) && window.content_mask().bounds.intersects(&bounds) {
                                 requests.borrow_mut().visible.push(url);
-                            } else if viewport.dilate(window.rem_size() * 19.).intersects(&bounds) {
+                            } else if viewport.dilate(window.rem_size() * NEARBY).intersects(&bounds) {
                                 requests.borrow_mut().nearby.push(url);
                             }
                         },
@@ -1973,7 +1998,14 @@ impl Desktop {
                     _ => None,
                 };
                 let image_width = if square && list { 72. } else { image_width };
-                let picture = self.picture(item, wide, Some((index, n, cx)));
+                let app = cx.weak_entity();
+                let picture = near(move |is_visible, cx| {
+                    let picture = app.update(cx, |app, cx| {
+                        let item = app.content.rows.get(index)?.1.get(n)?.clone();
+                        Some(app.picture(&item, wide, is_visible.then_some((index, n, cx))))
+                    });
+                    picture.ok().flatten().unwrap_or_else(div).into_any_element()
+                });
                 let path = if wide {
                     "card overflowBackdropCard"
                 } else {
