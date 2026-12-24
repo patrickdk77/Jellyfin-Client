@@ -65,12 +65,30 @@ use styles::Styles;
 
 type SavedWindow = jfc_core::store::WindowBounds;
 
+/// How many pages behind this one stay complete, so that going back shows them at once.
+const KEPT_PAGES: usize = 8;
 const REPORT_WAIT: Duration = Duration::from_secs(5);
 const SETTINGS_DELAY: Duration = Duration::from_secs(1);
 const RENAME_WAIT: Duration = Duration::from_secs(2);
 const BOUNDS_WAIT: Duration = Duration::from_millis(300);
 const MIN_WIDTH: f32 = 620.;
 const MIN_HEIGHT: f32 = 460.;
+
+/// A page in the history.
+struct Visited {
+    page: Page,
+    offset: usize,
+    view: Option<View>,
+}
+
+/// What a page shows, and where the user was on it.
+#[derive(Default)]
+struct View {
+    content: Content,
+    shelves: Vec<ScrollHandle>,
+    scroll: ScrollHandle,
+    aimed: Point<Pixels>,
+}
 
 fn follow_monitor(window: &Window, settings: &Settings) {
     let monitor = Some(settings.playback.fullscreen_monitor.clone());
@@ -174,7 +192,13 @@ struct Desktop {
     section: SettingsSection,
     audio_devices: Vec<AudioDevice>,
     page: Page,
-    history: Vec<(Page, usize)>,
+    history: Vec<Visited>,
+    /// How far the page is scrolled.
+    scroll: ScrollHandle,
+    /// Where the selection goes on a page that the user comes back to.
+    aim_at: Option<Point<Pixels>>,
+    /// Where the selection was when a video started.
+    left_at: Point<Pixels>,
     offset: usize,
     last_played: Arc<LastPlayed>,
     selected_source: Option<String>,
@@ -380,7 +404,8 @@ impl Desktop {
                             if video.minimized {
                                 cx.notify();
                             } else {
-                                app.reload(cx);
+                                app.aimed = app.left_at;
+                                app.refresh(cx);
                                 if let Page::Details(id) = &app.page {
                                     app.selected_source = video.versions.remove(id);
                                 }
@@ -511,6 +536,9 @@ impl Desktop {
             audio_devices: Vec::new(),
             page: Page::Home,
             history: vec![],
+            scroll: ScrollHandle::new(),
+            aim_at: None,
+            left_at: Default::default(),
             offset: 0,
             last_played: Default::default(),
             selected_source: None,
@@ -913,7 +941,15 @@ impl Desktop {
         if page == Page::Home {
             self.history.clear()
         } else if self.page != page {
-            self.history.push((self.page.clone(), self.offset))
+            let view = self.take_view();
+            self.history.push(Visited {
+                page: self.page.clone(),
+                offset: self.offset,
+                view,
+            });
+            if let Some(old) = self.history.len().checked_sub(KEPT_PAGES + 1) {
+                self.history[old].view = None;
+            }
         }
         self.page = page;
         self.offset = 0;
@@ -923,10 +959,42 @@ impl Desktop {
     fn back(&mut self, cx: &mut Context<Self>) {
         self.close_photos(cx);
         self.close_reader(cx);
-        let (page, offset) = self.history.pop().unwrap_or((Page::Home, 0));
-        self.page = self.with_view(page.clone());
-        self.offset = if self.page == page { offset } else { 0 };
-        self.reload(cx);
+        let last = self.history.pop().unwrap_or(Visited {
+            page: Page::Home,
+            offset: 0,
+            view: None,
+        });
+        self.page = self.with_view(last.page.clone());
+        let is_same = self.page == last.page;
+        self.offset = if is_same { last.offset } else { 0 };
+        self.load(last.view.filter(|_| is_same), cx);
+    }
+
+    /// Takes the finished page away, to show it again later.
+    fn take_view(&mut self) -> Option<View> {
+        let is_list = matches!(
+            self.page,
+            Page::Home
+                | Page::Favorites
+                | Page::Playlists
+                | Page::Library(..)
+                | Page::Details(_)
+                | Page::Extras(..)
+                | Page::Search(_)
+        );
+        let is_empty = self.content.rows.is_empty() && self.content.item.is_none();
+        (is_list && !is_empty && !self.loading).then(|| View {
+            content: std::mem::take(&mut self.content),
+            shelves: std::mem::take(&mut self.shelves),
+            scroll: std::mem::take(&mut self.scroll),
+            aimed: self.aimed,
+        })
+    }
+
+    /// Asks the server for the page again and shows what is there until the answer comes.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let view = self.take_view();
+        self.load(view, cx);
     }
 
     fn open(&mut self, id: String, cx: &mut Context<Self>) {
@@ -988,6 +1056,10 @@ impl Desktop {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.load(None, cx);
+    }
+
+    fn load(&mut self, view: Option<View>, cx: &mut Context<Self>) {
         self.selected_items.clear();
         self.media_dialog = None;
         if self.client.is_none() {
@@ -1023,8 +1095,14 @@ impl Desktop {
         }
         self.queued_art.drain();
         self.requests = Default::default();
-        self.shelves.clear();
-        self.content = Content::default();
+        let is_shown = view.is_some();
+        self.aim_at = view.as_ref().map(|view| view.aimed).filter(|_| self.steer);
+        View {
+            content: self.content,
+            shelves: self.shelves,
+            scroll: self.scroll,
+            ..
+        } = view.unwrap_or_default();
         self.notice.clear();
         self.loading = false;
         cx.notify();
@@ -1052,16 +1130,23 @@ impl Desktop {
             return;
         }
         let offset = self.offset;
-        let home = (page == Page::Home).then(|| self.cache_dir.clone());
+        if let Some(item) = self.content.item.clone() {
+            self.opened(&item, cx);
+        }
+        let dir = self.cache_dir.clone();
         let settings = self.store.get();
         let limits = browse::next_up_limits(&settings.ui);
         let reported = self.reported.clone();
         let serial = self.home_sync.is_none().then_some(self.home_serial);
-        self.loading = true;
+        self.loading = !is_shown;
         let (tx, rx) = flume::unbounded();
         std::thread::spawn(move || {
-            let snapshot = home.as_ref().and_then(|dir| cache::home(dir));
-            let cached = snapshot.is_some();
+            let snapshot = if is_shown {
+                None
+            } else {
+                cache::page(&dir, &page, offset)
+            };
+            let cached = is_shown || snapshot.is_some();
             if let Some(content) = snapshot
                 && tx.send((Ok(content), false)).is_err()
             {
@@ -1080,10 +1165,8 @@ impl Desktop {
             if tx.is_disconnected() {
                 return;
             }
-            if let Some(dir) = home
-                && let Ok(content) = &result
-            {
-                cache::save_home(&dir, content);
+            if let Ok(content) = &result {
+                cache::save_page(&dir, &page, offset, content);
             }
             let _ = tx.send((result, true));
         });
@@ -1091,7 +1174,7 @@ impl Desktop {
             while let Ok((result, done)) = rx.recv_async().await {
                 if this
                     .update(cx, |app, cx| {
-                        app.loading = !done && app.page != Page::Home;
+                        app.loading = !done && !cache::keeps(&app.page) && !is_shown;
                         match result {
                             Ok(content) => {
                                 if serial == Some(app.home_serial)
@@ -1120,10 +1203,7 @@ impl Desktop {
                                 if app.content.item.is_none()
                                     && let Some(item) = &content.item
                                 {
-                                    app.plugins.engine.post(Event::ItemView {
-                                        item: (*item.raw).clone(),
-                                    });
-                                    app.play_theme(item, cx);
+                                    app.opened(item, cx);
                                 }
                                 app.content = content;
                                 if app.selected_source.is_none()
@@ -1153,6 +1233,13 @@ impl Desktop {
                 }
             }
         }));
+    }
+
+    fn opened(&mut self, item: &Item, cx: &mut Context<Self>) {
+        self.plugins.engine.post(Event::ItemView {
+            item: (*item.raw).clone(),
+        });
+        self.play_theme(item, cx);
     }
 
     fn keep_home(&mut self, mut profile: browse::Profile) {
@@ -1422,7 +1509,10 @@ impl Desktop {
         self.close_reader(cx);
         if self.video.is_none() {
             match Video::new(window, self.store.clone(), cx) {
-                Ok(video) => self.video = Some(video),
+                Ok(video) => {
+                    self.video = Some(video);
+                    self.left_at = self.aimed;
+                }
                 Err(err) => {
                     self.notice = err;
                     cx.notify();

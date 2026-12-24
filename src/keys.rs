@@ -194,6 +194,9 @@ impl Desktop {
         if is_busy || !(self.steer || is_tv()) {
             return;
         }
+        if let Some(position) = self.aim_at.take() {
+            return self.point_at(position, window, cx);
+        }
         if self.current(window).is_some() {
             if !std::mem::replace(&mut self.steer, true) {
                 cx.notify();
@@ -240,17 +243,22 @@ impl Desktop {
         self.steer = true;
         if let Some(target) = target {
             let position = reveal(&target, window);
-            self.aimed = position;
-            window.defer(cx, move |window, cx| {
-                window.dispatch_event(
-                    PlatformInput::MouseMove(MouseMoveEvent {
-                        position,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            });
+            self.point_at(position, window, cx);
         }
+        cx.notify();
+    }
+
+    fn point_at(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.aimed = position;
+        window.defer(cx, move |window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        });
         cx.notify();
     }
 

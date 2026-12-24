@@ -1459,6 +1459,7 @@ impl Desktop {
             .id(("body", self.generation.load(std::sync::atomic::Ordering::Relaxed)))
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .restrict_scroll_to_axis()
             .px(margin(window.rem_size() * 2., TV_SIDE))
             .pb_8();

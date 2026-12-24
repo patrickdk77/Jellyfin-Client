@@ -795,7 +795,7 @@ impl Desktop {
                                 move |client| client.delete_items(&ids),
                                 move |app, (), cx| {
                                     let gone = |page: &Page| matches!(page, Page::Details(id) if deleted.contains(id));
-                                    app.history.retain(|(page, _)| !gone(page));
+                                    app.history.retain(|visited| !gone(&visited.page));
                                     if gone(&app.page) {
                                         app.back(cx);
                                     } else if app.page == page {
