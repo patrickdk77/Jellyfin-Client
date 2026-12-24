@@ -119,7 +119,7 @@ modules:
         version=$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' Cargo.toml | head -1)
         sed -i "s/@version@/$version/; s/@date@/$(date -I)/" installer/io.github.thororen1234.jellyfin-client.metainfo.xml
       - install -Dm644 -t /app/share/metainfo installer/io.github.thororen1234.jellyfin-client.metainfo.xml
-      - install -Dm644 assets/jellyfin.png /app/share/icons/hicolor/512x512/apps/jellyfin-client.png
+      - install -Dm644 assets/kasafin.png /app/share/icons/hicolor/512x512/apps/jellyfin-client.png
       - install -Dm644 -t /app/share/licenses/io.github.thororen1234.jellyfin-client LICENSE
     sources:
       - type: dir

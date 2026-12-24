@@ -1,6 +1,6 @@
 # Desktop and Android releases
 
-The [release workflow](../.github/workflows/windows.yml) builds an NSIS installer for x64 and one for arm64. The installer includes libmpv and installs in `%LOCALAPPDATA%\Programs\Jellyfin Client`. It adds a Start menu shortcut and an entry in Installed apps. Uninstall leaves the profile in place.
+The [release workflow](../.github/workflows/windows.yml) builds an NSIS installer for x64 and one for arm64. The installer includes libmpv and installs in `%LOCALAPPDATA%\Programs\Kasafin`. It adds a Start menu shortcut and an entry in Installed apps. Uninstall leaves the profile in place.
 
 ## Signing setup
 
@@ -24,7 +24,9 @@ Keep the same signing key across releases. Installed clients trust the public ke
 
 Set the package version in the root Cargo.toml, update Cargo.lock and commit both. Push the commit and a matching stable tag such as `v0.1.0`. The workflow runs the tests, builds the installer, signs it with the version in the trusted comment and verifies the resulting files before publishing a GitHub release. Manual runs on a branch build a test artifact without publishing.
 
-At startup the Windows app checks [latest.json](https://github.com/thororen1234/Jellyfin-Client/releases/latest/download/latest.json) and the Linux app checks `latest-linux.json` next to it. The arm64 builds check `latest-arm64.json` and `latest-linux-arm64.json`. Linux only checks when it runs from the installed Debian package. Release assets must be publicly readable. A newer stable version shows a download arrow in the header. The download is verified before the arrow changes to restart and install. On Windows the installer waits for the old process to exit and relaunches the client. On Linux pkexec asks for the password, apt installs the package and the client restarts.
+Publish the first Kasafin update from `thororen1234/Jellyfin-Client` before renaming the repository to `thororen1234/Kasafin`. The Windows and Debian downloads take their names from the repository. Older clients require the original URLs and filenames. Give users time to install this release before publishing the next one under the new name.
+
+Kasafin checks `thororen1234/Kasafin` first. If the manifest returns 404, it checks `thororen1234/Jellyfin-Client`. The Windows app checks `latest.json` and the Linux app checks `latest-linux.json` next to it. The arm64 builds check `latest-arm64.json` and `latest-linux-arm64.json`. Linux only checks when it runs from the installed Debian package. Release assets must be publicly readable. A newer stable version shows a download arrow in the header. The download is verified before the arrow changes to restart and install. On Windows the installer waits for the old process to exit and relaunches the client. On Linux pkexec asks for the password, apt installs the package and the client restarts.
 
 ## Local package
 
@@ -90,7 +92,7 @@ Then start it with `flatpak run io.github.thororen1234.jellyfin-client`. The run
 
 ## Android
 
-The same tag publishes two signed APKs alongside the Windows files, `JellyfinClient-release.apk` for ARM and `JellyfinClient-x86_64-release.apk` for Intel and AMD. Android reads its version from Cargo.toml. The version code reserves three digits each for minor and patch. A manual branch run produces the same two as debug APKs with a separate application ID.
+The same tag publishes two signed APKs alongside the Windows files, `Kasafin-release.apk` for ARM and `Kasafin-x86_64-release.apk` for Intel and AMD. Android reads its version from Cargo.toml. The version code reserves three digits each for minor and patch. A manual branch run produces the same two as debug APKs with a separate application ID.
 
 Both APKs have the same application ID, key and version code. Android installs the file it is given and never looks for the other one. A device refuses an APK without libraries for its processor. An Intel device that can also run ARM apps takes either file, and one replaces the other without losing the settings.
 

@@ -30,7 +30,8 @@ if ((Get-FileHash $archive).Hash -ne $hash) {
 }
 7z e $archive "-o$work" -y libmpv-2.dll
 Copy-Item LICENSE,target/release/jellyfin-client.exe $work
-$name = "Jellyfin-Client-$version-$setup-setup.exe"
+$repository = $env:GITHUB_REPOSITORY ?? 'thororen1234/Kasafin'
+$name = "$($repository.Split('/')[-1])-$version-$setup-setup.exe"
 $file = Join-Path $out $name
 & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" /V2 "/DVERSION=$version" "/DPAYLOAD=$work" "/DOUTPUT=$file" installer/windows.nsi
 if ($Sign) {
@@ -41,7 +42,7 @@ if ($Sign) {
         platforms = @{
             "windows-$arch" = @{
                 signature = (Get-Content "$file.sig" -Raw).Trim()
-                url = "https://github.com/thororen1234/Jellyfin-Client/releases/download/v$version/$name"
+                url = "https://github.com/$repository/releases/download/v$version/$name"
             }
         }
     } | ConvertTo-Json -Depth 4 | Set-Content "$out/$manifest" -Encoding utf8NoBOM

@@ -1,6 +1,6 @@
 use super::*;
 
-const ICON: &[u8] = include_bytes!("../assets/jellyfin.png");
+const ICON: &[u8] = include_bytes!("../assets/kasafin.png");
 
 pub(super) enum Event {
     Show,
@@ -51,7 +51,7 @@ impl Tray {
         let play = MenuItem::new("Play", false, None);
         let exit = MenuItem::new("Exit", true, None);
         let icon = TrayIconBuilder::new()
-            .with_tooltip("Jellyfin Client")
+            .with_tooltip("Kasafin")
             .with_icon(Icon::from_rgba(image.into_rgba8().into_raw(), side, side)?)
             .with_menu(Box::new(Menu::with_items(&[&show, &play, &exit])?))
             .with_menu_on_left_click(cfg!(target_os = "macos"))
@@ -119,7 +119,7 @@ impl ksni::Tray for Item {
     }
 
     fn title(&self) -> String {
-        "Jellyfin Client".into()
+        "Kasafin".into()
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
   <id>io.github.thororen1234.jellyfin-client</id>
-  <name>Jellyfin Client</name>
+  <name>Kasafin</name>
   <summary>Watch and listen to your Jellyfin server</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>

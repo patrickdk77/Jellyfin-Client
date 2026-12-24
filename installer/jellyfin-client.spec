@@ -19,7 +19,7 @@
 Name:           jellyfin-client
 Version:        %{app_version}
 Release:        1%{?dist}
-Summary:        Native Jellyfin client with local themes and plugins
+Summary:        Kasafin, a native Jellyfin client with local themes and plugins
 License:        GPL-3.0-only AND GPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-2-Clause AND ISC AND MIT AND MPL-1.1 AND CC-BY-SA-4.0
 URL:            https://github.com/thororen1234/Jellyfin-Client
 Source0:        %{name}-%{version}.tar.gz
@@ -119,8 +119,8 @@ install -Dm755 target/release/%{name} %{buildroot}%{private}/%{name}
 install -Dm755 media/lib/libmpv.so.2 %{buildroot}%{private}/libmpv.so.2
 mkdir -p %{buildroot}%{_bindir}
 ln -s ../%{_lib}/%{name}/%{name} %{buildroot}%{_bindir}/%{name}
-install -Dm644 assets/jellyfin.png %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/%{name}.png
-install -Dm644 assets/jellyfin.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/%{name}.svg
+install -Dm644 assets/kasafin.png %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/%{name}.png
+install -Dm644 assets/kasafin.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/%{name}.svg
 desktop-file-install --dir %{buildroot}%{_datadir}/applications installer/%{name}.desktop
 install -Dm644 mpv-%{mpv}/LICENSE.GPL licenses/mpv-GPL-2.0
 install -Dm644 ffmpeg-%{ffmpeg}/COPYING.LGPLv2.1 licenses/ffmpeg-LGPL-2.1

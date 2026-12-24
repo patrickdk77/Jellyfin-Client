@@ -172,7 +172,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           version=${GITHUB_REF_NAME#v}
-          name=Jellyfin-Client-$version-$(dpkg --print-architecture).deb
+          name=${GITHUB_REPOSITORY##*/}-$version-$(dpkg --print-architecture).deb
           pnpm dlx @tauri-apps/cli@2.13.1 signer sign --app-version "$version" "target/dist/$name"
           jq -n --arg version "$version" --arg platform "linux-$(uname -m)" --rawfile signature "target/dist/$name.sig" \
             --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/$name" \
@@ -256,7 +256,7 @@ jobs:
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           manifest-path: installer/io.github.thororen1234.jellyfin-client.yml
-          bundle: Jellyfin-Client-${{ steps.crates.outputs.version }}-${{ matrix.arch }}.flatpak
+          bundle: Kasafin-${{ steps.crates.outputs.version }}-${{ matrix.arch }}.flatpak
           arch: ${{ matrix.arch }}
           branch: stable
 

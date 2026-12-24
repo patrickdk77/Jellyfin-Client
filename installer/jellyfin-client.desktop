@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Jellyfin Client
+Name=Kasafin
 Exec=jellyfin-client
 Icon=jellyfin-client
 Categories=AudioVideo;Player;

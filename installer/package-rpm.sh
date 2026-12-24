@@ -14,4 +14,4 @@ tar czf "$top/SOURCES/jellyfin-client-$version.tar.gz" --exclude=./target --excl
 spectool --get-files --directory "$top/SOURCES" --define "app_version $version" "$spec"
 rpmbuild -bb --define "_topdir $top" --define "app_version $version" "$spec"
 built=$(rpm --eval "$top/RPMS/$arch/jellyfin-client-$version-1%{?dist}.$arch.rpm")
-install -m644 "$built" "target/dist/Jellyfin-Client-$version-$system-$arch.rpm"
+install -m644 "$built" "target/dist/Kasafin-$version-$system-$arch.rpm"

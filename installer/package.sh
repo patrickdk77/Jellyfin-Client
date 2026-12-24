@@ -21,8 +21,8 @@ Linux)
     install -m644 "$stage"/mpv/usr/lib/*/libmpv.so.2 "$private/libmpv.so.2"
     install -Dm644 "$stage/mpv/usr/share/doc/libmpv2/copyright" "$stage/usr/share/doc/jellyfin-client/libmpv-copyright"
     rm -rf "$stage/mpv" "$stage"/libmpv2_*.deb
-    install -Dm644 assets/jellyfin.png "$stage/usr/share/icons/hicolor/512x512/apps/jellyfin-client.png"
-    install -Dm644 assets/jellyfin.svg "$stage/usr/share/icons/hicolor/scalable/apps/jellyfin-client.svg"
+    install -Dm644 assets/kasafin.png "$stage/usr/share/icons/hicolor/512x512/apps/jellyfin-client.png"
+    install -Dm644 assets/kasafin.svg "$stage/usr/share/icons/hicolor/scalable/apps/jellyfin-client.svg"
     install -Dm644 LICENSE "$stage/usr/share/doc/jellyfin-client/copyright"
     install -Dm644 installer/jellyfin-client.desktop "$stage/usr/share/applications/jellyfin-client.desktop"
     mkdir -p "$stage/DEBIAN"
@@ -32,10 +32,11 @@ Version: $version
 Architecture: $arch
 Maintainer: thororen <thororen1234@users.noreply.github.com>
 Depends: $depends, libxkbcommon-x11-0, libwayland-client0, libfontconfig1, libvulkan1, libxcb1, libx11-xcb1, libxcb-randr0, libxcb-xinput0, libxcb-xfixes0, libudev1, pkexec
-Description: Native Jellyfin client with local themes and plugins
+Description: Kasafin, a native Jellyfin client with local themes and plugins
 EOF
     chmod 755 "$stage"
-    dpkg-deb --root-owner-group --build "$stage" "target/dist/Jellyfin-Client-$version-$arch.deb"
+    repository=${GITHUB_REPOSITORY:-thororen1234/Kasafin}
+    dpkg-deb --root-owner-group --build "$stage" "target/dist/${repository##*/}-$version-$arch.deb"
     ;;
 Darwin)
     arch=${1:-$(uname -m)}
@@ -43,10 +44,10 @@ Darwin)
         binary=target/aarch64-apple-darwin/release/jellyfin-client
     fi
     lipo "$binary" -verify_arch "$arch"
-    app="$stage/Jellyfin Client.app"
+    app="$stage/Kasafin.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$binary" "$app/Contents/MacOS/"
-    cp assets/jellyfin.icns assets/jellyfin.svg LICENSE "$app/Contents/Resources/"
+    cp assets/kasafin.icns assets/kasafin.svg LICENSE "$app/Contents/Resources/"
     curl -fsSL --retry 3 https://github.com/iina/iina/releases/download/v1.5.2/IINA.v1.5.2.dmg -o "$stage/iina.dmg"
     echo "59f72c0ce3d70f929ced4e4343124705db55fb2aa1acf46d7c8dd1e5b7134b17  $stage/iina.dmg" | shasum -a 256 -c -
     frameworks="$app/Contents/Frameworks"
@@ -72,8 +73,8 @@ Darwin)
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>jellyfin-client</string>
 <key>CFBundleIdentifier</key><string>io.github.thororen1234.jellyfin-client</string>
-<key>CFBundleIconFile</key><string>jellyfin.icns</string>
-<key>CFBundleName</key><string>Jellyfin Client</string>
+<key>CFBundleIconFile</key><string>kasafin.icns</string>
+<key>CFBundleName</key><string>Kasafin</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>
@@ -84,7 +85,7 @@ EOF
     plutil -lint "$app/Contents/Info.plist"
     codesign --force --sign - "$app"
     codesign --verify --strict "$app"
-    ditto -c -k --keepParent "$app" "target/dist/Jellyfin-Client-$version-macOS-$arch.zip"
+    ditto -c -k --keepParent "$app" "target/dist/Kasafin-$version-macOS-$arch.zip"
     ;;
 *) exit 1 ;;
 esac

@@ -68,7 +68,7 @@ pub(super) fn stay_awake(display: bool) -> Awake {
             .display(display)
             .idle(true)
             .reason("Playing media")
-            .app_name("Jellyfin Client")
+            .app_name("Kasafin")
             .app_reverse_domain("io.github.thororen1234.jellyfin-client");
         let _guard = options.create().or_else(|_| options.display(false).create());
         let _ = rx.recv();
@@ -364,7 +364,7 @@ impl Video {
         let player = Arc::new(player);
         let (tx, control_events) = flume::unbounded();
         let controls = MediaControls::new(PlatformConfig {
-            display_name: "Jellyfin Client",
+            display_name: "Kasafin",
             dbus_name: "jellyfin-client",
             #[cfg(windows)]
             hwnd: Some(surface.top.cast()),
@@ -670,8 +670,8 @@ impl Video {
                                 let art = match url {
                                     Some(url) if cover.is_some() => super::cache::artwork_path(&cache, &url),
                                     _ => {
-                                        let path = cache.join("jellyfin.png");
-                                        let _ = super::cache::write(&path, include_bytes!("../assets/jellyfin.png"));
+                                        let path = cache.join("kasafin.png");
+                                        let _ = super::cache::write(&path, include_bytes!("../assets/kasafin.png"));
                                         path
                                     }
                                 };

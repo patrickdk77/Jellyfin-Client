@@ -25,7 +25,8 @@ const TARGET: (&str, &str, &str) = ("latest-linux-arm64.json", "linux-aarch64", 
 #[cfg(target_os = "linux")]
 pub const INSTALLED: &str = "/usr/lib/jellyfin-client/jellyfin-client";
 
-const RELEASES: &str = "https://github.com/thororen1234/Jellyfin-Client/releases";
+const RELEASES: &str = "https://github.com/thororen1234/Kasafin/releases";
+const LEGACY_RELEASES: &str = "https://github.com/thororen1234/Jellyfin-Client/releases";
 pub const KEY: Option<&str> = option_env!("JFC_UPDATE_PUBLIC_KEY");
 
 #[derive(Clone)]
@@ -50,13 +51,14 @@ impl Update {
         if std::env::current_exe()? != std::path::Path::new(INSTALLED) {
             return Ok(None);
         }
-        let data = agent()
-            .get(format!("{RELEASES}/latest/download/{}", TARGET.0))
-            .call()?
-            .body_mut()
-            .with_config()
-            .limit(64 * 1024)
-            .read_to_vec()?;
+        let agent = agent();
+        let mut response = match agent.get(format!("{RELEASES}/latest/download/{}", TARGET.0)).call() {
+            Err(ureq::Error::StatusCode(404)) => agent
+                .get(format!("{LEGACY_RELEASES}/latest/download/{}", TARGET.0))
+                .call()?,
+            result => result?,
+        };
+        let data = response.body_mut().with_config().limit(64 * 1024).read_to_vec()?;
         let update = Self::parse(&data)?;
         Ok((update.version > Version::parse(env!("CARGO_PKG_VERSION"))?).then_some(update))
     }
@@ -65,13 +67,16 @@ impl Update {
         let manifest: serde_json::Value = serde_json::from_slice(data)?;
         let version = Version::parse(manifest["version"].as_str().ok_or("Missing version")?)?;
         let platform = &manifest["platforms"][TARGET.1];
-        let url = format!("{RELEASES}/download/v{version}/Jellyfin-Client-{version}-{}", TARGET.2);
-        if platform["url"] != url || !version.pre.is_empty() || !version.build.is_empty() {
+        let url = platform["url"].as_str().ok_or("Missing URL")?;
+        let suffix = format!("{version}-{}", TARGET.2);
+        let current = format!("{RELEASES}/download/v{version}/Kasafin-{suffix}");
+        let legacy = format!("{LEGACY_RELEASES}/download/v{version}/Jellyfin-Client-{suffix}");
+        if (url != current && url != legacy) || !version.pre.is_empty() || !version.build.is_empty() {
             return Err("Invalid release".into());
         }
         Ok(Self {
             version,
-            url,
+            url: url.to_owned(),
             signature: platform["signature"].as_str().ok_or("Missing signature")?.into(),
         })
     }
@@ -153,6 +158,27 @@ impl Installer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn releases_before_and_after_the_rename() {
+        for (repo, file, valid) in [
+            ("Jellyfin-Client", "Jellyfin-Client-1.2.3", true),
+            ("Kasafin", "Kasafin-1.2.3", true),
+            ("Other", "Kasafin-1.2.3", false),
+            ("Kasafin", "Kasafin-1.2.4", false),
+            ("Kasafin", "other", false),
+        ] {
+            let url = format!(
+                "https://github.com/thororen1234/{repo}/releases/download/v1.2.3/{file}-{}",
+                TARGET.2
+            );
+            let manifest = serde_json::json!({
+                "version": "1.2.3",
+                "platforms": { (TARGET.1): { "url": url, "signature": "test" } }
+            });
+            assert_eq!(Update::parse(manifest.to_string().as_bytes()).is_ok(), valid, "{url}");
+        }
+    }
 
     #[test]
     #[ignore = "requires a signed release"]

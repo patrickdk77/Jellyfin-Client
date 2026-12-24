@@ -1,6 +1,6 @@
 # Install, update and remove
 
-Every file is on the [Releases](https://github.com/thororen1234/Jellyfin-Client/releases/latest) page. libmpv and its decoders are included, so you need no other player.
+Every file is on the [Releases](https://github.com/thororen1234/Jellyfin-Client/releases/latest) page. libmpv and its decoders are included, so you need no other player. The first Kasafin release still uses the `Jellyfin-Client-` prefix for Windows and Debian.
 
 | System | File ends in | Section |
 | --- | --- | --- |
@@ -10,10 +10,10 @@ Every file is on the [Releases](https://github.com/thororen1234/Jellyfin-Client/
 | Fedora 44 or later | `-fedora-x86_64.rpm`, `-fedora-aarch64.rpm` | [Fedora](#fedora-rocky-linux-almalinux-and-rhel) |
 | Rocky Linux, AlmaLinux and RHEL 9 or later | `-el-x86_64.rpm`, `-el-aarch64.rpm` | [Enterprise Linux](#fedora-rocky-linux-almalinux-and-rhel) |
 | macOS 12 or later | `-macOS-arm64.zip`, `-macOS-x86_64.zip` | [macOS](#macos) |
-| Android 8 or later, phones and tablets | `JellyfinClient-release.apk` | [Android](#android-phones-and-tablets) |
-| Android TV and Google TV 8 or later | `JellyfinClient-release.apk` | [Android TV](#android-tv-and-google-tv) |
-| Chromebooks with Intel or AMD | `JellyfinClient-x86_64-release.apk` | [Chromebooks](#chromebooks) |
-| Fire TV with Fire OS 7 or later (alpha) | `JellyfinClient-release.apk` | [Fire TV](#fire-tv-alpha) |
+| Android 8 or later, phones and tablets | `Kasafin-release.apk` | [Android](#android-phones-and-tablets) |
+| Android TV and Google TV 8 or later | `Kasafin-release.apk` | [Android TV](#android-tv-and-google-tv) |
+| Chromebooks with Intel or AMD | `Kasafin-x86_64-release.apk` | [Chromebooks](#chromebooks) |
+| Fire TV with Fire OS 7 or later (alpha) | `Kasafin-release.apk` | [Fire TV](#fire-tv-alpha) |
 
 `x64`, `amd64` and `x86_64` all mean a processor from Intel or AMD. `arm64` and `aarch64` mean ARM.
 
@@ -29,7 +29,7 @@ Run the setup file. It installs for your account only and needs no administrator
 ## Ubuntu 24.04 and Linux Mint 22
 
 ```sh
-sudo apt install ./Jellyfin-Client-*-amd64.deb
+sudo apt install ./Kasafin-*-amd64.deb
 ```
 
 - **Update.** An arrow in the header of the app offers the new version. Or install the new file the same way.
@@ -42,7 +42,7 @@ The package needs the FFmpeg of Ubuntu 24.04. It does not install on Ubuntu 26.0
 Take the file with `fedora` in its name for Fedora and the one with `el` for the others.
 
 ```sh
-sudo dnf install ./Jellyfin-Client-*.rpm
+sudo dnf install ./Kasafin-*.rpm
 ```
 
 The package needs neither EPEL nor RPM Fusion. It is not signed, and Fedora says so with a warning.
@@ -65,7 +65,7 @@ The [Flatpak](#other-linux-and-steamos-flatpak) is another way. It brings its ow
 On a Steam Deck switch to desktop mode first and open Konsole. Other distributions may have to [install Flatpak](https://flatpak.org/setup/) once.
 
 ```sh
-flatpak install --user ./Jellyfin-Client-*.flatpak
+flatpak install --user ./Kasafin-*.flatpak
 ```
 
 Flatpak offers to add Flathub if it is missing. From there it gets the runtime with the decoders. If no other app has brought it yet, that is up to 850 MB to download and 2 GB on the disk.
@@ -77,31 +77,31 @@ The app reaches your Downloads folder and the folders you pick in the dialog. A 
 
 ## macOS
 
-Unpack the ZIP and move Jellyfin Client to Applications. `arm64` is for Macs with an M chip, `x86_64` for Intel. Apple has not checked the app, so macOS blocks the first start. Open System Settings, Privacy & Security, scroll down and choose Open Anyway.
+Unpack the ZIP and move Kasafin to Applications. `arm64` is for Macs with an M chip, `x86_64` for Intel. Apple has not checked the app, so macOS blocks the first start. Open System Settings, Privacy & Security, scroll down and choose Open Anyway.
 
 - **Update.** Replace the app with the new one. The app does not look for new versions here.
 - **Remove.** Move the app to the Trash. Your settings stay in `~/.config/jellyfin-client`.
 
 ## Android phones and tablets
 
-Open `JellyfinClient-release.apk` on the device. Android asks once whether the browser may install apps.
+Open `Kasafin-release.apk` on the device. Android asks once whether the browser may install apps.
 
 - **Update.** Open the new file. It installs over the old version and keeps your settings.
 - **Remove.** Like every other app. This also removes the settings.
 
-If Android says that the app is not compatible, the device has an Intel or AMD processor. Take `JellyfinClient-x86_64-release.apk`.
+If Android says that the app is not compatible, the device has an Intel or AMD processor. Take `Kasafin-x86_64-release.apk`.
 
 ## Android TV and Google TV
 
 The easy way is an app like Downloader from the TV's store. Allow it to install unknown apps, and give it this address:
 
-`https://github.com/thororen1234/Jellyfin-Client/releases/latest/download/JellyfinClient-release.apk`
+`https://github.com/thororen1234/Jellyfin-Client/releases/latest/download/Kasafin-release.apk`
 
 The other way is a computer with [adb](https://developer.android.com/tools/adb). In the settings of the TV open System, About and press the entry for the build seven times. Then turn on USB or network debugging in the new developer options.
 
 ```sh
 adb connect <address of the TV>
-adb install -r JellyfinClient-release.apk
+adb install -r Kasafin-release.apk
 ```
 
 - **Update.** The same way with the new file. Your settings stay.
@@ -114,10 +114,10 @@ A Chromebook needs its Linux environment to install an app that is not in the Pl
 ```sh
 sudo apt install adb
 adb connect arc
-adb install -r JellyfinClient-x86_64-release.apk
+adb install -r Kasafin-x86_64-release.apk
 ```
 
-For a Chromebook with an ARM processor take `JellyfinClient-release.apk`.
+For a Chromebook with an ARM processor take `Kasafin-release.apk`.
 
 - **Update.** The last command again with the new file.
 - **Remove.** Right-click the app and uninstall it.
@@ -130,7 +130,7 @@ In the settings open My Fire TV, Developer options and turn on ADB debugging. Th
 
 ```sh
 adb connect <address of the Fire TV>:5555
-adb install -r JellyfinClient-release.apk
+adb install -r Kasafin-release.apk
 ```
 
 - **Update.** The last command again with the new file.

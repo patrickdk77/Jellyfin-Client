@@ -26,7 +26,7 @@ pub use models::*;
 pub use relay::Relay;
 pub use socket::*;
 
-pub(crate) const USER_AGENT: &str = "jellyfin-client";
+pub(crate) const USER_AGENT: &str = "kasafin";
 const MAX_REDIRECTS: usize = 5;
 const MAX_BODY: u64 = 128 << 20;
 
@@ -317,7 +317,7 @@ impl Client {
             .map(|s| format!(", Token=\"{}\"", header_safe(&s.token)))
             .unwrap_or_default();
         format!(
-            "MediaBrowser Client=\"Jellyfin Client\", Device=\"{device_name}\", DeviceId=\"{device_id}\", Version=\"{version}\"{token}"
+            "MediaBrowser Client=\"Kasafin\", Device=\"{device_name}\", DeviceId=\"{device_id}\", Version=\"{version}\"{token}"
         )
     }
 

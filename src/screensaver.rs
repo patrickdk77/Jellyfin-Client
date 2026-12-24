@@ -461,7 +461,7 @@ struct Logo {
 
 impl Logo {
     fn load(svg: SvgRenderer) -> Option<Self> {
-        let logo = include_bytes!("../assets/jellyfin.svg").to_vec();
+        let logo = include_bytes!("../assets/kasafin.svg").to_vec();
         let logo = Image::from_bytes(ImageFormat::Svg, logo);
         Some(Self {
             picture: Picture {

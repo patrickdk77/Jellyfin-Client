@@ -1688,8 +1688,8 @@ pub fn run(app: Application) {
             WindowOptions {
                 app_id: Some("jellyfin-client".into()),
                 icon: Some(Arc::new(
-                    ::image::load_from_memory(include_bytes!("../assets/jellyfin.png"))
-                        .expect("Jellyfin icon")
+                    ::image::load_from_memory(include_bytes!("../assets/kasafin.png"))
+                        .expect("Kasafin icon")
                         .into_rgba8(),
                 )),
                 window_bounds: Some(bounds),
@@ -1700,7 +1700,7 @@ pub fn run(app: Application) {
                     WindowBackgroundAppearance::Opaque
                 },
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Jellyfin Client".into()),
+                    title: Some("Kasafin".into()),
                     ..Default::default()
                 }),
                 ..Default::default()

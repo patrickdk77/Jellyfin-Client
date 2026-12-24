@@ -1,4 +1,4 @@
-# Jellyfin Client
+# <img src="assets/kasafin.png" width="48" alt=""> Kasafin
 
 A native [Jellyfin](https://jellyfin.org) client for Windows, Linux, macOS, Android and Android TV, built with Rust, GPUI and libmpv. Themes and plugins run in the client, so they work with any server.
 
@@ -6,19 +6,19 @@ It works with a gamepad, on a TV also with a remote. The buttons can be changed 
 
 ## Install
 
-Download the latest version from [Releases](https://github.com/thororen1234/Jellyfin-Client/releases/latest).
+Download the latest version from [Releases](https://github.com/thororen1234/Jellyfin-Client/releases/latest). The first Kasafin release still uses the `Jellyfin-Client-` prefix for Windows and Debian.
 
 | System | File ends in | How |
 | --- | --- | --- |
 | Windows 10 or later | `-x64-setup.exe` or `-arm64-setup.exe` | Run it. The app offers updates |
-| Ubuntu 24.04, Linux Mint 22 | `-amd64.deb` or `-arm64.deb` | `sudo apt install ./Jellyfin-Client-*.deb`. The app offers updates |
-| Fedora 44 or later | `-fedora-x86_64.rpm` or `-fedora-aarch64.rpm` | `sudo dnf install ./Jellyfin-Client-*.rpm` |
-| Rocky Linux, AlmaLinux and RHEL 9 or later | `-el-x86_64.rpm` or `-el-aarch64.rpm` | `sudo dnf install ./Jellyfin-Client-*.rpm` |
-| Newer Ubuntu and Mint, Debian, SteamOS, other Linux | `-x86_64.flatpak` or `-aarch64.flatpak` | `flatpak install --user ./Jellyfin-Client-*.flatpak` |
+| Ubuntu 24.04, Linux Mint 22 | `-amd64.deb` or `-arm64.deb` | `sudo apt install ./Kasafin-*.deb`. The app offers updates |
+| Fedora 44 or later | `-fedora-x86_64.rpm` or `-fedora-aarch64.rpm` | `sudo dnf install ./Kasafin-*.rpm` |
+| Rocky Linux, AlmaLinux and RHEL 9 or later | `-el-x86_64.rpm` or `-el-aarch64.rpm` | `sudo dnf install ./Kasafin-*.rpm` |
+| Newer Ubuntu and Mint, Debian, SteamOS, other Linux | `-x86_64.flatpak` or `-aarch64.flatpak` | `flatpak install --user ./Kasafin-*.flatpak` |
 | macOS 12 or later | `-macOS-arm64.zip` or `-macOS-x86_64.zip` | Move it to Applications, then allow it under Privacy & Security |
-| Android and Android TV 8 or later | `JellyfinClient-release.apk` | Open it on the device, or use `adb install` |
-| Chromebooks with Intel or AMD | `JellyfinClient-x86_64-release.apk` | `adb install` |
-| Fire TV with Fire OS 7 or later, alpha | `JellyfinClient-release.apk` | `adb install` |
+| Android and Android TV 8 or later | `Kasafin-release.apk` | Open it on the device, or use `adb install` |
+| Chromebooks with Intel or AMD | `Kasafin-x86_64-release.apk` | `adb install` |
+| Fire TV with Fire OS 7 or later, alpha | `Kasafin-release.apk` | `adb install` |
 
 libmpv is included. [The install guide](docs/install.md) has every step for each system, how to update and remove the app, what does not work, and what was tested.
 
@@ -87,4 +87,4 @@ Account tokens and plugin secrets are encrypted on Windows. On Linux and macOS t
 
 ## License
 
-[GPL-3.0](LICENSE). The [Jellyfin icon](https://github.com/jellyfin/jellyfin-ux/blob/69a2b7b1237732a134dd501ff55b9404cf2d1601/branding/SVG/icon-transparent.svg) and its conversions in this repository are by the Jellyfin contributors, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+[GPL-3.0](LICENSE).

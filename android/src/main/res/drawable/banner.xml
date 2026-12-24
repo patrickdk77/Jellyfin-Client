@@ -3,5 +3,5 @@
         <shape><solid android:color="#101010"/></shape>
     </item>
     <item android:left="28dp" android:width="84dp" android:height="84dp" android:gravity="left|center_vertical" android:drawable="@drawable/logo"/>
-    <item android:left="125dp" android:width="167dp" android:height="28dp" android:gravity="left|center_vertical" android:drawable="@drawable/name"/>
+    <item android:left="122dp" android:width="171.5dp" android:height="31.5dp" android:gravity="left|center_vertical" android:drawable="@drawable/name"/>
 </layer-list>

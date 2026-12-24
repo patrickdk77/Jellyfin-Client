@@ -89,11 +89,11 @@ fn brand(window: &mut Window, cx: &mut App, name: &str) -> Div {
     let logo = window.use_keyed_state(("brand", side as usize), cx, move |_, cx| {
         let renderer = cx.svg_renderer();
         let svg = renderer
-            .parse_svg(include_bytes!("../assets/jellyfin.svg"))
-            .expect("Jellyfin SVG");
+            .parse_svg(include_bytes!("../assets/kasafin.svg"))
+            .expect("Kasafin SVG");
         renderer
             .render_parsed(&svg, SvgSize::ExactSize(size(DevicePixels(side), DevicePixels(side))))
-            .expect("Jellyfin icon")
+            .expect("Kasafin icon")
     });
     div()
         .flex()
@@ -2305,7 +2305,7 @@ impl Render for Desktop {
                                 .active()
                                 .map(|s| s.name.trim())
                                 .filter(|n| !n.is_empty())
-                                .unwrap_or("Jellyfin"),
+                                .unwrap_or("Kasafin"),
                         )
                         .id("brand-home")
                         .cursor_pointer()
@@ -2597,13 +2597,13 @@ impl Render for Desktop {
                 );
             }
             let content = if self.client.is_none() {
-                let mut form = div().flex().flex_col().w(rems(22.1875)).max_w_full().gap_4().child(
-                    div()
-                        .flex()
-                        .justify_center()
-                        .mb_5()
-                        .child(brand(window, cx, "Jellyfin")),
-                );
+                let mut form = div()
+                    .flex()
+                    .flex_col()
+                    .w(rems(22.1875))
+                    .max_w_full()
+                    .gap_4()
+                    .child(div().flex().justify_center().mb_5().child(brand(window, cx, "Kasafin")));
                 let saved = &self.store.get().servers;
                 for (i, server) in saved.iter().enumerate().filter(|_| self.reset.is_none()) {
                     let server = server.clone();

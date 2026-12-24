@@ -453,9 +453,9 @@ fn header_names_the_device() {
         client.public_users().unwrap();
         let request = log.lock().unwrap().pop().unwrap();
         assert!(request.contains(&format!(
-            r#"MediaBrowser Client="Jellyfin Client", Device="{sent}", DeviceId="device", Version="{version}", Token="{TOKEN}""#
+            r#"MediaBrowser Client="Kasafin", Device="{sent}", DeviceId="device", Version="{version}", Token="{TOKEN}""#
         )));
-        assert!(request.to_ascii_lowercase().contains("user-agent: jellyfin-client"));
+        assert!(request.to_ascii_lowercase().contains("user-agent: kasafin"));
     }
 }
 

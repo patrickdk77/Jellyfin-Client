@@ -3,14 +3,15 @@ Unicode true
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
 
-Name "Jellyfin Client"
+Name "Kasafin"
 OutFile "${OUTPUT}"
-InstallDir "$LOCALAPPDATA\Programs\Jellyfin Client"
+InstallDir "$LOCALAPPDATA\Programs\Kasafin"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\JellyfinClient"
-!define MUI_ICON "..\assets\jellyfin.ico"
-!define MUI_UNICON "..\assets\jellyfin.ico"
+InstallDirRegKey HKCU "${UNINSTALL}" "UninstallString"
+!define MUI_ICON "..\assets\kasafin.ico"
+!define MUI_UNICON "..\assets\kasafin.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\jellyfin-client.exe"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -29,7 +30,7 @@ Function .onInit
       System::Call 'kernel32::WaitForSingleObject(p r1, i 30000) i.r2'
       System::Call 'kernel32::CloseHandle(p r1)'
       ${If} $2 != 0
-        MessageBox MB_ICONSTOP "Close Jellyfin Client and run the installer again."
+        MessageBox MB_ICONSTOP "Close Kasafin and run the installer again."
         Abort
       ${EndIf}
     ${EndIf}
@@ -42,8 +43,9 @@ Section
   File "${PAYLOAD}\libmpv-2.dll"
   File "${PAYLOAD}\LICENSE"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\Jellyfin Client.lnk" "$INSTDIR\jellyfin-client.exe"
-  WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Jellyfin Client"
+  Delete "$SMPROGRAMS\Jellyfin Client.lnk"
+  CreateShortcut "$SMPROGRAMS\Kasafin.lnk" "$INSTDIR\jellyfin-client.exe"
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Kasafin"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\jellyfin-client.exe"
   WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -59,7 +61,7 @@ Section "Uninstall"
   Delete "$INSTDIR\libmpv-2.dll"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\Uninstall.exe"
-  Delete "$SMPROGRAMS\Jellyfin Client.lnk"
+  Delete "$SMPROGRAMS\Kasafin.lnk"
   DeleteRegKey HKCU "${UNINSTALL}"
   RMDir "$INSTDIR"
 SectionEnd
