@@ -6,7 +6,7 @@ mod cache;
 #[cfg(windows)]
 mod display;
 mod egg;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(mobile))]
 mod gamepad;
 mod guide;
 mod images;
@@ -26,14 +26,16 @@ mod subtitles;
 mod syncplay;
 #[cfg(windows)]
 mod taskbar;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(mobile))]
 mod tray;
 mod ui;
 #[cfg(any(windows, target_os = "linux"))]
 mod update;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(mobile))]
 mod window;
 
+#[cfg(target_os = "android")]
+use android as mobile;
 use browse::{Content, Page};
 use gpui_kit::{
     component::{
@@ -50,6 +52,8 @@ use jfc_core::{
     store::{Secret, Server, Settings, Store},
 };
 use jfc_plugins::Event;
+#[cfg(mobile)]
+use mobile::is_tv;
 use player::Video;
 use plugins::Plugins;
 use std::{
@@ -202,11 +206,11 @@ struct Desktop {
     screensaver: screensaver::Screensaver,
     #[cfg(windows)]
     taskbar: Option<Option<taskbar::Taskbar>>,
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(mobile))]
     on_top: bool,
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(mobile))]
     tray: Option<tray::Tray>,
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(mobile))]
     hidden: Option<tray::Hidden>,
 }
 
@@ -385,7 +389,7 @@ impl Desktop {
                         }
                         app.sync_events(window, cx);
                         app.remember_window(window);
-                        #[cfg(not(target_os = "android"))]
+                        #[cfg(not(mobile))]
                         app.tray_tick(window, cx);
                         app.screensaver_tick(window, cx);
                         app.theme_tick(window, cx);
@@ -488,9 +492,9 @@ impl Desktop {
             device_name,
             rename: None,
             focus: cx.focus_handle(),
-            #[cfg(target_os = "android")]
+            #[cfg(mobile)]
             steer: is_tv(),
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(mobile))]
             steer: false,
             aimed: Default::default(),
             binding: None,
@@ -536,14 +540,14 @@ impl Desktop {
             screensaver: screensaver::Screensaver::new(),
             #[cfg(windows)]
             taskbar: None,
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(mobile))]
             on_top: false,
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(mobile))]
             tray: None,
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(mobile))]
             hidden: None,
         };
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(mobile))]
         {
             let this = cx.weak_entity();
             window.on_window_should_close(cx, move |window, cx| {
@@ -551,7 +555,7 @@ impl Desktop {
                     .unwrap_or(true)
             });
         }
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         if is_tv() {
             let this = cx.weak_entity();
             let leave = move |visibility: WindowVisibility, _: &mut Window, cx: &mut App| {
@@ -569,13 +573,13 @@ impl Desktop {
         cx.intercept_keystrokes(move |event, window, cx| {
             let key = screensaver::Input::Key(event.keystroke.key.clone());
             let _held_back = screensaver::input(&this, key, window, cx);
-            #[cfg(target_os = "android")]
+            #[cfg(mobile)]
             if !_held_back {
                 let _ = this.update(cx, |app, cx| app.press(&event.keystroke.key, true, window, cx));
             }
         })
         .detach();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(mobile))]
         {
             let pressed = gamepad::listen();
             cx.spawn_in(window, async move |this, cx| {
@@ -835,7 +839,7 @@ impl Desktop {
     }
 
     fn remember_window(&mut self, window: &Window) {
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(mobile))]
         if self.hidden.is_some() {
             return;
         }
@@ -853,7 +857,7 @@ impl Desktop {
             self.bounds = None;
             return;
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(mobile))]
         if self.on_top != self.store.get().ui.always_on_top {
             self.on_top = !self.on_top;
             window::stay_on_top(window, self.on_top);
@@ -1541,19 +1545,7 @@ fn first_bounds(saved: Option<SavedWindow>, displays: &[Bounds<Pixels>], keep_pl
     })
 }
 
-/// Android TV reports the UI mode of a television. Amazon names the feature of Fire TV as the way to tell.
-#[cfg(target_os = "android")]
-fn is_tv() -> bool {
-    use android_activity::ndk::configuration::UiModeType;
-    use gpui_mobile::android::jni;
-    static IS_TV: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        jni::android_app().is_some_and(|app| app.config().ui_mode_type() == UiModeType::Television)
-            || jni::has_system_feature("amazon.hardware.fire_tv")
-    });
-    *IS_TV
-}
-
-#[cfg(not(target_os = "android"))]
+#[cfg(not(mobile))]
 fn is_tv() -> bool {
     false
 }
@@ -1576,7 +1568,7 @@ fn clear_bottom(bar: Div) -> Div {
 }
 
 pub fn run(app: Application) {
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(mobile))]
     if jfc_core::store::data_dir().is_ok_and(|dir| tray::show_running(&dir)) {
         return;
     }
@@ -1585,10 +1577,10 @@ pub fn run(app: Application) {
     app.with_assets(ClientAssets).run(|cx| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         let is_new = jfc_core::store::data_dir().is_ok_and(|dir| !dir.join("settings.json").exists());
         let store = Store::open().expect("Open settings");
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         if is_new && is_tv() {
             store.update(|s| s.ui.scale = 115);
         }

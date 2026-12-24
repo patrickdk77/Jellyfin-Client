@@ -24,7 +24,7 @@ pub(super) const ACTIONS: [(&str, &[&str]); 15] = [
 ];
 
 /// The desktop has the keyboard for the rest.
-pub(super) const KEYS: &str = if cfg!(target_os = "android") { "Keys" } else { "Gamepad" };
+pub(super) const KEYS: &str = if cfg!(mobile) { "Keys" } else { "Gamepad" };
 
 fn action(keys: &BTreeMap<String, String>, key: &str) -> Option<&'static str> {
     ACTIONS
@@ -540,7 +540,7 @@ impl Desktop {
             .child(div().text_2xl().mb_3().child(KEYS))
             .children(ACTIONS.map(|(name, _)| {
                 let mut keys = bound(&settings.ui.keys, name);
-                keys.retain(|key| cfg!(target_os = "android") || key.starts_with("gamepad"));
+                keys.retain(|key| cfg!(mobile) || key.starts_with("gamepad"));
                 div()
                     .id(name)
                     .flex()

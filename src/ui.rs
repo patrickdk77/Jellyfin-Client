@@ -2112,7 +2112,7 @@ impl Desktop {
                     "sectionTitle",
                 ),
             );
-            if !cfg!(target_os = "android") && shelf && items.len() > cols as usize {
+            if !cfg!(mobile) && shelf && items.len() > cols as usize {
                 for (id, glyph, direction) in [("previous", "\u{e76b}", 1.), ("next", "\u{e76c}", -1.)] {
                     let handle = self.shelves[index].clone();
                     heading = heading.child(icon(id, glyph).h_8().on_click(cx.listener(move |_, _, _, cx| {
@@ -3794,7 +3794,7 @@ impl Render for Desktop {
                             Keys => panel.child(self.key_settings(cx)),
                             Display => {
                                 let panel = panel.child(div().text_2xl().mb_3().child("Display"));
-                                #[cfg(not(target_os = "android"))]
+                                #[cfg(not(mobile))]
                                 let panel = panel.when(super::window::can_control(window), |d| {
                                     d.child(
                                         Self::media_selector(

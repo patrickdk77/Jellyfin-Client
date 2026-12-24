@@ -434,7 +434,7 @@ impl Desktop {
                         )
                         .child(control("download", IconName::Download, "Download"))
                         .child(control("info", IconName::Info, "Details"))
-                        .when(!cfg!(target_os = "android"), |d| {
+                        .when(!cfg!(mobile), |d| {
                             d.child(if window.is_fullscreen() {
                                 control("f11", IconName::Minimize, "Exit fullscreen")
                             } else {

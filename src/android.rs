@@ -1,7 +1,9 @@
-use android_activity::AndroidApp;
+use android_activity::ndk::configuration::UiModeType;
+use android_activity::{AndroidApp, WindowManagerFlags};
 use gpui_kit::Application;
 use gpui_mobile::android::jni;
 use std::ffi::{c_int, c_void};
+use std::sync::LazyLock;
 
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
@@ -35,4 +37,30 @@ fn android_main(app: AndroidApp) {
     }
     let platform = jni::shared_platform().expect("the platform was just set up");
     super::run(Application::with_platform(platform.into_rc()));
+}
+
+/// Android TV reports the UI mode of a television. Amazon names the feature of Fire TV as the way to tell.
+pub(super) fn is_tv() -> bool {
+    static IS_TV: LazyLock<bool> = LazyLock::new(|| {
+        jni::android_app().is_some_and(|app| app.config().ui_mode_type() == UiModeType::Television)
+            || jni::has_system_feature("amazon.hardware.fire_tv")
+    });
+    *IS_TV
+}
+
+pub(super) struct Awake;
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        if let Some(app) = jni::android_app() {
+            app.set_window_flags(WindowManagerFlags::empty(), WindowManagerFlags::KEEP_SCREEN_ON);
+        }
+    }
+}
+
+pub(super) fn stay_awake(_: bool) -> Awake {
+    if let Some(app) = jni::android_app() {
+        app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
+    }
+    Awake
 }

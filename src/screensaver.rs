@@ -927,9 +927,9 @@ impl Desktop {
     pub(super) fn screensaver_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.store.get();
         let ui = &settings.ui;
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(mobile))]
         let hidden = self.hidden.is_some();
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         let hidden = false;
         let player = self.video.as_ref().map(|video| {
             // Between two entries of the queue the player still has the state of the last one.
