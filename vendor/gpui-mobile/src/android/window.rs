@@ -1959,7 +1959,8 @@ impl PlatformWindow for AndroidPlatformWindow {
     }
 
     fn is_subpixel_rendering_supported(&self) -> bool {
-        self.window.supports_subpixel_aa()
+        // Subpixel text leaves the alpha of the window as it is, so it would fade above a video on another layer.
+        false
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
