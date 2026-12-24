@@ -2210,6 +2210,7 @@ impl Video {
             self.button("Quality", IconName::SlidersHorizontal, format!("Quality: {label}"), cx)
         });
         let settings = self.store.get();
+        let has_chapters = self.chapters().len() > 1;
         let row = div()
             .flex()
             .flex_wrap()
@@ -2217,6 +2218,9 @@ impl Video {
             .px_3()
             .pb_3()
             .child(self.button("previous", IconName::SkipBack, "Previous", cx))
+            .when(has_chapters, |d| {
+                d.child(self.button("pagedown", IconName::ChevronFirst, "Previous chapter", cx))
+            })
             .child(self.button(
                 "space",
                 if state.paused { IconName::Play } else { IconName::Pause },
@@ -2235,6 +2239,9 @@ impl Video {
                 format!("Forward {} seconds", settings.playback.seek_forward),
                 cx,
             ))
+            .when(has_chapters, |d| {
+                d.child(self.button("pageup", IconName::ChevronLast, "Next chapter", cx))
+            })
             .child(self.button("next", IconName::SkipForward, "Next", cx))
             .child(
                 div()
