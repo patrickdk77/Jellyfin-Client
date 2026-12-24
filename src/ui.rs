@@ -3708,6 +3708,14 @@ impl Render for Desktop {
                                 });
                                 panel
                                     .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(div().text_sm().opacity(0.8).child("Device name"))
+                                            .child(div().w(px(240.)).child(Input::new(&self.device_name))),
+                                    )
+                                    .child(
                                         Self::media_selector(
                                             "Screensaver",
                                             vec![

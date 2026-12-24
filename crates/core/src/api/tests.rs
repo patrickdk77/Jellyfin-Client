@@ -439,15 +439,24 @@ fn redirects_inside_the_server_are_followed_with_the_token() {
 }
 
 #[test]
-fn header_names_no_computer_or_user() {
+fn header_names_the_device() {
     let (base, log) = fake_server(|_, _| reply("200 OK", "[]"));
-    signed_in(&base).public_users().unwrap();
-    let request = log.lock().unwrap()[0].clone();
+    let client = signed_in(&base);
     let version = env!("CARGO_PKG_VERSION");
-    assert!(request.contains(&format!(
-        r#"MediaBrowser Client="Jellyfin Client", Device="Desktop", DeviceId="device", Version="{version}", Token="{TOKEN}""#
-    )));
-    assert!(request.to_ascii_lowercase().contains("user-agent: jellyfin-client"));
+    let computer = header_safe(&COMPUTER_NAME);
+    for (name, sent) in [
+        ("", computer.as_str()),
+        (" Büro \"PC\" ", "B%C3%BCro%20%22PC%22"),
+        ("  ", &computer),
+    ] {
+        client.set_device_name(name);
+        client.public_users().unwrap();
+        let request = log.lock().unwrap().pop().unwrap();
+        assert!(request.contains(&format!(
+            r#"MediaBrowser Client="Jellyfin Client", Device="{sent}", DeviceId="device", Version="{version}", Token="{TOKEN}""#
+        )));
+        assert!(request.to_ascii_lowercase().contains("user-agent: jellyfin-client"));
+    }
 }
 
 #[test]

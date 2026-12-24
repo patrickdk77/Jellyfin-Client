@@ -32,6 +32,24 @@ const MAX_BODY: u64 = 128 << 20;
 pub(crate) static CRYPTO: LazyLock<Arc<rustls::crypto::CryptoProvider>> =
     LazyLock::new(|| Arc::new(rustls::crypto::ring::default_provider()));
 
+pub static COMPUTER_NAME: LazyLock<String> = LazyLock::new(|| {
+    #[cfg(target_os = "android")]
+    let name = std::process::Command::new("getprop")
+        .arg("ro.product.model")
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .unwrap_or_default();
+    #[cfg(not(target_os = "android"))]
+    let name = {
+        let name = gethostname::gethostname().to_string_lossy().into_owned();
+        name.split('.').next().unwrap_or_default().to_owned()
+    };
+    if name.is_empty() || name == "localhost" {
+        return "Desktop".to_owned();
+    }
+    name
+});
+
 pub fn find_servers(target: &str, wait: Duration) -> std::io::Result<Vec<FoundServer>> {
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     socket.set_broadcast(true)?;
@@ -133,6 +151,7 @@ struct Inner {
     agent: Agent,
     base: Url,
     device_id: String,
+    device_name: ArcSwapOption<String>,
     session: ArcSwapOption<Session>,
     collections: ArcSwapOption<CollectionIndex>,
     // An edit reads the whole object and sends it back. Two at once would undo each other.
@@ -210,6 +229,7 @@ impl Client {
                 agent,
                 base,
                 device_id: device_id.to_owned(),
+                device_name: ArcSwapOption::empty(),
                 session: ArcSwapOption::empty(),
                 collections: ArcSwapOption::empty(),
                 editing: Mutex::new(()),
@@ -264,6 +284,12 @@ impl Client {
         &self.inner.device_id
     }
 
+    pub fn set_device_name(&self, name: &str) {
+        let name = name.trim();
+        let name = (!name.is_empty()).then(|| Arc::new(name.to_owned()));
+        self.inner.device_name.store(name);
+    }
+
     pub fn session(&self) -> Option<Arc<Session>> {
         self.inner.session.load_full()
     }
@@ -279,13 +305,15 @@ impl Client {
 
     pub(crate) fn authorization(&self) -> String {
         let device_id = header_safe(&self.inner.device_id);
+        let device_name = self.inner.device_name.load();
+        let device_name = header_safe(device_name.as_deref().unwrap_or(&COMPUTER_NAME));
         let version = env!("CARGO_PKG_VERSION");
         let token = self
             .session()
             .map(|s| format!(", Token=\"{}\"", header_safe(&s.token)))
             .unwrap_or_default();
         format!(
-            "MediaBrowser Client=\"Jellyfin Client\", Device=\"Desktop\", DeviceId=\"{device_id}\", Version=\"{version}\"{token}"
+            "MediaBrowser Client=\"Jellyfin Client\", Device=\"{device_name}\", DeviceId=\"{device_id}\", Version=\"{version}\"{token}"
         )
     }
 

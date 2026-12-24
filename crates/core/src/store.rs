@@ -64,8 +64,9 @@ pub const APP_SETTINGS: [&str; 26] = [
     "reader_font_size",
 ];
 /// Settings that stay on this computer.
-pub const LOCAL_SETTINGS: [&str; 28] = [
+pub const LOCAL_SETTINGS: [&str; 29] = [
     "device_id",
+    "device_name",
     "servers",
     "active_server",
     "themes",
@@ -99,6 +100,7 @@ pub const LOCAL_SETTINGS: [&str; 28] = [
 #[serde(default)]
 pub struct Settings {
     pub device_id: String,
+    pub device_name: String,
     pub servers: Vec<Server>,
     pub active_server: Option<String>,
     pub themes: ThemeSettings,

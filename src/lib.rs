@@ -62,6 +62,7 @@ type SavedWindow = jfc_core::store::WindowBounds;
 
 const REPORT_WAIT: Duration = Duration::from_secs(5);
 const SETTINGS_DELAY: Duration = Duration::from_secs(1);
+const RENAME_WAIT: Duration = Duration::from_secs(2);
 const BOUNDS_WAIT: Duration = Duration::from_millis(300);
 const MIN_WIDTH: f32 = 620.;
 const MIN_HEIGHT: f32 = 460.;
@@ -138,6 +139,8 @@ struct Desktop {
     password: Entity<InputState>,
     search: Entity<InputState>,
     episode_lines: [Entity<InputState>; 2],
+    device_name: Entity<InputState>,
+    rename: Option<Task<()>>,
     focus: FocusHandle,
     steer: bool,
     #[cfg(any(target_os = "android", test))]
@@ -221,6 +224,32 @@ impl Desktop {
             .detach();
             input
         });
+        let device_name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(jfc_core::api::COMPUTER_NAME.as_str())
+                .default_value(settings.device_name.clone())
+        });
+        cx.subscribe(&device_name, |app, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let name = input.read(cx).value().trim().to_owned();
+                if let Some(client) = &app.client {
+                    client.set_device_name(&name);
+                }
+                app.store.update(|s| s.device_name = name);
+                // The server shows a new name only after the old connection is gone.
+                if app.video.is_none() && app.group.is_none() {
+                    app.remote = None;
+                    app.rename = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(RENAME_WAIT).await;
+                        let _ = this.update(cx, |app, _| {
+                            let remote = app.store.get().playback.remote_control;
+                            app.remote = app.client.clone().filter(|_| remote).map(remote::Remote::new);
+                        });
+                    }));
+                }
+            }
+        })
+        .detach();
         cx.subscribe_in(&password, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 if this.reset.is_some() {
@@ -438,6 +467,8 @@ impl Desktop {
             password,
             search,
             episode_lines,
+            device_name,
+            rename: None,
             focus: cx.focus_handle(),
             steer: false,
             #[cfg(any(target_os = "android", test))]
@@ -547,12 +578,13 @@ impl Desktop {
             cx.notify();
             return;
         }
-        let device = self.store.get().device_id.clone();
+        let settings = self.store.get();
         self.loading = true;
         self.notice.clear();
         cx.notify();
         let task = cx.background_spawn(async move {
-            let (client, _) = Client::connect(&address, &device)?;
+            let (client, _) = Client::connect(&address, &settings.device_id)?;
+            client.set_device_name(&settings.device_name);
             let answer = client.forgot_password(&user)?;
             jfc_core::api::Result::Ok((client, answer))
         });
@@ -646,7 +678,7 @@ impl Desktop {
         let user = self.username.read(cx).value().to_string();
         let password = self.password.read(cx).value().to_string();
         self.password.update(cx, |input, cx| input.set_value("", window, cx));
-        let device = self.store.get().device_id.clone();
+        let settings = self.store.get();
         self.loading = true;
         self.notice.clear();
         cx.notify();
@@ -655,7 +687,8 @@ impl Desktop {
         self.quick_url = None;
         let task = cx.background_spawn(async move {
             if let Some(server) = saved {
-                let client = Client::new(&server.address, &device)?;
+                let client = Client::new(&server.address, &settings.device_id)?;
+                client.set_device_name(&settings.device_name);
                 let user = client.restore(Session {
                     user_id: server.user_id.clone(),
                     user_name: server.user_name.clone(),
@@ -664,7 +697,8 @@ impl Desktop {
                 let avatar = client.user_image_url(&user);
                 return jfc_core::api::Result::Ok((client, server, avatar, user.policy));
             }
-            let (client, info) = Client::connect(&address, &device)?;
+            let (client, info) = Client::connect(&address, &settings.device_id)?;
+            client.set_device_name(&settings.device_name);
             let user = if quick {
                 use jfc_core::api::Error;
                 if !client.quick_connect_enabled()? {
