@@ -1,7 +1,7 @@
 use jfc_core::api::{
     Client, DisplayPreferences, ImageKind, ImageOptions, Item, ItemData, ItemsQuery, Result, UserConfiguration,
 };
-use jfc_core::store::{APP_SETTINGS, EpisodeArtwork, JELLYFIN_SETTINGS, Settings};
+use jfc_core::store::{APP_SETTINGS, EpisodeArtwork, JELLYFIN_SETTINGS, LibraryView, Settings};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 
@@ -43,6 +43,8 @@ pub struct LibraryOptions {
     pub sort: usize,
     pub descending: bool,
     pub letter: Option<char>,
+    /// The entry of `facets` that comes from the card the user opened. It is not part of the view.
+    pub opened: Option<usize>,
 }
 
 pub const PAGE_SIZE: usize = 100;
@@ -106,8 +108,8 @@ const PROFILE_SECTIONS: [&str; 8] = [
     "latestmedia",
     "activerecordings",
 ];
-// One entry per server or theme. An entry that only one side has stays, and goes to the other side.
-const MAPS: [&str; 2] = ["pinned_libraries", "theme_colors"];
+// One entry per account or theme. An entry that only one side has stays, and goes to the other side.
+const MAPS: [&str; 3] = ["pinned_libraries", "library_views", "theme_colors"];
 pub const DATE_FORMATS: &[&str] = &["%m/%d/%Y", "%d/%m/%Y", "%Y-%m-%d", "%B %-d, %Y", "%-d %B %Y", "%Y"];
 
 pub fn release_date(item: &Item, format: &str) -> Option<String> {
@@ -209,6 +211,52 @@ impl LibraryOptions {
 
     pub fn tab(&self) -> &'static str {
         self.tabs().get(self.tab).copied().unwrap_or_default()
+    }
+
+    /// The name of the tab in `library_views`.
+    pub fn view_name(&self) -> &'static str {
+        Some(self.tab()).filter(|tab| !tab.is_empty()).unwrap_or("Items")
+    }
+
+    pub fn show(&mut self, view: &LibraryView) {
+        let find = |list: &[(&str, &str)], name: &str| list.iter().position(|(_, value)| *value == name);
+        self.sort = find(SORTS, &view.sort).unwrap_or_default();
+        self.filter = find(FILTERS, &view.filter).unwrap_or_default();
+        self.descending = view.descending;
+        self.list = view.list;
+        for (n, (name, _)) in FACETS.iter().enumerate().filter(|(n, _)| self.opened != Some(*n)) {
+            self.facets[n] = view.facets.get(*name).cloned().unwrap_or_default();
+        }
+    }
+
+    /// Makes a change of the user, and puts only what it changed into `view`.
+    pub fn change(&mut self, view: &mut LibraryView, change: impl FnOnce(&mut Self)) {
+        let before = self.clone();
+        change(self);
+        if self.sort != before.sort {
+            view.sort = SORTS[self.sort].1.into();
+        }
+        if self.filter != before.filter {
+            view.filter = FILTERS[self.filter].1.into();
+        }
+        if self.descending != before.descending {
+            view.descending = self.descending;
+        }
+        if self.list != before.list {
+            view.list = self.list;
+        }
+        for (n, (name, _)) in FACETS.iter().enumerate() {
+            let value = &self.facets[n];
+            if *value == before.facets[n] {
+                continue;
+            }
+            self.opened = self.opened.filter(|opened| *opened != n);
+            if value.is_empty() {
+                view.facets.remove(*name);
+            } else {
+                view.facets.insert((*name).into(), value.clone());
+            }
+        }
     }
 
     pub fn path(&self) -> &'static str {
@@ -1830,6 +1878,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn library_views_of_two_computers_come_together() {
+        let view = |settings: &mut Settings, account: &str, library: &str, change: fn(&mut LibraryView)| {
+            let libraries = settings.ui.library_views.entry(account.into()).or_default();
+            let tabs = libraries.entry(library.into()).or_default();
+            change(tabs.entry("Movies".into()).or_default());
+        };
+        let mut local = Settings::default();
+        view(&mut local, "me", "movies", |view| view.list = true);
+        let mut home = Profile {
+            settings: local.shared(),
+            ..Default::default()
+        };
+        let mut other = local.clone();
+        view(&mut other, "me", "movies", |view| view.descending = true);
+        view(&mut other, "me", "more", |view| view.sort = "Runtime".into());
+        view(&mut local, "me", "movies", |view| view.filter = "IsUnplayed".into());
+        view(&mut local, "guest", "movies", |view| view.sort = "DatePlayed".into());
+        let edit = home.unsent(&local);
+        home.update(Profile {
+            settings: other.shared(),
+            ..Default::default()
+        });
+        home.apply(edit, &mut local);
+        view(&mut other, "me", "movies", |view| view.filter = "IsUnplayed".into());
+        view(&mut other, "guest", "movies", |view| view.sort = "DatePlayed".into());
+        assert_eq!(local.ui.library_views, other.ui.library_views);
+    }
+
+    #[test]
     fn edits_at_the_same_time_keep_each_other() {
         let mut stored = json!({"CustomPrefs": {}});
         let client = serve(move |request, body| {
@@ -2143,6 +2220,63 @@ pub(crate) mod tests {
         songs.tab = 2;
         assert_eq!(songs.path(), "Artists/AlbumArtists");
         assert!(songs.query("music", 0).types.is_empty());
+    }
+
+    #[test]
+    fn library_views_keep_what_the_user_changed() {
+        let library = |opened: Option<(usize, &str)>, view: &LibraryView| {
+            let mut options = LibraryOptions {
+                kind: "movies".into(),
+                opened: opened.map(|(facet, _)| facet),
+                ..Default::default()
+            };
+            if let Some((facet, value)) = opened {
+                options.facets[facet] = value.into();
+            }
+            options.show(view);
+            options
+        };
+        let mut view = LibraryView::default();
+        let mut movies = library(None, &view);
+        assert_eq!(
+            (movies.view_name(), LibraryOptions::default().view_name()),
+            ("Movies", "Items")
+        );
+        movies.change(&mut view, |options| options.sort = 1);
+        movies.change(&mut view, |options| options.descending = true);
+        movies.change(&mut view, |options| options.filter = 1);
+        movies.change(&mut view, |options| options.list = true);
+        movies.change(&mut view, |options| options.facets[8] = "is4K=true".into());
+        movies.letter = Some('A');
+        let stored = json!({
+            "sort": "DateCreated", "descending": true, "filter": "IsUnplayed",
+            "facets": {"Video": "is4K=true"}, "list": true
+        });
+        assert_eq!(json!(view), stored);
+        movies.letter = None;
+        assert_eq!(library(None, &serde_json::from_value(stored).unwrap()), movies);
+
+        let mut drama = library(Some((0, "Drama")), &view);
+        assert_eq!((drama.sort, drama.filter, drama.facets[0].as_str()), (1, 1, "Drama"));
+        drama.change(&mut view, |options| options.sort = 3);
+        drama.change(&mut view, |options| options.facets[1] = "2024".into());
+        assert_eq!(view.sort, "CommunityRating");
+        assert_eq!(json!(view.facets), json!({"Video": "is4K=true", "Year": "2024"}));
+        drama.show(&view);
+        assert_eq!((drama.facets[0].as_str(), drama.opened), ("Drama", Some(0)));
+        drama.change(&mut view, |options| options.facets[0] = "Comedy".into());
+        assert_eq!((view.facets["Genre"].as_str(), drama.opened), ("Comedy", None));
+        drama.change(&mut view, |options| {
+            *options.facets = Default::default();
+            options.filter = 0;
+        });
+        assert!(view.facets.is_empty() && view.filter.is_empty());
+
+        view.sort = "Later".into();
+        let mut movies = library(None, &view);
+        assert_eq!(movies.sort, 0);
+        movies.change(&mut view, |options| options.list = false);
+        assert_eq!((view.sort.as_str(), view.list), ("Later", false));
     }
 
     #[test]

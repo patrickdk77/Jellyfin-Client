@@ -810,9 +810,40 @@ impl Desktop {
         }
     }
 
+    /// Shows a library the way the user has left it.
+    fn with_view(&self, mut page: Page) -> Page {
+        if let Page::Library(id, _, options) = &mut page {
+            let settings = self.store.get();
+            let views = settings.ui.library_views.get(self.library_profile());
+            let view = views.and_then(|libraries| libraries.get(id)?.get(options.view_name()));
+            options.show(&view.cloned().unwrap_or_default());
+        }
+        page
+    }
+
+    fn change_view(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut browse::LibraryOptions)) {
+        let account = self.library_profile().to_owned();
+        let Page::Library(id, _, options) = &mut self.page else {
+            return;
+        };
+        let list = options.list;
+        self.store.update(|s| {
+            let libraries = s.ui.library_views.entry(account).or_default();
+            let tabs = libraries.entry(id.clone()).or_default();
+            options.change(tabs.entry(options.view_name().into()).or_default(), change);
+        });
+        if options.list != list {
+            cx.notify();
+            return;
+        }
+        self.offset = 0;
+        self.reload(cx);
+    }
+
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         self.close_photos(cx);
         self.close_reader(cx);
+        let page = self.with_view(page);
         if page == Page::Home {
             self.history.clear()
         } else if self.page != page {
@@ -826,7 +857,9 @@ impl Desktop {
     fn back(&mut self, cx: &mut Context<Self>) {
         self.close_photos(cx);
         self.close_reader(cx);
-        (self.page, self.offset) = self.history.pop().unwrap_or((Page::Home, 0));
+        let (page, offset) = self.history.pop().unwrap_or((Page::Home, 0));
+        self.page = self.with_view(page.clone());
+        self.offset = if self.page == page { offset } else { 0 };
         self.reload(cx);
     }
 
@@ -918,6 +951,7 @@ impl Desktop {
         self.notice.clear();
         self.loading = false;
         cx.notify();
+        self.page = self.with_view(self.page.clone());
         let page = self.page.clone();
         self.plugins.engine.post(Event::Navigate {
             route: page.route().into(),
@@ -1061,8 +1095,10 @@ impl Desktop {
             return;
         };
         let mut local = self.store.get().shared();
-        if let Some(pins) = local.get_mut("pinned_libraries").and_then(|pins| pins.as_object_mut()) {
-            pins.retain(|account, _| account == self.library_profile());
+        for name in ["pinned_libraries", "library_views"] {
+            if let Some(accounts) = local.get_mut(name).and_then(|accounts| accounts.as_object_mut()) {
+                accounts.retain(|account, _| account == self.library_profile());
+            }
         }
         if !browse::missing(|name| stored.get(name)?.as_deref(), &local).is_empty() {
             self.sync_home(Some(browse::ProfileEdit::Missing(local)), cx);
