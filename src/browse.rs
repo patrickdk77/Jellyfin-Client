@@ -1,9 +1,11 @@
 use jfc_core::api::{
     Client, DisplayPreferences, ImageKind, ImageOptions, Item, ItemData, ItemsQuery, Result, UserConfiguration,
 };
-use jfc_core::store::{EpisodeArtwork, Playback};
+use jfc_core::store::{APP_SETTINGS, EpisodeArtwork, JELLYFIN_SETTINGS, Settings};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+
+use crate::reader::PREFERENCES;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
@@ -104,17 +106,8 @@ const PROFILE_SECTIONS: [&str; 8] = [
     "latestmedia",
     "activerecordings",
 ];
-const PROFILE_PLAYBACK: [(&str, &str); 9] = [
-    ("audio_language", "AudioLanguagePreference"),
-    ("subtitle_language", "SubtitleLanguagePreference"),
-    ("subtitle_mode", "SubtitleMode"),
-    ("play_default_audio", "PlayDefaultAudioTrack"),
-    ("remember_audio", "RememberAudioSelections"),
-    ("remember_subtitles", "RememberSubtitleSelections"),
-    ("auto_play_next", "EnableNextEpisodeAutoPlay"),
-    ("seek_backward", "skipBackLength"),
-    ("seek_forward", "skipForwardLength"),
-];
+// One entry per server or theme. An entry that only one side has stays, and goes to the other side.
+const MAPS: [&str; 2] = ["pinned_libraries", "theme_colors"];
 pub const DATE_FORMATS: &[&str] = &["%m/%d/%Y", "%d/%m/%Y", "%Y-%m-%d", "%B %-d, %Y", "%-d %B %Y", "%Y"];
 
 pub fn release_date(item: &Item, format: &str) -> Option<String> {
@@ -294,7 +287,8 @@ pub struct Content {
     pub romaji: Option<String>,
     pub rows: Vec<(String, Vec<Item>)>,
     pub sections: Option<Vec<String>>,
-    pub playback: Option<Map<String, Value>>,
+    pub settings: Map<String, Value>,
+    pub app_preferences: Option<BTreeMap<String, Option<String>>>,
     pub tuners: serde_json::Value,
     pub server_data: serde_json::Value,
     pub log_offset: usize,
@@ -399,22 +393,6 @@ fn home_sections(preferences: &DisplayPreferences) -> Vec<String> {
     section_keys(&home_slots(|key| preferences.custom_prefs.get(key)?.as_deref()))
 }
 
-pub fn playback_values(playback: &Playback) -> Map<String, Value> {
-    let mut values = json!(playback);
-    let shared = PROFILE_PLAYBACK.map(|(name, _)| (name.to_owned(), values[name].take()));
-    shared.into_iter().collect()
-}
-
-pub fn keep_playback(playback: &mut Playback, values: &Map<String, Value>) {
-    for (name, value) in values {
-        let mut changed = json!(playback);
-        changed[name] = value.clone();
-        if let Ok(changed) = serde_json::from_value(changed) {
-            *playback = changed;
-        }
-    }
-}
-
 fn profile_playback(user: &UserConfiguration, preferences: &DisplayPreferences) -> Map<String, Value> {
     let user = json!(user);
     let value = |field: &str| match user.get(field) {
@@ -425,7 +403,7 @@ fn profile_playback(user: &UserConfiguration, preferences: &DisplayPreferences) 
             (length > 0.).then(|| json!(length / 1000.))
         }
     };
-    let shared = PROFILE_PLAYBACK.iter();
+    let shared = JELLYFIN_SETTINGS.iter();
     shared
         .filter_map(|(name, field)| Some(((*name).to_owned(), value(field)?)))
         .collect()
@@ -439,13 +417,14 @@ fn save_playback(client: &Client, mut values: Map<String, Value>) -> Result<()> 
             *language = client.language_code(code)?.into();
         }
     }
-    let (lengths, user): (Vec<_>, Vec<_>) = PROFILE_PLAYBACK
+    let (lengths, user): (Vec<_>, Vec<_>) = JELLYFIN_SETTINGS
         .iter()
         .filter_map(|(name, field)| Some(((*field).to_owned(), values.remove(*name)?)))
         .partition(|(field, _)| field.starts_with("skip"));
-    if !user.is_empty() {
-        client.edit_user_configuration(|configuration| configuration.extend(user))?;
-    }
+    let saved = match user.is_empty() {
+        true => Ok(()),
+        false => client.edit_user_configuration(|configuration| configuration.extend(user)),
+    };
     if !lengths.is_empty() {
         let milliseconds = |value: Value| (value.as_f64().unwrap_or_default() * 1000.).round().to_string();
         let lengths = lengths
@@ -453,7 +432,85 @@ fn save_playback(client: &Client, mut values: Map<String, Value>) -> Result<()> 
             .map(|(field, value)| (field, milliseconds(value).into()));
         client.edit_display_preferences("usersettings", "emby", |custom| custom.extend(lengths))?;
     }
-    Ok(())
+    saved
+}
+
+/// A setting that is text is stored as it is, and every other one as JSON.
+fn from_text(default: &Value, text: &str) -> Option<Value> {
+    match default {
+        Value::String(_) => Some(text.into()),
+        _ => serde_json::from_str(text).ok(),
+    }
+}
+
+fn to_text(value: &Value) -> Value {
+    value.as_str().map_or_else(|| value.to_string(), str::to_owned).into()
+}
+
+fn app_settings(stored: &BTreeMap<String, Option<String>>) -> Map<String, Value> {
+    let default = Settings::default().shared();
+    let value = |name: &str| from_text(default.get(name)?, stored.get(name)?.as_deref()?);
+    let settings = APP_SETTINGS.iter();
+    settings
+        .filter_map(|name| Some(((*name).to_owned(), value(name)?)))
+        .collect()
+}
+
+fn save_app_settings(client: &Client, before: &Map<String, Value>, after: Map<String, Value>) -> Result<()> {
+    if after.is_empty() {
+        return Ok(());
+    }
+    client.edit_display_preferences("usersettings", PREFERENCES, |custom| {
+        for (name, value) in after {
+            let stored = custom.get(&name).and_then(Value::as_str);
+            let mut stored = stored
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or_default();
+            merge(&mut stored, before.get(&name), &value);
+            custom.insert(name, to_text(&stored));
+        }
+    })
+}
+
+/// Makes the change from `before` to `after` in `value`, and keeps the other entries of an object.
+fn merge(value: &mut Value, before: Option<&Value>, after: &Value) {
+    if let (Value::Object(value), Some(Value::Object(before)), Value::Object(after)) = (&mut *value, before, after) {
+        value.retain(|key, _| after.contains_key(key) || !before.contains_key(key));
+        for (key, after) in after.iter().filter(|(key, after)| before.get(*key) != Some(*after)) {
+            merge(value.entry(key).or_insert(Value::Null), before.get(key), after);
+        }
+    } else {
+        value.clone_from(after);
+    }
+}
+
+fn add_missing(stored: &mut Map<String, Value>, local: &Map<String, Value>) {
+    for (key, value) in local {
+        stored.entry(key).or_insert_with(|| value.clone());
+    }
+}
+
+/// What the app's own object in the profile does not have yet. Default values do not go up: on a new computer they
+/// would win over what the user has set on another one.
+pub fn missing<'a>(stored: impl Fn(&str) -> Option<&'a str>, local: &Map<String, Value>) -> Map<String, Value> {
+    let default = Settings::default().shared();
+    let local = local.iter().filter(|(name, _)| APP_SETTINGS.contains(&name.as_str()));
+    local
+        .filter_map(|(name, local)| {
+            let value = match stored(name) {
+                None if default.get(name) == Some(local) => return None,
+                None => local.clone(),
+                Some(text) if MAPS.contains(&name.as_str()) => {
+                    let mut entries: Map<String, Value> = serde_json::from_str(text).ok()?;
+                    let known = entries.len();
+                    add_missing(&mut entries, local.as_object()?);
+                    (entries.len() > known).then(|| entries.into())?
+                }
+                Some(_) => return None,
+            };
+            Some((name.clone(), to_text(&value)))
+        })
+        .collect()
 }
 
 pub fn edit_home(client: &Client, edit: HomeEdit) -> Result<()> {
@@ -480,7 +537,7 @@ pub struct Profile {
     pub sections: Vec<String>,
     pub libraries: Vec<Library>,
     pub hide_watched: bool,
-    pub playback: Map<String, Value>,
+    pub settings: Map<String, Value>,
 }
 
 #[derive(Clone)]
@@ -490,7 +547,8 @@ pub enum ProfileEdit {
     Latest(String, bool),
     SwapLibraries(String, String),
     HideWatched(bool),
-    Playback(Map<String, Value>),
+    Settings(Map<String, Value>, Map<String, Value>),
+    Missing(Map<String, Value>),
 }
 
 impl Profile {
@@ -498,9 +556,12 @@ impl Profile {
         std::thread::scope(|scope| {
             let preferences = scope.spawn(|| client.display_preferences("usersettings", "emby"));
             let user = scope.spawn(|| client.me());
+            let app = scope.spawn(|| client.display_preferences("usersettings", PREFERENCES));
             let views = client.all_views()?;
             let user = user.join().unwrap()?.configuration;
             let preferences = preferences.join().unwrap()?;
+            let mut settings = profile_playback(&user, &preferences);
+            settings.extend(app_settings(&app.join().unwrap()?.custom_prefs));
             let library = |view: Item| Library {
                 my_media: !user.my_media_excludes.contains(&view.id),
                 latest: has_latest(&view).then(|| !user.latest_items_excludes.contains(&view.id)),
@@ -512,9 +573,43 @@ impl Profile {
                 sections: home_sections(&preferences),
                 libraries: views.into_iter().map(library).collect(),
                 hide_watched: user.hide_played_in_latest,
-                playback: profile_playback(&user, &preferences),
+                settings,
             })
         })
+    }
+
+    /// Takes over what the server has. A setting that has no value there stays as it was.
+    pub fn update(&mut self, mut stored: Self) {
+        for name in MAPS {
+            if let Some(Value::Object(kept)) = self.settings.get(name)
+                && let Some(Value::Object(stored)) = stored.settings.get_mut(name)
+            {
+                add_missing(stored, kept);
+            }
+        }
+        let mut settings = std::mem::take(&mut self.settings);
+        settings.append(&mut stored.settings);
+        *self = Self { settings, ..stored };
+    }
+
+    /// The change that the server does not know yet.
+    pub fn unsent(&self, settings: &Settings) -> Option<ProfileEdit> {
+        let (mut before, mut after) = (self.settings.clone(), settings.shared());
+        after.retain(|name, value| before.get(name) != Some(value));
+        before.retain(|name, _| after.contains_key(name));
+        (!after.is_empty()).then_some(ProfileEdit::Settings(before, after))
+    }
+
+    /// Puts the profile into the settings, without the values that this version cannot read. `unsent` is added on top.
+    pub fn apply(&mut self, unsent: Option<ProfileEdit>, settings: &mut Settings) {
+        settings.keep_shared(&self.settings);
+        settings.ui.home_sections.clone_from(&self.sections);
+        self.settings = settings.shared();
+        if let Some(unsent) = unsent {
+            let mut shown = self.clone();
+            unsent.preview(&mut shown);
+            settings.keep_shared(&shown.settings);
+        }
     }
 }
 
@@ -540,7 +635,16 @@ impl ProfileEdit {
                 }
             }
             Self::HideWatched(hide) => profile.hide_watched = hide,
-            Self::Playback(values) => profile.playback.extend(values),
+            Self::Settings(before, after) => {
+                for (name, value) in &after {
+                    merge(
+                        profile.settings.entry(name).or_insert(Value::Null),
+                        before.get(name),
+                        value,
+                    );
+                }
+            }
+            Self::Missing(_) => {}
         }
     }
 
@@ -575,7 +679,16 @@ impl ProfileEdit {
             Self::HideWatched(hide) => client.edit_user_configuration(|user| {
                 user.insert("HidePlayedInLatest".into(), hide.into());
             }),
-            Self::Playback(values) => save_playback(client, values),
+            Self::Settings(before, after) => {
+                let own = |(name, _): &(String, _)| APP_SETTINGS.contains(&name.as_str());
+                let (app, playback) = after.into_iter().partition(own);
+                let saved = save_app_settings(client, &before, app);
+                save_playback(client, playback).and(saved)
+            }
+            Self::Missing(local) => client.edit_display_preferences("usersettings", PREFERENCES, |custom| {
+                let missing = missing(|name| custom.get(name)?.as_str(), &local);
+                custom.extend(missing);
+            }),
         }
     }
 }
@@ -699,6 +812,7 @@ impl Page {
                     };
                     let preferences = scope.spawn(|| client.display_preferences("usersettings", "emby"));
                     let user = scope.spawn(|| client.me());
+                    let app = scope.spawn(|| client.display_preferences("usersettings", PREFERENCES));
                     let mut tasks: HashMap<_, _> = sections.iter().map(|s| (s.clone(), fetch(s))).collect();
                     let views = client.views()?;
                     let preferences = preferences.join().ok().and_then(Result::ok);
@@ -714,9 +828,13 @@ impl Page {
                     let (work, jobs) = flume::unbounded();
                     let mut shelves = Vec::new();
                     let user = user.join().ok().and_then(Result::ok);
-                    let profile = user.as_ref().zip(preferences.as_ref());
-                    content.playback =
-                        profile.map(|(user, preferences)| profile_playback(&user.configuration, preferences));
+                    if let Some((user, preferences)) = user.as_ref().zip(preferences.as_ref()) {
+                        content.settings = profile_playback(&user.configuration, preferences);
+                    }
+                    if let Ok(Ok(app)) = app.join() {
+                        content.settings.extend(app_settings(&app.custom_prefs));
+                        content.app_preferences = Some(app.custom_prefs);
+                    }
                     let user = user.unwrap_or_default();
                     let show_latest = sections.iter().any(|s| s == "latest");
                     for view in content.rows[0].1.iter().filter(|view| {
@@ -1533,7 +1651,7 @@ mod tests {
 
     #[test]
     fn playback_settings_go_both_ways() {
-        use jfc_core::store::SubtitleMode;
+        use jfc_core::store::{Playback, SubtitleMode};
         let mut user = json!({
             "AudioLanguagePreference": null, "SubtitleLanguagePreference": "fra", "SubtitleMode": "Smart",
             "PlayDefaultAudioTrack": true, "RememberAudioSelections": false, "RememberSubtitleSelections": true,
@@ -1547,8 +1665,8 @@ mod tests {
         let client = serve(move |request, body| {
             let answer = match (request.split([' ', '?']).nth(1).unwrap(), request.starts_with("POST")) {
                 ("/Users/Me", _) => json!({ "Configuration": stored.0 }),
-                ("/DisplayPreferences/usersettings", false) => stored.1.clone(),
-                ("/UserViews", _) => json!({}),
+                ("/DisplayPreferences/usersettings", false) if request.contains("client=emby") => stored.1.clone(),
+                ("/UserViews", _) | ("/DisplayPreferences/usersettings", false) => json!({}),
                 ("/Localization/Cultures", _) => json!([
                     {"TwoLetterISOLanguageName": "en", "ThreeLetterISOLanguageName": "eng"},
                     {"TwoLetterISOLanguageName": "de", "ThreeLetterISOLanguageName": "deu"}
@@ -1565,13 +1683,11 @@ mod tests {
             };
             ("200 OK", answer.to_string())
         });
-        let mut local = Playback {
-            audio_language: "ja".into(),
-            volume: 40.,
-            ..Default::default()
-        };
+        let mut local = Settings::default();
+        local.playback.audio_language = "ja".into();
+        local.playback.volume = 40.;
         let mut shown = Profile::load(&client).unwrap();
-        keep_playback(&mut local, &shown.playback);
+        local.keep_shared(&shown.settings);
         let mut expected = Playback {
             subtitle_language: "fra".into(),
             subtitle_mode: SubtitleMode::Smart,
@@ -1581,7 +1697,7 @@ mod tests {
             volume: 40.,
             ..Default::default()
         };
-        assert_eq!(local, expected);
+        assert_eq!(local.playback, expected);
         for (name, value, field, sent) in [
             ("audio_language", json!("de"), "AudioLanguagePreference", json!("deu")),
             ("audio_language", json!("tlh"), "AudioLanguagePreference", json!("tlh")),
@@ -1609,7 +1725,7 @@ mod tests {
             ("seek_backward", json!(7.5), "skipBackLength", json!("7500")),
             ("seek_forward", json!(45.), "skipForwardLength", json!("45000")),
         ] {
-            let edit = ProfileEdit::Playback([(name.to_owned(), value)].into_iter().collect());
+            let edit = ProfileEdit::Settings(Map::new(), [(name.to_owned(), value)].into_iter().collect());
             edit.clone().preview(&mut shown);
             edit.save(&client).unwrap();
             match field.starts_with("skip") {
@@ -1618,12 +1734,12 @@ mod tests {
             }
             assert_eq!(posted.recv().unwrap(), (user.clone(), preferences.clone()));
             if sent == "deu" {
-                shown.playback[name] = sent;
+                shown.settings[name] = sent;
             }
             assert_eq!(Profile::load(&client).unwrap(), shown);
         }
         assert!(posted.is_empty());
-        keep_playback(&mut local, &shown.playback);
+        local.keep_shared(&shown.settings);
         expected = Playback {
             audio_language: "tlh".into(),
             subtitle_mode: SubtitleMode::OnlyForced,
@@ -1634,12 +1750,152 @@ mod tests {
             volume: expected.volume,
             ..Default::default()
         };
+        assert_eq!(local.playback, expected);
+        local.keep_shared(&[("subtitle_mode".to_owned(), json!("Later"))].into_iter().collect());
+        assert_eq!(local.playback, expected);
+    }
+
+    #[test]
+    fn app_settings_go_both_ways() {
+        use jfc_core::store::Placement;
+        let (tx, posted) = flume::unbounded();
+        let mut stored = json!({"Id": "s", "Later": [1, null], "CustomPrefs": {
+            "backdrops": "false", "cinema_mode": "{oops", "header": r#"{"Home":"Later","Themes":"Icon"}"#,
+            "later": r#"{"a":1}"#, "pinned_libraries": r#"{"other":["x"]}"#, "reader_theme": "Sepia", "reader_font_size": "20",
+            "skip": null, "volume": "7.0"
+        }});
+        let client = serve(move |request, body| {
+            if !request.contains("/DisplayPreferences/usersettings?userId=viewer&client=Jellyfin") {
+                return ("200 OK", "{}".into());
+            }
+            if request.starts_with("POST") {
+                stored = serde_json::from_str(body).unwrap();
+                tx.send(stored.clone()).unwrap();
+            }
+            ("200 OK", stored.to_string())
+        });
+        let mut local = Settings::default();
+        local.playback.cinema_mode = true;
+        local.playback.volume = 40.;
+        local.ui.date_format = "%Y-%m-%d".into();
+        local.ui.header.insert("Plugins".into(), Placement::Menu);
+        local.ui.pinned_libraries.insert("mine".into(), vec!["a".into()]);
+        let mut expected = local.clone();
+        expected.ui.backdrops = false;
+        expected.ui.reader_theme = "Sepia".into();
+        expected.ui.reader_font_size = 20;
+        expected.ui.pinned_libraries.insert("other".into(), vec!["x".into()]);
+        let mut home = Profile {
+            settings: local.shared(),
+            ..Default::default()
+        };
+        let mut profile = Profile::load(&client).unwrap();
+        profile
+            .settings
+            .retain(|name, _| JELLYFIN_SETTINGS.iter().all(|(jellyfin, _)| jellyfin != name));
+        home.update(profile);
+        home.apply(None, &mut local);
+        expected.ui.home_sections.clone_from(&home.sections);
         assert_eq!(local, expected);
-        keep_playback(
-            &mut local,
-            &[("subtitle_mode".to_owned(), json!("Later"))].into_iter().collect(),
+        assert!(home.unsent(&local).is_none());
+
+        ProfileEdit::Missing(local.shared()).save(&client).unwrap();
+        let first = posted.try_recv().unwrap();
+        assert_eq!((&first["Id"], &first["Later"]), (&json!("s"), &json!([1, null])));
+        let first = &first["CustomPrefs"];
+        let uploaded = json!({
+            "backdrops": "false", "cinema_mode": "{oops", "date_format": "%Y-%m-%d",
+            "header": r#"{"Home":"Later","Themes":"Icon"}"#, "later": r#"{"a":1}"#,
+            "pinned_libraries": r#"{"other":["x"],"mine":["a"]}"#, "reader_theme": "Sepia", "reader_font_size": "20",
+            "skip": null, "volume": "7.0"
+        });
+        assert_eq!(*first, uploaded);
+        assert!(missing(|name| first[name].as_str(), &local.shared()).is_empty());
+
+        local.playback.volume = 10.;
+        local.ui.scale = 150;
+        assert!(home.unsent(&local).is_none());
+        local.playback.cinema_mode = false;
+        local.playback.subtitle_style.size = 54.;
+        local.ui.header.insert("Home".into(), Placement::Icon);
+        home.unsent(&local).unwrap().save(&client).unwrap();
+        let mut second = first.clone();
+        second["cinema_mode"] = "false".into();
+        second["header"] = r#"{"Home":"Icon","Themes":"Icon"}"#.into();
+        second["subtitle_style"] = local.shared()["subtitle_style"].to_string().into();
+        assert_eq!(posted.try_recv().unwrap()["CustomPrefs"], second);
+        assert!(posted.is_empty());
+    }
+
+    #[test]
+    fn edits_at_the_same_time_keep_each_other() {
+        let mut stored = json!({"CustomPrefs": {}});
+        let client = serve(move |request, body| {
+            if request.starts_with("POST") {
+                stored = serde_json::from_str(body).unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            ("200 OK", stored.to_string())
+        });
+        std::thread::scope(|scope| {
+            for name in ["a", "b", "c"] {
+                let edit = |custom: &mut Map<String, Value>| drop(custom.insert(name.into(), "1".into()));
+                let client = &client;
+                scope.spawn(move || client.edit_display_preferences("usersettings", PREFERENCES, edit));
+            }
+        });
+        let stored = client.display_preferences("usersettings", PREFERENCES).unwrap();
+        assert_eq!(stored.custom_prefs.len(), 3);
+    }
+
+    #[test]
+    fn changes_from_two_computers_come_together() {
+        let color = |settings: &mut Settings, theme: &str, key: &str, value| {
+            let colors = settings.ui.theme_colors.entry(theme.into()).or_default();
+            colors.insert(key.into(), value);
+        };
+        let mut settings = Settings::default();
+        color(&mut settings, "a", "text", 1);
+        color(&mut settings, "a", "accent", 1);
+        let saved = Profile {
+            settings: settings.shared(),
+            ..Default::default()
+        };
+        let mut home = saved.clone();
+        let mut stored = Profile::default();
+        stored.settings.insert(
+            "theme_colors".into(),
+            json!({"a": {"text": 1, "accent": 1, "header": 2}, "b": {"text": 2}}),
         );
-        assert_eq!(local, expected);
+        stored.settings.insert("backdrops".into(), false.into());
+
+        color(&mut settings, "a", "accent", 3);
+        settings.ui.theme_colors.get_mut("a").unwrap().remove("text");
+        color(&mut settings, "c", "accent", 3);
+        settings.ui.hide_updated = true;
+        let edit = home.unsent(&settings);
+        home.update(stored.clone());
+        home.apply(edit, &mut settings);
+        assert_eq!(home.settings["theme_colors"], stored.settings["theme_colors"]);
+        let shown = settings.shared();
+        let both = json!({"a": {"accent": 3, "header": 2}, "b": {"text": 2}, "c": {"accent": 3}});
+        assert_eq!(shown["theme_colors"], both);
+        assert_eq!(
+            (&shown["backdrops"], &shown["hide_updated"]),
+            (&json!(false), &json!(true))
+        );
+
+        let edit = home.unsent(&settings).unwrap();
+        edit.clone().preview(&mut stored);
+        assert_eq!(stored.settings["theme_colors"], both);
+        edit.preview(&mut home);
+        assert!(home.unsent(&settings).is_none());
+
+        let mut refused = saved;
+        refused.apply(home.unsent(&settings), &mut settings);
+        assert_eq!(settings.shared(), refused.settings);
+        assert_eq!(settings.ui.theme_colors.len(), 1);
+        assert!(!settings.ui.hide_updated);
     }
 
     #[test]
@@ -1647,7 +1903,7 @@ mod tests {
         let load = |preferences: Option<&'static str>| {
             let client = serve(move |request, _| {
                 let body = match request.split([' ', '?']).nth(1).unwrap() {
-                    "/DisplayPreferences/usersettings" => match preferences {
+                    "/DisplayPreferences/usersettings" if request.contains("client=emby") => match preferences {
                         Some(body) => body,
                         None => return ("500 Internal Server Error", String::new()),
                     },
@@ -1668,7 +1924,8 @@ mod tests {
                 true
             });
             let content = content.unwrap();
-            assert_eq!(content.playback.is_some(), preferences.is_some());
+            assert_eq!(content.settings.is_empty(), preferences.is_none());
+            assert!(content.app_preferences.is_some());
             let rows = content.rows.into_iter().map(|row| row.0).collect::<Vec<_>>();
             (content.sections, rows.join(", "))
         };

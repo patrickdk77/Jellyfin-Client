@@ -14,7 +14,7 @@ use std::{
 };
 use tempfile::{NamedTempFile, TempPath};
 
-const PREFERENCES: &str = "Jellyfin Client";
+pub(super) const PREFERENCES: &str = "Jellyfin Client";
 const PAGE_TICKS: i64 = 10_000;
 const TEXT_TICKS: f64 = 10_000_000.;
 const TEXT_SIZES: Range<u16> = 12..41;

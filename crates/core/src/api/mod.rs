@@ -7,7 +7,7 @@ mod socket;
 
 use std::fmt;
 use std::net::UdpSocket;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
@@ -135,6 +135,8 @@ struct Inner {
     device_id: String,
     session: ArcSwapOption<Session>,
     collections: ArcSwapOption<CollectionIndex>,
+    // An edit reads the whole object and sends it back. Two at once would undo each other.
+    editing: Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -210,6 +212,7 @@ impl Client {
                 device_id: device_id.to_owned(),
                 session: ArcSwapOption::empty(),
                 collections: ArcSwapOption::empty(),
+                editing: Mutex::new(()),
             }),
         }
     }

@@ -11,13 +11,89 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use flume::{RecvTimeoutError, Sender};
 pub use jfc_secret::Secret;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 use crate::skip::SkipMode;
 
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 const SAVE_DEADLINE: Duration = Duration::from_secs(5);
+
+// Every setting is in one of these three lists, by its name in `settings.json`. docs/architecture.md says which one.
+
+/// Settings of the Jellyfin profile that Jellyfin or Jellyfin Web has a field for.
+pub const JELLYFIN_SETTINGS: [(&str, &str); 10] = [
+    ("audio_language", "AudioLanguagePreference"),
+    ("subtitle_language", "SubtitleLanguagePreference"),
+    ("subtitle_mode", "SubtitleMode"),
+    ("play_default_audio", "PlayDefaultAudioTrack"),
+    ("remember_audio", "RememberAudioSelections"),
+    ("remember_subtitles", "RememberSubtitleSelections"),
+    ("auto_play_next", "EnableNextEpisodeAutoPlay"),
+    ("seek_backward", "skipBackLength"),
+    ("seek_forward", "skipForwardLength"),
+    ("home_sections", "homesection0"), // to homesection9, one per slot
+];
+/// Settings of the Jellyfin profile that only this app has.
+pub const APP_SETTINGS: [&str; 26] = [
+    "subtitle_style",
+    "normalization",
+    "remote_control",
+    "next_episode_popup",
+    "ask_after_episodes",
+    "cinema_mode",
+    "skip",
+    "episode_list",
+    "year_alignment",
+    "hide_updated",
+    "episode_artwork",
+    "resume_quick_play",
+    "header",
+    "action_icons",
+    "classic_details",
+    "original_title",
+    "date_format",
+    "hidden_episode_info",
+    "episode_format",
+    "pinned_libraries",
+    "theme_colors",
+    "backdrops",
+    "theme_songs",
+    "theme_song_volume",
+    "reader_theme",
+    "reader_font_size",
+];
+/// Settings that stay on this computer.
+pub const LOCAL_SETTINGS: [&str; 28] = [
+    "device_id",
+    "servers",
+    "active_server",
+    "themes",
+    "plugins",
+    "max_bitrate",
+    "transcode",
+    "hwdec",
+    "audio_device",
+    "audio_channels",
+    "audio_exclusive",
+    "audio_passthrough",
+    "deinterlace",
+    "match_refresh_rate",
+    "cache_mib",
+    "volume",
+    "muted",
+    "use_mpv_config",
+    "discord_presence",
+    "scale",
+    "media_columns",
+    "window",
+    "always_on_top",
+    "close_to_tray",
+    "screensaver",
+    "screensaver_time",
+    "backdrop_screensaver_interval",
+    "keys",
+];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -313,6 +389,35 @@ impl Settings {
         let id = self.active_server.as_deref()?;
         self.servers.iter().find(|server| server.id == id)
     }
+
+    /// The settings of the Jellyfin profile.
+    pub fn shared(&self) -> Map<String, Value> {
+        let mut fields = [json!(self.playback), json!(self.ui)];
+        let names = JELLYFIN_SETTINGS.iter().map(|(name, _)| name).chain(&APP_SETTINGS);
+        names
+            .filter_map(|name| {
+                let value = fields.iter_mut().find_map(|fields| fields.get_mut(name))?;
+                Some(((*name).to_owned(), value.take()))
+            })
+            .collect()
+    }
+
+    /// Takes over the values that this version can read.
+    pub fn keep_shared(&mut self, values: &Map<String, Value>) {
+        fn set<T: Serialize + DeserializeOwned>(fields: &mut T, name: &str, new: &Value) {
+            let mut changed = json!(fields);
+            if let Some(value) = changed.get_mut(name).filter(|value| *value != new) {
+                value.clone_from(new);
+                if let Ok(changed) = serde_json::from_value(changed) {
+                    *fields = changed;
+                }
+            }
+        }
+        for (name, value) in values {
+            set(&mut self.playback, name, value);
+            set(&mut self.ui, name, value);
+        }
+    }
 }
 
 struct Shared {
@@ -578,6 +683,35 @@ mod tests {
 
     fn open(dir: &Path) -> Store {
         Store::open_at(dir.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn every_setting_has_one_place() {
+        let settings = json!(Settings::default());
+        let (groups, single): (Vec<_>, Vec<_>) = settings
+            .as_object()
+            .unwrap()
+            .iter()
+            .partition(|(name, _)| ["playback", "ui"].contains(&name.as_str()));
+        let names = groups.iter().flat_map(|(_, fields)| fields.as_object().unwrap().keys());
+        let names: Vec<_> = names.chain(single.iter().map(|(name, _)| *name)).collect();
+        let jellyfin = JELLYFIN_SETTINGS.map(|(name, _)| name);
+        let listed = [&jellyfin[..], &APP_SETTINGS, &LOCAL_SETTINGS].concat();
+        for name in &names {
+            let places = listed.iter().filter(|listed| *listed == name).count();
+            assert_eq!(
+                places, 1,
+                "the setting {name} has to be in one of JELLYFIN_SETTINGS, APP_SETTINGS and LOCAL_SETTINGS. \
+                 docs/architecture.md says which one"
+            );
+        }
+        for listed in listed {
+            let settings = names.iter().filter(|name| **name == listed).count();
+            assert_eq!(
+                settings, 1,
+                "{listed} has to be the name of one setting, see docs/architecture.md"
+            );
+        }
     }
 
     #[test]

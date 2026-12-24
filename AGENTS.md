@@ -14,7 +14,7 @@ A setting belongs to the user's Jellyfin profile, unless it depends on the compu
 - Never put tokens, passwords or plugin settings in the profile.
 - Do not rename a key that is already in use, in `settings.json` or on the server.
 
-Some older settings are still local only. Move one when you work on it, in its own pull request.
+Put every new setting in one of the lists `JELLYFIN_SETTINGS`, `APP_SETTINGS` and `LOCAL_SETTINGS` in `crates/core/src/store.rs`. A test checks it.
 
 ## Code
 
