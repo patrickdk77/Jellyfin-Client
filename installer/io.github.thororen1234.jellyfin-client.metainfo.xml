@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.thororen1234.jellyfin-client</id>
+  <name>Jellyfin Client</name>
+  <summary>Watch and listen to your Jellyfin server</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <developer id="io.github.thororen1234">
+    <name>thororen</name>
+  </developer>
+  <description>
+    <p>Plays the movies, shows and music of your own Jellyfin server in a native window, without a browser.</p>
+    <ul>
+      <li>Movies, shows, music, playlists, books and Live TV</li>
+      <li>Chapters, intro skipping, seek bar previews and a second subtitle</li>
+      <li>SyncPlay groups and remote control from other Jellyfin apps</li>
+      <li>Themes written in CSS and plugins written in TypeScript or JavaScript, which work with any server</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.thororen1234.jellyfin-client.desktop</launchable>
+  <url type="homepage">https://github.com/thororen1234/Jellyfin-Client</url>
+  <url type="bugtracker">https://github.com/thororen1234/Jellyfin-Client/issues</url>
+  <url type="vcs-browser">https://github.com/thororen1234/Jellyfin-Client</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Player</category>
+  </categories>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>gamepad</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@version@" date="@date@"/>
+  </releases>
+</component>

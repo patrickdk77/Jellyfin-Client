@@ -192,7 +192,10 @@ impl Tray {
             events: sender,
         };
         Ok(Self {
-            handle: item.assume_sni_available(true).spawn()?,
+            handle: item
+                .assume_sni_available(true)
+                .disable_dbus_name(std::path::Path::new("/.flatpak-info").exists())
+                .spawn()?,
             events,
             paused: None,
             available: true,

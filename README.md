@@ -14,6 +14,7 @@ Download the latest version from [Releases](https://github.com/thororen1234/Jell
 | Ubuntu 24.04 | `-amd64.deb` or `-arm64.deb` | `sudo apt install ./Jellyfin-Client-*.deb`, then offers updates in the app |
 | Fedora 44 or later | `-fedora-x86_64.rpm` or `-fedora-aarch64.rpm` | `sudo dnf install ./Jellyfin-Client-*.rpm` |
 | Rocky Linux, AlmaLinux and RHEL 9 or later | `-el-x86_64.rpm` or `-el-aarch64.rpm` | `sudo dnf install ./Jellyfin-Client-*.rpm` |
+| SteamOS and other Linux | `-x86_64.flatpak` or `-aarch64.flatpak` | `flatpak install ./Jellyfin-Client-*.flatpak` |
 | macOS | `-macOS-arm64.zip` or `-macOS-x86_64.zip` | Not notarized, so Gatekeeper may block it |
 | Android or Android TV 8 or later | `JellyfinClient-release.apk` | ARM, so nearly every phone, tablet and TV box |
 | Chromebooks and other Android devices with Intel or AMD | `JellyfinClient-x86_64-release.apk` | Android 8 or later |
