@@ -83,7 +83,8 @@ fn next(stops: &[ClickTarget], current: &ClickTarget, key: &str) -> Option<Click
                 to != from
                     && f32::from(to.center().x - from.center().x) * sign > 1.
                     && overlap(from, to)
-                    && (gap(from.left(), from.right(), to.left(), to.right()) > 0.
+                    // Buttons in a row may touch each other.
+                    && ((to.left() - from.right()).max(from.left() - to.right()) > px(-1.)
                         || from.contains(&to.center())
                         || to.contains(&from.center()))
             })
@@ -628,6 +629,15 @@ mod tests {
             target(840., 700., 40., 30.),
         ];
         assert_eq!(next(&all, &all[0], "down").unwrap().bounds, all[1].bounds);
+    }
+
+    #[test]
+    fn buttons_in_a_row_may_touch() {
+        let row: Vec<_> = (0..4).map(|n| target(n as f32 * 40., 0., 40., 40.)).collect();
+        for n in 0..3 {
+            assert_eq!(next(&row, &row[n], "right").unwrap().bounds, row[n + 1].bounds);
+            assert_eq!(next(&row, &row[n + 1], "left").unwrap().bounds, row[n].bounds);
+        }
     }
 
     #[test]
