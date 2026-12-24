@@ -646,17 +646,15 @@ impl Desktop {
                 }
                 panel = panel.child(div().flex().gap_2().children(["Apply", "Clear filters"].map(|label| {
                     button(label, label).on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(Dialog::Filters(_, selected)) = app.media_dialog.take()
-                            && let Page::Library(_, _, options) = &mut app.page
-                        {
-                            if label == "Apply" {
-                                options.facets = selected;
-                            } else {
-                                *options.facets = Default::default();
-                                options.filter = 0;
-                            }
-                            app.offset = 0;
-                            app.reload(cx);
+                        if let Some(Dialog::Filters(_, selected)) = app.media_dialog.take() {
+                            app.change_view(cx, |options| {
+                                if label == "Apply" {
+                                    options.facets = selected;
+                                } else {
+                                    *options.facets = Default::default();
+                                    options.filter = 0;
+                                }
+                            });
                         }
                     }))
                 })));

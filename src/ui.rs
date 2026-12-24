@@ -1551,14 +1551,18 @@ impl Desktop {
             {
                 let app = cx.weak_entity();
                 let descending = options.descending;
+                let facets = options.facets.iter().filter(|value| !value.is_empty()).count();
                 toolbar = toolbar.child(
                     Button::new(name)
                         .icon(icon)
                         .tooltip(name)
-                        .when(
-                            name == "Filter" && (selected != 0 || options.facets.iter().any(|v| !v.is_empty())),
-                            |b| b.label(if selected == 0 { "Filtered" } else { choices[selected] }),
-                        )
+                        .when(name == "Filter" && (selected != 0 || facets > 0), |b| {
+                            b.label(match (selected, facets) {
+                                (0, _) => "Filtered".to_owned(),
+                                (_, 0) => choices[selected].to_owned(),
+                                _ => format!("{} +{facets}", choices[selected]),
+                            })
+                        })
                         .dropdown_menu(move |mut menu, _, _| {
                             for (i, &label) in choices.iter().enumerate() {
                                 let direction = name == "Sort" && i >= browse::SORTS.len();
@@ -1608,20 +1612,12 @@ impl Desktop {
                                                 .detach();
                                                 return;
                                             }
-                                            if let Page::Library(_, _, options) = &mut app.page {
-                                                match name {
-                                                    "View" => {
-                                                        options.list = i == 1;
-                                                        cx.notify();
-                                                        return;
-                                                    }
-                                                    "Filter" => options.filter = i,
-                                                    _ if direction => options.descending = label == "Descending",
-                                                    _ => options.sort = i,
-                                                }
-                                                app.offset = 0;
-                                                app.reload(cx);
-                                            }
+                                            app.change_view(cx, |options| match name {
+                                                "View" => options.list = i == 1,
+                                                "Filter" => options.filter = i,
+                                                _ if direction => options.descending = label == "Descending",
+                                                _ => options.sort = i,
+                                            });
                                         });
                                     }));
                             }
@@ -2067,6 +2063,7 @@ impl Desktop {
                         {
                             let mut options = browse::LibraryOptions {
                                 kind: options.kind.clone(),
+                                opened: Some(facet),
                                 ..Default::default()
                             };
                             options.facets[facet] = title.clone();

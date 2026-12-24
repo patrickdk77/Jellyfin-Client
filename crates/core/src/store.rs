@@ -35,7 +35,7 @@ pub const JELLYFIN_SETTINGS: [(&str, &str); 10] = [
     ("home_sections", "homesection0"), // to homesection9, one per slot
 ];
 /// Settings of the Jellyfin profile that only this app has.
-pub const APP_SETTINGS: [&str; 31] = [
+pub const APP_SETTINGS: [&str; 32] = [
     "subtitle_style",
     "normalization",
     "remote_control",
@@ -56,6 +56,7 @@ pub const APP_SETTINGS: [&str; 31] = [
     "hidden_episode_info",
     "episode_format",
     "pinned_libraries",
+    "library_views",
     "theme_colors",
     "backdrops",
     "theme_songs",
@@ -279,6 +280,17 @@ pub struct WindowBounds {
     pub maximized: bool,
 }
 
+/// How the user looks at one tab of a library. An empty text is the default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LibraryView {
+    pub sort: String,
+    pub descending: bool,
+    pub filter: String,
+    pub facets: BTreeMap<String, String>,
+    pub list: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EpisodeArtwork {
     #[default]
@@ -331,6 +343,8 @@ pub struct Ui {
     pub episode_format: Option<[String; 2]>,
     pub media_columns: Option<usize>,
     pub pinned_libraries: BTreeMap<String, Vec<String>>,
+    /// By account, library and tab.
+    pub library_views: BTreeMap<String, BTreeMap<String, BTreeMap<String, LibraryView>>>,
     pub theme_colors: BTreeMap<String, BTreeMap<String, u32>>,
     pub home_sections: Vec<String>,
     pub backdrops: bool,
@@ -370,6 +384,7 @@ impl Default for Ui {
             episode_format: None,
             media_columns: None,
             pinned_libraries: BTreeMap::new(),
+            library_views: BTreeMap::new(),
             theme_colors: BTreeMap::new(),
             home_sections: ["views", "resume", "resume_audio", "live_tv", "next_up", "latest"]
                 .map(str::to_owned)
