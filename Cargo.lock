@@ -4580,6 +4580,7 @@ dependencies = [
  "jfc-css",
  "jfc-plugins",
  "jiff 0.2.46",
+ "jni 0.22.5",
  "kakasi",
  "keepawake",
  "ksni",

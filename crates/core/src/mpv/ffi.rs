@@ -32,6 +32,10 @@ pub const EVENT_PROPERTY_CHANGE: c_int = 22;
 pub const END_FILE_EOF: c_int = 0;
 pub const END_FILE_ERROR: c_int = 4;
 
+pub const ERROR_VO_INIT_FAILED: c_int = -15;
+pub const ERROR_NOTHING_TO_PLAY: c_int = -16;
+pub const ERROR_GENERIC: c_int = -20;
+
 #[repr(C)]
 pub struct Handle {
     _private: [u8; 0],

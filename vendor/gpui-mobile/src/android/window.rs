@@ -51,6 +51,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use super::{AndroidKeyEvent, Bounds, DevicePixels, Pixels, Point, Size, TouchPoint};
@@ -176,8 +177,12 @@ pub(super) fn device_api_level() -> std::ffi::c_int {
     })
 }
 
+/// Cleared while something else on the screen decides about the refresh rate.
+static WANTS_HIGH_FRAME_RATE: AtomicBool = AtomicBool::new(true);
+
 /// Request the display's native max refresh rate from the native window when
 /// the platform exposes the API, and seed the frame pacer with the active rate.
+/// Without `WANTS_HIGH_FRAME_RATE` the window has no preference.
 ///
 /// The NDK entry points are resolved with `dlsym` so this library still loads
 /// on pre-API-30/31 devices where the symbols do not exist.
@@ -191,6 +196,11 @@ fn request_high_frame_rate(window: &NativeWindow) {
             max_hz
         }
         _ => FALLBACK_HIGH_FRAME_RATE,
+    };
+    let target_hz = if WANTS_HIGH_FRAME_RATE.load(Ordering::Relaxed) {
+        target_hz
+    } else {
+        0.0
     };
 
     let api_level = device_api_level();
@@ -560,7 +570,8 @@ impl AndroidWindow {
             let config = WgpuSurfaceConfig {
                 size: gpui::size(gpui::DevicePixels(width), gpui::DevicePixels(height)),
                 transparent,
-                preferred_present_mode: Some(wgpu::PresentMode::Mailbox),
+                // Keep the mode of the first surface, OpenGL ES has no Mailbox.
+                preferred_present_mode: None,
             };
             let instance = state
                 .gpu_context
@@ -980,6 +991,16 @@ impl AndroidWindow {
             // A vsync callback posted before the app left the foreground may
             // never fire; post afresh so demand raised meanwhile is served.
             super::frame_source::resume();
+        }
+    }
+
+    // refresh rate
+
+    /// Ask for the display's highest refresh rate, or leave the rate to others.
+    pub fn set_high_frame_rate(&self, wanted: bool) {
+        WANTS_HIGH_FRAME_RATE.store(wanted, Ordering::Relaxed);
+        if let Some(window) = &self.state.lock().native_window {
+            request_high_frame_rate(window);
         }
     }
 

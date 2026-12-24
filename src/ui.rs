@@ -3327,6 +3327,23 @@ impl Render for Desktop {
                                     )
                                     .justify_between(),
                                 )
+                                .children(cfg!(target_os = "android").then(|| {
+                                    Self::media_selector(
+                                        "Video output",
+                                        [
+                                            ("", "Automatic"),
+                                            ("direct", "Straight to the screen"),
+                                            ("gpu", "Graphics chip (no HDR)"),
+                                            ("copy", "Processor (slow)"),
+                                        ]
+                                        .map(|(output, name)| (output.to_owned(), name.to_owned()))
+                                        .to_vec(),
+                                        settings.playback.video_output.clone(),
+                                        |app, output| app.store.update(|s| s.playback.video_output = output),
+                                        cx,
+                                    )
+                                    .justify_between()
+                                }))
                                 .child(
                                     Self::media_selector(
                                         "Remember audio track",

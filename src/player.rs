@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+use super::android::{DIRECT, DRAWN, VideoLayer};
 #[cfg(mobile)]
 pub(super) use super::mobile::{Awake, stay_awake};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
@@ -210,6 +212,14 @@ pub struct Video {
     surface: Surface,
     #[cfg(target_os = "linux")]
     gpu: Option<GpuSurface>,
+    #[cfg(target_os = "android")]
+    layer: Option<VideoLayer>,
+    /// The title that the decoder could not write straight to the screen.
+    #[cfg(target_os = "android")]
+    refused: Option<String>,
+    /// The subtitles that the app draws itself.
+    #[cfg(target_os = "android")]
+    subtitles: [String; 2],
     #[cfg(not(windows))]
     surface: Option<SoftwareVideo>,
     #[cfg(not(windows))]
@@ -319,7 +329,26 @@ impl Video {
         };
         #[cfg(target_os = "linux")]
         let (gpu, player) = gpu.unzip();
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "android")]
+        let player = {
+            let playback = &store.get().playback;
+            let has_layer = match playback.video_output.as_str() {
+                "" => super::is_tv(),
+                output => output != "copy",
+            };
+            let mut options = options.clone();
+            if playback.hwdec == "auto-safe" {
+                options.hwdec = "mediacodec".into();
+            }
+            for (name, value) in [("gpu-context", "android"), ("opengl-es", "yes"), ("profile", "fast")] {
+                options.extra.push((name.into(), value.into()));
+            }
+            let player = has_layer.then(|| Player::new(None, options)).transpose();
+            player.map_err(|e| e.to_string())?
+        };
+        #[cfg(target_os = "android")]
+        let layer = player.as_ref().map(|player| VideoLayer::new(player, window, cx));
+        #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
         let player = None;
         #[cfg(not(windows))]
         let (surface, player) = match player {
@@ -373,6 +402,12 @@ impl Video {
             surface,
             #[cfg(target_os = "linux")]
             gpu,
+            #[cfg(target_os = "android")]
+            layer,
+            #[cfg(target_os = "android")]
+            refused: None,
+            #[cfg(target_os = "android")]
+            subtitles: Default::default(),
             #[cfg(not(windows))]
             frame: None,
             store,
@@ -652,8 +687,12 @@ impl Video {
                 }
             }
         }
+        #[cfg(target_os = "android")]
+        let mut layer_failed = false;
         for event in self.playback.try_iter() {
             match event {
+                #[cfg(target_os = "android")]
+                MpvEvent::WindowFailed => layer_failed = true,
                 MpvEvent::SkipOffered(seg) => self.skip = Some(seg),
                 MpvEvent::SkipWithdrawn | MpvEvent::Skipped(_) => self.skip = None,
                 MpvEvent::Seeked { .. } => self.seeked = true,
@@ -676,6 +715,8 @@ impl Video {
             self.player.set_paused(true);
             self.notice = Some((Instant::now(), "Paused by the sleep timer".into()));
         }
+        #[cfg(target_os = "android")]
+        self.choose_output(layer_failed && self.track.is_none(), cx);
         let limit = self.store.get().playback.ask_after_episodes;
         if started && limit > 0 && self.unattended >= limit && self.sync.is_none() {
             self.asking = true;
@@ -724,6 +765,10 @@ impl Video {
             #[cfg(windows)]
             {
                 component::Theme::global_mut(cx).tokens.background = self.surface.background;
+            }
+            #[cfg(target_os = "android")]
+            if let Some(layer) = &mut self.layer {
+                layer.hide(cx);
             }
             #[cfg(not(windows))]
             if let Some(old) = self.frame.take() {
@@ -950,6 +995,38 @@ impl Video {
                 cx.notify();
             }
         }
+        #[cfg(target_os = "android")]
+        if let Some(layer) = &mut self.layer {
+            if self.track.is_some() {
+                layer.hide(cx);
+            } else {
+                let state = self.player.state();
+                let demuxed = state.tracks.iter().find(|t| t.kind == "video" && t.demux_w > 0);
+                let (width, height) = match demuxed {
+                    _ if state.width > 0 => (state.width, state.height),
+                    Some(track) => (track.demux_w, track.demux_h),
+                    None => (16, 9),
+                };
+                let view = Bounds::new(Point::default(), window.viewport_size());
+                let fit = if self.fit == "Fill" {
+                    ObjectFit::Fill
+                } else {
+                    ObjectFit::Contain
+                };
+                let shown = fit.get_bounds(view, size((width as i32).into(), (height as i32).into()));
+                // mpv draws the bars itself, or cuts the edges off. Subtitles may stand on the bars.
+                let is_drawn = layer.output() == DRAWN;
+                let subtitles = match is_drawn {
+                    true => Default::default(),
+                    false => [state.subtitle.clone(), state.second_subtitle.clone()],
+                };
+                if self.subtitles != subtitles {
+                    self.subtitles = subtitles;
+                    cx.notify();
+                }
+                layer.show(if is_drawn { view.size } else { shown.size }, window, cx);
+            }
+        }
         #[cfg(windows)]
         unsafe {
             let Surface { host, top, .. } = self.surface;
@@ -1012,6 +1089,47 @@ impl Video {
         use_software(gpu.error().map_or("", String::as_str), is_unsupported);
         self.player.stop();
         drop(gpu);
+        self.attach_software();
+    }
+
+    /// Picks how the video reaches the screen, and another way if the last one `failed`.
+    #[cfg(target_os = "android")]
+    fn choose_output(&mut self, failed: bool, cx: &mut App) {
+        let (Some(session), Some(layer)) = (&self.session, &mut self.layer) else {
+            return;
+        };
+        let Some(now) = session.now_playing() else { return };
+        if failed && layer.output() == DRAWN {
+            layer.hide(cx);
+            self.player.stop();
+            self.layer = None;
+            self.attach_software();
+            let message = "The graphics chip cannot show this video. The processor draws it, which is slow.";
+            self.notice = Some((Instant::now(), message.into()));
+            return;
+        }
+        if failed {
+            self.player.stop();
+            self.refused = Some(now.item.id.clone());
+        }
+        let playback = &self.store.get().playback;
+        let is_direct = playback.hwdec == "auto-safe"
+            && self.refused.as_ref() != Some(&now.item.id)
+            // Some TVs show nothing if the layer is larger than the screen.
+            && self.fit != "Cover"
+            && match playback.video_output.as_str() {
+                "direct" => true,
+                "gpu" => false,
+                _ => fits_direct(&now),
+            };
+        layer.set_output(if is_direct { DIRECT } else { DRAWN });
+        if failed {
+            session.restart();
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn attach_software(&mut self) {
         match SoftwareVideo::attach((*self.player).clone()) {
             Ok(surface) => {
                 self.surface = Some(surface);
@@ -1100,8 +1218,13 @@ impl Video {
                 let copies = false;
                 #[cfg(not(windows))]
                 let copies = self.surface.is_some();
+                #[cfg(target_os = "android")]
+                {
+                    self.refused = None;
+                }
                 self.player.set_hwdec(match (gpu, copies) {
                     (false, _) => "no",
+                    (true, false) if cfg!(target_os = "android") => "mediacodec",
                     (true, false) => "auto-safe",
                     (true, true) => "auto-copy",
                 });
@@ -1135,6 +1258,75 @@ impl Video {
             _ => (),
         }
     }
+}
+
+/// Whether the decoder may write the video straight to the screen. The app draws text subtitles on top.
+/// Pictures need mpv, and so does the look of styled text. HDR and 4K are worth more than that look.
+#[cfg(any(test, target_os = "android"))]
+fn fits_direct(now: &NowPlaying) -> bool {
+    let is_better = now.source.video().is_some_and(|video| {
+        let (width, height) = (video.width.unwrap_or_default(), video.height.unwrap_or_default());
+        quality::range(video).is_some() || width > 1920 || height > 1080
+    });
+    let shown = [now.subtitle_stream_index, now.second_subtitle_index];
+    let streams = now.source.media_streams.iter();
+    let mut subtitles = streams.filter(|s| s.kind == "Subtitle" && shown.contains(&s.index));
+    subtitles.all(|s| {
+        let is_styled = matches!(s.codec.as_str(), "ass" | "ssa");
+        s.is_text_subtitle_stream && (is_better || !is_styled)
+    })
+}
+
+/// Draws a subtitle as mpv does: sizes are for a window 720 units high, `position` 100 is the bottom and 0 the top.
+#[cfg(target_os = "android")]
+fn subtitle(text: &str, style: &jfc_core::store::SubtitleStyle, position: i64, height: Pixels) -> Div {
+    let color = |name: &str| {
+        let argb = u32::from_str_radix(name.trim_start_matches('#'), 16).unwrap_or(0xffffffff);
+        rgba(argb.rotate_left(8))
+    };
+    let unit = height / 720.;
+    let text = SharedString::from(text.trim_end().to_owned());
+    let line = |color: Rgba| div().w_full().text_center().text_color(color).child(text.clone());
+    let reach = unit * style.outline_size as f32;
+    let outline = [
+        (-1., 0.),
+        (1., 0.),
+        (0., -1.),
+        (0., 1.),
+        (-0.7, -0.7),
+        (0.7, -0.7),
+        (-0.7, 0.7),
+        (0.7, 0.7),
+    ];
+    let background = color(&style.background_color);
+    let block = div()
+        .relative()
+        .max_w(relative(0.9))
+        // libass takes the size as the height of a line, not as the size of the font.
+        .text_size(unit * style.size as f32 / 1.17)
+        .line_height(unit * style.size as f32)
+        .when(style.font != "sans-serif", |d| d.font_family(style.font.clone()))
+        .when(style.bold, |d| d.font_weight(FontWeight::BOLD))
+        .map(|d| {
+            if background.a > 0. {
+                d.px(unit * 8.).bg(background)
+            } else {
+                let outline = outline.map(|(x, y)| {
+                    let copy = line(color(&style.outline_color));
+                    copy.absolute().left(reach * x).top(reach * y)
+                });
+                d.children(outline)
+            }
+        })
+        .child(line(color(&style.color)).relative());
+    let area = div().absolute().inset_0().flex().flex_col().items_center();
+    let area = if position == 0 {
+        area.justify_start().pt(unit * 34.)
+    } else {
+        area.justify_end()
+            .pb(unit * 34. + height * ((100 - position).clamp(0, 100) as f32 / 100.))
+    };
+    area.when(!text.is_empty(), |d| d.child(block))
 }
 
 /// When the sleep timer stops playback.
@@ -1744,6 +1936,16 @@ impl Video {
                         .object_fit(ObjectFit::Contain),
                 )
             });
+        }
+        #[cfg(target_os = "android")]
+        if self.layer.is_some() {
+            let style = &self.store.get().playback.subtitle_style;
+            let height = window.viewport_size().height;
+            let [first, second] = &self.subtitles;
+            view = view
+                .bg(rgba(0x00000001))
+                .child(subtitle(first, style, style.position, height))
+                .child(subtitle(second, style, 0, height));
         }
         #[cfg(target_os = "linux")]
         if let Some(frame) = self.gpu.as_ref().and_then(|gpu| gpu.frame.clone()) {
@@ -2421,7 +2623,46 @@ impl Video {
 
 #[cfg(test)]
 mod tests {
-    use super::{ANSWER_LIFETIME, Arc, Instant, NO_SUBTITLE, NowPlaying, ServerStats, json, playback_stats};
+    use super::{
+        ANSWER_LIFETIME, Arc, Instant, NO_SUBTITLE, NowPlaying, ServerStats, Value, fits_direct, json, playback_stats,
+    };
+
+    #[test]
+    fn only_some_subtitles_need_the_graphics_chip() {
+        let is_direct = |video: Value, codec: &str, is_text: bool| {
+            let now = NowPlaying {
+                entry_id: 1,
+                sync_entry: None,
+                quality: None,
+                item: Default::default(),
+                source: serde_json::from_value(json!({"MediaStreams": [
+                    video,
+                    {"Type": "Subtitle", "Index": 2, "Codec": codec, "IsTextSubtitleStream": is_text},
+                    {"Type": "Subtitle", "Index": 3, "Codec": "pgssub", "IsTextSubtitleStream": false},
+                ]}))
+                .unwrap(),
+                method: jfc_core::api::PlayMethod::DirectPlay,
+                play_session_id: String::new(),
+                audio_stream_index: None,
+                subtitle_stream_index: if codec.is_empty() { NO_SUBTITLE } else { 2 },
+                second_subtitle_index: NO_SUBTITLE,
+                external_subtitles: Vec::new(),
+                fell_back: false,
+            };
+            fits_direct(&now)
+        };
+        let small = json!({"Type": "Video", "Width": 1920, "Height": 800, "VideoRangeType": "SDR"});
+        let large = json!({"Type": "Video", "Width": 3840, "Height": 1600, "VideoRangeType": "SDR"});
+        let hdr = json!({"Type": "Video", "Width": 1920, "Height": 1080, "VideoRangeType": "HDR10"});
+        for video in [&small, &large, &hdr] {
+            assert!(is_direct(video.clone(), "", false));
+            assert!(is_direct(video.clone(), "subrip", true));
+            assert!(!is_direct(video.clone(), "pgssub", false));
+        }
+        assert!(!is_direct(small, "ass", true));
+        assert!(is_direct(large, "ass", true));
+        assert!(is_direct(hdr, "ass", true));
+    }
 
     #[test]
     fn playback_stats_distinguish_source_and_selected_tracks() {

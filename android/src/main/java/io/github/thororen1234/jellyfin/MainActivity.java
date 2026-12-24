@@ -1,9 +1,68 @@
 package io.github.thororen1234.jellyfin;
 
+import android.graphics.PixelFormat;
+import android.graphics.Region;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import dev.gpui.mobile.GpuiInputActivity;
 
 public class MainActivity extends GpuiInputActivity {
+    private SurfaceView video;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        // NativeActivity asks for a format without alpha, which would hide the video behind the window.
+        getWindow().setFormat(PixelFormat.TRANSLUCENT);
+    }
+
+    public void showVideo(int width, int height) {
+        runOnUiThread(() -> {
+            FrameLayout.LayoutParams size = new FrameLayout.LayoutParams(width, height, Gravity.CENTER);
+            if (video != null) {
+                video.setLayoutParams(size);
+                return;
+            }
+            video = new SurfaceView(this) {
+                // Android would cut the controls away above the video.
+                @Override
+                public boolean gatherTransparentRegion(Region region) {
+                    return false;
+                }
+            };
+            video.getHolder().addCallback(new SurfaceHolder.Callback() {
+                @Override
+                public void surfaceCreated(SurfaceHolder holder) {
+                    videoSurface(holder.getSurface());
+                }
+
+                @Override
+                public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
+
+                @Override
+                public void surfaceDestroyed(SurfaceHolder holder) {
+                    videoSurface(null);
+                }
+            });
+            addContentView(video, size);
+        });
+    }
+
+    public void hideVideo() {
+        runOnUiThread(() -> {
+            if (video != null) ((ViewGroup) video.getParent()).removeView(video);
+            video = null;
+        });
+    }
+
+    private static native void videoSurface(Surface surface);
+
     @Override
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
