@@ -222,9 +222,9 @@ jobs:
           if [ ${{ matrix.system }} = el ]; then dnf config-manager --set-enabled crb; fi
           dnf -y builddep --define 'app_version 0' installer/jellyfin-client.spec
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Build package
-        run: bash installer/package-rpm.sh
+        # The Rocky Linux image has no PATH, and GITHUB_PATH would leave only its own folder.
+        run: PATH="$HOME/.cargo/bin:$PATH" bash installer/package-rpm.sh
       - uses: actions/upload-artifact@v7
         with:
           name: rpm-${{ matrix.system }}-${{ matrix.arch }}
