@@ -1102,6 +1102,13 @@ impl Video {
                     self.seek(total * f64::from(percent.unwrap()) / 10.);
                 }
             }
+            "backspace" if self.sync.is_none() => {
+                if let Some(session) = &self.session
+                    && let Some(channel) = session.last_channel()
+                {
+                    session.play(vec![channel], 0, Default::default());
+                }
+            }
             "," | "." if self.sync.is_none() && self.track.is_none() => self.player.frame_step(key == "."),
             "f" | "f11" => window.toggle_fullscreen(),
             "i" => self.stats = !self.stats,
@@ -2303,6 +2310,8 @@ impl Video {
         });
         let settings = self.store.get();
         let has_chapters = self.chapters().len() > 1;
+        let last_channel = self.session.as_ref().filter(|_| self.sync.is_none());
+        let last_channel = last_channel.and_then(PlaybackSession::last_channel);
         let sleep = match self.sleep {
             None => "Sleep timer".into(),
             Some(Sleep::End) => "Sleep timer: when this ends".into(),
@@ -2368,6 +2377,10 @@ impl Video {
             .when(self.sync.is_none(), |d| {
                 d.child(self.button("Speed", IconName::Gauge, "Playback speed", cx))
             })
+            .children(last_channel.map(|channel| {
+                let label = format!("Last channel: {}", channel.name);
+                self.button("backspace", IconName::Undo2, label, cx)
+            }))
             .child(self.button("Chapters", IconName::BookOpen, "Chapters", cx))
             .when(self.sync.is_none(), |d| {
                 d.child(self.button("Queue", IconName::ListVideo, "Play queue", cx))

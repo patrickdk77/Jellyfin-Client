@@ -493,6 +493,37 @@ fn the_next_song_is_ready_before_the_end() {
 }
 
 #[test]
+fn the_last_channel_is_the_one_before() {
+    let last = Arc::new(LastPlayed::default());
+    let channel = |id: &str| -> Item {
+        serde_json::from_value(json!({ "Id": id, "Type": "TvChannel", "MediaType": "Video" })).unwrap()
+    };
+    let before = |s: &Setup| s.session.last_channel().map(|channel| channel.id.clone());
+    let play = |s: &Setup, item: Item| {
+        let id = item.id.clone();
+        s.session.play(vec![item], 0, PlayOptions::default());
+        until("playing", || {
+            s.session.now_playing().is_some_and(|now| now.item.id == id)
+        });
+    };
+    let s = setup_after(last.clone(), answer);
+    play(&s, channel("a"));
+    assert_eq!(before(&s), None);
+    play(&s, channel("b"));
+    assert_eq!(before(&s).as_deref(), Some("a"));
+    play(&s, episode("e1"));
+    assert_eq!(before(&s), None);
+    assert!(s.session.shutdown(Duration::from_secs(5)));
+
+    let s = setup_after(last, answer);
+    play(&s, channel("a"));
+    assert_eq!(before(&s).as_deref(), Some("b"));
+    s.session.select_subtitle(NO_SUBTITLE);
+    until("still", || !s.player.subtitles.lock().unwrap().is_empty());
+    assert_eq!(before(&s).as_deref(), Some("b"));
+}
+
+#[test]
 fn removing_the_current_entry_plays_the_next_one() {
     let s = setup();
     s.session
@@ -1295,7 +1326,7 @@ fn demo_server_answers_every_read() {
     check!("artists", client.artists(&some), page);
     check!("albums", client.albums(None, &some), page);
     check!("channels", client.live_channels(&some), page);
-    check!("programs", client.live_programs(&[], "", ""), list);
+    check!("programs", client.live_programs(&[], "", "", ""), list);
     check!("search", client.search_hints("a", &["Movie"], 3), Vec::len);
     check!(
         "preferences",

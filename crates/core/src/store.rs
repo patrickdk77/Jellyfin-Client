@@ -22,7 +22,7 @@ const SAVE_DEADLINE: Duration = Duration::from_secs(5);
 // Every setting is in one of these three lists, by its name in `settings.json`. docs/architecture.md says which one.
 
 /// Settings of the Jellyfin profile that Jellyfin or Jellyfin Web has a field for.
-pub const JELLYFIN_SETTINGS: [(&str, &str); 10] = [
+pub const JELLYFIN_SETTINGS: [(&str, &str); 12] = [
     ("audio_language", "AudioLanguagePreference"),
     ("subtitle_language", "SubtitleLanguagePreference"),
     ("subtitle_mode", "SubtitleMode"),
@@ -32,10 +32,12 @@ pub const JELLYFIN_SETTINGS: [(&str, &str); 10] = [
     ("auto_play_next", "EnableNextEpisodeAutoPlay"),
     ("seek_backward", "skipBackLength"),
     ("seek_forward", "skipForwardLength"),
+    ("favorite_channels_first", "livetv-favoritechannelsattop"),
+    ("channel_order", "livetv-channelorder"),
     ("home_sections", "homesection0"), // to homesection9, one per slot
 ];
 /// Settings of the Jellyfin profile that only this app has.
-pub const APP_SETTINGS: [&str; 37] = [
+pub const APP_SETTINGS: [&str; 38] = [
     "subtitle_style",
     "normalization",
     "audio_night_mode",
@@ -61,6 +63,7 @@ pub const APP_SETTINGS: [&str; 37] = [
     "library_views",
     "max_days_for_next_up",
     "rewatching_in_next_up",
+    "guide_categories",
     "theme_colors",
     "backdrops",
     "theme_songs",
@@ -328,6 +331,13 @@ pub enum Screensaver {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChannelOrder {
+    #[default]
+    Number,
+    DatePlayed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OriginalTitle {
     #[default]
     Original,
@@ -370,6 +380,10 @@ pub struct Ui {
     /// How many days a show stays in Next Up after its last episode was watched. 0 is no limit.
     pub max_days_for_next_up: u32,
     pub rewatching_in_next_up: bool,
+    pub favorite_channels_first: bool,
+    pub channel_order: ChannelOrder,
+    /// The kinds of programs that the guide shows. Empty is all.
+    pub guide_categories: Vec<String>,
     pub backdrops: bool,
     pub theme_songs: bool,
     pub theme_videos: bool,
@@ -415,6 +429,9 @@ impl Default for Ui {
                 .to_vec(),
             max_days_for_next_up: 0,
             rewatching_in_next_up: false,
+            favorite_channels_first: true,
+            channel_order: ChannelOrder::Number,
+            guide_categories: Vec::new(),
             backdrops: true,
             theme_songs: false,
             theme_videos: false,

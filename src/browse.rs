@@ -1,7 +1,7 @@
 use jfc_core::api::{
     Client, DisplayPreferences, ImageKind, ImageOptions, Item, ItemData, ItemsQuery, Result, UserConfiguration,
 };
-use jfc_core::store::{APP_SETTINGS, EpisodeArtwork, JELLYFIN_SETTINGS, LibraryView, Settings, Ui};
+use jfc_core::store::{APP_SETTINGS, ChannelOrder, EpisodeArtwork, JELLYFIN_SETTINGS, LibraryView, Settings, Ui};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 
@@ -76,6 +76,15 @@ pub const SORTS: &[(&str, &str)] = &[
     ("Rating", "CommunityRating"),
     ("Runtime", "Runtime"),
     ("Last played", "DatePlayed"),
+];
+
+pub const GUIDE_CHANNELS: usize = 12;
+pub const GUIDE_CATEGORIES: [(&str, &str); 5] = [
+    ("isMovie", "Movies"),
+    ("isSeries", "Shows"),
+    ("isSports", "Sports"),
+    ("isNews", "News"),
+    ("isKids", "Kids"),
 ];
 
 pub const EPISODE_PRESETS: &[(&str, [&str; 2])] = &[
@@ -449,8 +458,12 @@ fn profile_playback(user: &UserConfiguration, preferences: &DisplayPreferences) 
         Some(Value::Null) => Some("".into()),
         Some(value) => Some(value.clone()),
         None => {
-            let length = preferences.custom_prefs.get(field)?.as_deref()?.parse::<f64>().ok()?;
-            (length > 0.).then(|| json!(length / 1000.))
+            let text = preferences.custom_prefs.get(field)?.as_deref()?;
+            if field.starts_with("skip") {
+                let length = text.parse::<f64>().ok()?;
+                return (length > 0.).then(|| json!(length / 1000.));
+            }
+            Some(text.parse::<bool>().map_or_else(|_| text.into(), Value::from))
         }
     };
     let shared = JELLYFIN_SETTINGS.iter();
@@ -467,20 +480,25 @@ fn save_playback(client: &Client, mut values: Map<String, Value>) -> Result<()> 
             *language = client.language_code(code)?.into();
         }
     }
-    let (lengths, user): (Vec<_>, Vec<_>) = JELLYFIN_SETTINGS
+    let (web, user): (Vec<_>, Vec<_>) = JELLYFIN_SETTINGS
         .iter()
         .filter_map(|(name, field)| Some(((*field).to_owned(), values.remove(*name)?)))
-        .partition(|(field, _)| field.starts_with("skip"));
+        .partition(|(field, _)| field.starts_with("skip") || field.starts_with("livetv-"));
     let saved = match user.is_empty() {
         true => Ok(()),
         false => client.edit_user_configuration(|configuration| configuration.extend(user)),
     };
-    if !lengths.is_empty() {
+    if !web.is_empty() {
         let milliseconds = |value: Value| (value.as_f64().unwrap_or_default() * 1000.).round().to_string();
-        let lengths = lengths
-            .into_iter()
-            .map(|(field, value)| (field, milliseconds(value).into()));
-        client.edit_display_preferences("usersettings", "emby", |custom| custom.extend(lengths))?;
+        let web = web.into_iter().map(|(field, value)| {
+            let value = if field.starts_with("skip") {
+                milliseconds(value).into()
+            } else {
+                to_text(&value)
+            };
+            (field, value)
+        });
+        client.edit_display_preferences("usersettings", "emby", |custom| custom.extend(web))?;
     }
     saved
 }
@@ -785,6 +803,19 @@ fn latest_shows(items: Vec<Item>, fetch: impl FnOnce(Vec<String>) -> Vec<Item>) 
     }).collect()
 }
 
+fn channels(ui: &Ui, start: usize, limit: usize) -> ItemsQuery {
+    let mut query = ItemsQuery {
+        start,
+        limit: Some(limit),
+        extra: vec![("enableFavoriteSorting".into(), ui.favorite_channels_first.to_string())],
+        ..Default::default()
+    };
+    if ui.channel_order == ChannelOrder::DatePlayed {
+        (query.sort_by, query.descending) = (vec!["DatePlayed".into()], true);
+    }
+    query
+}
+
 pub fn next_up_limits(ui: &Ui) -> Vec<(String, String)> {
     let mut limits = Vec::new();
     if ui.max_days_for_next_up > 0 {
@@ -852,21 +883,18 @@ impl Page {
             Self::Home => {
                 std::thread::scope(|scope| -> Result<()> {
                     let fetch = |section: &str| {
+                        let on_now = || {
+                            let mut query = channels(ui, 0, 16);
+                            query.extra.push(("enableCurrentProgram".into(), "true".into()));
+                            let mut channels = client.live_channels(&query)?.items;
+                            channels.retain(|channel| channel.current_program.is_some());
+                            Ok(channels)
+                        };
                         let items: fn(&Client) -> Result<Vec<Item>> = match section {
                             "resume" => |client| client.resume("Video", 16),
                             "resume_audio" => |client| client.resume("Audio", 16),
                             "resume_book" => |client| client.resume("Book", 16),
-                            "live_tv" => |client| {
-                                let mut channels = client
-                                    .live_channels(&ItemsQuery {
-                                        limit: Some(16),
-                                        extra: vec![("enableCurrentProgram".into(), "true".into())],
-                                        ..Default::default()
-                                    })?
-                                    .items;
-                                channels.retain(|channel| channel.current_program.is_some());
-                                Ok(channels)
-                            },
+                            "live_tv" => return Some(scope.spawn(on_now)),
                             "next_up" => return Some(scope.spawn(|| client.next_up(None, 16, &next_up_limits(ui)))),
                             "active_recordings" => |client| client.active_recordings(16),
                             _ => return None,
@@ -1204,19 +1232,48 @@ impl Page {
             }
             Self::Timers(series) => content.programs = client.recording_schedule(*series)?,
             Self::Guide(time) => {
-                let page = client.live_channels(&ItemsQuery {
-                    start,
-                    limit: Some(12),
-                    ..Default::default()
-                })?;
-                content.total = page.total_record_count as usize;
-                content.more = !page.items.is_empty() && start + page.items.len() < content.total;
-                let ids = page.items.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
-                content.rows.push(("Channels".into(), page.items));
-                if !ids.is_empty() && publish(&content) {
-                    let from = jiff::Timestamp::from_second(*time).unwrap();
-                    let until = jiff::Timestamp::from_second(*time + 10800).unwrap();
-                    content.programs = client.live_programs(&ids, &from.to_string(), &until.to_string())?;
+                let from = jiff::Timestamp::from_second(*time).unwrap().to_string();
+                let until = jiff::Timestamp::from_second(*time + 10800).unwrap().to_string();
+                let chosen = GUIDE_CATEGORIES.iter().map(|(name, _)| *name);
+                let chosen: Vec<_> = chosen
+                    .filter(|name| ui.guide_categories.iter().any(|c| c == name))
+                    .collect();
+                if chosen.is_empty() {
+                    let page = client.live_channels(&channels(ui, start, GUIDE_CHANNELS))?;
+                    content.total = page.total_record_count as usize;
+                    content.more = !page.items.is_empty() && start + page.items.len() < content.total;
+                    let ids = page.items.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+                    content.rows.push(("Channels".into(), page.items));
+                    if !ids.is_empty() && publish(&content) {
+                        content.programs = client.live_programs(&ids, &from, &until, "")?;
+                    }
+                } else {
+                    // The server combines several filters with "and", and has none for the channels of such programs.
+                    let mut programs = Vec::new();
+                    for category in chosen {
+                        for program in client.live_programs(&[], &from, &until, category)? {
+                            if !programs.iter().any(|other: &Item| other.id == program.id) {
+                                programs.push(program);
+                            }
+                        }
+                    }
+                    // The server also gives the ones that end or start at the limits of the time.
+                    let seconds =
+                        |date: &Option<String>| Some(date.as_ref()?.parse::<jiff::Timestamp>().ok()?.as_second());
+                    programs.retain(|program| {
+                        seconds(&program.end_date).is_some_and(|end| end > *time)
+                            && seconds(&program.start_date).is_some_and(|start| start < *time + 10800)
+                    });
+                    programs.sort_by(|a, b| a.start_date.cmp(&b.start_date));
+                    let mut query = channels(ui, 0, 0);
+                    query.limit = None;
+                    let mut items = client.live_channels(&query)?.items;
+                    items.retain(|channel| programs.iter().any(|p| p.channel_id.as_ref() == Some(&channel.id)));
+                    content.total = items.len();
+                    let items: Vec<_> = items.into_iter().skip(start).take(GUIDE_CHANNELS).collect();
+                    content.more = start + items.len() < content.total;
+                    content.rows.push(("Channels".into(), items));
+                    content.programs = programs;
                 }
             }
             Self::Recordings => {
@@ -1225,12 +1282,9 @@ impl Page {
                 content.rows.push(("Recordings".into(), page.items));
             }
             Self::LiveTv => {
-                let page = client.live_channels(&ItemsQuery {
-                    start,
-                    limit: Some(60),
-                    extra: vec![("enableCurrentProgram".into(), "true".into())],
-                    ..Default::default()
-                })?;
+                let mut query = channels(ui, start, 60);
+                query.extra.push(("enableCurrentProgram".into(), "true".into()));
+                let page = client.live_channels(&query)?;
                 content.more = !page.items.is_empty() && start + page.items.len() < page.total_record_count as usize;
                 content.rows.push(("Live TV".into(), page.items));
             }
@@ -1788,11 +1842,23 @@ pub(crate) mod tests {
             ("auto_play_next", json!(true), "EnableNextEpisodeAutoPlay", json!(true)),
             ("seek_backward", json!(7.5), "skipBackLength", json!("7500")),
             ("seek_forward", json!(45.), "skipForwardLength", json!("45000")),
+            (
+                "favorite_channels_first",
+                json!(false),
+                "livetv-favoritechannelsattop",
+                json!("false"),
+            ),
+            (
+                "channel_order",
+                json!("DatePlayed"),
+                "livetv-channelorder",
+                json!("DatePlayed"),
+            ),
         ] {
             let edit = ProfileEdit::Settings(Map::new(), [(name.to_owned(), value)].into_iter().collect());
             edit.clone().preview(&mut shown);
             edit.save(&client).unwrap();
-            match field.starts_with("skip") {
+            match field.starts_with("skip") || field.starts_with("livetv-") {
                 true => preferences["CustomPrefs"][field] = sent.clone(),
                 false => user[field] = sent.clone(),
             }
@@ -2037,6 +2103,58 @@ pub(crate) mod tests {
             rows,
             "My Media, Active Recordings, Continue Watching, Continue Listening, Continue Reading, On Now, Latest A, Latest D"
         );
+    }
+
+    #[test]
+    fn the_guide_shows_only_the_chosen_programs() {
+        let (tx, asked) = flume::unbounded();
+        let client = serve(move |request, _| {
+            tx.send(request.to_owned()).unwrap();
+            let program = |id: &str, channel: &str, start: &str| json!({"Id": id, "ChannelId": channel, "StartDate": start, "EndDate": "1970-01-01T04:00:00Z"});
+            let items = if request.contains("isNews=true") {
+                vec![
+                    program("late", "c", "1970-01-01T02:00:00Z"),
+                    program("both", "a", "1970-01-01T01:00:00Z"),
+                    program("after", "b", "1970-01-01T03:00:00Z"),
+                ]
+            } else if request.contains("isMovie=true") {
+                vec![program("both", "a", "1970-01-01T01:00:00Z")]
+            } else {
+                ["a", "b", "c"].map(|id| json!({"Id": id})).to_vec()
+            };
+            (
+                "200 OK",
+                json!({"Items": items, "TotalRecordCount": items.len()}).to_string(),
+            )
+        });
+        let ids = |items: &[Item]| items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+        let mut ui = Ui::default();
+        let content = Page::Guide(0).load(&client, 0, &ui, |_| true).unwrap();
+        assert_eq!(
+            (ids(&content.rows[0].1), content.total),
+            (vec!["a".into(), "b".into(), "c".into()], 3)
+        );
+        let channels = asked.try_recv().unwrap();
+        assert!(
+            channels.contains("enableFavoriteSorting=true") && !channels.contains("sortBy"),
+            "{channels}"
+        );
+
+        ui.guide_categories = ["isNews", "isMovie", "later"].map(str::to_owned).into();
+        (ui.favorite_channels_first, ui.channel_order) = (false, ChannelOrder::DatePlayed);
+        let content = Page::Guide(0).load(&client, 0, &ui, |_| true).unwrap();
+        assert_eq!(
+            (ids(&content.rows[0].1), content.total),
+            (vec!["a".into(), "c".into()], 2)
+        );
+        assert_eq!(ids(&content.programs), ["both", "late"]);
+        let channels = asked.try_iter().last().unwrap();
+        assert!(
+            channels.contains("enableFavoriteSorting=false") && channels.contains("sortBy=DatePlayed"),
+            "{channels}"
+        );
+        let content = Page::Guide(0).load(&client, 1, &ui, |_| true).unwrap();
+        assert_eq!((ids(&content.rows[0].1), content.more), (vec!["c".into()], false));
     }
 
     #[test]
