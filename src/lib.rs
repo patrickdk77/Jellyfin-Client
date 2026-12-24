@@ -68,6 +68,11 @@ const BOUNDS_WAIT: Duration = Duration::from_millis(300);
 const MIN_WIDTH: f32 = 620.;
 const MIN_HEIGHT: f32 = 460.;
 
+fn follow_monitor(window: &Window, settings: &Settings) {
+    let monitor = Some(settings.playback.fullscreen_monitor.clone());
+    window.set_fullscreen_monitor(monitor.filter(|name| !name.is_empty()));
+}
+
 fn art_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
     let format = if bytes.starts_with(b"\x89PNG") {
         ImageFormat::Png
@@ -208,6 +213,7 @@ struct Desktop {
 impl Desktop {
     fn new(store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = store.get();
+        follow_monitor(window, &settings);
         let active = settings.active().cloned();
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search movies, shows, music"));
@@ -1141,6 +1147,7 @@ impl Desktop {
     fn settings_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.store.get();
         if !Arc::ptr_eq(&settings, &self.settings) {
+            follow_monitor(window, &settings);
             let lines = settings.ui.episode_format.clone();
             let lines = lines.unwrap_or(browse::EPISODE_PRESETS[0].1.map(str::to_owned));
             for (input, line) in self.episode_lines.iter().zip(lines) {
