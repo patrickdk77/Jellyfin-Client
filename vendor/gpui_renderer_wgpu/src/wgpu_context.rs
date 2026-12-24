@@ -490,8 +490,43 @@ impl WgpuContext {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
+        #[cfg(target_os = "android")]
+        let backends = Self::usable_backend();
+        #[cfg(not(target_os = "android"))]
+        let backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+        Self::instance_with(backends, display)
+    }
+
+    /// Android lets one graphics API at a time use a window. If both ask for it, Vulkan gets it, and OpenGL ES
+    /// cannot take over when Vulkan turns out not to work.
+    #[cfg(target_os = "android")]
+    fn usable_backend() -> wgpu::Backends {
+        let instance = Self::instance_with(wgpu::Backends::VULKAN, None);
+        let is_usable = gpui::block_on(async {
+            for adapter in instance.enumerate_adapters(wgpu::Backends::VULKAN).await {
+                if adapter.get_info().device_type != wgpu::DeviceType::Cpu
+                    && Self::create_device(&adapter).await.is_ok()
+                {
+                    return true;
+                }
+            }
+            false
+        });
+        if is_usable {
+            wgpu::Backends::VULKAN
+        } else {
+            log::info!("Vulkan does not work here, using OpenGL ES");
+            wgpu::Backends::GL
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn instance_with(
+        backends: wgpu::Backends,
+        display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
+    ) -> wgpu::Instance {
         wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            backends,
             flags: wgpu::InstanceFlags::default(),
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
@@ -702,7 +737,6 @@ impl WgpuContext {
         let required_usages = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let bgra_features = adapter.get_texture_format_features(wgpu::TextureFormat::Bgra8Unorm);
         let rgba_features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba8Unorm);
-        #[cfg(target_family = "wasm")]
         if adapter.get_info().backend == wgpu::Backend::Gl
             && rgba_features.allowed_usages.contains(required_usages)
         {
@@ -751,7 +785,11 @@ impl WgpuContext {
         !adapter
             .get_downlevel_capabilities()
             .flags
-            .contains(wgpu::DownlevelFlags::VERTEX_STORAGE | wgpu::DownlevelFlags::FRAGMENT_STORAGE)
+            .contains(
+                wgpu::DownlevelFlags::VERTEX_STORAGE
+                    | wgpu::DownlevelFlags::FRAGMENT_STORAGE
+                    | wgpu::DownlevelFlags::BUFFER_BINDINGS_NOT_16_BYTE_ALIGNED,
+            )
     }
 
     pub fn supports_dual_source_blending(&self) -> bool {
