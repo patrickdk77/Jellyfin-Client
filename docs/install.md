@@ -107,8 +107,6 @@ adb install -r JellyfinClient-release.apk
 - **Update.** The same way with the new file. Your settings stay.
 - **Remove.** In the settings of the TV under Apps.
 
-Version 1.1.0 copies every picture through the processor. A TV box that tried it dropped half of the frames at 1080p.
-
 ## Chromebooks
 
 A Chromebook needs its Linux environment to install an app that is not in the Play Store. Google describes the [steps](https://developer.android.com/develop/devices/chromeos/learn/development-environment). In short, turn on Linux in the settings, open Develop Android apps and turn on ADB debugging. Then, in the Linux terminal:

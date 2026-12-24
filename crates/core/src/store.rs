@@ -78,7 +78,7 @@ pub const APP_SETTINGS: [&str; 38] = [
     "screensaver_library",
 ];
 /// Settings that stay on this computer.
-pub const LOCAL_SETTINGS: [&str; 27] = [
+pub const LOCAL_SETTINGS: [&str; 28] = [
     "device_id",
     "device_name",
     "servers",
@@ -88,6 +88,7 @@ pub const LOCAL_SETTINGS: [&str; 27] = [
     "max_bitrate",
     "transcode",
     "hwdec",
+    "video_output",
     "audio_device",
     "audio_channels",
     "audio_exclusive",
@@ -210,6 +211,8 @@ pub struct Playback {
     pub max_bitrate: Option<u64>,
     pub transcode: BTreeSet<String>,
     pub hwdec: String,
+    /// How Android shows video: "direct", "gpu" or "copy". Empty picks the best one for the video.
+    pub video_output: String,
     pub audio_device: String,
     pub audio_channels: String,
     pub audio_exclusive: bool,
@@ -259,6 +262,7 @@ impl Default for Playback {
             max_bitrate: None,
             transcode: BTreeSet::new(),
             hwdec: "auto-safe".to_owned(),
+            video_output: String::new(),
             audio_device: "auto".to_owned(),
             audio_channels: "auto-safe".to_owned(),
             audio_exclusive: false,

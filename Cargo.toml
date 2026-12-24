@@ -37,6 +37,7 @@ raw-window-handle = "0.6"
 android-activity = "0.6.1"
 android_logger = "0.15"
 gpui-mobile = { path = "vendor/gpui-mobile", default-features = false }
+jni = "0.22"
 libloading = "0.8"
 log = "0.4"
 rustls-platform-verifier = "0.7"

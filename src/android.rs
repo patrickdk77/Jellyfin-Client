@@ -1,9 +1,18 @@
+use ::jni::{
+    jni_sig, jni_str,
+    objects::{Global, JObject, JValue},
+    signature::MethodSignature,
+    strings::JNIStr,
+};
 use android_activity::ndk::configuration::UiModeType;
 use android_activity::{AndroidApp, WindowManagerFlags};
-use gpui_kit::Application;
+use gpui_kit::{
+    App, Application, Pixels, Size, Window, component::Theme, component::theme::ThemeToken, transparent_black,
+};
 use gpui_mobile::android::jni;
+use jfc_core::mpv::Player;
 use std::ffi::{c_int, c_void};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
@@ -63,4 +72,142 @@ pub(super) fn stay_awake(_: bool) -> Awake {
         app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
     }
     Awake
+}
+
+/// What the surface behind the window belongs to.
+struct Layer {
+    player: Player,
+    surface: Global<JObject<'static>>,
+    /// The video output of mpv that draws into it.
+    output: &'static str,
+}
+
+static LAYER: Mutex<Option<Layer>> = Mutex::new(None);
+
+fn layer() -> MutexGuard<'static, Option<Layer>> {
+    LAYER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The hardware decoder writes into the surface. mpv draws nothing on it.
+pub(super) const DIRECT: &str = "mediacodec_embed";
+/// mpv draws on the surface with OpenGL ES.
+pub(super) const DRAWN: &str = "gpu";
+
+/// A surface behind the window that shows the video.
+pub(super) struct VideoLayer {
+    shown: Option<(Size<i32>, ThemeToken)>,
+}
+
+impl VideoLayer {
+    /// Asks for the surface at once, so that it is there before the first frame.
+    pub(super) fn new(player: &Player, window: &Window, cx: &mut App) -> Self {
+        *layer() = Some(Layer {
+            player: player.clone(),
+            surface: Global::null(),
+            output: DIRECT,
+        });
+        set_high_frame_rate(false);
+        let mut layer = Self { shown: None };
+        layer.show(window.viewport_size(), window, cx);
+        layer
+    }
+
+    pub(super) fn output(&self) -> &'static str {
+        layer().as_ref().map_or(DIRECT, |layer| layer.output)
+    }
+
+    /// A decoder cannot take over a surface that OpenGL ES has used, so the new output gets a new one.
+    pub(super) fn set_output(&mut self, output: &'static str) {
+        if self.output() == output {
+            return;
+        }
+        if let Some(layer) = layer().as_mut() {
+            layer.output = output;
+        }
+        if let Some((size, _)) = &self.shown {
+            call(jni_str!("hideVideo"), jni_sig!("()V"), &[]);
+            show_video(*size);
+        }
+    }
+
+    pub(super) fn show(&mut self, size: Size<Pixels>, window: &Window, cx: &mut App) {
+        let size = size.map(|side| (f32::from(side) * window.scale_factor()).round() as i32);
+        let background = match &self.shown {
+            Some((shown, _)) if *shown == size => return,
+            Some((_, background)) => *background,
+            None => {
+                let window = &mut Theme::global_mut(cx).tokens.background;
+                std::mem::replace(window, transparent_black().into())
+            }
+        };
+        self.shown = Some((size, background));
+        show_video(size);
+    }
+
+    pub(super) fn hide(&mut self, cx: &mut App) {
+        if let Some((_, background)) = self.shown.take() {
+            Theme::global_mut(cx).tokens.background = background;
+            call(jni_str!("hideVideo"), jni_sig!("()V"), &[]);
+        }
+    }
+}
+
+impl Drop for VideoLayer {
+    fn drop(&mut self) {
+        if let Some(Layer {
+            player,
+            surface: _surface,
+            ..
+        }) = layer().take()
+        {
+            player.set_window(None);
+        }
+        set_high_frame_rate(true);
+    }
+}
+
+fn set_high_frame_rate(wanted: bool) {
+    if let Some(window) = jni::platform().and_then(|platform| platform.primary_window()) {
+        window.set_high_frame_rate(wanted);
+    }
+}
+
+fn show_video(size: Size<i32>) {
+    let size = [JValue::Int(size.width), JValue::Int(size.height)];
+    call(jni_str!("showVideo"), jni_sig!("(II)V"), &size);
+}
+
+fn call(name: &JNIStr, signature: MethodSignature, arguments: &[JValue]) {
+    let done = jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let done = env.call_method(&activity, name, signature, arguments).map(drop);
+        done.map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })
+    });
+    if let Err(error) = done {
+        log::error!("The video layer is unavailable: {error}");
+    }
+}
+
+/// Android made the surface of the video layer, or takes it away when this returns.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Java_io_github_thororen1234_jellyfin_MainActivity_videoSurface(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    surface: *mut c_void,
+) {
+    let mut layer = layer();
+    let Some(layer) = layer.as_mut() else {
+        return;
+    };
+    let surface = jni::with_env(|env| {
+        let surface = unsafe { JObject::from_raw(env, surface.cast()) };
+        env.new_global_ref(surface).map_err(|error| error.to_string())
+    })
+    .unwrap_or_default();
+    let window = (!surface.is_null()).then(|| (surface.as_raw() as isize, layer.output));
+    layer.player.set_window(window);
+    layer.surface = surface;
 }

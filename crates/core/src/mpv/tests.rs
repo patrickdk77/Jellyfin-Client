@@ -465,3 +465,52 @@ fn two_songs_join_without_a_gap() {
     let jump = samples.windows(2).map(|two| (two[1] - two[0]).abs()).fold(0., f64::max);
     assert!(jump < 2100., "{jump}");
 }
+
+#[test]
+#[ignore = "needs libmpv and ffmpeg"]
+fn video_moves_between_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = clip(dir.path());
+    let silent = dir.path().join("silent.mkv");
+    let done = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&clip)
+        .args(["-map", "0:v", "-c", "copy"])
+        .arg(&silent)
+        .status();
+    assert!(done.unwrap().success());
+    let shown = |state: &State| state.tracks.iter().any(|t| t.kind == "video" && t.selected);
+
+    for (file, has_sound) in [(&clip, true), (&silent, false)] {
+        let play = |player: &Player| {
+            player.load(Load {
+                url: file.to_str().unwrap().into(),
+                ..Default::default()
+            })
+        };
+        let player = quiet_player();
+        let events = player.events();
+        let id = play(&player);
+        wait(&events, |e| *e == Event::Started { id });
+        for _ in 0..3 {
+            player.set_window(Some((0, "null")));
+            until(&player, |s| s.loaded && shown(s));
+            player.set_window(None);
+            let position = until(&player, |s| shown(s) != has_sound).position;
+            until(&player, |s| s.position > position);
+        }
+        let is_bad = |e: Event| matches!(e, Event::WindowFailed | Event::Failed { .. } | Event::Ended { .. });
+        assert!(!events.drain().any(is_bad));
+
+        // This output needs a render context and there is none, so it cannot start.
+        let output = Some((0, "libmpv"));
+        player.set_window(output);
+        wait(&events, |e| *e == Event::WindowFailed);
+        let player = quiet_player();
+        let events = player.events();
+        player.set_window(output);
+        play(&player);
+        let failed = wait(&events, |e| matches!(e, Event::WindowFailed | Event::Failed { .. }));
+        assert_eq!(failed, Event::WindowFailed);
+    }
+}

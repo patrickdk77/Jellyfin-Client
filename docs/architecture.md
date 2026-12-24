@@ -61,7 +61,8 @@ Server tokens, plugins and their settings stay in `settings.json` and the plugin
 
 ## Playback never waits for JavaScript
 
-- mpv decodes on its own threads. On Windows it renders into its own window, with the gpui window transparent above it to draw the controls. On Linux and macOS it renders frames that gpui draws.
+- mpv decodes on its own threads. On Windows it renders into its own window, with the gpui window transparent above it to draw the controls. On Linux, macOS and Android it renders frames that gpui draws.
+- On a TV, and with "Video output" set on other devices, Android shows the video on a layer behind the window, which is transparent above it. The hardware decoder writes straight into that layer (`mediacodec_embed`), and the app draws text subtitles itself. For picture subtitles, styled text and videos that the decoder refuses, mpv draws on the layer with OpenGL ES (`gpu`), without HDR. If that fails too, the CPU draws the frames. Android destroys the layer when the user leaves the app, so `Player::set_window` returns only after mpv has let go of it.
 - The plugin engine has one thread at below normal priority. It starts when the first plugin is enabled and stops when the last is disabled.
 - Events to plugins go through a bounded queue with `try_send`. A full queue drops the event. Position events are coalesced to one per second, latest wins.
 - Every call into a plugin has a time budget and the engine has a memory limit. A plugin that exceeds its budget three times is disabled and reported.

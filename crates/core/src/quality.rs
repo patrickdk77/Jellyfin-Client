@@ -115,7 +115,8 @@ pub(crate) fn same_version(old: &MediaSource, new: &[MediaSource]) -> Option<usi
     fitting.min_by_key(differences).map(|(at, _)| at)
 }
 
-fn range(video: &MediaStream) -> Option<&str> {
+/// The name of the HDR format, `None` for a video without HDR.
+pub fn range(video: &MediaStream) -> Option<&str> {
     match video.video_range_type.as_deref()? {
         "SDR" | "Unknown" => None,
         "HDR10Plus" => Some("HDR10+"),

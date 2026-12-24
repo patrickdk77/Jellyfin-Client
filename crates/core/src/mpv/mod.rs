@@ -9,7 +9,7 @@ pub use render::SoftwareVideo;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fmt, ptr, thread};
@@ -26,6 +26,7 @@ use ffi::{Api, Handle, text};
 
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_WAITING_POSITIONS: usize = 32;
+const VIDEO_CHECK: u64 = 1 << 31;
 
 const OBSERVED: &[(&str, i32)] = &[
     ("time-pos", ffi::FORMAT_DOUBLE),
@@ -55,6 +56,10 @@ const OBSERVED: &[(&str, i32)] = &[
     ("current-vo", ffi::FORMAT_STRING),
     ("frame-drop-count", ffi::FORMAT_INT64),
     ("decoder-frame-drop-count", ffi::FORMAT_INT64),
+    #[cfg(target_os = "android")]
+    ("sub-text", ffi::FORMAT_STRING),
+    #[cfg(target_os = "android")]
+    ("secondary-sub-text", ffi::FORMAT_STRING),
 ];
 
 pub const PLUGIN_WRITABLE: &[&str] = &[
@@ -368,6 +373,9 @@ pub struct State {
     pub video_output: Option<String>,
     pub dropped_frames: i64,
     pub decoder_dropped_frames: i64,
+    /// The text subtitles of this moment, on Android only.
+    pub subtitle: String,
+    pub second_subtitle: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -381,6 +389,7 @@ pub enum Event {
     VolumeChanged,
     Ended { id: u64 },
     Failed { id: u64, message: String },
+    WindowFailed,
     SkipOffered(Segment),
     SkipWithdrawn,
     Skipped(Segment),
@@ -398,6 +407,7 @@ struct Shared {
     answers: Mutex<HashMap<u64, Sender<Value>>>,
     requested: AtomicU64,
     ids: AtomicU64,
+    in_window: AtomicBool,
     /// What mpv plays by itself after this file. The lock also covers `requested` and the id in `state`.
     next: Mutex<Option<(u64, Load)>>,
 }
@@ -490,6 +500,12 @@ impl Core {
         let name = text(name);
         let data = (&raw mut node).cast();
         unsafe { (self.api.mpv_set_property_async)(self.handle, 0, name.as_ptr(), ffi::FORMAT_NODE, data) };
+    }
+
+    /// mpv turns the video track off when the output or the decoder cannot show it.
+    fn check_video(self) {
+        let name = c"vid".as_ptr();
+        unsafe { (self.api.mpv_get_property_async)(self.handle, VIDEO_CHECK, name, ffi::FORMAT_NODE) };
     }
 
     fn error(self, code: i32) -> String {
@@ -606,6 +622,7 @@ impl Player {
             answers: Mutex::default(),
             requested: AtomicU64::new(0),
             ids: AtomicU64::new(0),
+            in_window: AtomicBool::new(false),
             next: Mutex::default(),
         });
         let (alive, released) = flume::bounded::<()>(0);
@@ -636,6 +653,30 @@ impl Player {
             alive: Some(alive),
         };
         Ok(Self { inner: Arc::new(inner) })
+    }
+
+    /// Shows the video in this window with this video output, or takes it out of the last one.
+    /// mpv no longer uses the last window when this returns. `Event::WindowFailed` follows if mpv
+    /// cannot show the video in the new one.
+    pub fn set_window(&self, window: Option<(isize, &str)>) {
+        let (Core { api, handle }, shared) = (self.inner.core, &self.inner.shared);
+        let set = |name: &str, value: &str| unsafe {
+            (api.mpv_set_option_string)(handle, text(name).as_ptr(), text(value).as_ptr());
+        };
+        shared.in_window.store(false, Ordering::SeqCst);
+        // Without a window nothing has to be decoded. A film without sound would be over then.
+        let state = self.state();
+        if state.tracks.iter().any(|t| t.kind == "audio" && t.selected) {
+            set("vid", "no");
+        }
+        set("vo", "null");
+        if let Some((window, output)) = window {
+            set("wid", &window.to_string());
+            set("vo", output);
+            set("vid", "auto");
+            shared.in_window.store(true, Ordering::SeqCst);
+            self.inner.core.check_video();
+        }
     }
 
     pub fn events(&self) -> Receiver<Event> {
@@ -906,6 +947,14 @@ impl EventLoop {
                         .fold(line, |line, secret| line.replace(secret, "..."));
                     self.shared.emit(&Event::Log(format!("{prefix}: {}", line.trim())));
                 }
+                ffi::EVENT_GET_PROPERTY_REPLY if event.reply_userdata == VIDEO_CHECK => {
+                    if event.error >= 0 && self.shared.in_window.load(Ordering::SeqCst) {
+                        let property = unsafe { &*event.data.cast::<ffi::EventProperty>() };
+                        if unsafe { ffi::read(property.format, property.data) } == Value::Bool(false) {
+                            self.shared.emit(&Event::WindowFailed);
+                        }
+                    }
+                }
                 ffi::EVENT_GET_PROPERTY_REPLY => {
                     let answer = lock(&self.shared.answers).remove(&event.reply_userdata);
                     if let Some(answer) = answer.filter(|_| event.error >= 0) {
@@ -947,6 +996,9 @@ impl EventLoop {
                     let end = unsafe { &*event.data.cast::<ffi::EventEndFile>() };
                     if std::mem::take(&mut self.active) && self.replied == id {
                         match end.reason {
+                            ffi::END_FILE_ERROR if self.window_failed(end.error) => {
+                                self.shared.emit(&Event::WindowFailed);
+                            }
                             ffi::END_FILE_ERROR => self.fail(id, end.error),
                             ffi::END_FILE_EOF => {
                                 self.end(id);
@@ -979,6 +1031,15 @@ impl EventLoop {
                 _ => {}
             }
         }
+    }
+
+    /// The errors that a file ends with when its video cannot be shown and it plays no sound yet.
+    fn window_failed(&self, code: i32) -> bool {
+        self.shared.in_window.load(Ordering::SeqCst)
+            && matches!(
+                code,
+                ffi::ERROR_VO_INIT_FAILED | ffi::ERROR_NOTHING_TO_PLAY | ffi::ERROR_GENERIC
+            )
     }
 
     fn fail(&self, id: u64, code: i32) {
@@ -1066,6 +1127,9 @@ impl EventLoop {
                 shared.update(|state| state.ended = false);
             }
             "track-list" => {
+                if shared.in_window.load(Ordering::SeqCst) {
+                    self.core.check_video();
+                }
                 let tracks = Arc::new(serde_json::from_value::<Vec<Track>>(value).unwrap_or_default());
                 shared.update(|state| state.tracks = tracks.clone());
                 shared.emit(&Event::TracksChanged);
@@ -1099,6 +1163,10 @@ impl EventLoop {
             "frame-drop-count" => shared.update(|state| state.dropped_frames = integer.unwrap_or_default()),
             "decoder-frame-drop-count" => {
                 shared.update(|state| state.decoder_dropped_frames = integer.unwrap_or_default());
+            }
+            "sub-text" => shared.update(|state| state.subtitle = value.as_str().unwrap_or_default().to_owned()),
+            "secondary-sub-text" => {
+                shared.update(|state| state.second_subtitle = value.as_str().unwrap_or_default().to_owned());
             }
             _ => {}
         }

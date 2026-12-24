@@ -30,6 +30,8 @@ impl SoftwareVideo {
     }
 
     pub fn attach(owner: Player) -> Result<Self, Error> {
+        #[cfg(target_os = "android")]
+        let player = owner.inner.core;
         let (requests, inbox) = flume::unbounded();
         let callbacks = requests.clone();
         let (output, frames) = flume::bounded(1);
@@ -111,6 +113,10 @@ impl SoftwareVideo {
             })
             .map_err(|e| Error::Setup(e.to_string()))?;
         result.recv().map_err(|e| Error::Setup(e.to_string()))??;
+        #[cfg(target_os = "android")]
+        for (name, value) in [("vo", "libmpv"), ("vid", "auto")] {
+            player.set(name, &serde_json::json!(value));
+        }
         Ok(Self {
             requests,
             frames,
