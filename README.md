@@ -26,6 +26,7 @@ libmpv is included. On macOS and Android, install a new version over the old one
 - SyncPlay groups, playing on another device, and remote control from other Jellyfin apps
 - Screensaver, always on top, closing to the tray, and playback controls on the Windows taskbar
 - Admin Panel for users, libraries, tasks, backups and server plugins
+- Encrypted Client Hello, which keeps the server's name out of the TLS handshake if the server's DNS has a key for it
 - [Themes](docs/themes.md) written in CSS, including existing Jellyfin themes
 - [Plugins](docs/plugins.md) written in TypeScript or JavaScript
 

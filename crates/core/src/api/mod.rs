@@ -1,4 +1,5 @@
 mod admin;
+mod ech;
 mod endpoints;
 pub use admin::AdminEditor;
 mod models;
@@ -16,6 +17,7 @@ use serde_json::Value;
 use ureq::Agent;
 use ureq::http::{Method, Request, Response, header};
 use ureq::tls::{RootCerts, TlsConfig};
+use ureq::unversioned::resolver::DefaultResolver;
 use url::Url;
 
 pub use endpoints::*;
@@ -214,7 +216,7 @@ impl Client {
     }
 
     fn with_base(base: Url, device_id: &str) -> Self {
-        let agent = Agent::config_builder()
+        let config = Agent::config_builder()
             .user_agent(USER_AGENT)
             .tls_config(tls_config())
             .http_status_as_error(false)
@@ -222,8 +224,8 @@ impl Client {
             .timeout_connect(Some(Duration::from_secs(6)))
             .timeout_recv_response(Some(Duration::from_secs(60)))
             .timeout_recv_body(Some(Duration::from_secs(120)))
-            .build()
-            .new_agent();
+            .build();
+        let agent = Agent::with_parts(config, ech::EchConnector::default(), DefaultResolver::default());
         Self {
             inner: Arc::new(Inner {
                 agent,
@@ -245,6 +247,8 @@ impl Client {
                 let info_url = client.resolve("System/Info/Public")?;
                 let mut response = match client.send_once(&Method::GET, &info_url, None, false, None) {
                     Ok(response) => response,
+                    // Plain http would show the name that the server wants to hide.
+                    Err(error) if ech::hides_name(&info_url) => return Err(error),
                     Err(error) => {
                         failure.get_or_insert(error);
                         break;
