@@ -58,6 +58,7 @@ Server tokens, plugins and their settings stay in `settings.json` and the plugin
 - The age limit uses the rating names from the server (`Localization/ParentalRatings`). `maxOfficialRating` with `hasParentalRating` lets unrated titles through on Jellyfin 10.11.
 - Artwork comes from the same library as what is open, from all libraries, or from one the user picks.
 - Its settings are in the Jellyfin profile.
+- On a TV the app keeps the device on, because it would go to sleep before the screensaver starts. "When the remote is not used" under Display turns that off. That setting stays on the device. Without a screensaver, and on the sign-in page, the TV may sleep.
 
 ## Playback never waits for JavaScript
 

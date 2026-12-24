@@ -3893,6 +3893,21 @@ impl Render for Desktop {
                                         )
                                         .justify_between(),
                                     )
+                                    .when(is_tv() && settings.ui.screensaver != Screensaver::None, |d| {
+                                        d.child(
+                                            Self::media_selector(
+                                                "When the remote is not used",
+                                                vec![
+                                                    (true, "Stay on and show the screensaver".into()),
+                                                    (false, "Sleep as set on the TV".into()),
+                                                ],
+                                                settings.ui.keep_tv_on,
+                                                |app, on| app.store.update(|s| s.ui.keep_tv_on = on),
+                                                cx,
+                                            )
+                                            .justify_between(),
+                                        )
+                                    })
                                     .when(settings.ui.screensaver != Screensaver::None, |d| {
                                         d.child(
                                             Self::media_selector(

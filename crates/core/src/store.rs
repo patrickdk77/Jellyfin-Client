@@ -78,7 +78,7 @@ pub const APP_SETTINGS: [&str; 38] = [
     "screensaver_library",
 ];
 /// Settings that stay on this computer.
-pub const LOCAL_SETTINGS: [&str; 28] = [
+pub const LOCAL_SETTINGS: [&str; 29] = [
     "device_id",
     "device_name",
     "servers",
@@ -106,6 +106,7 @@ pub const LOCAL_SETTINGS: [&str; 28] = [
     "window",
     "always_on_top",
     "close_to_tray",
+    "keep_tv_on",
     "keys",
 ];
 
@@ -397,6 +398,8 @@ pub struct Ui {
     pub window: Option<WindowBounds>,
     pub always_on_top: bool,
     pub close_to_tray: bool,
+    /// Keeps a TV on, so that it shows the screensaver of the app and does not go to sleep.
+    pub keep_tv_on: bool,
     pub screensaver: Screensaver,
     pub screensaver_time: u64,
     pub backdrop_screensaver_interval: u64,
@@ -445,6 +448,7 @@ impl Default for Ui {
             window: None,
             always_on_top: false,
             close_to_tray: false,
+            keep_tv_on: true,
             screensaver: Screensaver::Backdrops,
             screensaver_time: 1800,
             backdrop_screensaver_interval: 30,
