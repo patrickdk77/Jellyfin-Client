@@ -154,6 +154,8 @@ struct Desktop {
     content: Content,
     loading: bool,
     quick_code: Option<String>,
+    quick_url: Option<String>,
+    quick_browser: bool,
     reset: Option<(Client, String)>,
     found: Vec<FoundServer>,
     finding: Option<Task<()>>,
@@ -441,6 +443,8 @@ impl Desktop {
             content: Content::default(),
             loading: false,
             quick_code: None,
+            quick_url: None,
+            quick_browser: false,
             reset: None,
             found: Vec::new(),
             finding: None,
@@ -629,6 +633,7 @@ impl Desktop {
         cx.notify();
         let (codes, receiver) = flume::bounded(1);
         self.quick_code = quick.then(String::new);
+        self.quick_url = None;
         let task = cx.background_spawn(async move {
             if let Some(server) = saved {
                 let client = Client::new(&server.address, &device)?;
@@ -650,7 +655,7 @@ impl Desktop {
                 if pending.secret.is_empty() || pending.code.is_empty() {
                     return Err(Error::Unreadable("Missing Quick Connect code".into()));
                 }
-                let _ = codes.send(pending.code);
+                let _ = codes.send((client.quick_connect_url(&pending.code), pending.code));
                 let start = std::time::Instant::now();
                 loop {
                     std::thread::sleep(Duration::from_secs(3));
@@ -677,8 +682,12 @@ impl Desktop {
             Ok((client, server, avatar, user.policy))
         });
         self.request = Some(cx.spawn(async move |this, cx| {
-            if let Ok(code) = receiver.recv_async().await {
+            if let Ok((url, code)) = receiver.recv_async().await {
                 let _ = this.update(cx, |app, cx| {
+                    if app.quick_browser {
+                        cx.open_url(&url);
+                    }
+                    app.quick_url = Some(url);
                     app.quick_code = Some(code);
                     cx.notify();
                 });

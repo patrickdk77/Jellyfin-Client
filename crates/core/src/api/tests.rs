@@ -241,6 +241,10 @@ fn quick_connect_and_channel_listing() {
     });
     let client = Client::new(&base, "device").unwrap();
     let pending = client.quick_connect_start().unwrap();
+    assert_eq!(
+        client.quick_connect_url(&pending.code),
+        format!("{base}/web/#/quickconnect?code=123456")
+    );
     assert!(client.quick_connect_poll(&pending.secret).unwrap().authenticated);
     let user = client.quick_connect_login(&pending.secret).unwrap();
     assert!(user.policy.enable_live_tv_access);
