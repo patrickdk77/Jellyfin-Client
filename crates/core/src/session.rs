@@ -221,6 +221,7 @@ struct Shared {
     queue: Mutex<Queue>,
     now: ArcSwapOption<NowPlaying>,
     only_original: AtomicBool,
+    stop_after_current: AtomicBool,
     listeners: Mutex<Vec<Sender<SessionEvent>>>,
 }
 
@@ -363,6 +364,10 @@ impl PlaybackSession {
 
     pub fn select_quality(&self, quality: Option<Quality>) {
         self.send(Command::Quality(quality));
+    }
+
+    pub fn stop_after_current(&self, stop: bool) {
+        self.shared.stop_after_current.store(stop, Ordering::Relaxed);
     }
 
     pub fn may_convert(&self) -> bool {
@@ -635,10 +640,11 @@ impl Worker {
                     .unwrap_or(current.position);
                 self.finish(false);
                 let auto_play = self.store.get().playback.auto_play_next;
+                let stop = self.shared.stop_after_current.swap(false, Ordering::Relaxed);
                 let next = self.shared.queue(|queue| {
                     (auto_play || !episode || queue.repeat != Repeat::Off) && queue.finished().is_some()
                 });
-                if next {
+                if next && !stop {
                     self.start(PlayOptions::default(), false);
                 } else {
                     self.stop();

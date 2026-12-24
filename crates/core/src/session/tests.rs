@@ -347,6 +347,22 @@ fn a_background_shutdown_ends_when_the_server_has_the_position() {
 }
 
 #[test]
+fn the_sleep_timer_stops_after_the_current_entry() {
+    let s = setup();
+    let items = ["a", "b", "c"].map(episode).to_vec();
+    s.session.play(items, 0, PlayOptions::default());
+    until("first", || s.loads() == 1);
+    s.session.stop_after_current(true);
+    s.session.stop_after_current(false);
+    s.player.emit(Event::Ended { id: 1 });
+    until("second", || s.loads() == 2);
+    s.session.stop_after_current(true);
+    s.player.emit(Event::Ended { id: 2 });
+    assert!(s.events.iter().any(|event| matches!(event, SessionEvent::Stopped)));
+    assert_eq!(s.loads(), 2);
+}
+
+#[test]
 fn removing_the_current_entry_plays_the_next_one() {
     let s = setup();
     s.session
