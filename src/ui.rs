@@ -3791,7 +3791,6 @@ impl Render for Desktop {
                                         )),
                                     ))
                                 }),
-                            #[cfg(target_os = "android")]
                             Keys => panel.child(self.key_settings(cx)),
                             Display => {
                                 let panel = panel.child(div().text_2xl().mb_3().child("Display"));
@@ -4039,8 +4038,7 @@ impl Render for Desktop {
                         (Media, "My Media"),
                         (Themes, "Themes"),
                         (Plugins, "Plugins"),
-                        #[cfg(target_os = "android")]
-                        (Keys, "Keys"),
+                        (Keys, super::keys::KEYS),
                     ] {
                         nav = nav.child(
                             button(("section", section as usize), label)
@@ -4118,7 +4116,6 @@ impl Render for Desktop {
             .children(self.reader_view(window, cx))
             .children(self.media_overlay(window, cx))
             .children(self.plugins.dialog(cx));
-        #[cfg(target_os = "android")]
         let root = root.child(self.ring(cx));
         root.children(self.screensaver_view(window))
     }

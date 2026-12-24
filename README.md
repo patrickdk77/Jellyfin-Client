@@ -2,7 +2,7 @@
 
 A native [Jellyfin](https://jellyfin.org) client for Windows, Linux, macOS, Android and Android TV, built with Rust, GPUI and libmpv. Themes and plugins run in the client, so they work with any server.
 
-On a TV it works with a remote or gamepad, and the buttons can be changed under Keys in the settings.
+It works with a gamepad, on a TV also with a remote. The buttons can be changed under Gamepad in the settings, on a TV under Keys.
 
 ## Install
 

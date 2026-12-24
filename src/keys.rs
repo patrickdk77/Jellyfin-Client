@@ -2,7 +2,7 @@ use super::*;
 use gpui_kit::component::WindowExt;
 use std::collections::BTreeMap;
 
-const ACTIONS: [(&str, &[&str]); 15] = [
+pub(super) const ACTIONS: [(&str, &[&str]); 15] = [
     ("Select", &["gamepad a"]),
     ("Back", &["gamepad b"]),
     (
@@ -22,6 +22,9 @@ const ACTIONS: [(&str, &[&str]); 15] = [
     ("Settings", &["gamepad start", "menu"]),
     ("Favorites", &[]),
 ];
+
+/// The desktop has the keyboard for the rest.
+pub(super) const KEYS: &str = if cfg!(target_os = "android") { "Keys" } else { "Gamepad" };
 
 fn action(keys: &BTreeMap<String, String>, key: &str) -> Option<&'static str> {
     ACTIONS
@@ -236,6 +239,7 @@ impl Desktop {
         self.steer = true;
         if let Some(target) = target {
             let position = reveal(&target, window);
+            self.aimed = position;
             window.defer(cx, move |window, cx| {
                 window.dispatch_event(
                     PlatformInput::MouseMove(MouseMoveEvent {
@@ -289,8 +293,8 @@ impl Desktop {
         });
     }
 
-    pub(super) fn press(&mut self, stroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
-        let pressed = stroke.key.as_str();
+    /// `is_key` is false for a button that the system does not send as a key.
+    pub(super) fn press(&mut self, pressed: &str, is_key: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(name) = self.binding {
             cx.stop_propagation();
             cx.notify();
@@ -323,7 +327,7 @@ impl Desktop {
             None => pressed,
         };
         let forward = |window: &mut Window, cx: &mut Context<Self>| {
-            if named.is_some() {
+            if named.is_some() || !is_key {
                 cx.stop_propagation();
                 let keystroke = Keystroke {
                     key: key.to_owned(),
@@ -353,6 +357,8 @@ impl Desktop {
             && let Some(video) = &mut self.video
         {
             match key {
+                // Escape would only leave fullscreen.
+                "escape" if window.is_fullscreen() && video.menu.is_none() => video.key("back", window),
                 "enter" => video.key(if video.skip.is_some() { "skip" } else { "space" }, window),
                 "up" | "down" => {
                     video.active = std::time::Instant::now();
@@ -435,6 +441,7 @@ impl Desktop {
             "enter" if steering => self.click(window, cx),
             "enter" => self.step("down", window, cx),
             "escape" if self.watching() && self.video.as_ref().is_some_and(|v| v.menu.is_none()) => self.steer = false,
+            "escape" if window.is_fullscreen() && !self.watching() && self.media_dialog.is_none() => self.back(cx),
             _ => return forward(window, cx),
         }
         if let Some(video) = &mut self.video {
@@ -498,6 +505,15 @@ impl Desktop {
         canvas(
             |_, _, _| (),
             move |_, _, window, cx| {
+                let weak = app.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        if app.steer && !is_tv() && event.position != app.aimed {
+                            app.steer = false;
+                            cx.notify();
+                        }
+                    });
+                });
                 let Some(app) = app.upgrade() else { return };
                 let app = app.read(cx);
                 if !app.steering() {
@@ -521,9 +537,10 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_2xl().mb_3().child("Keys"))
+            .child(div().text_2xl().mb_3().child(KEYS))
             .children(ACTIONS.map(|(name, _)| {
-                let keys = bound(&settings.ui.keys, name);
+                let mut keys = bound(&settings.ui.keys, name);
+                keys.retain(|key| cfg!(target_os = "android") || key.starts_with("gamepad"));
                 div()
                     .id(name)
                     .flex()

@@ -6,10 +6,10 @@ mod cache;
 #[cfg(windows)]
 mod display;
 mod egg;
+#[cfg(not(target_os = "android"))]
+mod gamepad;
 mod guide;
 mod images;
-#[cfg(any(target_os = "android", test))]
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod keys;
 mod lyrics;
 mod manage;
@@ -111,7 +111,6 @@ enum SettingsSection {
     Plugins,
     Home,
     Display,
-    #[cfg(target_os = "android")]
     Keys,
 }
 
@@ -158,7 +157,8 @@ struct Desktop {
     rename: Option<Task<()>>,
     focus: FocusHandle,
     steer: bool,
-    #[cfg(any(target_os = "android", test))]
+    /// Where the arrow keys have put the pointer.
+    aimed: Point<Pixels>,
     binding: Option<&'static str>,
     notice: String,
     #[cfg(any(windows, target_os = "linux"))]
@@ -403,7 +403,6 @@ impl Desktop {
                             100
                         };
                         app.settings_tick(window, cx);
-                        #[cfg(target_os = "android")]
                         app.aim(window, cx);
                     })
                     .is_err()
@@ -493,7 +492,7 @@ impl Desktop {
             steer: is_tv(),
             #[cfg(not(target_os = "android"))]
             steer: false,
-            #[cfg(any(target_os = "android", test))]
+            aimed: Default::default(),
             binding: None,
             notice: String::new(),
             #[cfg(any(windows, target_os = "linux"))]
@@ -572,10 +571,28 @@ impl Desktop {
             let _held_back = screensaver::input(&this, key, window, cx);
             #[cfg(target_os = "android")]
             if !_held_back {
-                let _ = this.update(cx, |app, cx| app.press(&event.keystroke, window, cx));
+                let _ = this.update(cx, |app, cx| app.press(&event.keystroke.key, true, window, cx));
             }
         })
         .detach();
+        #[cfg(not(target_os = "android"))]
+        {
+            let pressed = gamepad::listen();
+            cx.spawn_in(window, async move |this, cx| {
+                while let Ok(key) = pressed.recv_async().await {
+                    let shown = cx.update(|window, cx| {
+                        let input = screensaver::Input::Key(key.to_owned());
+                        if window.is_window_active() && !screensaver::input(&this, input, window, cx) {
+                            let _ = this.update(cx, |app, cx| app.press(key, false, window, cx));
+                        }
+                    });
+                    if shown.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         #[cfg(any(windows, target_os = "linux"))]
         if update::KEY.is_some_and(|key| !key.is_empty()) {
             let check = cx.background_spawn(async { update::Update::check().ok().flatten() });

@@ -29,6 +29,7 @@ jfc-plugins = { path = "crates/plugins" }
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+gilrs = "0.11.2"
 keepawake = "0.6.1"
 raw-window-handle = "0.6"
 
