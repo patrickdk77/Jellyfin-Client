@@ -267,6 +267,7 @@ pub struct Video {
     asking: bool,
     pub(super) menu: Option<&'static str>,
     fit: &'static str,
+    night_mode: bool,
     started: Option<Arc<NowPlaying>>,
     change: Option<Event>,
     progress: Option<Instant>,
@@ -424,6 +425,7 @@ impl Video {
             asking: false,
             menu: None,
             fit: "Auto",
+            night_mode: false,
             started: None,
             change: None,
             progress: None,
@@ -452,6 +454,14 @@ impl Video {
         self.events = Some(session.events());
         self.player.apply_settings(&self.store.get().playback);
         session.play(items, index, options);
+    }
+
+    fn follow_night_mode(&mut self) {
+        let playback = &self.store.get().playback;
+        if playback.audio_night_mode != self.night_mode {
+            self.night_mode = playback.audio_night_mode;
+            self.player.set_night_mode(playback);
+        }
     }
 
     pub fn queue(&self) -> Value {
@@ -676,6 +686,7 @@ impl Video {
                 _ => (),
             }
         }
+        self.follow_night_mode();
         let limit = self.store.get().playback.ask_after_episodes;
         if started && limit > 0 && self.unattended >= limit && self.sync.is_none() {
             self.asking = true;
@@ -2017,6 +2028,7 @@ impl Video {
                 Shuffle,
                 Repeat,
                 Fit(&'static str),
+                NightMode,
             }
             let mut choices = Vec::new();
             match kind {
@@ -2083,6 +2095,9 @@ impl Video {
                     };
                     if kind == "Subtitle" {
                         choices.push((Choice::Track(NO_SUBTITLE), "Off".into(), selected == Some(NO_SUBTITLE)));
+                    } else {
+                        let on = self.store.get().playback.audio_night_mode;
+                        choices.push((Choice::NightMode, "Night mode".into(), on));
                     }
                     for stream in now.source.media_streams.iter().filter(|s| s.kind == kind) {
                         let title = stream
@@ -2185,6 +2200,9 @@ impl Video {
                                         video.fit = fit;
                                     }
                                     Choice::Speed(rate) => video.player.set_rate(rate),
+                                    Choice::NightMode => video.store.update(|s| {
+                                        s.playback.audio_night_mode = !s.playback.audio_night_mode;
+                                    }),
                                     Choice::Queue(id) => s.edit_queue(|q| {
                                         q.jump(id);
                                     }),
@@ -2197,7 +2215,7 @@ impl Video {
                                         }
                                     }),
                                 }
-                                if !matches!(choice, Choice::Shuffle | Choice::Repeat) {
+                                if !matches!(choice, Choice::Shuffle | Choice::Repeat | Choice::NightMode) {
                                     video.menu = None;
                                 }
                                 video.active = Instant::now();

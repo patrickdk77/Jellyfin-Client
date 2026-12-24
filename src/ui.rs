@@ -3606,6 +3606,16 @@ impl Render for Desktop {
                                     )
                                     .justify_between(),
                                 )
+                                .child(
+                                    Self::media_selector(
+                                        "Night mode, quieter effects and louder speech",
+                                        vec![(true, "On".into()), (false, "Off".into())],
+                                        settings.playback.audio_night_mode,
+                                        |app, on| app.store.update(|s| s.playback.audio_night_mode = on),
+                                        cx,
+                                    )
+                                    .justify_between(),
+                                )
                                 .child(div().mt_5().mb_1().text_lg().child("Always transcode"))
                                 .children(
                                     [

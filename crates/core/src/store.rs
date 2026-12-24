@@ -35,9 +35,10 @@ pub const JELLYFIN_SETTINGS: [(&str, &str); 10] = [
     ("home_sections", "homesection0"), // to homesection9, one per slot
 ];
 /// Settings of the Jellyfin profile that only this app has.
-pub const APP_SETTINGS: [&str; 33] = [
+pub const APP_SETTINGS: [&str; 34] = [
     "subtitle_style",
     "normalization",
+    "audio_night_mode",
     "remote_control",
     "next_episode_popup",
     "ask_after_episodes",
@@ -207,6 +208,7 @@ pub struct Playback {
     pub audio_exclusive: bool,
     pub audio_passthrough: String,
     pub normalization: Normalization,
+    pub audio_night_mode: bool,
     pub deinterlace: String,
     pub match_refresh_rate: bool,
     pub cache_mib: u32,
@@ -253,6 +255,7 @@ impl Default for Playback {
             audio_exclusive: false,
             audio_passthrough: String::new(),
             normalization: Normalization::Off,
+            audio_night_mode: false,
             deinterlace: "no".to_owned(),
             match_refresh_rate: false,
             cache_mib: 150,
