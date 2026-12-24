@@ -73,6 +73,21 @@ bash installer/package-rpm.sh
 
 The package is in `target/dist`. These packages do not look for updates, because the updater in the app only knows Debian packages. They are not signed.
 
+## Flatpak
+
+One file for SteamOS and every distribution without a package of its own. The workflow builds it for x86_64 and aarch64 in the image that belongs to the [flatpak-builder action](https://github.com/flatpak/flatpak-github-actions).
+
+[The manifest](../installer/io.github.thororen1234.jellyfin-client.yml) builds mpv and what it needs from pinned sources. FFmpeg comes from the freedesktop runtime. Its decoders for H.264, HEVC and AV1 are in the extension `codecs-extra`, which Flatpak installs together with the runtime.
+
+The build has no network, so a generator first writes the list of all crates from Cargo.lock. Run it again after every change to that file.
+
+```sh
+uv run https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/9d86d336a39b9af38b86f114b6ce5820fe260f91/cargo/flatpak-cargo-generator.py Cargo.lock -o installer/cargo-sources.json
+flatpak-builder --user --install --install-deps-from=flathub --force-clean --state-dir=target/flatpak-builder target/flatpak installer/io.github.thororen1234.jellyfin-client.yml
+```
+
+Then start it with `flatpak run io.github.thororen1234.jellyfin-client`. The runtime gets about two years of updates. Move `runtime-version` and the `llvm` extension to the newest release before that.
+
 ## Android
 
 The same tag publishes two signed APKs alongside the Windows files, `JellyfinClient-release.apk` for ARM and `JellyfinClient-x86_64-release.apk` for Intel and AMD. Android reads its version from Cargo.toml. The version code reserves three digits each for minor and patch. A manual branch run produces the same two as debug APKs with a separate application ID.

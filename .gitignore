@@ -4,3 +4,4 @@
 /android/local.properties
 /android/*.p12
 /android/*.jks
+/installer/cargo-sources.json

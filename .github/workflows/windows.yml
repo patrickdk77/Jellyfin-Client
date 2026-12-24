@@ -231,9 +231,38 @@ jobs:
           path: target/dist/*
           if-no-files-found: error
 
+  flatpak:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: List the crates
+        id: crates
+        run: |
+          uv run https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/9d86d336a39b9af38b86f114b6ce5820fe260f91/cargo/flatpak-cargo-generator.py Cargo.lock -o installer/cargo-sources.json
+          echo "version=$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: installer/io.github.thororen1234.jellyfin-client.yml
+          bundle: Jellyfin-Client-${{ steps.crates.outputs.version }}-${{ matrix.arch }}.flatpak
+          arch: ${{ matrix.arch }}
+          branch: stable
+
   publish:
     if: github.ref_type == 'tag'
-    needs: [build, android, desktop, rpm]
+    needs: [build, android, desktop, rpm, flatpak]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -245,4 +274,4 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*.exe dist/*.exe.sig dist/latest*.json dist/release/*.apk dist/*.deb dist/*.deb.sig dist/*.rpm dist/*.zip
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*.exe dist/*.exe.sig dist/latest*.json dist/release/*.apk dist/*.deb dist/*.deb.sig dist/*.rpm dist/*.flatpak dist/*.zip
