@@ -1,4 +1,4 @@
-use crate::{Client, Content, Image, Secret, art_image};
+use crate::{Client, Content, Image, Page, Secret, art_image};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -13,6 +13,7 @@ use std::{
 
 const DAY: Duration = Duration::from_secs(86400);
 const IMAGE_LIMIT: u64 = 512 * 1024 * 1024;
+const PAGE_LIMIT: u64 = 32 * 1024 * 1024;
 
 pub fn directory(root: &Path, server: &str, user: &str, address: &str) -> PathBuf {
     let key = Sha256::digest(format!("{server}\0{user}\0{address}"));
@@ -36,21 +37,76 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn home(dir: &Path) -> Option<Content> {
-    let bytes = read(&dir.join("home-v2"), DAY)?;
-    let data: Secret = serde_json::from_slice(&bytes).ok()?;
-    let content = Content {
-        rows: serde_json::from_str(&data.0).ok()?,
-        ..Default::default()
-    };
+/// The lists that are shown from the disk at once, while the server is asked for them again.
+pub fn keeps(page: &Page) -> bool {
+    matches!(page, Page::Home | Page::Library(..) | Page::Favorites | Page::Playlists)
+}
+
+fn page_path(dir: &Path, page: &Page, offset: usize) -> PathBuf {
+    match page {
+        Page::Home => dir.join("home-v2"),
+        page => dir
+            .join("pages")
+            .join(format!("{:x}", Sha256::digest(format!("{page:?} {offset}")))),
+    }
+}
+
+pub fn page(dir: &Path, page: &Page, offset: usize) -> Option<Content> {
+    if !keeps(page) {
+        return None;
+    }
+    let age = if *page == Page::Home { DAY } else { DAY * 30 };
+    let data: Secret = serde_json::from_slice(&read(&page_path(dir, page, offset), age)?).ok()?;
+    let mut content = Content::default();
+    if *page == Page::Home {
+        content.rows = serde_json::from_str(&data.0).ok()?;
+    } else {
+        (content.rows, content.total, content.more) = serde_json::from_str(&data.0).ok()?;
+    }
     (!content.rows.is_empty()).then_some(content)
 }
 
-pub fn save_home(dir: &Path, content: &Content) {
-    if let Ok(rows) = serde_json::to_string(&content.rows)
-        && let Ok(bytes) = serde_json::to_vec(&Secret(rows))
+pub fn save_page(dir: &Path, page: &Page, offset: usize, content: &Content) {
+    if !keeps(page) {
+        return;
+    }
+    let data = if *page == Page::Home {
+        serde_json::to_string(&content.rows)
+    } else {
+        serde_json::to_string(&(&content.rows, content.total, content.more))
+    };
+    if let Ok(data) = data
+        && let Ok(bytes) = serde_json::to_vec(&Secret(data))
+        && write(&page_path(dir, page, offset), &bytes).is_ok()
+        && *page != Page::Home
     {
-        let _ = write(&dir.join("home-v2"), &bytes);
+        prune(&dir.join("pages"), PAGE_LIMIT);
+    }
+}
+
+/// Deletes the oldest files until the folder is well below the limit.
+fn prune(dir: &Path, limit: u64) {
+    let mut size = 0;
+    let mut files = Vec::new();
+    for file in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if file.file_name().len() == 64
+            && let Ok(meta) = file.metadata()
+            && let Ok(time) = meta.modified()
+        {
+            size += meta.len();
+            files.push((time, meta.len(), file.path()));
+        }
+    }
+    if size > limit {
+        files.sort_unstable();
+        for (_, len, path) in files {
+            if fs::remove_file(path).is_ok() {
+                size -= len;
+            }
+            if size < limit * 9 / 10 {
+                break;
+            }
+        }
     }
 }
 
@@ -72,30 +128,7 @@ pub fn artwork(dir: &Path, client: &Client, url: &str) -> Option<Arc<Image>> {
     }
     let image = art_image(client.fetch(url).ok()?)?;
     if write(&path, &image.bytes).is_ok() && WRITES.fetch_add(1, Ordering::Relaxed).is_multiple_of(64) {
-        let mut size = 0;
-        let mut files = Vec::new();
-        if let Ok(entries) = fs::read_dir(dir) {
-            for file in entries.flatten() {
-                if file.file_name().len() == 64
-                    && let Ok(meta) = file.metadata()
-                    && let Ok(time) = meta.modified()
-                {
-                    size += meta.len();
-                    files.push((time, meta.len(), file.path()));
-                }
-            }
-        }
-        if size > IMAGE_LIMIT {
-            files.sort_unstable();
-            for (_, len, path) in files {
-                if fs::remove_file(path).is_ok() {
-                    size -= len;
-                }
-                if size < IMAGE_LIMIT * 9 / 10 {
-                    break;
-                }
-            }
-        }
+        prune(&dir, IMAGE_LIMIT);
     }
     Some(image)
 }
@@ -124,17 +157,65 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = directory(tmp.path(), "server", "user", "url");
         let item = serde_json::from_str(r#"{"Id":"test","Name":"Movie","Type":"Movie"}"#).unwrap();
-        save_home(
+        save_page(
             &dir,
+            &Page::Home,
+            0,
             &Content {
                 rows: vec![("Latest".into(), vec![item])],
                 ..Default::default()
             },
         );
-        assert_eq!(home(&dir).unwrap().rows[0].1[0].id, "test");
-        assert!(home(&directory(tmp.path(), "server", "other", "url")).is_none());
-        assert!(home(&directory(tmp.path(), "other", "user", "url")).is_none());
+        assert_eq!(page(&dir, &Page::Home, 0).unwrap().rows[0].1[0].id, "test");
+        assert!(page(&directory(tmp.path(), "server", "other", "url"), &Page::Home, 0).is_none());
+        assert!(page(&directory(tmp.path(), "other", "user", "url"), &Page::Home, 0).is_none());
         write(&dir.join("home-v2"), b"broken").unwrap();
-        assert!(home(&dir).is_none());
+        assert!(page(&dir, &Page::Home, 0).is_none());
+    }
+
+    #[test]
+    fn every_view_of_a_library_has_its_own_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let library = |sort| {
+            let options = crate::browse::LibraryOptions {
+                sort,
+                ..Default::default()
+            };
+            Page::Library("movies".into(), "Movies".into(), options)
+        };
+        let item = serde_json::from_str(r#"{"Id":"test","Name":"Movie","Type":"Movie"}"#).unwrap();
+        let content = Content {
+            rows: vec![("Movies".into(), vec![item])],
+            total: 250,
+            more: true,
+            ..Default::default()
+        };
+        save_page(tmp.path(), &library(0), 100, &content);
+        let shown = page(tmp.path(), &library(0), 100).unwrap();
+        assert_eq!(
+            (shown.rows[0].1[0].id.as_str(), shown.total, shown.more),
+            ("test", 250, true)
+        );
+        assert!(page(tmp.path(), &library(0), 0).is_none());
+        assert!(page(tmp.path(), &library(1), 100).is_none());
+        save_page(tmp.path(), &Page::Search("a".into()), 0, &content);
+        assert!(page(tmp.path(), &Page::Search("a".into()), 0).is_none());
+    }
+
+    #[test]
+    fn the_oldest_pages_are_deleted_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::now();
+        let path = |n: u8| tmp.path().join(format!("{n:064x}"));
+        for n in 0..10 {
+            write(&path(n), &[0; 100]).unwrap();
+            let file = fs::File::options().write(true).open(path(n)).unwrap();
+            file.set_modified(now - Duration::from_secs(u64::from(100 - n)))
+                .unwrap();
+        }
+        prune(tmp.path(), 1000);
+        assert!(path(0).exists());
+        prune(tmp.path(), 500);
+        assert_eq!((0..10).filter(|n| path(*n).exists()).collect::<Vec<_>>(), [6, 7, 8, 9]);
     }
 }
