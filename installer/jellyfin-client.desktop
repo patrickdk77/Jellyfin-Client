@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Jellyfin Client
+Exec=jellyfin-client
+Icon=jellyfin-client
+Categories=AudioVideo;Player;
+Terminal=false
+StartupWMClass=jellyfin-client
