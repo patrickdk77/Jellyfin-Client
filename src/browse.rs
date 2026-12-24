@@ -1,7 +1,7 @@
 use jfc_core::api::{
     Client, DisplayPreferences, ImageKind, ImageOptions, Item, ItemData, ItemsQuery, Result, UserConfiguration,
 };
-use jfc_core::store::{APP_SETTINGS, EpisodeArtwork, JELLYFIN_SETTINGS, LibraryView, Settings};
+use jfc_core::store::{APP_SETTINGS, EpisodeArtwork, JELLYFIN_SETTINGS, LibraryView, Settings, Ui};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 
@@ -785,6 +785,19 @@ fn latest_shows(items: Vec<Item>, fetch: impl FnOnce(Vec<String>) -> Vec<Item>) 
     }).collect()
 }
 
+pub fn next_up_limits(ui: &Ui) -> Vec<(String, String)> {
+    let mut limits = Vec::new();
+    if ui.max_days_for_next_up > 0 {
+        let days = jiff::Span::new().days(ui.max_days_for_next_up.min(36500));
+        let oldest = jiff::Zoned::now().date().saturating_sub(days);
+        limits.push(("nextUpDateCutoff".into(), oldest.to_string()));
+    }
+    if ui.rewatching_in_next_up {
+        limits.push(("enableRewatching".into(), "true".into()));
+    }
+    limits
+}
+
 fn latest(client: &Client, id: &str) -> Result<Vec<Item>> {
     Ok(latest_shows(client.latest(id, 16)?, |ids| {
         client
@@ -830,7 +843,7 @@ impl Page {
         &self,
         client: &Client,
         start: usize,
-        sections: &[String],
+        ui: &Ui,
         mut publish: impl FnMut(&Content) -> bool,
     ) -> Result<Content> {
         let mut content = Content::default();
@@ -854,7 +867,7 @@ impl Page {
                                 channels.retain(|channel| channel.current_program.is_some());
                                 Ok(channels)
                             },
-                            "next_up" => |client| client.next_up(None, 16),
+                            "next_up" => return Some(scope.spawn(|| client.next_up(None, 16, &next_up_limits(ui)))),
                             "active_recordings" => |client| client.active_recordings(16),
                             _ => return None,
                         };
@@ -863,11 +876,11 @@ impl Page {
                     let preferences = scope.spawn(|| client.display_preferences("usersettings", "emby"));
                     let user = scope.spawn(|| client.me());
                     let app = scope.spawn(|| client.display_preferences("usersettings", PREFERENCES));
-                    let mut tasks: HashMap<_, _> = sections.iter().map(|s| (s.clone(), fetch(s))).collect();
+                    let mut tasks: HashMap<_, _> = ui.home_sections.iter().map(|s| (s.clone(), fetch(s))).collect();
                     let views = client.views()?;
                     let preferences = preferences.join().ok().and_then(Result::ok);
                     content.sections = preferences.as_ref().map(home_sections);
-                    let sections = content.sections.as_deref().unwrap_or(sections);
+                    let sections = content.sections.as_deref().unwrap_or(&ui.home_sections);
                     for section in sections {
                         tasks.entry(section.clone()).or_insert_with(|| fetch(section));
                     }
@@ -982,7 +995,7 @@ impl Page {
                             let similar = scope.spawn(|| client.similar(id, 16));
                             let collections = scope.spawn(|| client.item_collections(id));
                             if item.kind == "Series" {
-                                let next = scope.spawn(|| client.next_up(Some(id), 1));
+                                let next = scope.spawn(|| client.next_up(Some(id), 1, &[]));
                                 let mut seasons = client.seasons(id).unwrap_or_default();
                                 for season in &mut seasons {
                                     season.series_id = Some(id.clone());
@@ -1254,6 +1267,7 @@ impl Page {
                         &ItemsQuery {
                             parent_id: Some(id.clone()),
                             limit: Some(16),
+                            extra: next_up_limits(ui),
                             ..Default::default()
                         },
                     )?;
@@ -1997,7 +2011,11 @@ pub(crate) mod tests {
                 ("200 OK", body.into())
             });
             let mut shown = 0;
-            let content = Page::Home.load(&client, 0, &["latest", "next_up"].map(str::to_owned), |content| {
+            let ui = Ui {
+                home_sections: ["latest", "next_up"].map(str::to_owned).into(),
+                ..Default::default()
+            };
+            let content = Page::Home.load(&client, 0, &ui, |content| {
                 shown += 1;
                 assert_eq!(content.rows.len(), shown);
                 true
@@ -2019,6 +2037,44 @@ pub(crate) mod tests {
             rows,
             "My Media, Active Recordings, Continue Watching, Continue Listening, Continue Reading, On Now, Latest A, Latest D"
         );
+    }
+
+    #[test]
+    fn next_up_follows_the_settings() {
+        let mut ui = Ui {
+            home_sections: vec!["next_up".into()],
+            ..Default::default()
+        };
+        assert!(next_up_limits(&ui).is_empty());
+        (ui.max_days_for_next_up, ui.rewatching_in_next_up) = (30, true);
+        let (tx, asked) = flume::unbounded();
+        let client = serve(move |request, _| {
+            if request.contains("/Shows/NextUp") {
+                tx.send(request.to_owned()).unwrap();
+            }
+            let latest = request.contains("/Items/Latest");
+            ("200 OK", if latest { "[]" } else { r#"{"Items":[]}"# }.into())
+        });
+        let oldest = jiff::Zoned::now().date().saturating_sub(jiff::Span::new().days(30));
+        for page in [
+            Page::Home,
+            Page::Library(
+                "shows".into(),
+                "Shows".into(),
+                LibraryOptions {
+                    kind: "tvshows".into(),
+                    tab: 1,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let _ = page.load(&client, 0, &ui, |_| true);
+            let request = asked.try_recv().unwrap();
+            assert!(request.contains(&format!("nextUpDateCutoff={oldest}")), "{request}");
+            assert!(request.contains("enableRewatching=true"), "{request}");
+        }
+        ui.max_days_for_next_up = u32::MAX;
+        assert_eq!(next_up_limits(&ui).len(), 2);
     }
 
     #[test]
@@ -2058,7 +2114,9 @@ pub(crate) mod tests {
                 .unwrap();
             }
         });
-        let result = Page::Details("e".into()).load(&client, 0, &[], |_| true).unwrap();
+        let result = Page::Details("e".into())
+            .load(&client, 0, &Ui::default(), |_| true)
+            .unwrap();
         server.join().unwrap();
         assert_eq!(result.romaji.as_deref(), Some("katakana"));
         assert_eq!(result.item.unwrap().overview.as_deref(), Some("First\nSecond"));

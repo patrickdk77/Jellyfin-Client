@@ -35,7 +35,7 @@ pub const JELLYFIN_SETTINGS: [(&str, &str); 10] = [
     ("home_sections", "homesection0"), // to homesection9, one per slot
 ];
 /// Settings of the Jellyfin profile that only this app has.
-pub const APP_SETTINGS: [&str; 34] = [
+pub const APP_SETTINGS: [&str; 36] = [
     "subtitle_style",
     "normalization",
     "audio_night_mode",
@@ -59,6 +59,8 @@ pub const APP_SETTINGS: [&str; 34] = [
     "episode_format",
     "pinned_libraries",
     "library_views",
+    "max_days_for_next_up",
+    "rewatching_in_next_up",
     "theme_colors",
     "backdrops",
     "theme_songs",
@@ -360,6 +362,9 @@ pub struct Ui {
     pub library_views: BTreeMap<String, BTreeMap<String, BTreeMap<String, LibraryView>>>,
     pub theme_colors: BTreeMap<String, BTreeMap<String, u32>>,
     pub home_sections: Vec<String>,
+    /// How many days a show stays in Next Up after its last episode was watched. 0 is no limit.
+    pub max_days_for_next_up: u32,
+    pub rewatching_in_next_up: bool,
     pub backdrops: bool,
     pub theme_songs: bool,
     pub theme_song_volume: f64,
@@ -402,6 +407,8 @@ impl Default for Ui {
             home_sections: ["views", "resume", "resume_audio", "live_tv", "next_up", "latest"]
                 .map(str::to_owned)
                 .to_vec(),
+            max_days_for_next_up: 0,
+            rewatching_in_next_up: false,
             backdrops: true,
             theme_songs: false,
             theme_song_volume: 30.0,

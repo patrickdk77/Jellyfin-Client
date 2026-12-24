@@ -2830,11 +2830,38 @@ impl Render for Desktop {
                                         )
                                     }),
                                 );
-                                if self.home.libraries.is_empty() {
-                                    panel
-                                } else {
-                                    panel.child(self.library_settings(cx))
-                                }
+                                panel
+                                    .when(!self.home.libraries.is_empty(), |d| d.child(self.library_settings(cx)))
+                                    .child(div().mt_5().mb_1().text_lg().child("Next Up"))
+                                    .child(
+                                        Self::media_selector(
+                                            "Keep shows you stopped watching",
+                                            [
+                                                (0, "Always"),
+                                                (30, "30 days"),
+                                                (90, "90 days"),
+                                                (180, "180 days"),
+                                                (365, "1 year"),
+                                                (730, "2 years"),
+                                            ]
+                                            .map(|(days, name)| (days, name.to_owned()))
+                                            .to_vec(),
+                                            settings.ui.max_days_for_next_up,
+                                            |app, days| app.store.update(|s| s.ui.max_days_for_next_up = days),
+                                            cx,
+                                        )
+                                        .justify_between(),
+                                    )
+                                    .child(
+                                        Self::media_selector(
+                                            "Include shows you watch again",
+                                            vec![(true, "On".into()), (false, "Off".into())],
+                                            settings.ui.rewatching_in_next_up,
+                                            |app, on| app.store.update(|s| s.ui.rewatching_in_next_up = on),
+                                            cx,
+                                        )
+                                        .justify_between(),
+                                    )
                             }
                             Details => panel
                                 .child(div().text_2xl().mb_3().child("Details"))
