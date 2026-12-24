@@ -30,7 +30,7 @@ pub struct Styles {
     local: Vec<themes::ThemeInfo>,
     selected: String,
     preview: Option<(String, Option<Arc<Image>>)>,
-    pickers: std::collections::HashMap<&'static str, Entity<ColorPickerState>>,
+    pub(super) pickers: std::collections::HashMap<&'static str, Entity<ColorPickerState>>,
     active: String,
     pub elegant: bool,
     pub scale: f32,

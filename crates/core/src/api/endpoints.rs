@@ -346,6 +346,7 @@ impl Client {
     }
 
     pub fn edit_user_configuration(&self, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<()> {
+        let _editing = self.inner.editing.lock();
         let user = self.user_id()?;
         let mut me: Value = self.get("Users/Me", &[])?;
         let configuration = me.get_mut("Configuration").and_then(Value::as_object_mut);
@@ -1398,6 +1399,7 @@ impl Client {
         client: &str,
         edit: impl FnOnce(&mut serde_json::Map<String, Value>),
     ) -> Result<()> {
+        let _editing = self.inner.editing.lock();
         let path = format!("DisplayPreferences/{id}");
         let query = [("userId", self.user_id()?), ("client", client.to_owned())];
         let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));

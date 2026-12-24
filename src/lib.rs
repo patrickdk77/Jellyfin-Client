@@ -46,17 +46,22 @@ use jfc_core::{
     api::{Client, FoundServer, Item, Relay, Session},
     mpv::{AudioDevice, Load, Player, PlayerOptions},
     session::{LastPlayed, PlayOptions},
-    store::{Secret, Server, Store},
+    store::{Secret, Server, Settings, Store},
 };
 use jfc_plugins::Event;
 use player::Video;
 use plugins::Plugins;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use styles::Styles;
 
 type SavedWindow = jfc_core::store::WindowBounds;
 
 const REPORT_WAIT: Duration = Duration::from_secs(5);
+const SETTINGS_DELAY: Duration = Duration::from_secs(1);
 const BOUNDS_WAIT: Duration = Duration::from_millis(300);
 const MIN_WIDTH: f32 = 620.;
 const MIN_HEIGHT: f32 = 460.;
@@ -123,8 +128,11 @@ struct Desktop {
     theme_song: Option<(String, Player, Relay)>,
     home_sync: Option<Task<()>>,
     home_serial: usize,
+    home_edited: bool,
     home: browse::Profile,
     home_saved: browse::Profile,
+    settings: Arc<Settings>,
+    settings_changed: Option<Instant>,
     address: Entity<InputState>,
     username: Entity<InputState>,
     password: Entity<InputState>,
@@ -348,6 +356,7 @@ impl Desktop {
                         } else {
                             100
                         };
+                        app.settings_tick(window, cx);
                     })
                     .is_err()
                 {
@@ -365,16 +374,23 @@ impl Desktop {
                 let session = video.session.clone();
                 reports.extend(session.map(|session| session.shutdown_in_background(REPORT_WAIT)));
             }
-            let home = app.home_sync.take();
-            let home = home.map(|sync| sync.with_timeout(REPORT_WAIT, cx.background_executor()));
+            let sync = app.home_sync.take();
+            let unsent = app.client.clone().zip(app.home.unsent(&app.store.get()));
+            let home = cx.background_spawn(async move {
+                if let Some(sync) = sync {
+                    sync.await;
+                }
+                if let Some((client, edit)) = unsent {
+                    let _ = edit.save(&client);
+                }
+            });
+            let home = home.with_timeout(REPORT_WAIT, cx.background_executor());
             cx.spawn(async move |cx| {
                 for reported in reports {
                     let reported = reported.recv_async();
                     let _ = reported.with_timeout(REPORT_WAIT, cx.background_executor()).await;
                 }
-                if let Some(home) = home {
-                    let _ = home.await;
-                }
+                let _ = home.await;
                 cx.update(|cx| cx.quit());
                 drop(video);
             })
@@ -401,12 +417,15 @@ impl Desktop {
             theme_song: None,
             home_sync: None,
             home_serial: 0,
+            home_edited: false,
             home: browse::Profile {
                 sections: settings.ui.home_sections.clone(),
-                playback: browse::playback_values(&settings.playback),
+                settings: settings.shared(),
                 ..Default::default()
             },
             home_saved: Default::default(),
+            settings: settings.clone(),
+            settings_changed: None,
             address: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("https://jellyfin.example.com")
@@ -898,6 +917,7 @@ impl Desktop {
         let home = (page == Page::Home).then(|| self.cache_dir.clone());
         let sections = self.store.get().ui.home_sections.clone();
         let reported = self.reported.clone();
+        let serial = self.home_sync.is_none().then_some(self.home_serial);
         self.loading = true;
         let (tx, rx) = flume::unbounded();
         std::thread::spawn(move || {
@@ -935,14 +955,17 @@ impl Desktop {
                         app.loading = !done && app.page != Page::Home;
                         match result {
                             Ok(content) => {
-                                if app.home_sync.is_none()
+                                if serial == Some(app.home_serial)
                                     && let Some(sections) = &content.sections
                                 {
-                                    app.keep_home(browse::Profile {
+                                    let mut profile = app.home.clone();
+                                    profile.update(browse::Profile {
                                         sections: sections.clone(),
-                                        playback: content.playback.clone().unwrap_or(app.home.playback.clone()),
+                                        settings: content.settings.clone(),
                                         ..app.home.clone()
                                     });
+                                    app.keep_home(profile);
+                                    app.share_missing(&content, cx);
                                 }
                                 if matches!(app.page, Page::Home | Page::Settings)
                                     && let Some((_, views)) = content.rows.first()
@@ -985,18 +1008,19 @@ impl Desktop {
         }));
     }
 
-    fn keep_home(&mut self, profile: browse::Profile) {
-        if self.store.get().ui.home_sections != profile.sections {
-            self.store.update(|s| s.ui.home_sections = profile.sections.clone());
-        }
-        let shown = browse::playback_values(&self.store.get().playback);
-        if profile
-            .playback
-            .iter()
-            .any(|(name, value)| shown.get(name) != Some(value))
-        {
-            self.store
-                .update(|s| browse::keep_playback(&mut s.playback, &profile.playback));
+    fn keep_home(&mut self, mut profile: browse::Profile) {
+        let before = self.store.get();
+        let mut settings = Settings::clone(&before);
+        profile.apply(self.home.unsent(&before), &mut settings);
+        if settings != *before {
+            if settings.ui.theme_colors != before.ui.theme_colors {
+                self.styles.pickers.clear();
+            }
+            let remote = settings.playback.remote_control;
+            if remote != self.remote.is_some() {
+                self.remote = self.client.clone().filter(|_| remote).map(remote::Remote::new);
+            }
+            self.store.update(|s| *s = settings);
         }
         if !profile.libraries.is_empty() {
             let shown = profile.libraries.iter().filter(|library| library.my_media);
@@ -1005,12 +1029,40 @@ impl Desktop {
         self.home = profile;
     }
 
-    fn share_playback(&mut self, before: &jfc_core::store::Settings, cx: &mut Context<Self>) {
-        let before = browse::playback_values(&before.playback);
-        let mut changed = browse::playback_values(&self.store.get().playback);
-        changed.retain(|name, value| before.get(name) != Some(value));
-        if !changed.is_empty() {
-            self.sync_home(Some(browse::ProfileEdit::Playback(changed)), cx);
+    fn share_missing(&mut self, content: &Content, cx: &mut Context<Self>) {
+        let Some(stored) = &content.app_preferences else {
+            return;
+        };
+        let mut local = self.store.get().shared();
+        if let Some(pins) = local.get_mut("pinned_libraries").and_then(|pins| pins.as_object_mut()) {
+            pins.retain(|account, _| account == self.library_profile());
+        }
+        if !browse::missing(|name| stored.get(name)?.as_deref(), &local).is_empty() {
+            self.sync_home(Some(browse::ProfileEdit::Missing(local)), cx);
+        }
+    }
+
+    fn settings_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.store.get();
+        if !Arc::ptr_eq(&settings, &self.settings) {
+            let lines = settings.ui.episode_format.clone();
+            let lines = lines.unwrap_or(browse::EPISODE_PRESETS[0].1.map(str::to_owned));
+            for (input, line) in self.episode_lines.iter().zip(lines) {
+                if input.read(cx).value() != line {
+                    input.update(cx, |input, cx| input.set_value(line, window, cx));
+                }
+            }
+            self.settings = settings;
+            self.settings_changed = Some(Instant::now());
+        } else if self.settings_changed.is_some_and(|at| at.elapsed() >= SETTINGS_DELAY) {
+            self.settings_changed = None;
+            self.send_settings(cx);
+        }
+    }
+
+    fn send_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.home.unsent(&self.store.get()) {
+            self.sync_home(Some(edit), cx);
         }
     }
 
@@ -1020,8 +1072,11 @@ impl Desktop {
         if previous.is_none() {
             self.home_saved = self.home.clone();
         }
-        let edited = edit.is_some();
         if let Some(edit) = edit.clone() {
+            self.home_edited |= !matches!(
+                edit,
+                browse::ProfileEdit::Settings(..) | browse::ProfileEdit::Missing(_)
+            );
             let mut profile = self.home.clone();
             edit.preview(&mut profile);
             self.keep_home(profile);
@@ -1029,6 +1084,7 @@ impl Desktop {
         }
         self.home_serial += 1;
         let serial = self.home_serial;
+        let account = self.cache_dir.clone();
         self.home_sync = Some(cx.spawn(async move |this, cx| {
             if let Some(previous) = previous {
                 previous.await;
@@ -1039,13 +1095,16 @@ impl Desktop {
             });
             let (profile, error) = task.await;
             let _ = this.update(cx, |app, cx| {
+                if app.client.is_none() || !Arc::ptr_eq(&account, &app.cache_dir) {
+                    return;
+                }
                 if let Some(profile) = profile {
-                    app.home_saved = profile;
+                    app.home_saved.update(profile);
                 }
                 if app.home_serial == serial {
                     app.keep_home(app.home_saved.clone());
                     app.home_sync = None;
-                    if edited && app.page == Page::Home {
+                    if std::mem::take(&mut app.home_edited) && app.page == Page::Home {
                         app.reload(cx);
                     }
                 }

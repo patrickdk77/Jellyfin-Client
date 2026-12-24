@@ -35,12 +35,12 @@ A setting belongs to the user, so it lives in the Jellyfin profile on the server
 | --- | --- | --- |
 | Jellyfin has a field | User configuration | Audio and subtitle language, subtitle mode, libraries left out of Latest |
 | Jellyfin Web has a key | Display preferences `usersettings`, client `emby` | `homesection0` to `homesection9`, `skipBackLength`, `skipForwardLength` |
-| Only this app has it | Display preferences with the app's own client name | Subtitle style, header buttons, episode captions |
+| Only this app has it | Display preferences `usersettings`, client `Jellyfin Client` | Subtitle style, header buttons, episode captions |
 | It depends on the computer | `settings.json` only | Window, tray, scale, screensaver, audio device, decoder, cache size, bitrate limit |
 
 `settings.json` also holds a copy of the profile settings. The app uses it when the server does not answer. When the server answers, the profile wins.
 
-Not every setting has moved yet. Home sections were the first.
+Three lists in `crates/core/src/store.rs` say where each setting lives. A test fails if a new setting is in none of them.
 
 Server tokens, plugins and their settings stay in `settings.json` and the plugin folders. They can hold secrets.
 

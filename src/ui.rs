@@ -147,12 +147,17 @@ impl Desktop {
                 self.remote = None;
                 self.target = None;
                 self.plugins.session(None);
+                self.send_settings(cx);
                 let logout = label == "Sign Out";
-                if let Some(client) = self.client.take()
-                    && logout
-                {
+                let sync = self.home_sync.take();
+                if let Some(client) = self.client.take() {
                     cx.background_spawn(async move {
-                        let _ = client.logout();
+                        if let Some(sync) = sync {
+                            sync.await;
+                        }
+                        if logout {
+                            let _ = client.logout();
+                        }
                     })
                     .detach();
                 }
@@ -165,7 +170,6 @@ impl Desktop {
                 self.avatar = None;
                 self.policy = Default::default();
                 self.libraries.clear();
-                self.home_sync = None;
                 self.home.libraries.clear();
                 self.search.update(cx, |field, cx| field.set_value("", window, cx));
                 self.go(Page::Home, cx);
@@ -233,7 +237,7 @@ impl Desktop {
         )
     }
 
-    fn library_profile(&self) -> &str {
+    pub(super) fn library_profile(&self) -> &str {
         self.cache_dir.file_name().and_then(|s| s.to_str()).unwrap_or_default()
     }
 
@@ -764,9 +768,7 @@ impl Desktop {
                     menu = menu.item(PopupMenuItem::new(label.clone()).checked(value == current).on_click(
                         move |_, _, cx| {
                             let _ = app.update(cx, |app, cx| {
-                                let before = app.store.get();
                                 select(app, value.clone());
-                                app.share_playback(&before, cx);
                                 cx.notify();
                             });
                         },
