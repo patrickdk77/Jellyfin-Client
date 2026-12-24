@@ -7792,6 +7792,16 @@ impl Window {
         self.platform_window.toggle_fullscreen();
     }
 
+    /// The monitors that [`Window::set_fullscreen_monitor`] can use, by name. Empty where the platform cannot choose.
+    pub fn monitors(&self) -> Vec<(String, Size<DevicePixels>)> {
+        self.platform_window.monitors()
+    }
+
+    /// Choose the monitor for the next time the window goes fullscreen. `None` is the one it is on.
+    pub fn set_fullscreen_monitor(&self, name: Option<String>) {
+        self.platform_window.set_fullscreen_monitor(name);
+    }
+
     /// Toggle simple (borderless) fullscreen, where the window covers the entire
     /// screen including the menu bar and, on notched displays, the area around the
     /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window

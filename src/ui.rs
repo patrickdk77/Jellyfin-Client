@@ -2796,6 +2796,18 @@ impl Render for Desktop {
                         if !devices.iter().any(|(name, _)| *name == settings.playback.audio_device) {
                             devices.push((settings.playback.audio_device.clone(), "Not connected".into()));
                         }
+                        let mut monitors = vec![(String::new(), "Where the window is".to_owned())];
+                        if section == Playback {
+                            let connected = window.monitors().into_iter();
+                            monitors.extend(connected.map(|(name, size)| {
+                                let label = format!("{name}, {}x{}", size.width.0, size.height.0);
+                                (name, label)
+                            }));
+                            let chosen = &settings.playback.fullscreen_monitor;
+                            if !monitors.iter().any(|(name, _)| name == chosen) {
+                                monitors.push((chosen.clone(), format!("{chosen}, not connected")));
+                            }
+                        }
                         let panel = div().w_full().max_w(rems(42.)).flex().flex_col().gap_2();
                         let panel = match section {
                             SettingsSection::Home => {
@@ -3353,6 +3365,18 @@ impl Render for Desktop {
                                     )
                                     .justify_between(),
                                 )
+                                .when(monitors.len() > 2, |d| {
+                                    d.child(
+                                        Self::media_selector(
+                                            "Monitor for fullscreen",
+                                            monitors,
+                                            settings.playback.fullscreen_monitor.clone(),
+                                            |app, name| app.store.update(|s| s.playback.fullscreen_monitor = name),
+                                            cx,
+                                        )
+                                        .justify_between(),
+                                    )
+                                })
                                 .child(
                                     Self::media_selector(
                                         "Cinema mode",

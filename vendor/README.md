@@ -9,6 +9,7 @@ Modified for this project:
 - `backdrop_filter` style, with a blur and color matrix pass in the D3D11 renderer. The wgpu renderer ignores it.
 - 10-bit video output in the wgpu renderer.
 - `surface` on Linux, which draws an RGBA image from a DMA-BUF. The wgpu renderer imports the buffer through Vulkan. `gpu_specs` returns the render node and the format modifiers to allocate it with.
+- `Window::monitors` and `Window::set_fullscreen_monitor`, on X11 and Wayland.
 - `Window::click_targets`, which lists what can be clicked and how to scroll to it, for remotes and gamepads.
 - In `gpui-mobile`, names for gamepad, media and color keys, triggers as keys, and volume keys left to Android.
 

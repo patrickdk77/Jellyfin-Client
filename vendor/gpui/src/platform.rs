@@ -1348,6 +1348,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn zoom(&self);
     fn toggle_fullscreen(&self);
     fn is_fullscreen(&self) -> bool;
+    /// The monitors that [`Self::set_fullscreen_monitor`] can use, by name.
+    fn monitors(&self) -> Vec<(String, Size<DevicePixels>)> {
+        Vec::new()
+    }
+    /// The monitor for the next time the window goes fullscreen. `None` is the one it is on.
+    fn set_fullscreen_monitor(&self, _name: Option<String>) {}
     /// Platform-specific diagnostic state, for [`App::debug_state`].
     fn debug_state(&self) -> serde_json::Value {
         serde_json::Value::Null

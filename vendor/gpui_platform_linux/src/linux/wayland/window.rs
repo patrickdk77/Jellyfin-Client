@@ -129,6 +129,8 @@ pub struct WaylandWindowState {
     decorations: WindowDecorations,
     background_appearance: WindowBackgroundAppearance,
     fullscreen: bool,
+    fullscreen_monitor: Option<String>,
+    monitor_before_fullscreen: Option<wl_output::WlOutput>,
     maximized: bool,
     /// `Hidden` while the `xdg_toplevel` `suspended` state (xdg-shell v6) is set.
     visibility: WindowVisibility,
@@ -634,6 +636,8 @@ impl WaylandWindowState {
             decorations: WindowDecorations::Client,
             background_appearance: WindowBackgroundAppearance::Opaque,
             fullscreen: false,
+            fullscreen_monitor: None,
+            monitor_before_fullscreen: None,
             maximized: false,
             visibility: WindowVisibility::Visible,
             tiling: Tiling::default(),
@@ -1999,12 +2003,37 @@ impl PlatformWindow for WaylandWindow {
         }
     }
 
+    fn monitors(&self) -> Vec<(String, Size<DevicePixels>)> {
+        let outputs = self.borrow().client.named_outputs();
+        let outputs = outputs.into_iter();
+        outputs.map(|(name, size, _)| (name, size)).collect()
+    }
+
+    fn set_fullscreen_monitor(&self, name: Option<String>) {
+        self.borrow_mut().fullscreen_monitor = name;
+    }
+
     fn toggle_fullscreen(&self) {
-        let state = self.borrow();
-        if let Some(toplevel) = state.surface_state.toplevel() {
-            if !state.fullscreen {
-                toplevel.set_fullscreen(None);
-            } else {
+        let mut state = self.borrow_mut();
+        if !state.fullscreen {
+            let outputs = state.client.named_outputs();
+            let monitor = state.fullscreen_monitor.as_ref();
+            let chosen = outputs.iter().find(|(name, ..)| Some(name) == monitor);
+            let chosen = chosen.map(|(.., output)| output.clone());
+            let display = state.display.as_ref().filter(|_| chosen.is_some());
+            let before = display.and_then(|(id, _)| outputs.iter().find(|(.., output)| output.id() == *id));
+            state.monitor_before_fullscreen = before.map(|(.., output)| output.clone());
+            if let Some(toplevel) = state.surface_state.toplevel() {
+                toplevel.set_fullscreen(chosen.as_ref());
+            }
+        } else {
+            let before = state.monitor_before_fullscreen.take();
+            if let Some(toplevel) = state.surface_state.toplevel() {
+                // Muffin leaves the window on the monitor it was fullscreen on, so it goes back first.
+                // KWin does that by itself, and Mutter keeps the window there either way.
+                if let Some(before) = before.filter(|output| output.is_alive()) {
+                    toplevel.set_fullscreen(Some(&before));
+                }
                 toplevel.unset_fullscreen();
             }
         }

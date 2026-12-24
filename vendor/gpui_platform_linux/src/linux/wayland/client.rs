@@ -584,6 +584,21 @@ impl WaylandClientStatePtr {
             .expect("The pointer should always be valid when dispatching in wayland")
     }
 
+    /// The outputs with a name, in the order of their global names.
+    pub fn named_outputs(&self) -> Vec<(String, gpui::Size<DevicePixels>, wl_output::WlOutput)> {
+        let client = self.get_client();
+        let state = client.borrow();
+        let mut outputs: Vec<_> = state.outputs.iter().collect();
+        outputs.sort_by_key(|(id, _)| id.protocol_id());
+        outputs
+            .into_iter()
+            .filter_map(|(id, output)| {
+                let wl_output = state.wl_outputs.get(id)?.clone();
+                Some((output.name.clone()?, output.bounds.size, wl_output))
+            })
+            .collect()
+    }
+
     /// Reports that the outputs may have changed. The client state and
     /// `LinuxCommon` must not be borrowed, since GPUI reads the displays while
     /// handling it.

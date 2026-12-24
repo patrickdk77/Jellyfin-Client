@@ -75,7 +75,7 @@ pub const APP_SETTINGS: [&str; 37] = [
     "screensaver_library",
 ];
 /// Settings that stay on this computer.
-pub const LOCAL_SETTINGS: [&str; 26] = [
+pub const LOCAL_SETTINGS: [&str; 27] = [
     "device_id",
     "device_name",
     "servers",
@@ -91,6 +91,7 @@ pub const LOCAL_SETTINGS: [&str; 26] = [
     "audio_passthrough",
     "deinterlace",
     "match_refresh_rate",
+    "fullscreen_monitor",
     "cache_mib",
     "volume",
     "muted",
@@ -214,6 +215,8 @@ pub struct Playback {
     pub audio_night_mode: bool,
     pub deinterlace: String,
     pub match_refresh_rate: bool,
+    /// The name of the monitor. Empty is the one the window is on.
+    pub fullscreen_monitor: String,
     pub cache_mib: u32,
     pub volume: f64,
     pub muted: bool,
@@ -261,6 +264,7 @@ impl Default for Playback {
             audio_night_mode: false,
             deinterlace: "no".to_owned(),
             match_refresh_rate: false,
+            fullscreen_monitor: String::new(),
             cache_mib: 150,
             volume: 100.0,
             muted: false,

@@ -20,6 +20,7 @@ use x11rb::{
     errors::ConnectionError,
     properties::{WmHints, WmSizeHints},
     protocol::{
+        randr::ConnectionExt as _,
         sync,
         xinput::{self, ConnectionExt as _},
         xproto::{self, ClientMessageEvent, ConnectionExt, TranslateCoordinatesReply},
@@ -65,6 +66,7 @@ x11rb::atom_manager! {
         _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_FULLSCREEN,
+        _NET_WM_FULLSCREEN_MONITORS,
         _NET_WM_STATE_HIDDEN,
         _NET_WM_STATE_FOCUSED,
         _NET_ACTIVE_WINDOW,
@@ -285,6 +287,7 @@ pub struct X11WindowState {
     hovered: bool,
     force_render_after_recovery: bool,
     fullscreen: bool,
+    fullscreen_monitor: Option<String>,
     client_side_decorations_supported: bool,
     decorations: WindowDecorations,
     edge_constraints: Option<EdgeConstraints>,
@@ -849,6 +852,7 @@ impl X11WindowState {
                 hovered: false,
                 force_render_after_recovery: false,
                 fullscreen: false,
+                fullscreen_monitor: None,
                 maximized_vertical: false,
                 maximized_horizontal: false,
                 hidden: false,
@@ -995,6 +999,27 @@ impl X11Window {
         )?;
         xcb_flush(&self.0.xcb);
         Ok(())
+    }
+
+    /// Tells the window manager on which monitor the window is when it is fullscreen. -1 is the one it is on.
+    fn send_fullscreen_monitor(&self, index: Option<usize>) -> anyhow::Result<()> {
+        let state = self.0.state.borrow();
+        let index = index.map_or(u32::MAX, |index| index as u32);
+        let message = ClientMessageEvent::new(
+            32,
+            self.0.x_window,
+            state.atoms._NET_WM_FULLSCREEN_MONITORS,
+            [index, index, index, index, 1],
+        );
+        check_reply(
+            || "X11 SendEvent for the fullscreen monitor failed.",
+            self.0.xcb.send_event(
+                false,
+                state.x_root_window,
+                xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
+                message,
+            ),
+        )
     }
 
     fn get_root_position(
@@ -1712,7 +1737,47 @@ impl PlatformWindow for X11Window {
         .log_err();
     }
 
+    fn monitors(&self) -> Vec<(String, Size<DevicePixels>)> {
+        let root = self.0.state.borrow().x_root_window;
+        let xcb = &self.0.xcb;
+        let monitors = xcb.randr_get_monitors(root, true);
+        let monitors = monitors.ok().and_then(|cookie| cookie.reply().ok());
+        let monitors = monitors.into_iter().flat_map(|reply| reply.monitors);
+        monitors
+            .map(|monitor| {
+                let name = xcb.get_atom_name(monitor.name);
+                let name = name.ok().and_then(|cookie| cookie.reply().ok());
+                let name = name.map(|reply| String::from_utf8_lossy(&reply.name).into_owned());
+                let size = gpui::size(
+                    i32::from(monitor.width).into(),
+                    i32::from(monitor.height).into(),
+                );
+                (name.unwrap_or_default(), size)
+            })
+            .collect()
+    }
+
+    fn set_fullscreen_monitor(&self, name: Option<String>) {
+        let before = std::mem::replace(
+            &mut self.0.state.borrow_mut().fullscreen_monitor,
+            name.clone(),
+        );
+        if before.is_some() && name.is_none() {
+            self.send_fullscreen_monitor(None).log_err();
+        }
+    }
+
     fn toggle_fullscreen(&self) {
+        let monitor = {
+            let state = self.0.state.borrow();
+            let monitor = state.fullscreen_monitor.clone();
+            monitor.filter(|_| !state.fullscreen)
+        };
+        if let Some(monitor) = monitor {
+            // The window manager counts them in the order of RandR.
+            let index = self.monitors().iter().position(|(name, _)| *name == monitor);
+            self.send_fullscreen_monitor(index).log_err();
+        }
         let state = self.0.state.borrow();
         self.set_wm_hints(
             || "X11 SendEvent to fullscreen a window failed.",
