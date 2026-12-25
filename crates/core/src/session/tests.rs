@@ -6,6 +6,7 @@ use super::*;
 use crate::api::tests::{TOKEN, fake_server, reply, signed_in};
 use crate::api::{ItemsQuery, MediaStream, SocketEvent};
 use crate::mpv::PlayerOptions;
+use crate::mpv::Track;
 
 #[derive(Default)]
 struct FakePlayer {
@@ -653,7 +654,10 @@ fn play_first(s: &Setup, items: Vec<Item>) {
 
 impl Setup {
     fn step(&self, name: &str) -> Option<Quality> {
-        self.session.qualities().into_iter().find(|step| step.name == name)
+        self.session
+            .qualities(self.store.get().playback.max_bitrate)
+            .into_iter()
+            .find(|step| step.label() == name)
     }
 
     fn reported(&self) -> Vec<&str> {
@@ -702,20 +706,16 @@ impl Setup {
 }
 
 #[test]
-fn each_quality_sends_its_size_and_bitrate() {
+fn each_quality_sends_its_bitrate() {
     let s = setup_with(two_versions);
     play_first(&s, vec![episode("e1")]);
     let first = &s.asked()[0];
     assert!(first["MediaSourceId"].is_null() && first["MaxStreamingBitrate"] == 1_000_000_000);
     assert_eq!(first["DeviceProfile"]["CodecProfiles"], json!([]));
 
-    for (at, (name, width, height, bitrate)) in [
-        ("1080p", "1920", "1080", 10_000_000),
-        ("720p", "1280", "720", 6_000_000),
-        ("480p", "854", "480", 3_000_000),
-    ]
-    .into_iter()
-    .enumerate()
+    for (at, (name, bitrate)) in [("24 Mbps", 24_000_000), ("8 Mbps", 8_000_000), ("1 Mbps", 1_000_000)]
+        .into_iter()
+        .enumerate()
     {
         s.session.select_quality(s.step(name));
         until(name, || s.loads() == at + 2);
@@ -730,18 +730,15 @@ fn each_quality_sends_its_size_and_bitrate() {
         assert_eq!(asked["MaxStreamingBitrate"], bitrate);
         let profile = &asked["DeviceProfile"];
         assert!(profile["MaxStreamingBitrate"] == bitrate && profile["MaxStaticBitrate"] == bitrate);
-        let limit = |property: &str, value: &str| json!({ "Condition": "LessThanEqual", "Property": property, "Value": value, "IsRequired": false });
-        let conditions = [limit("Width", width), limit("Height", height)];
-        assert_eq!(
-            profile["CodecProfiles"],
-            json!([{ "Type": "Video", "Conditions": conditions }])
-        );
-        assert_eq!(s.now().quality.unwrap().name, name);
+        assert_eq!(profile["CodecProfiles"], json!([]));
+        assert_eq!(s.now().quality.unwrap().label(), name);
     }
 
+    let step = s.step("8 Mbps");
     s.store
         .update(|settings| settings.playback.max_bitrate = Some(4_000_000));
-    s.session.select_quality(s.step("720p"));
+    assert_eq!(s.step("8 Mbps"), None);
+    s.session.select_quality(step);
     until("limited", || s.loads() == 5);
     assert_eq!(s.asked()[4]["MaxStreamingBitrate"], 4_000_000);
     s.store.update(|settings| settings.playback.max_bitrate = None);
@@ -787,7 +784,7 @@ fn a_switch_keeps_the_position_the_pause_and_the_tracks() {
     });
 
     s.player.state.lock().unwrap().paused = true;
-    s.session.select_quality(s.step("720p"));
+    s.session.select_quality(s.step("3 Mbps"));
     until("quality", || s.loads() == 3);
     let load = s.player.loads.lock().unwrap()[2].clone();
     assert!(load.url.contains("master.m3u8") && load.start == 42.0 && load.paused);
@@ -821,7 +818,7 @@ fn a_switch_is_the_same_play_for_the_server() {
         report
     };
 
-    s.session.select_quality(s.step("720p"));
+    s.session.select_quality(s.step("3 Mbps"));
     until("quality", || s.loads() == 2);
     assert!(s.sent("ActiveEncodings").is_empty());
     s.player.emit(Event::Started { id: 2 });
@@ -851,7 +848,7 @@ fn a_switch_is_the_same_play_for_the_server() {
 fn only_a_converted_stream_burns_subtitles_in() {
     let s = setup_with(two_versions);
     play_first(&s, vec![episode("e1")]);
-    s.session.select_quality(s.step("720p"));
+    s.session.select_quality(s.step("3 Mbps"));
     until("quality", || s.loads() == 2);
     let files: Vec<Vec<_>> = s
         .asked()
@@ -911,14 +908,14 @@ fn tracks_are_matched_by_language_then_codec_then_index() {
 #[test]
 fn a_refused_switch_keeps_the_old_playback() {
     let s = setup_with(|line, text| {
-        if text.contains("CodecProfiles\":[{") {
+        if text.contains("MaxStreamingBitrate\":3000000") {
             return reply("200 OK", r#"{"ErrorCode":"NoCompatibleStream"}"#);
         }
         two_versions(line, text)
     });
     play_first(&s, vec![episode("e1")]);
     let before = s.now();
-    s.session.select_quality(s.step("720p"));
+    s.session.select_quality(s.step("3 Mbps"));
     let notice = s.notice();
     assert!(
         notice.starts_with("Could not switch.") && notice.contains("NoCompatibleStream"),
@@ -933,11 +930,24 @@ fn a_refused_switch_keeps_the_old_playback() {
 }
 
 #[test]
+fn a_speed_that_the_server_ignores_is_not_shown() {
+    let s = setup_with(|line, text| {
+        let limit = |bits: u32| format!("\"MaxStreamingBitrate\":{bits}");
+        two_versions(line, &text.replace(&limit(3_000_000), &limit(1_000_000_000)))
+    });
+    play_first(&s, vec![episode("e1")]);
+    s.session.select_quality(s.step("3 Mbps"));
+    assert_eq!(s.notice(), "The server sent the original video instead of 3 Mbps.");
+    until("the video", || s.loads() == 2);
+    assert_eq!(s.now().quality, None);
+}
+
+#[test]
 fn a_switch_that_does_not_start_goes_back() {
     let s = setup_with(two_versions);
     play_first(&s, vec![episode("e1")]);
     s.player.state.lock().unwrap().position = 42.0;
-    s.session.select_quality(s.step("720p"));
+    s.session.select_quality(s.step("3 Mbps"));
     until("first switch", || s.loads() == 2);
     s.session.select_version("e1-hd".into());
     until("second switch", || s.loads() == 3);
@@ -968,7 +978,7 @@ fn the_position_is_saved_when_the_way_back_fails() {
     });
     play_first(&s, vec![episode("e1")]);
     s.player.state.lock().unwrap().position = 42.0;
-    s.session.select_quality(s.step("720p"));
+    s.session.select_quality(s.step("3 Mbps"));
     until("switch", || s.loads() == 2);
     gone.store(true, Ordering::Relaxed);
     s.player.emit(Event::Failed {
@@ -983,30 +993,6 @@ fn the_position_is_saved_when_the_way_back_fails() {
 }
 
 #[test]
-fn a_full_size_video_is_not_called_720p() {
-    let s = setup_with(two_versions);
-    play_first(&s, vec![episode("e1")]);
-    let show = |width, height| {
-        let track = Track {
-            kind: "video".into(),
-            demux_w: width,
-            demux_h: height,
-            ..Default::default()
-        };
-        s.player.state.lock().unwrap().tracks = Arc::new(vec![track]);
-        s.player.emit(Event::TracksChanged);
-    };
-    s.session.select_quality(s.step("720p"));
-    until("smaller", || s.loads() == 2);
-    show(1280, 720);
-    s.session.select_quality(s.step("480p"));
-    until("smallest", || s.loads() == 3);
-    show(3840, 2160);
-    assert_eq!(s.notice(), "The server sent the full-size video instead of 480p.");
-    assert_eq!(s.now().quality, None);
-}
-
-#[test]
 fn an_account_that_may_not_transcode_has_only_the_original() {
     let s = setup_with(|line, text| {
         if line.contains("/Users/Me") {
@@ -1015,8 +1001,8 @@ fn an_account_that_may_not_transcode_has_only_the_original() {
         two_versions(line, text)
     });
     play_first(&s, vec![episode("e1")]);
-    until("account", || s.session.qualities().is_empty());
-    assert!(!quality::steps(&s.now().source, None).is_empty());
+    until("account", || s.session.qualities(None).is_empty());
+    assert!(!quality::steps(&s.now().source, None, None).is_empty());
 }
 
 #[test]
@@ -1046,19 +1032,22 @@ fn a_picked_version_belongs_to_its_item() {
 fn the_next_item_keeps_the_quality_and_lists_its_versions() {
     let s = setup_with(two_versions);
     play_first(&s, vec![episode("e1"), episode("e2")]);
-    s.session.select_quality(s.step("1080p"));
+    s.session.select_quality(s.step("16 Mbps"));
     until("quality", || s.loads() == 2);
     s.session.next();
     until("next", || s.loads() == 3);
     let now = s.now();
-    assert_eq!((now.source.id.as_str(), now.quality.unwrap().name), ("e2-4k", "1080p"));
+    assert_eq!(
+        (now.source.id.as_str(), now.quality.unwrap().label()),
+        ("e2-4k", "16 Mbps".into())
+    );
     assert_eq!((now.audio_stream_index, now.item.media_sources.len()), (Some(1), 2));
     let asked = s.asked().pop().unwrap();
     assert_eq!(
         (&asked["MediaSourceId"], &asked["AudioStreamIndex"]),
         (&json!("e2-4k"), &json!(1))
     );
-    assert_eq!(asked["MaxStreamingBitrate"], 10_000_000);
+    assert_eq!(asked["MaxStreamingBitrate"], 16_000_000);
 
     let before = s.asked().len();
     s.session.restart();

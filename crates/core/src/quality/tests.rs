@@ -16,10 +16,6 @@ fn version(name: &str, size: (i32, i32), codec: &str, range: &str, bitrate: i64)
     }
 }
 
-fn names(steps: &[Quality]) -> Vec<&str> {
-    steps.iter().map(|step| step.name).collect()
-}
-
 #[test]
 fn a_label_tells_size_range_codec_and_bitrate() {
     for (size, codec, range, bitrate, label) in [
@@ -66,28 +62,33 @@ fn only_equal_labels_get_the_name() {
 }
 
 #[test]
-fn only_steps_below_the_source_are_offered() {
-    let below = |width, height| {
-        let source = version("a", (width, height), "h264", "SDR", 1);
-        steps(&source, None).iter().map(|step| step.name).collect::<Vec<_>>()
+fn only_speeds_below_the_source_and_the_limit_are_offered() {
+    let names = |bitrate: Option<i64>, limit: Option<u64>, chosen: Option<Quality>| {
+        let source = MediaSource {
+            bitrate,
+            ..version("a", (1920, 1080), "h264", "SDR", 1)
+        };
+        let steps = steps(&source, limit, chosen);
+        let names = steps.into_iter().map(|step| step.0.to_string());
+        names.collect::<Vec<_>>().join(" ")
     };
-    assert_eq!(below(7680, 4320), ["4K", "1080p", "720p", "480p"]);
-    assert_eq!(below(3840, 1600), ["1080p", "720p", "480p"]);
-    assert_eq!(below(1920, 1080), ["720p", "480p"]);
-    assert_eq!(below(1920, 800), ["720p", "480p"]);
-    assert_eq!(below(1280, 720), ["480p"]);
-    assert!(below(854, 480).is_empty() && below(640, 360).is_empty());
-    assert!(steps(&MediaSource::default(), None).is_empty());
-
-    let source = version("a", (1280, 720), "h264", "SDR", 1);
-    assert_eq!(names(&steps(&source, Some(STEPS[1]))), ["1080p", "480p"]);
+    assert_eq!(names(Some(80_000_000), None, None), "60 40 24 16 8 3 1");
+    assert_eq!(names(Some(24_000_000), None, None), "16 8 3 1");
+    assert_eq!(names(Some(2_500_000), None, None), "1");
+    assert_eq!(names(Some(900_000), None, None), "");
+    // The server does not know the bitrate of every video.
+    assert_eq!(names(None, None, None), "60 40 24 16 8 3 1");
+    assert_eq!(names(None, Some(10_000_000), None), "8 3 1");
+    assert_eq!(names(Some(24_000_000), Some(8_000_000), Some(Quality(16))), "16 3 1");
+    assert!(steps(&MediaSource::default(), None, None).is_empty());
 }
 
 #[test]
 fn the_bitrate_setting_limits_every_step() {
-    assert_eq!(STEPS[2].label(None), "720p, 6.0 Mbps");
-    assert_eq!(STEPS[2].label(Some(4_000_000)), "720p, 4.0 Mbps");
-    assert_eq!(STEPS[3].max_bitrate(Some(4_000_000)), 3_000_000);
+    assert_eq!(Quality(8).label(), "8 Mbps");
+    assert_eq!(Quality(8).max_bitrate(None), 8_000_000);
+    assert_eq!(Quality(8).max_bitrate(Some(4_000_000)), 4_000_000);
+    assert_eq!(Quality(3).max_bitrate(Some(4_000_000)), 3_000_000);
 }
 
 #[test]

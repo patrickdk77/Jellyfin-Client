@@ -147,7 +147,8 @@ pub struct PlaybackRequest {
     pub subtitle_stream_index: Option<i32>,
     pub max_bitrate: Option<u64>,
     pub transcode: BTreeSet<String>,
-    pub max_size: Option<(i32, i32)>,
+    /// The user has chosen a speed, so the server converts the video.
+    pub is_converted: bool,
     pub force_transcode: bool,
 }
 
@@ -165,7 +166,7 @@ pub struct ExternalSubtitle {
     pub language: String,
 }
 
-pub fn device_profile(max_bitrate: Option<u64>, max_size: Option<(i32, i32)>, transcode: &BTreeSet<String>) -> Value {
+pub fn device_profile(max_bitrate: Option<u64>, is_converted: bool, transcode: &BTreeSet<String>) -> Value {
     let mut video = json!({ "Type": "Video" });
     let codecs: Vec<_> = ["hevc", "av1"].into_iter().filter(|c| transcode.contains(*c)).collect();
     if !codecs.is_empty() {
@@ -199,17 +200,9 @@ pub fn device_profile(max_bitrate: Option<u64>, max_size: Option<(i32, i32)>, tr
     ]
     .iter()
     .flat_map(|format| ["Embed", "External"].map(|method| (*format, method)))
-    .filter(|(format, method)| *method == "Embed" || max_size.is_none() || !never_sent_as_a_file.contains(format))
+    .filter(|(format, method)| *method == "Embed" || !is_converted || !never_sent_as_a_file.contains(format))
     .map(|(format, method)| json!({ "Format": format, "Method": method }))
     .collect();
-    let size_limit = max_size.map(|(width, height)| {
-        let conditions = [("Width", width), ("Height", height)].map(|(property, pixels)| {
-            json!({
-                "Condition": "LessThanEqual", "Property": property, "Value": pixels.to_string(), "IsRequired": false
-            })
-        });
-        json!({ "Type": "Video", "Conditions": conditions })
-    });
     json!({
         "Name": "mpv",
         "MaxStreamingBitrate": max_bitrate.unwrap_or(1_000_000_000),
@@ -230,7 +223,7 @@ pub fn device_profile(max_bitrate: Option<u64>, max_size: Option<(i32, i32)>, tr
             { "Type": "Photo", "Container": "jpeg" }
         ],
         "ContainerProfiles": [],
-        "CodecProfiles": limits.into_iter().chain(size_limit).collect::<Vec<_>>(),
+        "CodecProfiles": limits,
         "SubtitleProfiles": subtitles
     })
 }
@@ -936,7 +929,7 @@ impl Client {
             "AllowVideoStreamCopy": !request.force_transcode,
             "AllowAudioStreamCopy": !request.force_transcode,
             "AutoOpenLiveStream": true,
-            "DeviceProfile": device_profile(request.max_bitrate, request.max_size, &request.transcode),
+            "DeviceProfile": device_profile(request.max_bitrate, request.is_converted, &request.transcode),
         });
         self.post(
             &format!("Items/{item_id}/PlaybackInfo"),
@@ -1075,7 +1068,7 @@ impl Client {
             ],
             "SupportsMediaControl": true,
             "SupportsPersistentIdentifier": true,
-            "DeviceProfile": device_profile(None, None, &BTreeSet::new()),
+            "DeviceProfile": device_profile(None, false, &BTreeSet::new()),
         });
         self.call(Method::POST, "Sessions/Capabilities/Full", &[], Some(&body))
             .map(drop)

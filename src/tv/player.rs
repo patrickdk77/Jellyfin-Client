@@ -327,7 +327,7 @@ impl Video {
                 Menu::Audio => has_stream("Audio") || state.tracks.iter().any(|track| track.kind == "audio"),
                 Menu::Subtitles => has_stream("Subtitle"),
                 Menu::Quality => {
-                    let steps = self.session.as_ref().map(|session| session.qualities());
+                    let steps = self.session.as_ref().map(|session| session.qualities(None));
                     now.is_some_and(|now| now.quality.is_some()) || steps.is_some_and(|steps| !steps.is_empty())
                 }
                 _ => true,
@@ -1010,7 +1010,7 @@ impl Video {
                 now.entry_id,
                 &now.source.id,
                 tracks,
-                now.quality.map(|quality| quality.name),
+                now.quality.map(jfc_core::quality::Quality::label),
             )
         });
         let clock = jiff::Timestamp::now().as_second();

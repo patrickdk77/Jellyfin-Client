@@ -1840,9 +1840,9 @@ impl Video {
             "Quality" if self.sync.is_none() => {
                 choices.push((Choice::Quality(None), self.original_label(now), now.quality.is_none()));
                 let limit = self.store.get().playback.max_bitrate;
-                for step in self.session.as_ref().unwrap().qualities() {
+                for step in self.session.as_ref().unwrap().qualities(limit) {
                     let selected = now.quality == Some(step);
-                    choices.push((Choice::Quality(Some(step)), step.label(limit), selected));
+                    choices.push((Choice::Quality(Some(step)), step.label(), selected));
                 }
             }
             "Speed" => {
@@ -2348,7 +2348,7 @@ impl Video {
 
     pub(super) fn quality_label(&self, now: &NowPlaying) -> String {
         now.quality
-            .map_or_else(|| self.original_label(now), |quality| quality.name.to_owned())
+            .map_or_else(|| self.original_label(now), |quality| quality.label())
     }
 
     fn original_label(&self, now: &NowPlaying) -> String {

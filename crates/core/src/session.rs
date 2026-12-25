@@ -11,7 +11,7 @@ use crate::api::{
     self, Client, ExternalSubtitle, Item, MediaSource, MediaStream, PlayMethod, PlaybackReport, PlaybackRequest, Relay,
     TICKS_PER_SECOND,
 };
-use crate::mpv::{Event, Load, Player, State, SubtitleFile, Track, TrackChoice};
+use crate::mpv::{Event, Load, Player, State, SubtitleFile, TrackChoice};
 use crate::quality::{self, Quality, same_version};
 use crate::queue::{Entry, Queue, Repeat};
 use crate::skip::{self, Segment, SkipMode};
@@ -463,10 +463,11 @@ impl PlaybackSession {
         !self.shared.only_original.load(Ordering::Relaxed)
     }
 
-    pub fn qualities(&self) -> Vec<Quality> {
+    /// The speeds that the user can choose for what plays, up to the `limit` in the settings.
+    pub fn qualities(&self, limit: Option<u64>) -> Vec<Quality> {
         let now = self.now_playing();
         now.filter(|_| self.may_convert())
-            .map(|now| quality::steps(&now.source, now.quality))
+            .map(|now| quality::steps(&now.source, limit, now.quality))
             .unwrap_or_default()
     }
 
@@ -697,7 +698,11 @@ impl Worker {
                 self.switch(&options, self.quality, false);
             }
             Command::Quality(quality) => {
-                if self.current.is_some() && quality != self.quality {
+                let Some(current) = &self.current else { return };
+                if quality == current.now.quality {
+                    // The server can have ignored the one that is on.
+                    self.quality = quality;
+                } else {
                     let (options, forced) = self.resume_options();
                     self.switch(&options, quality, forced);
                 }
@@ -736,7 +741,6 @@ impl Worker {
             Event::Seeked { id } if id == current.id => self.progress(),
             Event::Loaded { id } if id == current.id => self.show_second_subtitle(),
             Event::TracksChanged => {
-                self.check_size();
                 self.show_second_subtitle();
             }
             Event::VolumeChanged => self.next_report = self.next_report.min(Instant::now() + VOLUME_REPORT_DELAY),
@@ -948,30 +952,6 @@ impl Worker {
         }
     }
 
-    fn check_size(&mut self) {
-        let Some(current) = &self.current else { return };
-        let (Some(quality), Some(source)) = (current.now.quality, current.now.source.video()) else {
-            return;
-        };
-        let (width, height) = (source.width.unwrap_or_default(), source.height.unwrap_or_default());
-        let state = self.backend.state();
-        let unchanged = |t: &Track| t.demux_w >= i64::from(width) && t.demux_h >= i64::from(height);
-        if (width > quality.width || height > quality.height)
-            && state.tracks.iter().find(|t| t.kind == "video").is_some_and(unchanged)
-        {
-            self.quality = None;
-            let now = NowPlaying {
-                quality: None,
-                ..NowPlaying::clone(&current.now)
-            };
-            self.show(now);
-            self.notice(format!(
-                "The server sent the full-size video instead of {}.",
-                quality.name
-            ));
-        }
-    }
-
     fn switch(&mut self, options: &PlayOptions, quality: Option<Quality>, forced: bool) {
         let Some(entry) = self.current.as_ref().map(Current::entry) else {
             return;
@@ -984,6 +964,13 @@ impl Worker {
                 return self.notice(format!("Could not switch. {error}"));
             }
         };
+        if let Some(quality) = quality.filter(|_| now.quality.is_none()) {
+            self.quality = None;
+            self.notice(format!(
+                "The server sent the original video instead of {}.",
+                quality.label()
+            ));
+        }
         let (old, old_forced) = self.resume_options();
         (load.start, load.paused) = (old.start, old.paused);
         let Some(current) = &mut self.current else { return };
@@ -1157,19 +1144,17 @@ impl Worker {
         let picked = options.media_source_id.as_ref().or(self.picked.get(&item.id));
         let listed = picked.filter(|_| !item.media_sources.is_empty());
         let limits = match self.quality {
-            Some(quality) => (
-                Some(quality.max_bitrate(playback.max_bitrate)),
-                Some((quality.width, quality.height)),
-            ),
-            None => (playback.max_bitrate, None),
+            Some(quality) => (Some(quality.max_bitrate(playback.max_bitrate)), true),
+            None => (playback.max_bitrate, false),
         };
         let all_chosen =
             listed.is_some() && options.audio_stream_index.is_some() && options.subtitle_stream_index.is_some();
         let none_chosen = picked.is_none() && self.quality.is_none();
-        let (max_bitrate, max_size) = if all_chosen || none_chosen {
+        // The server opens a channel once, there is no second request.
+        let (max_bitrate, is_converted) = if all_chosen || none_chosen || item.kind == "TvChannel" {
             limits
         } else {
-            (None, None)
+            (None, false)
         };
         let mut request = PlaybackRequest {
             media_source_id: listed.cloned(),
@@ -1177,7 +1162,7 @@ impl Worker {
             audio_stream_index: options.audio_stream_index,
             subtitle_stream_index: options.subtitle_stream_index,
             max_bitrate,
-            max_size,
+            is_converted,
             transcode: playback.transcode.clone(),
             force_transcode: forced,
         };
@@ -1211,7 +1196,7 @@ impl Worker {
             let chosen = (request.audio_stream_index, request.subtitle_stream_index);
             let (audio, subtitle) = self.last.tracks(&item, &source, playback, chosen.0, chosen.1);
             let agreed = request.audio_stream_index == audio && request.subtitle_stream_index == Some(subtitle);
-            let limited = (request.max_bitrate, request.max_size) == limits;
+            let limited = (request.max_bitrate, request.is_converted) == limits;
             if asked_again || source.live_stream_id.is_some() || limited && (direct || agreed) {
                 break (source, info.play_session_id, direct, audio, subtitle);
             }
@@ -1219,7 +1204,7 @@ impl Worker {
             request.media_source_id = Some(source.id.clone());
             request.audio_stream_index = audio;
             request.subtitle_stream_index = Some(subtitle);
-            (request.max_bitrate, request.max_size) = limits;
+            (request.max_bitrate, request.is_converted) = limits;
         };
 
         let resolved = self.client.stream_url(&item, &source, &play_session_id)?;
@@ -1266,12 +1251,18 @@ impl Worker {
             subtitle_files,
             segments: Vec::new(),
         };
+        // Jellyfin has no limit for a video that comes from another server.
+        let is_ignored = |quality: &Quality| {
+            let most = quality.max_bitrate(playback.max_bitrate);
+            direct && (source.is_remote || source.bitrate.is_some_and(|bits| bits as u64 > most))
+        };
+        let quality = self.quality.filter(|quality| !is_ignored(quality));
         let mut now = NowPlaying {
             sync_entry: options.sync_entry.clone(),
             entry_id: entry.id,
             item,
             source,
-            quality: self.quality,
+            quality,
             method: resolved.method,
             play_session_id,
             audio_stream_index: audio,
