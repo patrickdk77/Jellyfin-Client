@@ -405,6 +405,22 @@ pub struct AndroidWindow {
 unsafe impl Send for AndroidWindow {}
 unsafe impl Sync for AndroidWindow {}
 
+/// See `set_logical_width`.
+static LOGICAL_WIDTH: OnceLock<f32> = OnceLock::new();
+
+/// Gives the window this width in logical pixels on every screen. What a TV reports as its density does not always fit
+/// the surface, and it changes with the mode of the TV. Call it before the window opens.
+pub fn set_logical_width(width: f32) {
+    let _ = LOGICAL_WIDTH.set(width);
+}
+
+fn scale_for(width: i32, density: f32) -> f32 {
+    match LOGICAL_WIDTH.get() {
+        Some(logical) if width > 0 => width as f32 / logical,
+        _ => density,
+    }
+}
+
 impl AndroidWindow {
     // ── constructors ─────────────────────────────────────────────────────────
 
@@ -431,6 +447,7 @@ impl AndroidWindow {
 
         let width = native_window.width();
         let height = native_window.height();
+        let scale_factor = scale_for(width, scale_factor);
 
         log::info!(
             "AndroidWindow::new — {}×{} scale={:.1}",
@@ -724,6 +741,7 @@ impl AndroidWindow {
 
             state.width = new_w;
             state.height = new_h;
+            state.scale_factor = scale_for(new_w, state.scale_factor);
             let scale = state.scale_factor;
 
             // update_drawable_size calls device.poll(Wait) which can take

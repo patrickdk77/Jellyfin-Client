@@ -9,7 +9,7 @@ use android_activity::{AndroidApp, WindowManagerFlags};
 use gpui_kit::{
     App, Application, Pixels, Size, Window, component::Theme, component::theme::ThemeToken, transparent_black,
 };
-use gpui_mobile::android::jni;
+use gpui_mobile::android::{jni, window::set_logical_width};
 use jfc_core::mpv::Player;
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,6 +24,10 @@ fn android_main(app: AndroidApp) {
     );
     jni::install_panic_hook();
     jni::init_platform(&app);
+    if is_tv() {
+        // The width that Android gives a TV, for 720p, 1080p and 4K.
+        set_logical_width(960.);
+    }
     if let Some(dir) = app.internal_data_path() {
         unsafe { std::env::set_var("JELLYFIN_CLIENT_DIR", dir) };
     }
