@@ -106,10 +106,26 @@ impl Desktop {
 
     fn tv_select_entry(&mut self, at: usize) {
         self.tv.menu = Some(at);
+        self.tv.entry = self
+            .tv_entries()
+            .get(at)
+            .map(|entry| entry.name.clone())
+            .unwrap_or_default();
         self.tv.entries.scroll_to_item(at.saturating_sub(1));
     }
 
-    pub(super) fn tv_menu_key(&mut self, at: usize, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Keeps the selection on its entry when there are others now.
+    pub(super) fn tv_keep_entry(&mut self) {
+        let Some(at) = self.tv.menu else { return };
+        let now = find(&self.tv_entries(), at, |entry| entry.name == self.tv.entry);
+        if now != Some(at) {
+            self.tv_select_entry(now.unwrap_or(2));
+        }
+    }
+
+    pub(super) fn tv_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.tv_keep_entry();
+        let at = self.tv.menu.unwrap_or(0);
         let last = self.tv_entries().len() - 1;
         match key {
             "up" => self.tv_select_entry(at.saturating_sub(1)),

@@ -83,12 +83,15 @@ The CSS engine is based on the one in Equicord-2 (GPL-3.0).
 On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere else `is_tv()` is false and that folder does nothing.
 
 - Loading, `Page`, `Content` and the actions are the same as on the desktop. The files in `src/tv` draw a page and decide where a key leads.
-- `Desktop::tv_form` names the pages that have a TV form. The others show their usual form inside the TV frame, which is the menu at the left and the clock.
+- `Desktop::tv_form` names the pages that have a TV form. The others show their usual form inside the TV frame, which is the menu at the left and the clock. Albums, artists, books and photos are among them.
 - On a page with a TV form the selection is an index in `Place`, and the history keeps it with the page. On the others it is still the position of the pointer, see `src/keys.rs`.
+- An answer of the server must not move the selection. `tv_keep_rows` finds the selected title in the new rows by its id, and the menu and the lists at the side keep the name of the selected line. The first selection is never a button that marks or deletes a title, because a second OK can arrive before the user has seen the page.
 - Sizes are pixels of a 1920x1080 screen. `u` turns them into rem.
 - Themes reach these pages through `Styles::look`. It takes colors, fonts, corners, borders and shadows, and leaves out everything that would move or resize an element. The root element has the class `layout-tv`.
 - The app draws everything on one thread, and TV boxes have slow processors. `tv_part` draws a part of the page again only when its key has changed, so the key has to contain everything that the part shows. A row of cards is one part.
 - A library loads 100 titles at a time around the selection and keeps up to 600 of them.
+- The page of a title is in `title.rs`. Until the server answers it shows what the list knew about the title, so the user can press Play at once. The episodes of the open season are a row of `Content` that only a TV has.
+- A button that cannot do anything for a title is not there. Android does not open links and has no folder for downloads, so a TV offers neither.
 
 ## Plugins
 

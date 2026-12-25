@@ -185,7 +185,7 @@ impl Desktop {
 
     /// With a remote something is always selected, also on a page that just opened.
     pub(super) fn aim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_busy = self.loading
+        let is_busy = (self.loading && self.tv_form().is_none())
             || self.watching()
             || self.photos.is_some()
             || self.reader.is_some()

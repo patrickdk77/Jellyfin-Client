@@ -1160,6 +1160,10 @@ fn the_next_episode_keeps_the_languages_and_the_version() {
                 let mut item = episode("e2");
                 item.media_sources = serde_json::from_value(episode_sources("e2")).unwrap();
                 assert_eq!(last.version(&item).unwrap(), "e2-hd");
+                let source = item.media_sources.iter().find(|source| source.id == "e2-hd").unwrap();
+                let playback = Playback::default();
+                assert_eq!(last.tracks(&item, source, &playback, None, None), (Some(2), 5));
+                assert_eq!(last.tracks(&item, source, &playback, Some(1), None).0, Some(1));
                 item.media_sources.pop();
                 assert_eq!(last.version(&item), None);
                 (s, loads) = (setup_after(last, episodes), 1);

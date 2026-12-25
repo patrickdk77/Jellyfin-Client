@@ -4,6 +4,9 @@ use super::{
 };
 
 const TOP: f32 = 236.;
+pub(super) const TAB: &str =
+    "skinHeader > headerTabs sectionTabs > emby-tabs > emby-tabs-slider > <button emby-tab-button emby-button";
+pub(super) const OPEN_TAB: &str = "skinHeader > headerTabs sectionTabs > emby-tabs > emby-tabs-slider > <button emby-tab-button emby-button emby-tab-button-active";
 /// Without tabs and buttons.
 const HIGH_TOP: f32 = 150.;
 /// Room for the ring around the cards at the left and upper side.
@@ -133,6 +136,7 @@ impl Desktop {
             _ => "",
         };
         let shape = match (items.is_empty(), tab) {
+            _ if matches!(self.page, Page::Extras(..)) => Shape::Wide,
             (true, "Genres" | "Albums" | "Album artists" | "Artists" | "Songs") => Shape::Square,
             _ => Shape::of(items, matches!(tab, "Studios" | "Episodes")),
         };
@@ -149,6 +153,7 @@ impl Desktop {
                 gap,
                 text: 24.,
                 shift: 0.,
+                is_season: false,
             },
             columns: columns as usize,
             step,
@@ -276,7 +281,7 @@ impl Desktop {
         let at = self.tv.place.at;
         if key == "enter" {
             if self.tv_item(at).is_some() {
-                self.open_card(0, at - self.offset, window, cx);
+                self.tv_open_card(0, at - self.offset, window, cx);
             }
             return;
         }
@@ -378,8 +383,11 @@ impl Desktop {
                 app.tv.part = None;
                 match at {
                     Ok(at) => {
-                        app.tv.place.at = at.min(app.tv_total().saturating_sub(1));
-                        app.tv.place.spot = Spot::Cards;
+                        // The user can have left the letters meanwhile.
+                        if app.tv.place.spot == Spot::Letters {
+                            app.tv.place.at = at.min(app.tv_total().saturating_sub(1));
+                            app.tv.place.spot = Spot::Cards;
+                        }
                         app.tv_fill(cx);
                     }
                     Err(e) => app.notice = e.to_string(),
@@ -391,7 +399,9 @@ impl Desktop {
 
     /// Where the server starts when the page is loaded again. The part around the selection is the one that matters.
     pub(crate) fn tv_start(&self) -> Option<usize> {
-        let is_shown = self.tv_form()? == Form::Grid && !self.content.rows.is_empty();
+        // The other lists always come as a whole.
+        let has_parts = matches!(self.page, Page::Library(..) | Page::Favorites);
+        let is_shown = self.tv_form()? == Form::Grid && has_parts && !self.content.rows.is_empty();
         let part = self.tv.place.at.saturating_sub(browse::PAGE_SIZE / 2).max(self.offset);
         // Without its titles a page starts at the top, where the selection is.
         Some(if is_shown { part } else { 0 })
@@ -401,12 +411,31 @@ impl Desktop {
     pub(crate) fn tv_take(&mut self, mut content: Content, start: usize, is_complete: bool) -> Content {
         self.tv.is_complete |= is_complete;
         self.tv.near = 0..0;
+        if let Some((id, marks)) = &self.tv.marked {
+            let items = content.rows.iter_mut().flat_map(|(_, items)| items);
+            for item in content.item.iter_mut().chain(items).filter(|item| item.id == *id) {
+                item.user_data = marks.clone();
+            }
+        }
+        if self.content.item.is_none() && is_tv() {
+            // From here on the form of the page is certain.
+            self.tv.known = content.item.clone().or(self.tv.known.take());
+        }
+        if matches!(self.page, Page::Extras(..)) && is_tv() {
+            // Android does not open links yet.
+            for (_, items) in &mut content.rows {
+                items.retain(|item| item.kind != "RemoteTrailer");
+            }
+        }
         match self.tv_form() {
             None => return content,
-            Some(Form::Rows) => {
+            Some(form @ (Form::Rows | Form::Title)) => {
+                if form == Form::Title {
+                    self.tv_fill_title(&mut content);
+                }
                 let old = self.tv_shelves();
                 let before = std::mem::replace(&mut self.content, content);
-                self.tv_keep_rows(&old, &before.rows);
+                self.tv_keep_rows(&old, &before);
                 return std::mem::take(&mut self.content);
             }
             Some(Form::Grid) => {}
@@ -502,6 +531,7 @@ impl Desktop {
                 (name, self.tv_total())
             }
             Page::Playlists => ("Playlists".into(), self.tv_total()),
+            Page::Extras(_, group) => (group.clone(), self.tv_total()),
             _ => ("Favorites".into(), self.tv_total()),
         };
         let has_count = form == Form::Grid && (count > 0 || self.tv.is_complete);
@@ -727,11 +757,47 @@ impl Desktop {
         }
     }
 
-    fn tv_draw_chips(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// A small button in a row above the cards. `is_on` is the one that is open, or a filter that is used.
+    pub(super) fn tv_chip(
+        &self,
+        icon: Option<IconName>,
+        name: &str,
+        look: &'static str,
+        is_on: bool,
+        is_selected: bool,
+    ) -> Div {
         let paint = &self.tv.paint;
-        const TAB: &str =
-            "skinHeader > headerTabs sectionTabs > emby-tabs > emby-tabs-slider > <button emby-tab-button emby-button";
-        const OPEN_TAB: &str = "skinHeader > headerTabs sectionTabs > emby-tabs > emby-tabs-slider > <button emby-tab-button emby-button emby-tab-button-active";
+        let bright = Hsla {
+            l: if paint.paper.l > 0.6 { 0.3 } else { 0.73 },
+            ..paint.accent
+        };
+        let line = div()
+            .h(u(60.))
+            .flex_none()
+            .rounded(u(30.))
+            .px(u(if name.is_empty() { 16. } else { 28. }))
+            .gap(u(14.))
+            .flex()
+            .items_center()
+            .text_size(u(26.))
+            .line_height(u(36.))
+            .bg(paint.dim(0.1));
+        let chosen = |line: Div| line.bg(paint.accent.opacity(0.28)).text_color(bright);
+        let line = if is_on { chosen(line) } else { line };
+        let line = self.styles.look(line, look).rounded(u(30.));
+        let line = match is_on {
+            true if self.styles.custom_color("accent").is_some() => chosen(line),
+            true => calm(line, paint),
+            false => line,
+        };
+        // Bold text would push the chips after it to the side.
+        button(line, paint, is_selected)
+            .font_weight(FontWeight::NORMAL)
+            .children(icon.map(|icon| Icon::new(icon).size(u(28.))))
+            .children((!name.is_empty()).then(|| name.to_owned()))
+    }
+
+    fn tv_draw_chips(&self, cx: &mut Context<Self>) -> AnyElement {
         const TOOL: &str = "libraryPage > flex padded-top padded-left padded-right > <button paper-icon-button-light autoSize btnFilter btnSort btnShuffle";
         let Page::Library(_, _, options) = &self.page else {
             return div().into_any_element();
@@ -741,7 +807,6 @@ impl Desktop {
         let selected = selected.map(|chip| chip.min(chips.len().saturating_sub(1)));
         let facets = options.facets.iter().filter(|value| !value.is_empty()).count();
         let facets = facets - usize::from(options.opened.is_some());
-        let has_accent = self.styles.custom_color("accent").is_some();
         let row = chips.iter().enumerate().map(|(n, chip)| {
             let (icon, name, look) = match chip {
                 Chip::Tab(tab) => {
@@ -774,36 +839,9 @@ impl Desktop {
                 _ => false,
             };
             let is_first_tool = *chip == Chip::Sort && n > 0;
-            let bright = Hsla {
-                l: if paint.paper.l > 0.6 { 0.3 } else { 0.73 },
-                ..paint.accent
-            };
             let chip = *chip;
-            let line = div()
-                .h(u(60.))
-                .flex_none()
-                .rounded(u(30.))
-                .px(u(if name.is_empty() { 16. } else { 28. }))
-                .gap(u(14.))
-                .flex()
-                .items_center()
-                .text_size(u(26.))
-                .line_height(u(36.))
-                .bg(paint.dim(0.1));
-            let chosen = |line: Div| line.bg(paint.accent.opacity(0.28)).text_color(bright);
-            let line = if is_on { chosen(line) } else { line };
-            let line = self.styles.look(line, look).rounded(u(30.));
-            let line = match is_on {
-                true if has_accent => chosen(line),
-                true => calm(line, paint),
-                false => line,
-            };
-            // Bold text would push the chips after it to the side.
-            button(line, paint, selected == Some(n))
-                .font_weight(FontWeight::NORMAL)
+            self.tv_chip(icon, &name, look, is_on, selected == Some(n))
                 .when(is_first_tool, |d| d.ml(u(34.)))
-                .children(icon.map(|icon| Icon::new(icon).size(u(28.))))
-                .children(Some(name).filter(|name| !name.is_empty()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |app, _, window, cx| {

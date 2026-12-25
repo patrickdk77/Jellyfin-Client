@@ -90,6 +90,8 @@ struct View {
     scroll: ScrollHandle,
     aimed: Point<Pixels>,
     place: tv::Place,
+    known: Option<Item>,
+    is_complete: bool,
 }
 
 fn follow_monitor(window: &Window, settings: &Settings) {
@@ -984,7 +986,8 @@ impl Desktop {
         self.load(last.view.filter(|_| is_same), cx);
     }
 
-    /// Takes the finished page away, to show it again later.
+    /// Takes the page away, to show it again later. One that still loads has to be a page for a TV with something to
+    /// select on it.
     fn take_view(&mut self) -> Option<View> {
         let is_list = matches!(
             self.page,
@@ -997,12 +1000,18 @@ impl Desktop {
                 | Page::Search(_)
         );
         let is_empty = self.content.rows.is_empty() && self.content.item.is_none();
-        (is_list && !is_empty && !self.loading).then(|| View {
-            content: std::mem::take(&mut self.content),
-            shelves: std::mem::take(&mut self.shelves),
-            scroll: std::mem::take(&mut self.scroll),
-            aimed: self.aimed,
-            place: self.tv.place.take(),
+        let is_ready = (!is_empty && !self.loading) || self.tv_is_usable();
+        (is_list && is_ready).then(|| {
+            self.tv_come_back();
+            View {
+                content: std::mem::take(&mut self.content),
+                shelves: std::mem::take(&mut self.shelves),
+                scroll: std::mem::take(&mut self.scroll),
+                aimed: self.aimed,
+                place: std::mem::take(&mut self.tv.place),
+                known: self.tv.known.take(),
+                is_complete: self.tv.is_complete,
+            }
         })
     }
 
@@ -1074,6 +1083,15 @@ impl Desktop {
         self.load(None, cx);
     }
 
+    /// Loads the page again without a request of the user. On a TV the selection stays where it is.
+    fn renew(&mut self, cx: &mut Context<Self>) {
+        if is_tv() {
+            self.refresh(cx);
+        } else {
+            self.reload(cx);
+        }
+    }
+
     fn load(&mut self, view: Option<View>, cx: &mut Context<Self>) {
         self.selected_items.clear();
         self.media_dialog = None;
@@ -1110,16 +1128,20 @@ impl Desktop {
         }
         self.queued_art.drain();
         self.requests = Default::default();
-        let is_shown = view.is_some();
+        let has_content = |view: &View| view.content.item.is_some() || !view.content.rows.is_empty();
+        let is_shown = view.as_ref().is_some_and(has_content);
         self.aim_at = view.as_ref().map(|view| view.aimed).filter(|_| self.steer);
-        self.tv.load(is_shown);
+        self.tv.load();
         View {
             content: self.content,
             shelves: self.shelves,
             scroll: self.scroll,
             place: self.tv.place,
+            known: self.tv.known,
+            is_complete: self.tv.is_complete,
             ..
         } = view.unwrap_or_default();
+        self.tv_start_page(is_shown);
         self.notice.clear();
         self.loading = false;
         cx.notify();
@@ -1226,6 +1248,7 @@ impl Desktop {
                                     app.opened(item, cx);
                                 }
                                 app.content = app.tv_take(content, offset, done);
+                                app.tv_load_season(cx);
                                 if app.selected_source.is_none()
                                     && let Some(item) = &app.content.item
                                 {
@@ -1236,7 +1259,7 @@ impl Desktop {
                                     && app.page == Page::Home
                                     && browse::next_up_limits(&app.store.get().ui) != limits
                                 {
-                                    app.reload(cx);
+                                    app.renew(cx);
                                     return;
                                 }
                                 if done && app.page == Page::Admin("Libraries") {
@@ -1365,7 +1388,7 @@ impl Desktop {
                     app.keep_home(app.home_saved.clone());
                     app.home_sync = None;
                     if std::mem::take(&mut app.home_edited) && app.page == Page::Home {
-                        app.reload(cx);
+                        app.renew(cx);
                     }
                 }
                 if let Some(error) = error {
@@ -1617,7 +1640,9 @@ gpui_kit::assets::icon_assets!(
         Columns2,
         TableOfContents,
         AArrowDown,
-        AArrowUp
+        AArrowUp,
+        Film,
+        Ellipsis
     ]
 );
 

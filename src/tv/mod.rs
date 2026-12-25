@@ -2,7 +2,7 @@
 //! an index and not a position of the pointer. Pages that have no form for a TV yet show their usual one in the frame.
 use super::*;
 use gpui_kit::{assets::IconName, component::Icon};
-use jfc_core::api::{ImageKind, ImageOptions};
+use jfc_core::api::{ImageKind, ImageOptions, UserData};
 use std::ops::Range;
 
 mod card;
@@ -11,9 +11,12 @@ mod library;
 mod list;
 mod menu;
 mod part;
+mod title;
 
+use home::find;
 use list::Kind;
 use part::key;
+pub(super) use title::next_episode;
 
 /// Where the usual form of a page starts, in rem. It keeps `TV_SIDE` to the edges itself.
 pub(super) const INSIDE: f32 = 2.5;
@@ -29,12 +32,19 @@ fn u(pixels: f32) -> Rems {
     rems(pixels / 32.)
 }
 
+fn clock_format() -> &'static str {
+    if has_24_hours() { "%H:%M" } else { "%-I:%M %p" }
+}
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Spot {
     #[default]
     Cards,
     Chips,
     Letters,
+    /// The buttons on the page of a title, and below them the version and the tracks.
+    Buttons,
+    Tracks,
     /// Something above or below that the page does not draw itself, like the bar of the music that plays. The pointer
     /// selects there.
     Outside {
@@ -53,22 +63,20 @@ pub(super) struct Place {
     at: usize,
     chip: Option<usize>,
     letter: usize,
-}
-
-impl Place {
-    pub(super) fn take(&mut self) -> Self {
-        let mut place = std::mem::take(self);
-        if matches!(place.spot, Spot::Outside { .. }) {
-            place.spot = Spot::Cards;
-        }
-        place
-    }
+    button: title::Press,
+    track: usize,
+    /// The season that the user has opened on the page of a show, and the one whose episodes are in the row.
+    season: Option<String>,
+    shown: Option<String>,
+    /// The width of the page that `row` counts the rows of a long list for.
+    width: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Form {
     Rows,
     Grid,
+    Title,
 }
 
 #[derive(Default)]
@@ -86,16 +94,30 @@ pub(super) struct Tv {
     wanted: std::cell::RefCell<std::collections::HashSet<Arc<str>>>,
     /// The selected entry while the menu is open.
     menu: Option<usize>,
+    /// Its name. The libraries can arrive while the menu is open.
+    entry: String,
     entries: ScrollHandle,
+    /// Width and height of the page in the pixels of `u`.
+    screen: (f32, f32),
+    /// Where the button is that plays, on the page of a title without a form for a TV, or the one that leaves the dialog
+    /// that deletes.
+    first: std::rc::Rc<std::cell::Cell<Option<Point<Pixels>>>>,
+    /// What a list knew about the title that is being opened.
+    pub(super) known: Option<Item>,
+    /// A title that was marked, and its marks. The answer that is on its way can have the old ones.
+    pub(super) marked: Option<(String, UserData)>,
+    season: Option<title::Season>,
+    /// The rows of buttons on the page of a title.
+    lines: [ScrollHandle; 2],
     list: Option<list::List>,
     /// What the titles of the library can be filtered by.
     facets: Option<media::FilterOptions>,
     chips: ScrollHandle,
     grid: UniformListScrollHandle,
-    /// The height of the page. The bar of the music that plays takes a part of the window.
-    height: std::rc::Rc<std::cell::Cell<Pixels>>,
+    /// The place of the page. The bar of the music that plays takes a part of the window.
+    bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The whole answer of the server is here.
-    is_complete: bool,
+    pub(super) is_complete: bool,
     /// The server has sent an error instead.
     pub(super) has_failed: bool,
     /// Nothing on the page was selected yet.
@@ -121,10 +143,12 @@ impl Tv {
         self.is_new = true;
     }
 
-    pub(super) fn load(&mut self, is_complete: bool) {
-        self.is_complete = is_complete;
+    pub(super) fn load(&mut self) {
         self.has_failed = false;
         self.part = None;
+        self.marked = None;
+        self.season = None;
+        self.first.set(None);
         self.near = 0..0;
         self.decoded.clear();
         self.art.get_mut().clear();
@@ -208,9 +232,44 @@ impl Desktop {
         match &self.page {
             Page::Home => Some(Form::Rows),
             Page::Library(_, _, options) if matches!(options.tab(), "Suggestions" | "Upcoming") => Some(Form::Rows),
-            Page::Library(..) | Page::Favorites | Page::Playlists => Some(Form::Grid),
+            Page::Library(..) | Page::Favorites | Page::Playlists | Page::Extras(..) => Some(Form::Grid),
+            Page::Details(_) => self.tv_opened().is_none_or(title::has_form).then_some(Form::Title),
             _ => None,
         }
+    }
+
+    /// Selects what comes first on a page, if it was not open before.
+    pub(super) fn tv_start_page(&mut self, was_open: bool) {
+        if self.tv_form() == Some(Form::Title) {
+            if !was_open {
+                self.tv.place.spot = Spot::Buttons;
+            }
+            self.tv_show_pieces();
+        } else {
+            // The page before has left the row somewhere else.
+            self.tv.chips.scroll_to_item(self.tv.place.chip.unwrap_or(0));
+        }
+        self.tv_fit_rows();
+    }
+
+    /// Where the page starts. The page of a title has no icons at the side.
+    fn tv_left(&self) -> f32 {
+        if self.tv_form() == Some(Form::Title) {
+            RIGHT
+        } else {
+            LEFT
+        }
+    }
+
+    /// Lies in a button and remembers its place, or that of the first one if none of them plays.
+    pub(super) fn tv_start_here(&self, is_play: bool) -> impl IntoElement + use<> {
+        let first = self.tv.first.clone();
+        let place = move |button: Bounds<Pixels>, _: &mut Window, _: &mut App| {
+            if is_play || first.get().is_none() {
+                first.set(Some(button.center()));
+            }
+        };
+        canvas(place, |_, _, _, _| {}).absolute().inset_0()
     }
 
     fn tv_paint(&self) -> Paint {
@@ -231,7 +290,7 @@ impl Desktop {
     /// Width and height of the page in the pixels of `u`.
     fn tv_size(&self, window: &Window) -> (f32, f32) {
         let mut size = window.viewport_size();
-        let height = self.tv.height.get();
+        let height = self.tv.bounds.get().size.height;
         if height > px(0.) {
             size.height = size.height.min(height);
         }
@@ -241,9 +300,8 @@ impl Desktop {
 
     /// The selection is not where the pointer is.
     pub(super) fn tv_owns_keys(&self) -> bool {
-        self.tv.menu.is_some()
-            || self.tv.list.is_some()
-            || (self.tv_form().is_some() && !self.tv_is_outside() && !self.tv_is_covered())
+        let is_over = self.tv.menu.is_some() || self.tv.list.is_some();
+        !self.tv_is_covered() && (is_over || (self.tv_form().is_some() && !self.tv_is_outside()))
     }
 
     /// Whether the page shows the selection there. Below a dialog it shows none.
@@ -259,24 +317,43 @@ impl Desktop {
             || self.plugins.has_dialog()
     }
 
+    /// Selects something again, because a dialog covers what was selected.
+    pub(super) fn tv_aim_again(&mut self) {
+        self.tv.is_new = true;
+        self.tv.first.set(None);
+        self.aim_at = None;
+    }
+
+    fn tv_is_deleting(&self) -> bool {
+        matches!(self.media_dialog, Some(media::Dialog::Delete(_)))
+    }
+
     /// Runs while no key is pressed, and says whether the pointer has to select something.
     pub(super) fn tv_aims_at_old(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         if !is_tv() {
             return true;
         }
-        if self.tv.menu.is_some() || self.tv.list.is_some() {
+        let is_covered = self.tv_is_covered();
+        if !is_covered && (self.tv.menu.is_some() || self.tv.list.is_some()) {
             return false;
         }
-        if self.tv_form().is_none() || self.tv_is_covered() {
-            if std::mem::take(&mut self.tv.is_new) && self.aim_at.is_none() && self.client.is_some() {
-                // Play on a title, and on other pages what is first.
-                let (x, y) = if matches!(self.page, Page::Details(_)) {
-                    (640., 610.)
+        if self.tv_form().is_none() || is_covered {
+            if self.tv.is_new && self.aim_at.is_none() && self.client.is_some() {
+                // Play on a title, and on other pages and in other dialogs what is first.
+                let is_title = matches!(self.page, Page::Details(_)) && self.content.item.is_some();
+                let is_title = is_title && self.tv_form().is_none();
+                let above = point(u(LEFT), u(0.)).map(|side| side.to_pixels(window.rem_size()));
+                self.aim_at = if is_title || self.tv_is_deleting() {
+                    self.tv.first.get()
                 } else {
-                    (LEFT, 0.)
+                    Some(above)
                 };
-                self.aim_at = Some(point(u(x), u(y)).map(|side| side.to_pixels(window.rem_size())));
+                if self.aim_at.is_none() {
+                    // The page is not drawn yet.
+                    return false;
+                }
             }
+            self.tv.is_new = false;
             return true;
         }
         if self.tv_is_outside() {
@@ -303,11 +380,26 @@ impl Desktop {
             .any(|target| !target.visible.is_empty())
     }
 
-    fn tv_come_back(&mut self) {
+    /// Selects something on the page again when the selection is outside of it.
+    pub(super) fn tv_come_back(&mut self) {
+        if !self.tv_is_outside() {
+            return;
+        }
         let rows = self.tv_shelves().len();
+        let is_title = self.tv_form() == Some(Form::Title);
         let place = &mut self.tv.place;
-        place.spot = Spot::Cards;
+        let is_above = place.spot == Spot::Outside { below: false };
         place.row = place.row.min(rows.saturating_sub(1));
+        place.spot = if is_title && (is_above || rows == 0) {
+            Spot::Buttons
+        } else {
+            Spot::Cards
+        };
+    }
+
+    /// Whether the page has something to select, also while the rest of it is on its way.
+    pub(super) fn tv_is_usable(&self) -> bool {
+        self.tv_form().is_some() && self.tv_has_cards()
     }
 
     /// Nothing will come any more.
@@ -318,6 +410,7 @@ impl Desktop {
     fn tv_has_cards(&self) -> bool {
         match self.tv_form() {
             Some(Form::Rows) => !self.tv_shelves().is_empty(),
+            Some(Form::Title) => self.tv_opened().is_some(),
             _ => self.content.rows.iter().any(|(_, items)| !items.is_empty()),
         }
     }
@@ -325,6 +418,10 @@ impl Desktop {
     /// Handles a key of the remote. Without a rule of its own the key moves the pointer.
     pub(super) fn tv_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if key == "escape" && self.client.is_some() && !self.watching() && self.media_dialog.take().is_some() {
+            return true;
+        }
+        if key == "enter" && self.tv_is_deleting() && self.tv.is_new {
+            // Nothing is selected yet, and the pointer can be on the button that deletes.
             return true;
         }
         if self.client.is_none()
@@ -337,8 +434,8 @@ impl Desktop {
             self.tv_list_key(key, window, cx);
             return true;
         }
-        if let Some(at) = self.tv.menu {
-            return self.tv_menu_key(at, key, window, cx);
+        if self.tv.menu.is_some() {
+            return self.tv_menu_key(key, window, cx);
         }
         if key == "escape" {
             return self.tv_back(cx);
@@ -359,10 +456,11 @@ impl Desktop {
                     self.tv_come_back();
                 }
             }
-            Spot::Chips => self.tv_chips_key(key, window, cx),
+            Spot::Cards if form == Form::Grid => self.tv_grid_key(key, window, cx),
+            Spot::Cards => self.tv_rows_key(key, window, cx),
+            Spot::Chips if form != Form::Title => self.tv_chips_key(key, window, cx),
             Spot::Letters => self.tv_letters_key(key, window, cx),
-            Spot::Cards if form == Form::Rows => self.tv_rows_key(key, window, cx),
-            Spot::Cards => self.tv_grid_key(key, window, cx),
+            Spot::Buttons | Spot::Tracks | Spot::Chips => self.tv_title_key(key, window, cx),
         }
         true
     }
@@ -378,7 +476,11 @@ impl Desktop {
 
     /// Selects what lies outside of the page in this direction.
     fn tv_leave(&mut self, below: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tv_has_outside(window) {
+        // The block of a plugin can be on the screen below the rows.
+        let top = self.tv.bounds.get().top();
+        let is_above = |target: &ClickTarget| !target.visible.is_empty() && target.visible.bottom() <= top;
+        let is_there = below || window.click_targets(None).iter().any(is_above);
+        if is_there && self.tv_has_outside(window) {
             self.tv.place.spot = Spot::Outside { below };
             self.aim(window, cx);
         }
@@ -399,11 +501,14 @@ impl Desktop {
                 self.tv.finish = card::Finish::all(&self.styles, &paint);
             }
             self.tv.paint = paint;
+            self.tv.screen = self.tv_size(window);
         }
         let form = self.tv_form()?;
+        self.tv_fit_rows();
         self.tv.wanted.get_mut().clear();
         let page = match (form, &self.page) {
             (_, Page::Home) => self.tv_home(window, cx),
+            (Form::Title, _) => self.tv_title(window, cx),
             (form, _) => self.tv_library(form, window, cx),
         };
         Some(
@@ -437,8 +542,7 @@ impl Desktop {
     /// What lies around and over every page.
     pub(super) fn tv_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let paint = self.tv.paint;
-        let format = if has_24_hours() { "%H:%M" } else { "%-I:%M %p" };
-        let time = jiff::Zoned::now().strftime(format).to_string();
+        let time = jiff::Zoned::now().strftime(clock_format()).to_string();
         let clock = |shift: f32| {
             div()
                 .absolute()
@@ -449,10 +553,10 @@ impl Desktop {
                 .font_weight(FontWeight::MEDIUM)
                 .child(time.clone())
         };
-        let height = self.tv.height.clone();
+        let bounds = self.tv.bounds.clone();
         let measure = canvas(
             move |page, window, _| {
-                if height.replace(page.size.height) != page.size.height {
+                if bounds.replace(page) != page {
                     window.on_next_frame(|window, _| window.refresh());
                 }
             },
@@ -477,7 +581,8 @@ impl Desktop {
                 clock.into_any_element()
             },
         ];
-        if self.tv.menu.is_none() {
+        let is_title = self.tv_form() == Some(Form::Title);
+        if self.tv.menu.is_none() && !is_title {
             let (_, height) = self.tv_size(window);
             let shown = self.tv_entries();
             let shown: Vec<_> = shown.iter().map(|entry| (&entry.name, entry.is_here)).collect();
@@ -504,7 +609,9 @@ impl Desktop {
                     .child(rail)
                     .into_any_element(),
             );
-        } else {
+        }
+        if self.tv.menu.is_some() {
+            self.tv_keep_entry();
             parts.push(
                 div()
                     .absolute()
@@ -516,6 +623,7 @@ impl Desktop {
             parts.push(self.tv_menu(window, cx));
         }
         if self.tv.list.is_some() {
+            self.tv_keep_line();
             parts.push(
                 div()
                     .absolute()

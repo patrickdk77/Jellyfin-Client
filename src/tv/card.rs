@@ -72,6 +72,14 @@ pub(super) const ICONS: &[IconName] = &[
     IconName::House,
     IconName::Star,
     IconName::Check,
+    IconName::Film,
+    IconName::RotateCcw,
+    IconName::Ellipsis,
+    IconName::Layers,
+    IconName::AudioLines,
+    IconName::Captions,
+    IconName::SquareCheck,
+    IconName::Settings,
 ];
 
 /// "1 h 52 min"
@@ -100,7 +108,7 @@ pub(super) fn episode_number(item: &Item) -> Option<String> {
 }
 
 /// The two lines below a card.
-pub(super) fn caption(item: &Item, episode_format: Option<&[String; 2]>) -> [String; 2] {
+pub(super) fn caption(item: &Item, episode_format: Option<&[String; 2]>, is_season: bool) -> [String; 2] {
     let join = |parts: [Option<String>; 2]| parts.into_iter().flatten().collect::<Vec<_>>().join(", ");
     if let Some(program) = &item.current_program {
         return [item.name.clone(), program.name.clone()];
@@ -109,6 +117,7 @@ pub(super) fn caption(item: &Item, episode_format: Option<&[String; 2]>) -> [Str
         let detail = time_left(item).or_else(|| match item.kind.as_str() {
             "Audio" | "MusicAlbum" => item.album_artist.clone(),
             "Series" => browse::series_caption(item, false),
+            "Person" => item.taglines.first().cloned(),
             _ => item.production_year.map(|year| year.to_string()),
         });
         return [item.name.clone(), detail.unwrap_or_default()];
@@ -123,6 +132,14 @@ pub(super) fn caption(item: &Item, episode_format: Option<&[String; 2]>) -> [Str
         if lines.iter().any(|line| !line.trim().is_empty()) {
             return lines;
         }
+    }
+    if is_season {
+        let number = item.index_number.map(|number| format!("{number}. "));
+        let detail = time_left(item).or_else(|| item.duration().map(length));
+        return [
+            format!("{}{}", number.unwrap_or_default(), item.name),
+            detail.unwrap_or_default(),
+        ];
     }
     let detail = time_left(item).unwrap_or_else(|| item.name.clone());
     if series.is_empty() {
@@ -140,10 +157,15 @@ pub(super) struct Cards {
     pub(super) text: f32,
     /// How far the title moves down below the ring.
     pub(super) shift: f32,
+    /// The episodes of one season, which need no name of the show.
+    pub(super) is_season: bool,
 }
 
 impl Cards {
     fn height(&self) -> f32 {
+        if self.text == 0. {
+            return self.shape.height(self.width);
+        }
         self.shape.height(self.width) + 14. + self.shift + self.text * 1.375 * 2.
     }
 }
@@ -162,8 +184,15 @@ pub(super) struct Row<'a> {
 /// Where the first card of a row belongs.
 #[derive(Clone, Copy)]
 pub(super) enum Seat {
-    Shelf { row: usize, first: usize },
-    Grid { first: usize },
+    Shelf {
+        row: usize,
+        first: usize,
+    },
+    Grid {
+        first: usize,
+    },
+    /// A picture that is no card.
+    Still,
 }
 
 impl Desktop {
@@ -201,7 +230,9 @@ impl Desktop {
         let mut content = DefaultHasher::new();
         (is_home, scale, selected).hash(&mut content);
         (cards.shape as u8, cards.width.to_bits(), items.len()).hash(&mut content);
+        let format = self.settings.ui.episode_format.as_ref();
         let mut images = Vec::with_capacity(items.len());
+        let mut lines = Vec::with_capacity(items.len());
         for item in &items {
             let url = item.and_then(|item| self.tv_art(item, &cards, window));
             let image = url.as_ref().and_then(|url| match self.images.get(&**url) {
@@ -215,36 +246,33 @@ impl Desktop {
             (url.is_some(), image.as_ref().map(|image| image.id())).hash(&mut content);
             if let Some(item) = item {
                 let data = &item.user_data;
-                (&item.id, &item.name, data.played, data.unplayed_item_count).hash(&mut content);
-                (data.playback_position_ticks, data.played_percentage.map(f64::to_bits)).hash(&mut content);
-                item.current_program
-                    .as_ref()
-                    .map(|program| &program.name)
-                    .hash(&mut content);
+                (&item.id, data.played, data.unplayed_item_count, self.tv_is_chosen(item)).hash(&mut content);
+                data.played_percentage.map(f64::to_bits).hash(&mut content);
             }
+            let caption = item.filter(|_| cards.text > 0.);
+            let caption = caption.map(|item| self::caption(item, format, cards.is_season));
+            caption.hash(&mut content);
+            lines.push(caption.unwrap_or_default());
             images.push((url.is_some(), image));
         }
         let step = cards.width + cards.gap;
         let size = (step * items.len() as f32, cards.height());
-        let format = self.settings.ui.episode_format.as_ref();
+        let (left, is_card) = (self.tv_left(), !matches!(seat, Seat::Still));
         self.tv_part(("cards", n), content.finish(), size, cx, || {
-            let pictures = items
-                .iter()
-                .zip(images)
-                .enumerate()
-                .map(|(column, (item, (has_url, image)))| Picture {
-                    lines: item
-                        .map(|item| caption(item, format).map(SharedString::from))
-                        .unwrap_or_default(),
-                    mark: item.and_then(|item| self.tv_mark(item)),
-                    progress: item.and_then(progress),
+            let pictures = items.iter().zip(images.into_iter().zip(lines)).enumerate().map(
+                |(column, (item, ((has_url, image), lines)))| Picture {
+                    lines: lines.map(SharedString::from),
+                    is_chosen: item.is_some_and(|item| self.tv_is_chosen(item)),
+                    mark: item.filter(|_| is_card).and_then(|item| self.tv_mark(item)),
+                    progress: item.filter(|_| is_card).and_then(progress),
                     icon: item.filter(|_| !has_url).map(icon),
                     image,
                     cards,
                     is_selected: selected == Some(column),
                     paint: self.tv.paint,
                     finish: self.tv.finish[cards.shape as usize].clone(),
-                });
+                },
+            );
             let pictures: std::rc::Rc<[Picture]> = pictures.collect();
             move |_, _, cx| {
                 let pictures = pictures.clone();
@@ -260,7 +288,7 @@ impl Desktop {
                         MouseButton::Left,
                         cx.listener(move |app, event: &MouseDownEvent, window, cx| {
                             let x = event.position.x / window.rem_size() * 32.;
-                            app.tv_press_card(seat, ((x - LEFT) / step).max(0.) as usize, window, cx);
+                            app.tv_press_card(seat, ((x - left) / step).max(0.) as usize, window, cx);
                             cx.notify();
                         }),
                     )
@@ -270,16 +298,16 @@ impl Desktop {
         })
     }
 
+    /// Whether "Select" has put the title into the bar above the page.
+    fn tv_is_chosen(&self, item: &Item) -> bool {
+        self.selected_items.iter().any(|chosen| chosen.id == item.id)
+    }
+
     /// The mark in the corner: watched, or how many episodes are left.
     fn tv_mark(&self, item: &Item) -> Option<Mark> {
         let data = &item.user_data;
-        let is_watchable = item.kind != "Program"
-            && (matches!(item.kind.as_str(), "Season" | "Series" | "BoxSet" | "Folder")
-                || item.media_type == "Book"
-                || (item.media_type == "Video" && item.kind != "TvChannel")
-                || (item.media_type == "Audio" && item.kind == "AudioBook"));
         match data.unplayed_item_count.filter(|count| *count > 0) {
-            _ if !is_watchable => None,
+            _ if !is_watchable(item) => None,
             Some(_) if self.page == Page::Home => None,
             Some(100..) => Some(Mark::Count("99+".into())),
             Some(count) => Some(Mark::Count(count.to_string().into())),
@@ -288,11 +316,20 @@ impl Desktop {
     }
 }
 
-fn is_played(item: &Item) -> bool {
+/// Whether a title can be marked as watched.
+pub(super) fn is_watchable(item: &Item) -> bool {
+    item.kind != "Program"
+        && (matches!(item.kind.as_str(), "Season" | "Series" | "BoxSet" | "Folder")
+            || item.media_type == "Book"
+            || (item.media_type == "Video" && item.kind != "TvChannel")
+            || (item.media_type == "Audio" && item.kind == "AudioBook"))
+}
+
+pub(super) fn is_played(item: &Item) -> bool {
     item.user_data.played || item.user_data.played_percentage.is_some_and(|part| part >= 100.)
 }
 
-fn progress(item: &Item) -> Option<f32> {
+pub(super) fn progress(item: &Item) -> Option<f32> {
     let part = item.user_data.played_percentage? as f32 / 100.;
     (part > 0. && !is_played(item)).then_some(part.min(1.))
 }
@@ -308,6 +345,7 @@ fn icon(item: &Item) -> IconName {
         "Book" | "AudioBook" => IconName::BookOpen,
         "Photo" | "PhotoAlbum" => IconName::Image,
         "BoxSet" | "Genre" | "Studio" => IconName::Layers,
+        "Person" => IconName::CircleUser,
         _ => menu::library_icon(item.collection_type.as_deref().unwrap_or_default()),
     }
 }
@@ -373,6 +411,7 @@ pub(super) fn accent(styles: &Styles) -> Option<Hsla> {
 #[derive(Clone)]
 struct Picture {
     lines: [SharedString; 2],
+    is_chosen: bool,
     mark: Option<Mark>,
     progress: Option<f32>,
     icon: Option<IconName>,
@@ -417,6 +456,11 @@ impl Picture {
             if let Some(mark) = &self.mark {
                 self.paint_mark(mark, frame, base, window, cx);
             }
+            if self.is_chosen {
+                let corner = Bounds::new(frame.origin + point(p(12.), p(12.)), size(p(40.), p(40.)));
+                window.paint_quad(fill(corner, self.paint.fill).corner_radii(p(8.)));
+                self.paint_icon(IconName::SquareCheck, corner, self.paint.on_fill, window, cx);
+            }
         });
         if self.is_selected {
             let corners = corners.map(|corner| *corner + p(10.));
@@ -429,6 +473,9 @@ impl Picture {
                 BorderStyle::Solid,
             );
             window.paint_quad(ring);
+        }
+        if text == 0. {
+            return;
         }
         let mut top = frame.bottom() + p(14. + if self.is_selected { shift } else { 0. });
         let strength = if self.is_selected { 0.85 } else { 0.6 };
@@ -522,28 +569,37 @@ mod tests {
     fn the_second_line_says_what_is_next() {
         let hour = 36_000_000_000i64;
         let film = json!({"Type": "Movie", "Name": "Film", "ProductionYear": 2019, "RunTimeTicks": 2 * hour});
-        assert_eq!(caption(&item(film.clone()), None), ["Film", "2019"]);
+        assert_eq!(caption(&item(film.clone()), None, false), ["Film", "2019"]);
         let mut started = film;
         started["UserData"] = json!({"PlaybackPositionTicks": hour});
-        assert_eq!(caption(&item(started), None), ["Film", "1 h left"]);
+        assert_eq!(caption(&item(started), None, false), ["Film", "1 h left"]);
 
         let mut episode = json!({
             "Type": "Episode", "Name": "Low Tide", "SeriesName": "Harbor Street",
             "ParentIndexNumber": 2, "IndexNumber": 4, "RunTimeTicks": hour
         });
         assert_eq!(
-            caption(&item(episode.clone()), None),
+            caption(&item(episode.clone()), None, false),
             ["Harbor Street", "S2 E4, Low Tide"]
         );
         episode["UserData"] = json!({"PlaybackPositionTicks": hour / 2});
         assert_eq!(
-            caption(&item(episode.clone()), None),
+            caption(&item(episode.clone()), None, false),
             ["Harbor Street", "S2 E4, 30 min left"]
         );
+        assert_eq!(
+            caption(&item(episode.clone()), None, true),
+            ["4. Low Tide", "30 min left"]
+        );
+        let person = json!({"Type": "Person", "Name": "Ada Example", "Taglines": ["The Keeper"]});
+        assert_eq!(caption(&item(person), None, false), ["Ada Example", "The Keeper"]);
         let own = ["{title}".to_owned(), "{series} {season}x{episode}".to_owned()];
-        assert_eq!(caption(&item(episode), Some(&own)), ["Low Tide", "Harbor Street 2x4"]);
+        assert_eq!(
+            caption(&item(episode), Some(&own), false),
+            ["Low Tide", "Harbor Street 2x4"]
+        );
         let nameless = json!({"Type": "Episode", "Name": "Pilot", "IndexNumber": 1});
-        assert_eq!(caption(&item(nameless), None), ["Pilot", "E1"]);
+        assert_eq!(caption(&item(nameless), None, false), ["Pilot", "E1"]);
     }
 
     #[test]

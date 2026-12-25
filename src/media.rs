@@ -281,54 +281,74 @@ impl Desktop {
         cx.notify();
     }
 
-    pub(super) fn media_menu(
-        mut menu: PopupMenu,
-        app: WeakEntity<Self>,
-        at: Option<(usize, usize)>,
-        folder: bool,
-        selected: bool,
-        episode: bool,
-        stream_info: bool,
-    ) -> PopupMenu {
-        for (label, icon) in [
+    /// What the menu of a title offers, on a card or on the page of the title.
+    pub(super) fn media_actions(item: &Item, is_selected: bool, is_page: bool) -> Vec<(&'static str, IconName)> {
+        let folder = matches!(item.kind.as_str(), "Season" | "Series" | "Playlist" | "MusicAlbum");
+        let stream_info = matches!(item.kind.as_str(), "Movie" | "Episode");
+        let playable =
+            stream_info || folder || matches!(item.kind.as_str(), "Audio" | "Video" | "MusicVideo" | "Trailer");
+        if is_page && !playable {
+            let download = (item.media_type == "Book").then_some(("Download", IconName::Download));
+            return download.into_iter().collect();
+        }
+        let actions = [
             (if folder { "Play All" } else { "Play" }, IconName::Play),
             ("Shuffle", IconName::Shuffle),
             ("Play all from here", IconName::ListStart),
-            (if selected { "Deselect" } else { "Select" }, IconName::SquareCheck),
+            (if is_selected { "Deselect" } else { "Select" }, IconName::SquareCheck),
             ("Add to playlist", IconName::ListPlus),
             (if folder { "Download All" } else { "Download" }, IconName::Download),
             ("Copy Stream URL", IconName::Copy),
             ("Media Info", IconName::Info),
-        ] {
-            if (folder && label == "Copy Stream URL")
-                || (!stream_info && label == "Media Info")
-                || (!folder && label == "Shuffle")
-                || (at.is_none() && label == "Play all from here" && !episode)
-            {
-                continue;
-            }
+        ];
+        let is_offered = |label: &str| match label {
+            "Copy Stream URL" => !folder,
+            "Media Info" => stream_info,
+            "Shuffle" => folder,
+            "Play all from here" => !is_page || item.kind == "Episode",
+            _ => true,
+        };
+        actions.into_iter().filter(|(label, _)| is_offered(label)).collect()
+    }
+
+    /// Runs an entry of `media_actions`.
+    pub(super) fn run_action(
+        &mut self,
+        label: &'static str,
+        at: Option<(usize, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(label, "Select" | "Deselect") {
+            self.toggle_item(at, cx);
+            return;
+        }
+        let Some(item) = self.media_item(at).cloned() else {
+            return;
+        };
+        let items = if let Some((row, n)) = at
+            && label == "Play all from here"
+        {
+            self.content.rows[row].1[n..].to_vec()
+        } else {
+            vec![item]
+        };
+        self.media_action(label, items, at.is_none(), window, cx);
+    }
+
+    pub(super) fn media_menu(
+        mut menu: PopupMenu,
+        app: WeakEntity<Self>,
+        at: Option<(usize, usize)>,
+        actions: &[(&'static str, IconName)],
+    ) -> PopupMenu {
+        for &(label, icon) in actions {
             if matches!(label, "Select" | "Deselect" | "Media Info") {
                 menu = menu.separator();
             }
             let app = app.clone();
             menu = menu.item(PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
-                let _ = app.update(cx, |app, cx| {
-                    if matches!(label, "Select" | "Deselect") {
-                        app.toggle_item(at, cx);
-                        return;
-                    }
-                    let Some(item) = app.media_item(at).cloned() else {
-                        return;
-                    };
-                    let items = if let Some((row, n)) = at
-                        && label == "Play all from here"
-                    {
-                        app.content.rows[row].1[n..].to_vec()
-                    } else {
-                        vec![item]
-                    };
-                    app.media_action(label, items, at.is_none(), window, cx);
-                });
+                let _ = app.update(cx, |app, cx| app.run_action(label, at, window, cx));
             }));
         }
         menu
@@ -452,7 +472,7 @@ impl Desktop {
             return;
         }
         let mut options = PlayOptions::default();
-        if details && !first.is_folder && label != "Instant Mix" {
+        if details && !first.is_folder && !matches!(label, "Instant Mix" | "Trailer") {
             options.media_source_id = self.selected_source.clone();
             options.audio_stream_index = self.selected_audio;
             options.subtitle_stream_index = self.selected_subtitle;
@@ -481,6 +501,15 @@ impl Desktop {
                     }
                     Ok(Dialog::Queue(mix))
                 }
+                // The next episode of a show, or all of them if every one was watched.
+                "Resume" => match tv::next_episode(&client, &items[0]).map_err(|e| e.to_string())? {
+                    Some(next) => Ok(Dialog::Queue(vec![next])),
+                    None => expand(&client, items).map(Dialog::Queue),
+                },
+                "Trailer" => match client.local_trailers(&id) {
+                    Ok(trailers) if trailers.is_empty() => Err("No trailer".into()),
+                    trailers => trailers.map(Dialog::Queue).map_err(|e| e.to_string()),
+                },
                 "Media Info" => client
                     .item(&id)
                     .map(Box::new)
@@ -536,6 +565,9 @@ impl Desktop {
                             items = episodes.into_iter().skip(index).collect();
                         }
                     }
+                    if matches!(label, "Play All" | "Shuffle") && items.len() == 1 && items[0].kind == "BoxSet" {
+                        items = browse::titles(&client, &id).map_err(|e| e.to_string())?;
+                    }
                     let mut queue = expand(&client, items)?;
                     if matches!(label, "Shuffle" | "Shuffle library") {
                         jfc_core::queue::shuffle_items(&mut queue);
@@ -558,6 +590,10 @@ impl Desktop {
                     }
                     Ok(Dialog::Queue(mut items)) => {
                         items.retain(|item| item.kind != "Photo");
+                        if label == "Resume" {
+                            let playback = &app.store.get().playback;
+                            options.start = playback.resume_from(items[0].resume_position());
+                        }
                         app.play_queue(items, options, window, cx);
                     }
                     Ok(dialog) => app.media_dialog = Some(dialog),
@@ -595,6 +631,8 @@ impl Desktop {
             bar = bar.child(format!("{} selected", self.selected_items.len()));
             for label in ["Play", "Add to playlist", "Download"]
                 .into_iter()
+                // Android gives the app no folder to save files in.
+                .filter(|label| !is_tv() || *label != "Download")
                 .chain(
                     self.manage_actions(&self.selected_items, false)
                         .into_iter()
@@ -630,6 +668,7 @@ impl Desktop {
             .rounded_lg()
             .bg(rgb(0x222326))
             .p_5();
+        let is_delete = matches!(self.media_dialog, Some(Dialog::Delete(_)));
         match self.media_dialog.as_ref()? {
             Dialog::Filters(options, current) => {
                 panel = panel.child(div().text_xl().child("Library filters"));
@@ -864,6 +903,7 @@ impl Desktop {
         panel = panel.child(
             button("close-media", "Close")
                 .flex_shrink_0()
+                .when(is_tv() && is_delete, |d| d.child(self.tv_start_here(true)))
                 .on_click(cx.listener(|app, _, _, cx| {
                     app.media_dialog = None;
                     cx.notify();
@@ -885,8 +925,32 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{AtomicBool, Client, Item, expand, save_item};
+    use super::{AtomicBool, Client, Desktop, Item, expand, save_item};
     use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn a_title_offers_only_what_it_can_do() {
+        let names = |kind: &str, media: &str, is_page| {
+            let item = serde_json::json!({"Type": kind, "MediaType": media});
+            let actions = Desktop::media_actions(&serde_json::from_value(item).unwrap(), false, is_page);
+            actions.into_iter().map(|(name, _)| name).collect::<Vec<_>>()
+        };
+        let film = [
+            "Play",
+            "Select",
+            "Add to playlist",
+            "Download",
+            "Copy Stream URL",
+            "Media Info",
+        ];
+        assert_eq!(names("Movie", "Video", true), film);
+        let show = ["Play All", "Shuffle", "Select", "Add to playlist", "Download All"];
+        assert_eq!(names("Series", "", true), show);
+        assert_eq!(names("Episode", "Video", true)[1], "Play all from here");
+        assert_eq!(names("Movie", "Video", false)[1], "Play all from here");
+        assert_eq!(names("Book", "Book", true), ["Download"]);
+        assert!(names("Person", "", true).is_empty());
+    }
 
     #[test]
     fn stream_fields_preserve_false_and_exclude_paths() {

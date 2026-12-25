@@ -260,7 +260,10 @@ impl Desktop {
 
     pub(super) fn manage_action(&mut self, label: &str, items: &[Item], cx: &mut Context<Self>) -> bool {
         match label {
-            "Delete" => self.media_dialog = Some(Dialog::Delete(items.to_vec())),
+            "Delete" => {
+                self.media_dialog = Some(Dialog::Delete(items.to_vec()));
+                self.tv_aim_again();
+            }
             "Edit metadata" => self.go(Page::Metadata(items[0].id.clone()), cx),
             "Edit subtitles" => self.go(Page::Subtitles(items[0].id.clone()), cx),
             "Edit lyrics" => self.go(Page::Lyrics(items[0].id.clone()), cx),

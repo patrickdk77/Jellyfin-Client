@@ -159,6 +159,27 @@ impl LastPlayed {
         same_version(&last.source, &item.media_sources).map(|at| item.media_sources[at].id.clone())
     }
 
+    /// The audio and the subtitle track that play, where the user has not chosen one.
+    pub fn tracks(
+        &self,
+        item: &Item,
+        source: &MediaSource,
+        playback: &Playback,
+        audio: Option<i32>,
+        subtitle: Option<i32>,
+    ) -> (Option<i32>, i32) {
+        let last = self.same_series(item);
+        let last = last.as_deref();
+        let same_audio = || same_track(&last?.source, source, "Audio", last?.audio_stream_index);
+        let same_subtitle = || self.subtitle(last?, source);
+        choose_tracks(
+            source,
+            playback,
+            audio.or_else(|| same_audio().filter(|_| playback.remember_audio)),
+            subtitle.or_else(|| same_subtitle().filter(|_| playback.remember_subtitles)),
+        )
+    }
+
     fn keep(&self, now: &Arc<NowPlaying>) {
         if now.item.series_id.is_some() {
             self.now.store(Some(now.clone()));
@@ -1187,18 +1208,8 @@ impl Worker {
                 (source.supports_direct_play, source.supports_direct_stream) = (false, false);
             }
             let direct = source.is_direct();
-            let same_audio = || same_track(&last?.source, &source, "Audio", last?.audio_stream_index);
-            let same_subtitle = || self.last.subtitle(last?, &source);
-            let (audio, subtitle) = choose_tracks(
-                &source,
-                playback,
-                request
-                    .audio_stream_index
-                    .or_else(|| same_audio().filter(|_| playback.remember_audio)),
-                request
-                    .subtitle_stream_index
-                    .or_else(|| same_subtitle().filter(|_| playback.remember_subtitles)),
-            );
+            let chosen = (request.audio_stream_index, request.subtitle_stream_index);
+            let (audio, subtitle) = self.last.tracks(&item, &source, playback, chosen.0, chosen.1);
             let agreed = request.audio_stream_index == audio && request.subtitle_stream_index == Some(subtitle);
             let limited = (request.max_bitrate, request.max_size) == limits;
             if asked_again || source.live_stream_id.is_some() || limited && (direct || agreed) {

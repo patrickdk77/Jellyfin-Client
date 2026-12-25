@@ -748,14 +748,12 @@ impl Plugins {
         })
     }
 
-    /// Whether `slot("home")` shows something.
-    pub fn is_on_home(&self) -> bool {
+    /// Whether `slot(name)` shows something besides buttons.
+    pub fn has_blocks(&self, name: &str) -> bool {
         self.registrations.iter().any(|(id, (_, reg))| {
             let (items, node) = match reg {
-                Registration::HomeSection { items, .. } => (items.as_ref(), None),
-                Registration::Insert { selector, node, .. } if matches!(selector.as_str(), "home" | "#homeTab") => {
-                    (None, Some(node))
-                }
+                Registration::HomeSection { items, .. } if name == "home" => (items.as_ref(), None),
+                Registration::Insert { selector, node, .. } if is_slot(selector, name) => (None, Some(node)),
                 _ => return false,
             };
             match self.views.get(id) {
@@ -769,42 +767,57 @@ impl Plugins {
         })
     }
 
+    /// Whether the button of a plugin belongs into this slot for this title.
+    fn has_button(&self, id: u64, name: &str, item: &jfc_core::api::Item) -> bool {
+        let Some((
+            _,
+            Registration::MenuItem {
+                place,
+                types,
+                conditional,
+                ..
+            },
+        )) = self.registrations.get(&id)
+        else {
+            return false;
+        };
+        let is_visible = || {
+            self.menus
+                .get(&id)
+                .is_some_and(|(key, visible)| *visible && *key == item.id)
+        };
+        matches!(
+            (name, place),
+            ("details", MenuPlace::Item) | ("player", MenuPlace::Player)
+        ) && types.as_ref().is_none_or(|types| types.contains(&item.kind))
+            && (!conditional || is_visible())
+    }
+
+    /// The number and the name of every button that plugins have for the page of a title.
+    pub fn buttons<'a>(&'a self, item: &'a jfc_core::api::Item) -> impl Iterator<Item = (u64, &'a str)> {
+        self.registrations.iter().filter_map(|(&id, (_, reg))| match reg {
+            Registration::MenuItem { title, .. } if self.has_button(id, "details", item) => Some((id, title.as_str())),
+            _ => None,
+        })
+    }
+
+    pub fn press_button(&self, id: u64, item: &jfc_core::api::Item) {
+        if let Some((_, Registration::MenuItem { on_click, .. })) = self.registrations.get(&id) {
+            self.engine.invoke(*on_click, (*item.raw).clone());
+        }
+    }
+
     pub fn slot(&self, name: &str, item: Option<&jfc_core::api::Item>, cx: &mut Context<Desktop>) -> AnyElement {
         let mut container = div().flex().gap_2().when(name != "player", |v| v.flex_col());
         for (&id, (_, reg)) in &self.registrations {
             let initial = match reg {
-                Registration::Insert { selector, node, .. }
-                    if selector == name
-                        || matches!(
-                            (name, selector.as_str()),
-                            ("home", "#homeTab") | ("details", ".detailPageContent") | ("player", ".videoOsdBottom")
-                        ) =>
-                {
-                    Some(node.as_ref())
-                }
+                Registration::Insert { selector, node, .. } if is_slot(selector, name) => Some(node.as_ref()),
                 Registration::HomeSection { .. } if name == "home" => None,
                 Registration::Page { route, .. } if name.strip_prefix("page/") == Some(route.as_str()) => None,
-                Registration::MenuItem {
-                    place,
-                    title,
-                    types,
-                    conditional,
-                    on_click,
-                    ..
-                } => {
-                    let Some(item) = item else { continue };
-                    if !matches!(
-                        (name, place),
-                        ("details", MenuPlace::Item) | ("player", MenuPlace::Player)
-                    ) || types.as_ref().is_some_and(|types| !types.contains(&item.kind))
-                        || (*conditional
-                            && !self
-                                .menus
-                                .get(&id)
-                                .is_some_and(|(key, visible)| *visible && key == &item.id))
-                    {
+                Registration::MenuItem { title, on_click, .. } => {
+                    let Some(item) = item.filter(|item| self.has_button(id, name, item)) else {
                         continue;
-                    }
+                    };
                     let raw = item.raw.clone();
                     let handler = *on_click;
                     container = container.child(button(title.clone(), format!("menu-{id}")).on_click(cx.listener(
@@ -928,6 +941,15 @@ impl Plugins {
                 .into_any_element(),
         )
     }
+}
+
+/// Whether a plugin means this slot, by its name or by the element that Jellyfin Web has there.
+fn is_slot(selector: &str, name: &str) -> bool {
+    selector == name
+        || matches!(
+            (name, selector),
+            ("home", "#homeTab") | ("details", ".detailPageContent") | ("player", ".videoOsdBottom")
+        )
 }
 
 fn button(label: impl Into<SharedString>, id: impl Into<SharedString>) -> Stateful<Div> {

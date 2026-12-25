@@ -373,9 +373,11 @@ impl Desktop {
                 match result {
                     Ok(data) => {
                         let content = &mut app.content;
+                        app.tv.marked = is_tv().then(|| (id.clone(), data.clone()));
                         for item in content
                             .item
                             .iter_mut()
+                            .chain(&mut app.tv.known)
                             .chain(content.rows.iter_mut().flat_map(|(_, items)| items))
                             .chain(app.photos.iter_mut().flat_map(|photos| &mut photos.items))
                         {
@@ -389,7 +391,7 @@ impl Desktop {
                                 .as_ref()
                                 .is_some_and(|i| i.id == id && matches!(i.kind.as_str(), "Season" | "Series"))
                         {
-                            app.reload(cx);
+                            app.renew(cx);
                         }
                     }
                     Err(e) => app.notice = e.to_string(),
@@ -589,7 +591,6 @@ impl Desktop {
                 );
             }
             let app = cx.weak_entity();
-            let folder = matches!(item.kind.as_str(), "Season" | "Series" | "Playlist" | "MusicAlbum");
             let entry = self
                 .content
                 .item
@@ -597,9 +598,9 @@ impl Desktop {
                 .filter(|v| v.kind == "Playlist")
                 .zip(item.playlist_item_id.as_ref())
                 .map(|(p, e)| (p.id.clone(), e.clone()));
-            let stream_info = matches!(item.kind.as_str(), "Movie" | "Episode");
             let manage = self.manage_actions(std::slice::from_ref(item), true);
             let selected = self.selected_items.iter().any(|m| m.id == item.id);
+            let offered = Self::media_actions(item, selected, false);
             if selected {
                 frame = frame.child(
                     div()
@@ -637,15 +638,7 @@ impl Desktop {
                                 .p_0()
                                 .child(Icon::new(IconName::EllipsisVertical).size_4())
                                 .dropdown_menu(move |menu, _, _| {
-                                    let mut menu = Self::media_menu(
-                                        menu,
-                                        app.clone(),
-                                        Some((row, column)),
-                                        folder,
-                                        selected,
-                                        false,
-                                        stream_info,
-                                    );
+                                    let mut menu = Self::media_menu(menu, app.clone(), Some((row, column)), &offered);
                                     menu = Self::manage_menu(menu, app.clone(), Some((row, column)), &manage);
                                     if let Some((playlist, entry)) = &entry {
                                         menu = menu.separator();
@@ -743,6 +736,95 @@ impl Desktop {
         }
         self.styles
             .apply(frame, "card > cardBox > cardScalable > cardImageContainer")
+    }
+
+    /// The version that is open on the page of a title.
+    pub(super) fn opened_source<'a>(&self, item: &'a Item) -> Option<&'a jfc_core::api::MediaSource> {
+        self.selected_source
+            .as_ref()
+            .and_then(|id| item.media_sources.iter().find(|s| s.id == *id))
+            .or_else(|| item.media_sources.first())
+    }
+
+    pub(super) fn opened_streams<'a>(&self, item: &'a Item) -> &'a [jfc_core::api::MediaStream] {
+        let versions = item.media_sources.iter().filter(|s| !s.id.is_empty()).count();
+        self.opened_source(item)
+            .map(|s| &s.media_streams)
+            .filter(|s| versions > 1 || !s.is_empty())
+            .unwrap_or(&item.media_streams)
+    }
+
+    /// Whether the settings show this fact about a title. They can hide some of an episode.
+    pub(super) fn is_info_shown(ui: &jfc_core::store::Ui, item: &Item, label: &str) -> bool {
+        item.kind != "Episode" || !ui.hidden_episode_info.iter().any(|v| v == label)
+    }
+
+    pub(super) fn credits(item: &Item) -> [(&'static str, String); 4] {
+        let directors = item.people.iter().filter(|person| person.kind == "Director");
+        let directors = directors.map(|person| person.name.as_str()).collect::<Vec<_>>();
+        let studios = item.studios.iter().map(|studio| studio.name.as_str());
+        [
+            ("Directors", directors.join(", ")),
+            ("Studios", studios.collect::<Vec<_>>().join(", ")),
+            ("Genres", item.genres.join(", ")),
+            ("Tags", item.tags.join(", ")),
+        ]
+    }
+
+    pub(super) fn select_version(&mut self, id: String) {
+        self.selected_source = Some(id);
+        self.selected_audio = None;
+        self.selected_subtitle = None;
+    }
+
+    /// Plays a title with the version and the tracks that are chosen on its page.
+    pub(super) fn play_title(&mut self, item: &Item, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let versions = item.media_sources.iter().filter(|s| !s.id.is_empty()).count();
+        let source = self.opened_source(item).filter(|_| versions > 1);
+        let resumed = self.store.get().playback.resume_from(item.resume_position().max(0.));
+        let options = PlayOptions {
+            start: if restart { 0. } else { resumed },
+            media_source_id: source.map(|s| s.id.clone()),
+            audio_stream_index: self.selected_audio,
+            subtitle_stream_index: self.selected_subtitle,
+            sync_entry: None,
+            paused: false,
+        };
+        self.play_queue(vec![item.clone()], options, window, cx)
+    }
+
+    /// The tracks of a kind, by the names that the server gives them.
+    pub(super) fn track_choices(streams: &[jfc_core::api::MediaStream], kind: &str) -> Vec<(Option<i32>, String)> {
+        let mut choices = vec![(None, "Auto".to_string())];
+        if kind == "Subtitle" {
+            choices.push((Some(jfc_core::session::NO_SUBTITLE), "Off".into()));
+        }
+        choices.extend(streams.iter().filter(|s| s.kind == kind).map(|s| {
+            (
+                Some(s.index),
+                s.display_title
+                    .clone()
+                    .or_else(|| s.title.clone())
+                    .unwrap_or_else(|| format!("{} {} · {}", s.language.as_deref().unwrap_or(kind), s.index, s.codec)),
+            )
+        }));
+        choices
+    }
+
+    /// The title in its own language, as the settings want it.
+    pub(super) fn original_title(&self, item: &Item) -> Option<String> {
+        let original = item.original_title.as_deref().filter(|t| !t.is_empty())?;
+        let roman = self
+            .content
+            .romaji
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != original);
+        match (self.store.get().ui.original_title, roman) {
+            (OriginalTitle::Hidden, _) => None,
+            (OriginalTitle::Romaji, Some(text)) => Some(text.to_owned()),
+            (OriginalTitle::Both, Some(text)) => Some(format!("{original} · {text}")),
+            _ => Some(original.to_owned()),
+        }
     }
 
     pub(super) fn media_selector<T: Clone + PartialEq + 'static>(
@@ -846,7 +928,7 @@ impl Desktop {
         let settings = self.store.get();
         let ui = &settings.ui;
         let episode = item.kind == "Episode";
-        let show = |label: &str| !episode || !ui.hidden_episode_info.iter().any(|v| v == label);
+        let show = |label: &str| Self::is_info_shown(ui, &item, label);
         let mut meta = Vec::new();
         if episode
             && show("Season and episode")
@@ -867,11 +949,7 @@ impl Desktop {
         {
             meta.push(rating.clone())
         }
-        let selected = self
-            .selected_source
-            .as_ref()
-            .and_then(|id| item.media_sources.iter().find(|s| s.id == *id))
-            .or_else(|| item.media_sources.first());
+        let selected = self.opened_source(&item);
         if item.media_type != "Book"
             && let Some(duration) = selected
                 .and_then(|s| s.run_time_ticks)
@@ -922,20 +1000,19 @@ impl Desktop {
                 button(label, label).when(centered, |d| d.rounded_full())
             }
         };
+        // On a TV the selection starts at the button that plays, and never at one that marks the title.
+        let start_here =
+            |control: Stateful<Div>, is_play: bool| control.when(is_tv(), |d| d.child(self.tv_start_here(is_play)));
         let mut selectors = Vec::new();
         if !item.is_folder && matches!(item.media_type.as_str(), "Audio" | "Video") {
             let start = item.resume_position().max(0.);
             let versions: Vec<_> = item.media_sources.iter().filter(|s| !s.id.is_empty()).collect();
-            let streams = selected
-                .map(|s| &s.media_streams)
-                .filter(|s| versions.len() > 1 || !s.is_empty())
-                .unwrap_or(&item.media_streams);
+            let streams = self.opened_streams(&item);
             for restart in [false, true] {
                 if restart && start == 0. {
                     continue;
                 }
                 let media = item.clone();
-                let source = selected.filter(|_| versions.len() > 1).map(|s| s.id.clone());
                 let label = if restart {
                     "Start over"
                 } else if start > 0. {
@@ -945,26 +1022,11 @@ impl Desktop {
                 };
                 let control = action(label, if restart { IconName::RotateCw } else { IconName::Play }, label);
                 actions = actions.child(
-                    control
+                    start_here(control, !restart)
                         .when(!restart, |d| {
                             self.styles.accent(d.bg(rgb(0x007da5)).text_color(white()))
                         })
-                        .on_click(cx.listener(move |app, _, window, cx| {
-                            let resumed = app.store.get().playback.resume_from(start);
-                            app.play_queue(
-                                vec![media.clone()],
-                                PlayOptions {
-                                    start: if restart { 0. } else { resumed },
-                                    media_source_id: source.clone(),
-                                    audio_stream_index: app.selected_audio,
-                                    subtitle_stream_index: app.selected_subtitle,
-                                    sync_entry: None,
-                                    paused: false,
-                                },
-                                window,
-                                cx,
-                            )
-                        })),
+                        .on_click(cx.listener(move |app, _, window, cx| app.play_title(&media, restart, window, cx))),
                 );
             }
             if versions.len() > 1
@@ -987,11 +1049,7 @@ impl Desktop {
                     "Video",
                     choices,
                     selected.id.clone(),
-                    |app, id| {
-                        app.selected_source = Some(id);
-                        app.selected_audio = None;
-                        app.selected_subtitle = None;
-                    },
+                    Self::select_version,
                     cx,
                 ));
             } else if let Some(video) = streams.iter().find(|s| s.kind == "Video") {
@@ -1002,22 +1060,11 @@ impl Desktop {
                 selectors.push(Self::media_selector("Video", vec![((), name)], (), |_, _| {}, cx));
             }
             for (kind, label) in [("Audio", "Audio"), ("Subtitle", "Subtitles")] {
-                let mut choices = vec![(None, "Auto".to_string())];
                 let audio = kind == "Audio";
-                if !audio {
-                    choices.push((Some(jfc_core::session::NO_SUBTITLE), "Off".into()));
-                }
                 if !streams.iter().any(|s| s.kind == kind) {
                     continue;
                 }
-                choices.extend(streams.iter().filter(|s| s.kind == kind).map(|s| {
-                    (
-                        Some(s.index),
-                        s.display_title.clone().or_else(|| s.title.clone()).unwrap_or_else(|| {
-                            format!("{} {} · {}", s.language.as_deref().unwrap_or(kind), s.index, s.codec)
-                        }),
-                    )
-                }));
+                let choices = Self::track_choices(streams, kind);
                 let current = if audio {
                     self.selected_audio
                 } else {
@@ -1041,7 +1088,7 @@ impl Desktop {
         if matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio") {
             let media = item.clone();
             actions = actions.child(
-                action("Instant Mix", IconName::ListMusic, "Instant Mix").on_click(cx.listener(
+                start_here(action("Instant Mix", IconName::ListMusic, "Instant Mix"), false).on_click(cx.listener(
                     move |app, _, window, cx| app.media_action("Instant Mix", vec![media.clone()], true, window, cx),
                 )),
             );
@@ -1067,7 +1114,7 @@ impl Desktop {
                     IconName::BookOpen
                 };
                 actions = actions.child(
-                    action(label, icon, label)
+                    start_here(action(label, icon, label), !restart)
                         .when(!restart, |d| {
                             self.styles.accent(d.bg(rgb(0x007da5)).text_color(white()))
                         })
@@ -1079,9 +1126,10 @@ impl Desktop {
         }
         if item.kind == "Photo" {
             let media = item.clone();
-            actions = actions.child(action("View", IconName::Image, "View").on_click(cx.listener(
-                move |app, _, window, cx| app.open_photos(vec![media.clone()], &media.id, false, window, cx),
-            )));
+            let view = start_here(action("View", IconName::Image, "View"), true);
+            actions = actions.child(view.on_click(cx.listener(move |app, _, window, cx| {
+                app.open_photos(vec![media.clone()], &media.id, false, window, cx)
+            })));
         }
         if matches!(
             item.kind.as_str(),
@@ -1089,11 +1137,11 @@ impl Desktop {
         ) {
             for (label, icon) in [("Play All", IconName::Play), ("Shuffle", IconName::Shuffle)] {
                 let media = item.clone();
-                actions = actions.child(
-                    action(label, icon, label).on_click(cx.listener(move |app, _, window, cx| {
+                actions = actions.child(start_here(action(label, icon, label), label == "Play All").on_click(
+                    cx.listener(move |app, _, window, cx| {
                         app.media_action(label, vec![media.clone()], true, window, cx)
-                    })),
-                );
+                    }),
+                ));
             }
         }
         for (favorite, active, label, icon, tip) in [
@@ -1136,17 +1184,14 @@ impl Desktop {
             );
         }
         let app = cx.weak_entity();
-        let folder = matches!(item.kind.as_str(), "Season" | "Series" | "Playlist" | "MusicAlbum");
-        let stream_info = matches!(item.kind.as_str(), "Movie" | "Episode");
-        let book = (item.media_type == "Book").then(|| item.clone());
-        let playable =
-            stream_info || folder || matches!(item.kind.as_str(), "Audio" | "Video" | "MusicVideo" | "Trailer");
         let is_selected = self.selected_items.iter().any(|m| m.id == item.id);
+        let offered = Self::media_actions(&item, is_selected, true);
         let manage = self.manage_actions(std::slice::from_ref(&item), false);
         actions = actions.child(
             div()
                 .bg(rgba(0x0c1017aa))
                 .when_else(ui.action_icons, |d| d.rounded_full(), |d| d.rounded_md())
+                .when(is_tv(), |d| d.child(self.tv_start_here(false)))
                 .child(
                     Button::new("detail-more")
                         .custom(more_style(cx))
@@ -1161,20 +1206,7 @@ impl Desktop {
                         )
                         .dropdown_menu(move |menu, _, _| {
                             let target = app.clone();
-                            let menu = if playable {
-                                Self::media_menu(menu, app.clone(), None, folder, is_selected, episode, stream_info)
-                            } else if let Some(book) = book.clone() {
-                                let app = app.clone();
-                                menu.item(PopupMenuItem::new("Download").icon(IconName::Download).on_click(
-                                    move |_, window, cx| {
-                                        let _ = app.update(cx, |app, cx| {
-                                            app.media_action("Download", vec![book.clone()], true, window, cx)
-                                        });
-                                    },
-                                ))
-                            } else {
-                                menu
-                            };
+                            let menu = Self::media_menu(menu, app.clone(), None, &offered);
                             let menu = Self::manage_menu(menu, app.clone(), None, &manage);
                             menu.separator()
                                 .item(PopupMenuItem::new("Settings").icon(IconName::Settings).on_click(
@@ -1324,21 +1356,9 @@ impl Desktop {
                 ),
             );
         }
-        if let Some(original) = item.original_title.as_deref().filter(|t| !t.is_empty()) {
-            let roman = self
-                .content
-                .romaji
-                .as_deref()
-                .filter(|s| !s.is_empty() && *s != original);
-            let alternate = match (ui.original_title, roman) {
-                (OriginalTitle::Hidden, _) => None,
-                (OriginalTitle::Romaji, Some(text)) => Some(text.to_owned()),
-                (OriginalTitle::Both, Some(text)) => Some(format!("{original} · {text}")),
-                _ => Some(original.to_owned()),
-            };
-            if let Some(text) = alternate.filter(|s| logo.is_some() || s != &item.name) {
-                info = info.child(div().opacity(0.85).child(text));
-            }
+        let alternate = self.original_title(&item);
+        if let Some(text) = alternate.filter(|s| logo.is_some() || s != &item.name) {
+            info = info.child(div().opacity(0.85).child(text));
         }
         info = info
             .child(div().text_color(rgb(0xe0e5eb)).child(meta.join("    ")))
@@ -1411,27 +1431,7 @@ impl Desktop {
             page = page.child(links);
         }
         let mut credits = div().flex().flex_col().gap_1().text_sm().mt_3();
-        for (label, values) in [
-            (
-                "Directors",
-                item.people
-                    .iter()
-                    .filter(|person| person.kind == "Director")
-                    .map(|person| person.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ),
-            (
-                "Studios",
-                item.studios
-                    .iter()
-                    .map(|studio| studio.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ),
-            ("Genres", item.genres.join(", ")),
-            ("Tags", item.tags.join(", ")),
-        ] {
+        for (label, values) in Self::credits(&item) {
             if !values.is_empty() && show(label) {
                 credits = credits.child(
                     div()

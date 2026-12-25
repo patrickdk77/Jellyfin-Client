@@ -142,12 +142,16 @@ pub fn release_date(item: &Item, format: &str) -> Option<String> {
 }
 
 pub fn end_time(now: &jiff::Zoned, duration: f64, position: f64) -> Option<String> {
+    end_time_as("%-I:%M %p", now, duration, position)
+}
+
+pub fn end_time_as(format: &str, now: &jiff::Zoned, duration: f64, position: f64) -> Option<String> {
     let seconds = (duration - position).ceil() as i64;
     if seconds <= 0 {
         return None;
     }
     let end = now.checked_add(std::time::Duration::from_secs(seconds as u64)).ok()?;
-    Some(format!("Ends at {}", end.strftime("%-I:%M %p")))
+    Some(format!("Ends at {}", end.strftime(format)))
 }
 
 pub fn episode_label(
@@ -1083,26 +1087,14 @@ impl Page {
                         return Ok(content);
                     }
                     "Season" => {
-                        let mut episodes = client.episodes(item.series_id.as_deref().unwrap_or_default(), Some(id))?;
-                        for episode in &mut episodes {
-                            episode.overview = episode.overview.take().map(overview_text);
-                        }
-                        ("Episodes", episodes)
+                        let series = item.series_id.as_deref().unwrap_or_default();
+                        ("Episodes", season_episodes(client, series, id)?)
                     }
                     "Playlist" => ("Playlist", client.playlist_items(id)?),
                     "Person" => ("Appears in", client.items_by_person(id)?.items),
                     "MusicAlbum" => ("Tracks", client.album_tracks(id)?),
                     "MusicArtist" => ("Albums", client.albums(Some(id), &ItemsQuery::default())?.items),
-                    _ if item.is_folder || item.kind == "BoxSet" => (
-                        "Items",
-                        client
-                            .items(&ItemsQuery {
-                                parent_id: Some(id.clone()),
-                                sort_by: vec!["SortName".into()],
-                                ..Default::default()
-                            })?
-                            .items,
-                    ),
+                    _ if item.is_folder || item.kind == "BoxSet" => ("Items", titles(client, id)?),
                     _ => ("More Like This", client.similar(id, 16).unwrap_or_default()),
                 };
                 if !items.is_empty() {
@@ -1413,7 +1405,25 @@ impl Page {
     }
 }
 
-fn overview_text(source: String) -> String {
+/// The titles in a collection or a folder.
+pub fn titles(client: &Client, id: &str) -> Result<Vec<Item>> {
+    let query = ItemsQuery {
+        parent_id: Some(id.to_owned()),
+        sort_by: vec!["SortName".into()],
+        ..Default::default()
+    };
+    Ok(client.items(&query)?.items)
+}
+
+pub fn season_episodes(client: &Client, series: &str, season: &str) -> Result<Vec<Item>> {
+    let mut episodes = client.episodes(series, Some(season))?;
+    for episode in &mut episodes {
+        episode.overview = episode.overview.take().map(overview_text);
+    }
+    Ok(episodes)
+}
+
+pub fn overview_text(source: String) -> String {
     use html5ever::{QualName, local_name, namespace_url, ns, parse_fragment, tendril::TendrilSink};
     use markup5ever_rcdom::{NodeData, RcDom};
 
