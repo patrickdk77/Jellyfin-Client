@@ -1298,22 +1298,14 @@ impl Video {
                     _ => sync.seek(state.position + settings.playback.seek_forward),
                 }
             }
-            "home" | "end" | "pageup" | "pagedown" => self.seek(match key {
-                "home" => 0.,
-                "end" => state.duration.unwrap_or(state.position),
-                "pageup" => self
-                    .chapters()
-                    .into_iter()
-                    .map(|(time, _)| time)
-                    .find(|time| *time > state.position)
-                    .unwrap_or(state.position),
-                _ => self
-                    .chapters()
-                    .into_iter()
-                    .map(|(time, _)| time)
-                    .rfind(|time| *time < state.position - 3.)
-                    .unwrap_or_default(),
-            }),
+            "home" => self.seek(0.),
+            "end" => self.seek(state.duration.unwrap_or(state.position)),
+            "pageup" | "pagedown" => {
+                let start = chapter_near(&self.chapters(), state.position, state.duration, key == "pageup");
+                if let Some(start) = start {
+                    self.seek(start);
+                }
+            }
             _ if percent.is_some() => {
                 if let Some(total) = state.duration {
                     self.seek(total * f64::from(percent.unwrap()) / 10.);
@@ -1355,11 +1347,7 @@ impl Video {
             "left" | "j" => self.player.seek_by(-settings.playback.seek_back),
             "right" | "l" => self.player.seek_by(settings.playback.seek_forward),
             "Version" | "Quality" | "Audio" | "Subtitle" | "Chapters" | "Speed" | "Queue" | "Aspect" | "Sleep" => {
-                self.menu = [
-                    "Version", "Quality", "Audio", "Subtitle", "Chapters", "Speed", "Queue", "Aspect", "Sleep",
-                ]
-                .into_iter()
-                .find(|v| *v == key && self.menu != Some(*v));
+                self.menu = MENUS.into_iter().find(|v| *v == key && self.menu != Some(*v));
             }
             "skip" => {
                 self.player.accept_skip();
@@ -1376,6 +1364,69 @@ impl Video {
             }
             _ => (),
         }
+    }
+}
+
+/// The menus of the player. A TV has the same ones.
+pub(super) const MENUS: [&str; 9] = [
+    "Version", "Quality", "Audio", "Subtitle", "Chapters", "Speed", "Queue", "Aspect", "Sleep",
+];
+
+/// The buttons that move in the video or to another one, on the desktop and on a TV. Each name is the key that does it.
+pub(super) fn steps(has_previous: bool, has_chapters: bool, has_next: bool) -> Vec<&'static str> {
+    let steps = [
+        ("previous", has_previous),
+        ("pagedown", has_chapters),
+        ("space", true),
+        ("left", true),
+        ("right", true),
+        ("pageup", has_chapters),
+        ("next", has_next),
+    ];
+    let steps = steps.into_iter().filter(|(_, is_shown)| *is_shown);
+    steps.map(|(key, _)| key).collect()
+}
+
+pub(super) fn step_icon(key: &str, is_paused: bool) -> IconName {
+    match key {
+        "previous" => IconName::SkipBack,
+        "pagedown" => IconName::ChevronFirst,
+        "space" if is_paused => IconName::Play,
+        "space" => IconName::Pause,
+        "left" => IconName::RotateCcw,
+        "right" => IconName::RotateCw,
+        "pageup" => IconName::ChevronLast,
+        _ => IconName::SkipForward,
+    }
+}
+
+pub(super) fn step_label(key: &str, is_paused: bool, playback: &jfc_core::store::Playback) -> String {
+    match key {
+        "previous" => "Previous".into(),
+        "pagedown" => "Previous chapter".into(),
+        "space" if is_paused => "Play".into(),
+        "space" => "Pause".into(),
+        "left" => format!("Back {} seconds", playback.seek_back),
+        "right" => format!("Forward {} seconds", playback.seek_forward),
+        "pageup" => "Next chapter".into(),
+        _ => "Next".into(),
+    }
+}
+
+/// Where the chapter after the `position` starts, or the one before it. There is none after the last one.
+pub(super) fn chapter_near(
+    chapters: &[(f64, String)],
+    position: f64,
+    total: Option<f64>,
+    is_next: bool,
+) -> Option<f64> {
+    let mut starts = chapters.iter().map(|(start, _)| *start);
+    if is_next {
+        // A video can stop a little before the start, and chapters of another version can be after the end.
+        let is_later = |start: &f64| *start > position + 0.1 && total.is_none_or(|total| *start < total);
+        starts.find(is_later)
+    } else {
+        starts.rfind(|start| *start < position - 3.).or(Some(0.))
     }
 }
 
@@ -2815,32 +2866,10 @@ impl Video {
             .items_center()
             .px_3()
             .pb_3()
-            .child(self.button("previous", IconName::SkipBack, "Previous", cx))
-            .when(has_chapters, |d| {
-                d.child(self.button("pagedown", IconName::ChevronFirst, "Previous chapter", cx))
-            })
-            .child(self.button(
-                "space",
-                if state.paused { IconName::Play } else { IconName::Pause },
-                if state.paused { "Play" } else { "Pause" },
-                cx,
-            ))
-            .child(self.button(
-                "left",
-                IconName::RotateCcw,
-                format!("Back {} seconds", settings.playback.seek_back),
-                cx,
-            ))
-            .child(self.button(
-                "right",
-                IconName::RotateCw,
-                format!("Forward {} seconds", settings.playback.seek_forward),
-                cx,
-            ))
-            .when(has_chapters, |d| {
-                d.child(self.button("pageup", IconName::ChevronLast, "Next chapter", cx))
-            })
-            .child(self.button("next", IconName::SkipForward, "Next", cx))
+            .children(steps(true, has_chapters, true).into_iter().map(|key| {
+                let label = step_label(key, state.paused, &settings.playback);
+                self.button(key, step_icon(key, state.paused), label, cx)
+            }))
             .child(
                 div()
                     .px_2()
@@ -3142,5 +3171,35 @@ mod tests {
         assert!(direct.contains(&("Video", "Direct, HEVC".into())));
         assert!(direct.contains(&("Container", "Direct, MKV".into())));
         assert_eq!(direct.len(), 5);
+    }
+
+    #[test]
+    fn the_bar_has_every_button() {
+        let all = ["previous", "pagedown", "space", "left", "right", "pageup", "next"];
+        assert_eq!(super::steps(true, true, true), all);
+        assert_eq!(
+            super::steps(true, false, true),
+            ["previous", "space", "left", "right", "next"]
+        );
+        assert_eq!(
+            super::steps(false, true, false),
+            ["pagedown", "space", "left", "right", "pageup"]
+        );
+    }
+
+    #[test]
+    fn the_chapter_buttons_go_to_the_next_start() {
+        let chapters = [0., 60., 120.].map(|start| (start, String::new()));
+        let next = |position: f64, total: f64| super::chapter_near(&chapters, position, Some(total), true);
+        assert_eq!(
+            [0., 59., 60.].map(|position| next(position, 200.)),
+            [Some(60.), Some(60.), Some(120.)]
+        );
+        // The video stands a little before the start.
+        assert_eq!(next(59.95, 200.), Some(120.));
+        assert_eq!((next(130., 200.), next(60., 100.)), (None, None));
+        // Just after a start it goes to the one before, later to the start itself.
+        let previous = |position: f64| super::chapter_near(&chapters, position, None, false);
+        assert_eq!([1., 61., 70., 130.].map(previous), [0., 0., 60., 120.].map(Some));
     }
 }

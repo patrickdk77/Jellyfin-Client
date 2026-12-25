@@ -1,18 +1,19 @@
 //! The player: the bar over the video with its lists, what the video offers by itself, and the page of a song.
 use super::{
-    card::episode_number,
+    card::{episode_number, text_line},
     list::Line,
     title::{Piece, track_lines, track_name},
     *,
 };
 use crate::{
     browse::end_time_as,
-    player::{Choice, SUBTITLE_SIZES, Video, timestamp},
+    player::{Choice, SUBTITLE_SIZES, Video, chapter_near, step_icon, step_label, steps, timestamp},
 };
 use jfc_core::{
     api::LyricLine,
     mpv::State,
-    session::{NO_SUBTITLE, NowPlaying},
+    quality::format_label,
+    session::{NO_SUBTITLE, NowPlaying, PlaybackSession},
 };
 
 /// How long the app waits for the next press of a key before it moves the video, while the key is down and after it.
@@ -22,17 +23,17 @@ const CLOSE: f64 = 3.;
 const LOST: Duration = Duration::from_secs(10);
 /// A press that comes so soon after a change belongs to what was there before.
 const QUICK: Duration = Duration::from_millis(700);
-const VISIBLE: Duration = Duration::from_secs(3);
+const VISIBLE: Duration = Duration::from_secs(5);
 const BUTTON: f32 = 68.;
 /// Room for the shadow of the selected button.
 const SHADOW: f32 = 40.;
 /// From the lower edge of the screen to the times, and how much of it belongs to the seek bar and the preview.
 const TIMES: f32 = 114.;
-const SEEK: f32 = 420.;
-const PREVIEW: f32 = 356.;
+const SEEK: f32 = 470.;
+const PREVIEW: f32 = 480.;
 /// What the bar covers at the top and at the bottom.
 const COVERED: [f32; 2] = [170., 250.];
-const ABOVE_PREVIEW: f32 = 460.;
+const ABOVE_PREVIEW: f32 = 550.;
 
 /// What the selection is in, from the top to the bottom.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -47,14 +48,32 @@ enum Area {
     Buttons,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Press {
-    #[default]
-    Pause,
-    Previous,
-    Next,
+    /// One of `steps`.
+    Step(&'static str),
     Open(Menu),
 }
+
+impl Default for Press {
+    fn default() -> Self {
+        Self::Step("space")
+    }
+}
+
+/// What people use all the time has a button of its own over a video. The rest is behind the three dots.
+const ROW: [Menu; 4] = [Menu::Version, Menu::Audio, Menu::Subtitles, Menu::Chapters];
+const DOTS: [Menu; 9] = [
+    Menu::Quality,
+    Menu::Speed,
+    Menu::Queue,
+    Menu::Aspect,
+    Menu::Sleep,
+    Menu::Version,
+    Menu::Audio,
+    Menu::Subtitles,
+    Menu::Chapters,
+];
 
 /// The lists of the player.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -141,7 +160,7 @@ impl Osd {
     /// Selects the button that the user needs first.
     fn start(&mut self) {
         self.select(Area::Buttons);
-        self.button = Press::Pause;
+        self.button = Press::default();
         self.row.scroll_to_item(0);
     }
 
@@ -211,6 +230,29 @@ impl Menu {
     }
 }
 
+/// Takes away names until the row fits in the `width`, and says how far the buttons are apart. The icons stay, and so
+/// does every button.
+fn fit_names(pieces: &mut [(Press, Piece)], width: f32, measure: impl Fn(&str) -> f32) -> f32 {
+    let row = |pieces: &[(Press, Piece)]| {
+        let one = |(_, piece): &(Press, Piece)| match piece.name.as_str() {
+            "" => BUTTON,
+            name => 56. + piece.icon.as_ref().map_or(0., |_| 50.) + measure(name).min(480.),
+        };
+        // There is one more gap where the row is parted.
+        pieces.iter().map(|piece| one(piece) + 16.).sum::<f32>()
+    };
+    for menu in [Menu::Chapters, Menu::Version, Menu::Subtitles, Menu::Audio] {
+        if row(pieces) <= width {
+            return 16.;
+        }
+        let piece = pieces.iter_mut().find(|(press, _)| *press == Press::Open(menu));
+        if let Some((_, piece)) = piece {
+            piece.name.clear();
+        }
+    }
+    if row(pieces) <= width { 16. } else { 8. }
+}
+
 /// How far one press moves the position: farther the longer the key is held, and not as far in a short video.
 fn step(own: f64, total: f64, repeats: usize) -> f64 {
     own.min(total / 10.) * (1. + repeats as f64 / 20.)
@@ -220,6 +262,12 @@ fn step(own: f64, total: f64, repeats: usize) -> f64 {
 fn moved(from: f64, by: f64, total: f64) -> f64 {
     let end = total - (total * 0.01).clamp(0.5, 5.);
     (from + by).clamp(0., end.max(from))
+}
+
+/// The name of the chapter as the video has it.
+fn chapter_name(chapters: &[(f64, String)], position: f64) -> Option<String> {
+    let (_, name) = chapters.iter().rfind(|(start, _)| *start <= position)?;
+    Some(name.replace('\n', " "))
 }
 
 /// "Chapter 7, The Second Lamp", or only the name if it has the number already.
@@ -326,10 +374,6 @@ impl Video {
             && match menu {
                 Menu::Audio => has_stream("Audio") || state.tracks.iter().any(|track| track.kind == "audio"),
                 Menu::Subtitles => has_stream("Subtitle"),
-                Menu::Quality => {
-                    let steps = self.session.as_ref().map(|session| session.qualities(None));
-                    now.is_some_and(|now| now.quality.is_some()) || steps.is_some_and(|steps| !steps.is_empty())
-                }
                 _ => true,
             }
     }
@@ -341,23 +385,64 @@ impl Video {
         let menus: &[Menu] = if self.track.is_some() {
             &[Menu::Chapters, Menu::Queue]
         } else {
-            &[Menu::Audio, Menu::Subtitles, Menu::Chapters, Menu::Quality]
+            &ROW
         };
-        let menus = menus
-            .iter()
-            .copied()
-            .filter(|menu| self.osd_has(*menu, now.as_deref(), state));
-        [
-            (Press::Pause, true),
-            (Press::Previous, is_group || listed.has_previous),
-            (Press::Next, is_group || listed.has_next),
-        ]
+        let menus = menus.iter().copied();
+        let menus = menus.filter(|menu| self.osd_has(*menu, now.as_deref(), state));
+        // What is on can be seen, and turned off, without a look behind the three dots.
+        let others = [
+            (Press::Step("backspace"), self.osd_last_channel().is_some()),
+            (Press::Open(Menu::Sleep), self.sleep_label().is_some()),
+            (Press::Step("i"), self.stats),
+            (Press::Step("m"), state.muted),
+        ];
+        let others = others.into_iter().filter(|(_, is_shown)| *is_shown);
+        steps(
+            is_group || listed.has_previous,
+            self.has_menu("Chapters", now.as_deref()),
+            is_group || listed.has_next,
+        )
         .into_iter()
-        .filter(|(_, is_shown)| *is_shown)
-        .map(|(press, _)| press)
+        .map(Press::Step)
         .chain(menus.map(Press::Open))
+        .chain(others.map(|(press, _)| press))
         .chain([Press::Open(Menu::More)])
         .collect()
+    }
+
+    fn osd_last_channel(&self) -> Option<Item> {
+        let session = self.session.as_ref().filter(|_| self.sync.is_none());
+        session.and_then(PlaybackSession::last_channel)
+    }
+
+    /// Goes back or forward. `repeats` is there while the key is down.
+    fn osd_seek(&mut self, key: &str, repeats: Option<usize>, window: &mut Window) {
+        let state = self.player.state();
+        let Some(total) = self.osd_total(&state) else {
+            // A channel without an end has no seek bar.
+            return self.key(key, window);
+        };
+        let playback = &self.store.get().playback;
+        // The button moves as far as it says.
+        let far = |own: f64| repeats.map_or(own, |repeats| step(own, total, repeats));
+        let by = if key == "left" {
+            -far(playback.seek_back)
+        } else {
+            far(playback.seek_forward)
+        };
+        self.osd_go(moved(self.osd_position(&state), by, total), repeats.is_some());
+    }
+
+    /// Shows the position at once. The video follows when no other press comes.
+    fn osd_go(&mut self, position: f64, is_down: bool) {
+        let Some(now) = self.osd_now() else { return };
+        self.osd.target = Some(Target {
+            entry: now.entry_id,
+            position,
+            pressed: Instant::now(),
+            is_down,
+            sent: None,
+        });
     }
 
     fn osd_offers(&self) -> Vec<Offer> {
@@ -374,22 +459,18 @@ impl Video {
     }
 
     /// The two lines at the top.
-    fn osd_words(&self, state: &State) -> [String; 2] {
+    fn osd_words(&self) -> [String; 2] {
         let Some(item) = &self.osd.item else {
             return [self.title.clone(), String::new()];
         };
         let program = item.current_program.as_ref().map(|program| program.name.clone());
-        let chapters = self.chapters();
-        let chapter = chapter_label(&chapters, self.osd_position(state)).filter(|_| state.loaded && chapters.len() > 1);
         if item.kind != "Episode" {
-            return [item.name.clone(), chapter.or(program).unwrap_or_default()];
+            return [item.name.clone(), program.unwrap_or_default()];
         }
         let number = episode_number(item);
         let episode = [number, Some(item.name.clone())].into_iter().flatten();
         let episode = episode.collect::<Vec<_>>().join(", ");
-        let is_seeking = self.controls_visible && self.osd.area == Area::Seek;
-        let series = item.series_name.clone().unwrap_or_else(|| item.name.clone());
-        [series, chapter.filter(|_| is_seeking).unwrap_or(episode)]
+        [item.series_name.clone().unwrap_or_else(|| item.name.clone()), episode]
     }
 }
 
@@ -504,6 +585,12 @@ impl Desktop {
             return true;
         }
         let area = self.tv_area();
+        if let Some(video) = &mut self.video
+            && !video.osd_presses(&state).contains(&video.osd.button)
+        {
+            // Pause looked selected when this key was pressed. The button does not get the selection back now.
+            video.osd.button = Press::default();
+        }
         match (area, key) {
             (Area::Plugins, "enter") => self.click(window, cx),
             (Area::Plugins, _) if self.has_next(key, window) => self.step(key, window, cx),
@@ -559,7 +646,9 @@ impl Desktop {
     fn tv_button_at(&self) -> usize {
         let Some(video) = &self.video else { return 0 };
         let presses = video.osd_presses(&video.player.state());
-        presses.iter().position(|press| *press == video.osd.button).unwrap_or(0)
+        let find = |wanted: Press| presses.iter().position(|press| *press == wanted);
+        // The button can be gone. Nothing may start then with a press that was meant for it.
+        find(video.osd.button).or_else(|| find(Press::default())).unwrap_or(0)
     }
 
     fn tv_select_button(&mut self, at: usize) {
@@ -568,7 +657,9 @@ impl Desktop {
             video.osd.select(Area::Buttons);
             video.osd.button = *press;
             // The space between the two halves of the row is an element as well.
-            let gap = usize::from(matches!(press, Press::Open(_)));
+            let presses = video.osd_presses(&video.player.state());
+            let half = presses.iter().position(|press| matches!(press, Press::Open(_)));
+            let gap = usize::from(half.is_some_and(|half| at >= half));
             video.osd.row.scroll_to_item(at + gap);
         }
     }
@@ -577,12 +668,21 @@ impl Desktop {
         let Some(video) = &mut self.video else { return };
         let press = video.osd_presses(&video.player.state()).get(at).copied();
         match press {
-            Some(Press::Pause) if video.player.state().loaded => video.key("space", window),
-            Some(Press::Previous | Press::Next) => {
-                // Two presses would leave out a title.
+            Some(Press::Step("space")) if !video.player.state().loaded => {}
+            Some(Press::Step(key @ ("previous" | "next" | "backspace" | "i" | "m"))) => {
+                // Two presses would leave out a title, and the last two buttons go away.
                 video.osd.acted = Some(Instant::now());
-                video.key(if press == Some(Press::Next) { "next" } else { "previous" }, window);
+                video.key(key, window);
             }
+            Some(Press::Step(key @ ("pageup" | "pagedown"))) => {
+                let state = video.player.state();
+                let position = video.osd_position(&state);
+                if let Some(start) = chapter_near(&video.chapters(), position, state.duration, key == "pageup") {
+                    video.osd_go(start, false);
+                }
+            }
+            Some(Press::Step(key @ ("left" | "right"))) => video.osd_seek(key, None, window),
+            Some(Press::Step(key)) => video.key(key, window),
             Some(Press::Open(menu)) => {
                 video.osd.parents.clear();
                 self.tv_open_list(Kind::Player(menu), cx);
@@ -615,30 +715,17 @@ impl Desktop {
     /// Moves the position on the seek bar. The video follows when the key is let go.
     fn tv_seek(&mut self, key: &str, repeats: usize, window: &mut Window) {
         let Some(video) = &mut self.video else { return };
-        let state = video.player.state();
-        let (Some(total), Some(now)) = (video.osd_total(&state), video.osd_now()) else {
-            // A channel without an end has no seek bar.
-            return video.key(key, window);
-        };
-        let playback = &video.store.get().playback;
-        let by = if key == "left" {
-            -step(playback.seek_back, total, repeats)
-        } else {
-            step(playback.seek_forward, total, repeats)
-        };
-        video.osd.target = Some(Target {
-            entry: now.entry_id,
-            position: moved(video.osd_position(&state), by, total),
-            pressed: Instant::now(),
-            is_down: true,
-            sent: None,
-        });
-        video.controls_visible = true;
-        video.osd.select(Area::Seek);
+        video.osd_seek(key, Some(repeats), window);
+        if video.osd_total(&video.player.state()).is_some() {
+            video.controls_visible = true;
+            video.osd.select(Area::Seek);
+        }
     }
 
     /// A key was let go.
     pub(crate) fn tv_release(&mut self, key: &str) {
+        // The next press is a new one, however soon it comes.
+        self.tv.held = None;
         let target = self.video.as_mut().and_then(|video| video.osd.target.as_mut());
         if let Some(target) = target.filter(|_| matches!(key, "left" | "right")) {
             target.is_down = false;
@@ -893,19 +980,8 @@ impl Desktop {
             Menu::Quality | Menu::Speed | Menu::Aspect => choices(menu).into_iter().map(choose).collect(),
             Menu::More => {
                 let presses = video.osd_presses(&state);
-                let menus = [
-                    Menu::Audio,
-                    Menu::Subtitles,
-                    Menu::Chapters,
-                    Menu::Quality,
-                    Menu::Version,
-                    Menu::Speed,
-                    Menu::Queue,
-                    Menu::Aspect,
-                    Menu::Sleep,
-                ];
+                let menus = DOTS.into_iter();
                 let menus = menus
-                    .into_iter()
                     .filter(|menu| !presses.contains(&Press::Open(*menu)) && video.osd_has(*menu, Some(&now), &state));
                 let mut lines: Vec<_> = menus
                     .map(|menu| Line {
@@ -913,19 +989,6 @@ impl Desktop {
                         ..open(menu, video.osd_value(menu, &now, &state))
                     })
                     .collect();
-                let session = video.session.as_ref().filter(|_| video.sync.is_none());
-                if let Some(channel) = session.and_then(|session| session.last_channel()) {
-                    lines.push(Line {
-                        value: channel.name.clone().into(),
-                        icon: Some(IconName::Undo2),
-                        ..Line::new("Last channel", |app, window, _| {
-                            app.tv.list = None;
-                            if let Some(video) = &mut app.video {
-                                video.key("backspace", window);
-                            }
-                        })
-                    });
-                }
                 let first = lines.len();
                 let sound = if state.muted {
                     IconName::VolumeX
@@ -934,8 +997,7 @@ impl Desktop {
                 };
                 lines.push(press("m", "Mute", on(state.muted), sound));
                 if state.width > 0 {
-                    let decoder = on(playback.hwdec != "no");
-                    lines.push(press("decoder", "Hardware decoding", decoder, IconName::Cpu));
+                    lines.push(press("decoder", "Decoder", video.decoder_label(&state), IconName::Cpu));
                 }
                 lines.push(press("i", "Statistics", on(video.stats), IconName::ChartColumn));
                 lines[first].is_apart = true;
@@ -1033,7 +1095,9 @@ impl Video {
             state.subtitle_delay.to_bits(),
             state.rate.to_bits(),
         );
-        let picture = (&state.hwdec, state.width > 0, state.chapters.len());
+        let listed = self.listed();
+        let others = (listed.has_previous, listed.has_next);
+        let picture = (&state.hwdec, state.width > 0, state.chapters.len(), others);
         let preview = self
             .preview
             .as_ref()
@@ -1246,11 +1310,7 @@ impl Desktop {
     /// The name of the title and where it is, and the time.
     fn tv_player_top(&self, video: &Video, state: &State, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let is_song = video.track.is_some();
-        let words = if is_song {
-            Default::default()
-        } else {
-            video.osd_words(state)
-        };
+        let words = if is_song { Default::default() } else { video.osd_words() };
         let now = jiff::Zoned::now();
         let time = now.strftime(clock_format()).to_string();
         let left = video.osd_total(state).filter(|_| !is_song && !video.osd_is_live());
@@ -1290,12 +1350,17 @@ impl Desktop {
         let position = video.osd_position(state).clamp(0., total).floor();
         let is_selected = video.osd.area == Area::Seek && self.tv.list.is_none();
         let is_live = video.osd_is_live();
-        let chapters: Vec<_> = video.chapters().into_iter().map(|(start, _)| start).collect();
-        let marks = chapters.iter().copied().filter(|start| *start > 0. && *start < total);
+        let chapters = video.chapters();
+        // A chapter can start within a second, and the video does not always stop exactly there.
+        let name = chapter_name(&chapters, video.osd_position(state) + 0.05);
+        let name = name.filter(|_| chapters.len() > 1 && video.track.is_none());
+        let name = name.map(SharedString::from);
+        let marks = chapters.iter().map(|(start, _)| *start);
+        let marks = marks.filter(|start| *start > 0. && *start < total);
         let marks: Vec<_> = marks.filter(|_| chapters.len() > 1).collect();
         let preview = video.preview.as_ref().filter(|_| is_selected);
         let height = preview.map(|tile| PREVIEW * tile.height as f32 / tile.width.max(1) as f32);
-        let height = height.map(|height| height.min(SEEK - 140.));
+        let height = height.map(|height| height.min(SEEK - 160.));
         let shown = preview.map(|tile| (&tile.url, tile.x, tile.y, video.osd.has_picture));
         let key = key((
             (
@@ -1306,6 +1371,7 @@ impl Desktop {
                 width.to_bits(),
                 is_live,
             ),
+            &name,
             marks.iter().map(|mark| mark.to_bits()).collect::<Vec<_>>(),
         ));
         let bar = self.tv_part(("player-seek", 0), key, (width, SEEK), cx, move || {
@@ -1330,53 +1396,58 @@ impl Desktop {
                 } else {
                     small(format!("{} left", timestamp(total.floor() - position)))
                 };
-                let knob = div().absolute().left(u(at(position) - 18.)).bottom(u(40.));
-                let label = div()
-                    .text_size(u(28.))
-                    .line_height(u(38.))
-                    .font_weight(FontWeight::SEMIBOLD);
-                let label = label.child(timestamp(position));
-                let bubble = is_selected.then(|| {
-                    let picture = height.map(|height| {
-                        let picture = app.video.as_ref();
-                        let width = u(PREVIEW).to_pixels(window.rem_size());
-                        let picture = picture.and_then(|video| video.preview_picture(width, window, cx));
-                        let frame = div().w(u(PREVIEW)).h(u(height)).rounded(u(12.)).overflow_hidden();
-                        // The picture follows a moment later.
-                        let frame = frame.bg(black()).children(picture);
-                        let ring = div().absolute().top(u(-4.)).left(u(-4.)).right(u(-4.)).bottom(u(-4.));
-                        let ring = ring.rounded(u(16.)).border(u(4.)).border_color(white());
-                        div().relative().child(frame).child(ring)
-                    });
-                    // Without a picture the time shows what is selected.
-                    let (label, width) = if picture.is_none() {
-                        let label = label.px(u(20.)).py(u(4.)).rounded(u(23.));
-                        (label.bg(paint.fill).text_color(paint.on_fill), 160.)
-                    } else {
-                        (label, PREVIEW)
-                    };
-                    let left = (at(position) - width / 2.).clamp(0., (long - width).max(0.));
-                    div()
-                        .absolute()
-                        .left(u(left))
-                        .bottom(u(76.))
-                        .w(u(width))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(u(12.))
-                        .children(picture)
-                        .child(label)
+                // The selected one is larger, because there may be neither a picture nor a chapter above it.
+                let side = if is_selected { 48. } else { 36. };
+                let knob = div()
+                    .absolute()
+                    .left(u(at(position) - side / 2.))
+                    .bottom(u(58. - side / 2.));
+                let knob = knob.size(u(side)).rounded(u(side / 2.)).bg(white());
+                let knob = knob.when(is_selected, |d| d.border(u(8.)).border_color(paint.accent));
+                let picture = height.map(|height| {
+                    let picture = app.video.as_ref();
+                    let width = u(PREVIEW).to_pixels(window.rem_size());
+                    let picture = picture.and_then(|video| video.preview_picture(width, window, cx));
+                    let frame = div().w(u(PREVIEW)).h(u(height)).rounded(u(12.)).overflow_hidden();
+                    // The picture follows a moment later.
+                    let frame = frame.bg(black()).children(picture);
+                    let ring = div().absolute().top(u(-4.)).left(u(-4.)).right(u(-4.)).bottom(u(-4.));
+                    let ring = ring.rounded(u(16.)).border(u(4.)).border_color(white());
+                    div().relative().child(frame).child(ring)
                 });
+                // The whole name of the chapter. The time is below the bar already.
+                let style = window.text_style();
+                let name = name.clone().map(|name| {
+                    let rem = window.rem_size();
+                    let line = text_line(&name, &style, u(26.).to_pixels(rem), None, window);
+                    let wide = (line.width / u(1.).to_pixels(rem) + 56.).min(long);
+                    let (ground, ink) = if is_selected {
+                        (paint.fill, paint.on_fill)
+                    } else {
+                        (rgba(0x090b10ee).into(), white())
+                    };
+                    let text = div().w(u(wide)).py(u(4.)).whitespace_nowrap().text_center();
+                    let text = text.text_size(u(26.)).line_height(u(38.)).rounded(u(12.));
+                    (text.bg(ground).text_color(ink).child(name), wide)
+                });
+                // Both stand above the position, as far as the screen lets them.
+                let above = |wide: f32, bottom: f32| {
+                    let left = (at(position) - wide / 2.).clamp(0., (long - wide).max(0.));
+                    div().absolute().left(u(left)).bottom(u(bottom)).w(u(wide))
+                };
+                let bottom = if name.is_some() { 144. } else { 86. };
+                let picture = picture.map(|picture| above(PREVIEW, bottom).child(picture));
+                let name = name.map(|(name, wide)| above(wide, 86.).child(name));
                 let area = div().absolute().left(u(RIGHT)).bottom_0().w(u(long)).h_full();
                 let area = area
                     .child(line(paint.dim(0.3), long))
                     .child(line(paint.accent, at(position)))
                     .children(marks)
-                    .child(knob.size(u(36.)).rounded(u(18.)).bg(white()))
-                    .child(small(timestamp(position)).left_0())
+                    .child(knob)
+                    .child(small(format!("{} / {}", timestamp(position), timestamp(total))).left_0())
                     .child(left.right_0())
-                    .children(bubble);
+                    .children(picture)
+                    .children(name);
                 div().relative().size_full().child(area).into_any_element()
             }
         });
@@ -1399,12 +1470,20 @@ impl Desktop {
     fn tv_player_buttons(&self, video: &Video, state: &State, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let now = video.osd_now();
         let piece = |press: Press| {
+            let playback = &video.store.get().playback;
             let (icon, name) = match press {
-                Press::Pause if state.paused => (IconName::Play, String::new()),
-                Press::Pause => (IconName::Pause, String::new()),
-                Press::Previous => (IconName::SkipBack, String::new()),
-                Press::Next => (IconName::SkipForward, String::new()),
+                Press::Step("left") => return Piece::new(None, format!("-{}", playback.seek_back)),
+                Press::Step("right") => return Piece::new(None, format!("+{}", playback.seek_forward)),
+                Press::Step("backspace") => (IconName::Undo2, String::new()),
+                Press::Step("i") => (IconName::ChartColumn, String::new()),
+                Press::Step("m") => (IconName::VolumeX, String::new()),
+                Press::Step(key) => (step_icon(key, state.paused), String::new()),
+                Press::Open(Menu::Sleep) => (Menu::Sleep.icon(), String::new()),
                 Press::Open(Menu::More) => (IconName::Ellipsis, String::new()),
+                Press::Open(Menu::Version) => {
+                    let name = now.as_ref().map(|now| format_label(&now.source));
+                    (Menu::Version.icon(), name.unwrap_or_default())
+                }
                 Press::Open(menu @ (Menu::Audio | Menu::Subtitles)) => {
                     let name = now.as_ref().map(|now| video.osd_value(menu, now, state));
                     let name = name.filter(|name| !name.is_empty());
@@ -1412,23 +1491,63 @@ impl Desktop {
                 }
                 Press::Open(menu) => (menu.icon(), menu.title().into()),
             };
-            Piece::new(Some((icon, 32.)), name)
+            let mut piece = Piece::new(Some((icon, 32.)), name);
+            piece.is_on = match press {
+                Press::Step("i") => video.stats,
+                Press::Open(Menu::Sleep) => video.sleep_label().is_some(),
+                _ => false,
+            };
+            piece
         };
         let presses = video.osd_presses(state);
         let pieces: Vec<_> = presses.iter().map(|press| (*press, piece(*press))).collect();
+        let title_of = |press: Press| match press {
+            Press::Step("backspace") => (
+                "Last channel".into(),
+                video.osd_last_channel().map(|channel| channel.name.clone()),
+            ),
+            Press::Step("i") => ("Statistics".into(), None),
+            Press::Step("m") => ("The sound is off".into(), None),
+            Press::Step(key) => (step_label(key, state.paused, &video.store.get().playback), None),
+            Press::Open(Menu::Version) => ("Version".into(), now.as_ref().map(|now| format_label(&now.source))),
+            Press::Open(menu) => {
+                let value = now.as_ref().map(|now| video.osd_value(menu, now, state));
+                (menu.title().to_owned(), value.filter(|value| !value.is_empty()))
+            }
+        };
         let selected = (video.osd.area == Area::Buttons || !self.tv_areas(video).contains(&video.osd.area))
             .then(|| self.tv_button_at());
+        // Everybody knows these, and a button with a name says it itself.
+        let is_clear =
+            |press: &Press| matches!(press, Press::Step("space" | "left" | "right") | Press::Open(Menu::More));
+        let title = selected.and_then(|at| presses.get(at)).filter(|press| !is_clear(press));
+        let title: Option<(String, Option<String>)> = title.map(|press| title_of(*press));
         let shown = pieces.iter().map(|(_, piece)| {
             let icon = piece.icon.as_ref().map(|(icon, _)| icon.path());
-            (icon, &piece.name)
+            (icon, &piece.name, piece.is_on)
         });
-        let key = key((shown.collect::<Vec<_>>(), selected, width.to_bits()));
+        let key = key((shown.collect::<Vec<_>>(), selected, &title, width.to_bits()));
         let size = (width - 2. * (RIGHT - SHADOW), BUTTON + 2. * SHADOW);
         let row = self.tv_part(("player-buttons", 0), key, size, cx, move || {
-            move |app, _, cx| {
+            move |app, window, cx| {
                 const LOOK: &str = "#videoOsdPage page libraryPage > videoOsdBottom videoOsdBottom-maincontrols > osdControls > buttons focuscontainer-x > <button paper-icon-button-light autoSize";
+                let mut style = window.text_style();
+                style.font_weight = FontWeight::MEDIUM;
+                let rem = window.rem_size();
+                let mut pieces = pieces.clone();
+                let mut is_cut = false;
+                let gap = fit_names(&mut pieces, width - 2. * RIGHT, |name| {
+                    let line = text_line(&name.to_owned().into(), &style, u(26.).to_pixels(rem), None, window);
+                    line.width / u(1.).to_pixels(rem)
+                });
+                if let Some((_, piece)) = selected.and_then(|at| pieces.get(at)) {
+                    let name = SharedString::from(piece.name.clone());
+                    let line = text_line(&name, &style, u(26.).to_pixels(rem), None, window);
+                    is_cut = line.width > u(480.).to_pixels(rem);
+                }
                 let mut row = Vec::new();
                 for (n, (press, piece)) in pieces.iter().enumerate() {
+                    let press = *press;
                     if matches!(press, Press::Open(_)) && row.len() == n {
                         row.push(div().flex_1());
                     }
@@ -1438,23 +1557,43 @@ impl Desktop {
                     row.push(line.on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |app, _, window, cx| {
-                            app.tv_select_button(n);
-                            app.tv_press_button(n, window, cx);
-                            cx.notify();
+                            // The row can have got another button since it was drawn.
+                            let video = app.video.as_ref();
+                            let presses = video.map(|video| video.osd_presses(&video.player.state()));
+                            if let Some(n) = presses.and_then(|all| all.iter().position(|other| *other == press)) {
+                                app.tv_select_button(n);
+                                app.tv_press_button(n, window, cx);
+                                cx.notify();
+                            }
                         }),
                     ));
                 }
+                // What an icon means, or what is chosen there.
+                let title = title.clone().zip(selected).and_then(|((title, value), at)| {
+                    let has_name = !is_cut && pieces.get(at).is_some_and(|(_, piece)| !piece.name.is_empty());
+                    (!has_name).then(|| match value {
+                        Some(value) => format!("{title}: {value}"),
+                        None => title,
+                    })
+                });
+                let title = title.map(|title| {
+                    let line = div().absolute().top_0().left_0().right_0().flex().justify_center();
+                    let line = line.text_size(u(26.)).line_height(u(36.)).text_color(app.tv.paint.ink);
+                    // The times are at both sides.
+                    let wide = (width - 2. * RIGHT - 640.).max(200.);
+                    line.child(div().max_w(u(wide)).truncate().child(title))
+                });
                 let handle = app.video.as_ref().map(|video| video.osd.row.clone());
-                div()
+                let buttons = div()
                     .id("player-buttons")
                     .size_full()
                     .p(u(SHADOW))
                     .overflow_x_scroll()
                     .track_scroll(&handle.unwrap_or_default())
                     .flex()
-                    .gap(u(16.))
-                    .children(row)
-                    .into_any_element()
+                    .gap(u(gap))
+                    .children(row);
+                div().relative().size_full().child(buttons).children(title).into_any_element()
             }
         });
         let place = div().absolute().left(u(RIGHT - SHADOW)).bottom(u(36. - SHADOW));
@@ -1545,8 +1684,7 @@ impl Desktop {
             .text_size(u(48.))
             .line_height(u(64.))
             .font_weight(FontWeight::BOLD);
-        let state = video.player.state();
-        let words = video.osd_words(&state);
+        let words = video.osd_words();
         let name = words
             .into_iter()
             .filter(|line| !line.is_empty())
@@ -1610,7 +1748,7 @@ impl Desktop {
             .absolute()
             .left(u(RIGHT))
             .top(u(COVERED[0]))
-            .w(u(line * 27.))
+            .w(u(line * 40.))
             .p(u(line * 0.8))
             .rounded(u(16.))
             .bg(paint.panel().opacity(0.9))
@@ -1711,7 +1849,43 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{LyricLine, chapter_label, delay_label, delays, moved, step, sung};
+    use super::{
+        BUTTON, DOTS, LyricLine, Menu, Piece, Press, ROW, chapter_label, delay_label, delays, fit_names, moved, step,
+        steps, sung,
+    };
+    use crate::player::MENUS;
+
+    #[test]
+    fn a_tv_has_every_menu_of_the_desktop() {
+        assert_eq!(ROW.map(Menu::kind), ["Version", "Audio", "Subtitle", "Chapters"]);
+        for menu in MENUS {
+            assert!(DOTS.iter().any(|other| other.kind() == menu), "{menu}");
+        }
+    }
+
+    #[test]
+    fn every_button_stays_when_the_row_is_full() {
+        let steps = steps(true, true, true).into_iter().map(Press::Step);
+        let presses = steps.chain(ROW.map(Press::Open)).chain([Press::Open(Menu::More)]);
+        let pieces = presses.map(|press| {
+            let has_name = ROW.iter().any(|menu| Press::Open(*menu) == press);
+            let name = if has_name { "Name" } else { "" };
+            let icon = gpui_kit::assets::IconName::Play;
+            (press, Piece::new(Some((icon, 32.)), name.into()))
+        });
+        let pieces: Vec<_> = pieces.collect();
+        let names = |width: f32| {
+            let mut pieces = pieces.clone();
+            let gap = fit_names(&mut pieces, width, |_| 100.);
+            assert_eq!(pieces.len(), 12);
+            let names = pieces.iter().filter(|(_, piece)| !piece.name.is_empty()).count();
+            (names, gap)
+        };
+        let round = BUTTON + 16.;
+        let all = 8. * round + 4. * 222.;
+        assert_eq!((names(all), names(all - 1.)), ((4, 16.), (3, 16.)));
+        assert_eq!((names(12. * round), names(11. * round)), ((0, 16.), (0, 8.)));
+    }
 
     #[test]
     fn a_held_key_gets_through_every_video() {
@@ -1756,6 +1930,14 @@ mod tests {
         assert_eq!(label(179.).unwrap(), "Chapter 3, 2 Lamps");
         assert_eq!(label(500.).unwrap(), "Part 4: Fog");
         assert_eq!(chapter_label(&chapters[1..], 10.), None);
+        // Above the seek bar.
+        let name = |position| super::chapter_name(&chapters, position);
+        assert_eq!(name(59.).unwrap(), "The Coast");
+        assert_eq!(name(179.).unwrap(), "2 Lamps");
+        assert_eq!(super::chapter_name(&chapters[1..], 10.), None);
+        // Right after a jump to a chapter the video is not always past its start.
+        let real = [(0., "One".to_owned()), (300.3003, "Two".to_owned())];
+        assert_eq!(super::chapter_name(&real, 300.3 + 0.05).unwrap(), "Two");
     }
 
     #[test]

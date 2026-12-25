@@ -71,13 +71,13 @@ pub(super) struct Season {
 }
 
 /// What a button, the choice of a track or a season shows.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Piece {
     pub(super) icon: Option<(IconName, f32)>,
     pub(super) name: String,
     progress: Option<f32>,
     note: String,
-    is_on: bool,
+    pub(super) is_on: bool,
 }
 
 impl Piece {
@@ -413,7 +413,7 @@ impl Desktop {
             .collect()
     }
 
-    /// The choices before the start, only the ones where there is something to choose.
+    /// The video, the audio track and the subtitles that will play. A list opens for each, also if it has one line.
     fn tv_tracks(&self) -> Vec<(Kind, Piece)> {
         let Some(item) = self.tv_opened().filter(|item| !item.is_folder) else {
             return Vec::new();
@@ -432,7 +432,7 @@ impl Desktop {
             is_on: false,
         };
         let mut tracks = Vec::new();
-        if item.media_sources.len() > 1 {
+        if item.media_sources.len() > 1 || source.video().is_some() {
             let format = format_label(source);
             let is_same = |other: &&jfc_core::api::MediaSource| format_label(other) == format;
             let name = if item.media_sources.iter().filter(is_same).count() > 1 {
@@ -444,7 +444,7 @@ impl Desktop {
             };
             tracks.push((Kind::Version, piece(IconName::Layers, name)));
         }
-        if streams.iter().filter(|stream| stream.kind == "Audio").count() > 1 {
+        if streams.iter().any(|stream| stream.kind == "Audio") {
             let name = find(audio).map_or_else(|| "Audio".into(), track_name);
             tracks.push((Kind::Audio, piece(IconName::AudioLines, name)));
         }
@@ -686,14 +686,19 @@ impl Desktop {
         if kind == Kind::Version {
             let open = self.opened_source(item).map(|source| &source.id);
             let sources = item.media_sources.iter().zip(version_labels(&item.media_sources));
+            let is_only = item.media_sources.len() < 2;
             let line = |(source, label): (&jfc_core::api::MediaSource, String)| {
                 let id = source.id.clone();
+                let name = (!is_only).then(|| source.name.clone());
                 Line {
-                    value: source.name.clone().into(),
+                    value: name.unwrap_or_default().into(),
                     is_checked: Some(&source.id) == open,
                     ..Line::new(&label, move |app, _, _| {
                         app.tv.list = None;
-                        app.select_version(id.clone());
+                        // A look at the only one must not reset the tracks.
+                        if !is_only {
+                            app.select_version(id.clone());
+                        }
                     })
                 }
             };
