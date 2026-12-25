@@ -264,6 +264,10 @@ pub struct Video {
     asking: bool,
     pub(super) menu: Option<&'static str>,
     fit: &'static str,
+    /// The size that mpv draws in, in pixels, while picture subtitles need the shape of the disc.
+    output: Option<Size<i32>>,
+    /// Whether the app let picture subtitles onto the black bars.
+    subtitles_on_bars: bool,
     night_mode: bool,
     sleep: Option<Sleep>,
     /// Which button of the open menu is the choice that is on.
@@ -458,6 +462,8 @@ impl Video {
             asking: false,
             menu: None,
             fit: "Auto",
+            output: None,
+            subtitles_on_bars: false,
             night_mode: false,
             sleep: None,
             chosen: Default::default(),
@@ -1010,33 +1016,26 @@ impl Video {
         if !visible {
             self.seek_hover = None;
         }
+        #[cfg(windows)]
+        let before = self.output;
+        let output = self.output_size(window, cx);
         #[cfg(target_os = "linux")]
         if let Some(gpu) = &mut self.gpu {
             if gpu.error().is_some() {
                 self.continue_in_software();
             } else {
-                let viewport = window.viewport_size();
-                let scale = window.scale_factor();
-                gpu.video.resize(
-                    (f32::from(viewport.width) * scale).round() as u32,
-                    (f32::from(viewport.height) * scale).round() as u32,
-                );
+                gpu.video.resize(output.width as u32, output.height as u32);
             }
         }
         #[cfg(not(windows))]
-        if let Some(surface) = &mut self.surface {
-            let viewport = window.viewport_size();
-            let scale = window.scale_factor();
-            if let Some((width, height, bytes)) = surface.frame(
-                (f32::from(viewport.width) * scale) as u32,
-                (f32::from(viewport.height) * scale) as u32,
-            ) && let Some(frame) = software_frame(width, height, bytes)
-            {
-                if let Some(old) = self.frame.replace(frame) {
-                    let _ = window.drop_image(old);
-                }
-                cx.notify();
+        if let Some(surface) = &mut self.surface
+            && let Some((width, height, bytes)) = surface.frame(output.width as u32, output.height as u32)
+            && let Some(frame) = software_frame(width, height, bytes)
+        {
+            if let Some(old) = self.frame.replace(frame) {
+                let _ = window.drop_image(old);
             }
+            cx.notify();
         }
         #[cfg(target_os = "android")]
         if let Some(layer) = &mut self.layer {
@@ -1083,21 +1082,25 @@ impl Video {
             let Surface { host, top, .. } = self.surface;
             if self.track.is_some() || IsIconic(top) != 0 || IsWindowVisible(top) == 0 {
                 ShowWindow(host, SW_HIDE);
-            } else {
+            } else if self.output.is_none() || before.is_some() {
+                // The first time it waits until the bars are drawn, because the desktop would show there.
                 let mut r: RECT = std::mem::zeroed();
                 let mut p = POINT { x: 0, y: 0 };
                 GetClientRect(top, &mut r);
                 ClientToScreen(top, &mut p);
+                p.x += (r.right - output.width) / 2;
+                p.y += (r.bottom - output.height) / 2;
                 let mut old: RECT = std::mem::zeroed();
                 GetWindowRect(host, &mut old);
                 if old.left != p.x
                     || old.top != p.y
-                    || old.right - old.left != r.right
-                    || old.bottom - old.top != r.bottom
+                    || old.right - old.left != output.width
+                    || old.bottom - old.top != output.height
                     || IsWindowVisible(host) == 0
                     || GetWindow(top, GW_HWNDNEXT) != host
                 {
-                    SetWindowPos(host, top, p.x, p.y, r.right, r.bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                    SetWindowPos(host, top, p.x, p.y, output.width, output.height, flags);
                 }
             }
         }
@@ -1198,6 +1201,44 @@ impl Video {
                 cx.notify();
             }
         }
+    }
+
+    /// The size that mpv draws in, in pixels. It stands in the middle of the window.
+    /// mpv squeezes picture subtitles into the video, or gives them its whole output. Many copies of a film leave out
+    /// its black bars, and then only an output with the shape of the disc puts them where they belong.
+    fn output_size(&mut self, window: &Window, cx: &mut Context<super::Desktop>) -> Size<i32> {
+        let scale = window.scale_factor();
+        let view = window
+            .viewport_size()
+            .map(|side| (f32::from(side) * scale).round() as i32);
+        let state = self.player.state();
+        let place = state.placement;
+        // The libmpv for Android does all this itself, see `android/libmpv`.
+        let has_shape = !cfg!(target_os = "android")
+            && place.keeps_shape
+            && !place.shifts.contains(&true)
+            // `panscan` can also hide a part of the bars only.
+            && [0., 1.].contains(&place.panscan)
+            && state.width > 0
+            && state.height > 0;
+        let video = state.width as f32 / state.height as f32;
+        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        let disc = now.filter(|_| has_shape).and_then(|now| disc_shape(&now, video));
+        let output = disc.map(|disc| match place.panscan > 0. {
+            true => view,
+            false => disc_area(view, video, disc),
+        });
+        if output.is_some() && place.subtitles_on_bars == Some(false) {
+            self.player.set_subtitles_on_bars(true);
+            self.subtitles_on_bars = true;
+        } else if output.is_none() && std::mem::take(&mut self.subtitles_on_bars) {
+            self.player.set_subtitles_on_bars(false);
+        }
+        if self.output != output {
+            self.output = output;
+            cx.notify();
+        }
+        output.unwrap_or(view)
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -1344,6 +1385,41 @@ fn fits_direct(now: &NowPlaying) -> bool {
     let streams = now.source.media_streams.iter();
     let mut subtitles = streams.filter(|s| s.kind == "Subtitle" && shown.contains(&s.index));
     is_better || !subtitles.any(|s| matches!(s.codec.as_str(), "ass" | "ssa"))
+}
+
+/// The width of the disc divided by its height, if picture subtitles are on and the `video` has another shape.
+fn disc_shape(now: &NowPlaying, video: f32) -> Option<f32> {
+    let mut streams = now.source.media_streams.iter();
+    let subtitle = streams.find(|s| s.kind == "Subtitle" && s.index == now.subtitle_stream_index)?;
+    let video_size = now.source.video().map(|video| (video.width, video.height));
+    let is_whole = subtitle.width.is_some() && video_size == Some((subtitle.width, subtitle.height));
+    if subtitle.is_text_subtitle_stream || is_whole || !now.has_subtitle(subtitle.index) {
+        return None;
+    }
+    let disc = match (subtitle.width, subtitle.height) {
+        (Some(width), Some(height)) if width > 720 && height > 0 => width as f32 / height as f32,
+        // The pixels of SD discs are not square, and the subtitles do not say it.
+        _ if video > 1.5 => 16. / 9.,
+        _ => 4. / 3.,
+    };
+    ((video / disc - 1.).abs() > 0.01).then_some(disc)
+}
+
+/// The part of `view` that the `disc` takes when the video is as large as possible.
+fn disc_area(view: Size<i32>, video: f32, disc: f32) -> Size<i32> {
+    let (width, height) = (view.width as f32, view.height as f32);
+    let shown = size(width.min(height * video), height.min(width / video));
+    // An odd rest would put the picture between two pixels.
+    let even = |side: f32, whole: i32| {
+        let side = side.round() as i32;
+        side + (whole - side) % 2
+    };
+    // mpv rounds the size of the video, so without some room it could lose a row.
+    let least = size((shown.width + 2. * video).min(width), (shown.height + 2.).min(height));
+    size(
+        even((shown.height * disc).clamp(least.width, width), view.width),
+        even((shown.width / disc).clamp(least.height, height), view.height),
+    )
 }
 
 /// Picture subtitles and where they stand on the screen, in its pixels.
@@ -2054,6 +2130,21 @@ impl Video {
                         .object_fit(ObjectFit::Contain),
                 )
             });
+        }
+        #[cfg(windows)]
+        if let Some(output) = self.output {
+            // mpv has its own window behind this one, and nothing else is behind the bars.
+            let scale = window.scale_factor();
+            let view_size = window.viewport_size();
+            view = view.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .border_x((view_size.width - px(output.width as f32 / scale)) / 2.)
+                    .border_y((view_size.height - px(output.height as f32 / scale)) / 2.)
+                    .border_color(black()),
+            );
         }
         #[cfg(target_os = "android")]
         if self.layer.is_some() {
@@ -2807,8 +2898,8 @@ impl Video {
 #[cfg(test)]
 mod tests {
     use super::{
-        ANSWER_LIFETIME, Arc, Instant, NO_SUBTITLE, NowPlaying, ServerStats, Value, fits_direct, json, playback_stats,
-        without_opacity,
+        ANSWER_LIFETIME, Arc, Instant, NO_SUBTITLE, NowPlaying, ServerStats, Value, disc_area, disc_shape, fits_direct,
+        json, playback_stats, size, without_opacity,
     };
 
     #[test]
@@ -2846,6 +2937,77 @@ mod tests {
         assert!(!is_direct(small, "ass", true));
         assert!(is_direct(large, "ass", true));
         assert!(is_direct(hdr, "ass", true));
+    }
+
+    #[test]
+    fn picture_subtitles_know_the_shape_of_the_disc() {
+        let shape_of = |video: f32, subtitle: Value, transcoding: Value| {
+            let now = NowPlaying {
+                entry_id: 1,
+                sync_entry: None,
+                quality: None,
+                item: Default::default(),
+                source: serde_json::from_value(json!({
+                    "MediaStreams": [{"Type": "Video", "Width": 1440, "Height": 1080}, subtitle],
+                    "TranscodingUrl": transcoding,
+                }))
+                .unwrap(),
+                method: jfc_core::api::PlayMethod::DirectPlay,
+                play_session_id: String::new(),
+                audio_stream_index: None,
+                subtitle_stream_index: 2,
+                second_subtitle_index: NO_SUBTITLE,
+                external_subtitles: Vec::new(),
+                fell_back: false,
+            };
+            disc_shape(&now, video)
+        };
+        let shape = |video: f32, subtitle: Value| shape_of(video, subtitle, Value::Null);
+        let picture =
+            |width: i32, height: i32| json!({"Type": "Subtitle", "Index": 2, "Width": width, "Height": height});
+        let wide = Some(16. / 9.);
+        assert_eq!(shape(2.4, picture(1920, 1080)), wide);
+        assert_eq!(shape(2.4, picture(720, 480)), wide);
+        assert_eq!(shape(2.4, json!({"Type": "Subtitle", "Index": 2})), wide);
+        assert_eq!(shape(4. / 3., picture(1920, 1080)), wide);
+        assert_eq!(shape(1.2, picture(720, 576)), Some(4. / 3.));
+        // Nothing was cut off.
+        assert_eq!(shape(16. / 9., picture(1920, 1080)), None);
+        assert_eq!(shape(1920. / 1072., picture(1920, 1080)), None);
+        assert_eq!(shape(4. / 3., picture(720, 576)), None);
+        assert_eq!(shape(2.4, picture(1920, 800)), None);
+        // The pixels of the video are not square, and those of the subtitles are the same.
+        assert_eq!(shape(16. / 9., picture(1440, 1080)), None);
+        // Other subtitles, and none.
+        assert_eq!(
+            shape(
+                2.4,
+                json!({"Type": "Subtitle", "Index": 2, "IsTextSubtitleStream": true})
+            ),
+            None
+        );
+        assert_eq!(shape(2.4, json!({"Type": "Subtitle", "Index": 3})), None);
+        // The server has drawn it into the video.
+        assert_eq!(shape_of(2.4, picture(1920, 1080), json!("/videos/1/main.m3u8")), None);
+    }
+
+    #[test]
+    fn the_output_has_the_shape_of_the_disc() {
+        let area = |width: i32, height: i32, video: f32| {
+            let area = disc_area(size(width, height), video, 16. / 9.);
+            assert_eq!([(width - area.width) % 2, (height - area.height) % 2], [0, 0]);
+            (area.width, area.height)
+        };
+        assert_eq!(area(1920, 1080, 2.4), (1920, 1080));
+        assert_eq!(area(1920, 1440, 2.4), (1920, 1080));
+        assert_eq!(area(1984, 1421, 2.4), (1984, 1117));
+        // The bars of the window are smaller than those of the disc.
+        assert_eq!(area(1920, 1000, 2.4), (1920, 1000));
+        assert_eq!(area(3440, 1000, 2.4), (2406, 1000));
+        // The bars were at the sides.
+        assert_eq!(area(1920, 1080, 4. / 3.), (1920, 1080));
+        assert_eq!(area(2560, 1080, 4. / 3.), (1920, 1080));
+        assert_eq!(area(1600, 1200, 4. / 3.), (1600, 1200));
     }
 
     #[test]

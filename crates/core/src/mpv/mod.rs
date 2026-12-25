@@ -49,6 +49,22 @@ const OBSERVED: &[(&str, i32)] = &[
     ("chapter", ffi::FORMAT_INT64),
     ("dwidth", ffi::FORMAT_INT64),
     ("dheight", ffi::FORMAT_INT64),
+    ("keepaspect", ffi::FORMAT_FLAG),
+    ("panscan", ffi::FORMAT_DOUBLE),
+    ("video-zoom", ffi::FORMAT_DOUBLE),
+    ("video-pan-x", ffi::FORMAT_DOUBLE),
+    ("video-pan-y", ffi::FORMAT_DOUBLE),
+    ("video-align-x", ffi::FORMAT_DOUBLE),
+    ("video-align-y", ffi::FORMAT_DOUBLE),
+    ("video-rotate", ffi::FORMAT_INT64),
+    ("video-scale-x", ffi::FORMAT_DOUBLE),
+    ("video-scale-y", ffi::FORMAT_DOUBLE),
+    ("video-margin-ratio-left", ffi::FORMAT_DOUBLE),
+    ("video-margin-ratio-right", ffi::FORMAT_DOUBLE),
+    ("video-margin-ratio-top", ffi::FORMAT_DOUBLE),
+    ("video-margin-ratio-bottom", ffi::FORMAT_DOUBLE),
+    ("video-unscaled", ffi::FORMAT_STRING),
+    ("stretch-image-subs-to-screen", ffi::FORMAT_FLAG),
     ("container-fps", ffi::FORMAT_DOUBLE),
     ("video-bitrate", ffi::FORMAT_DOUBLE),
     ("audio-bitrate", ffi::FORMAT_DOUBLE),
@@ -66,6 +82,23 @@ const OBSERVED: &[(&str, i32)] = &[
     ("sub-start", ffi::FORMAT_DOUBLE),
     #[cfg(target_os = "android")]
     ("secondary-sub-start", ffi::FORMAT_DOUBLE),
+];
+
+/// These move the video away from the middle or change its size, unless they have this value.
+const SHIFTS: [(&str, f64); 13] = [
+    ("video-zoom", 0.),
+    ("video-pan-x", 0.),
+    ("video-pan-y", 0.),
+    ("video-align-x", 0.),
+    ("video-align-y", 0.),
+    ("video-rotate", 0.),
+    ("video-scale-x", 1.),
+    ("video-scale-y", 1.),
+    ("video-margin-ratio-left", 0.),
+    ("video-margin-ratio-right", 0.),
+    ("video-margin-ratio-top", 0.),
+    ("video-margin-ratio-bottom", 0.),
+    ("video-unscaled", 0.),
 ];
 
 pub const PLUGIN_WRITABLE: &[&str] = &[
@@ -346,6 +379,16 @@ pub struct PlayerChapter {
     pub time: f64,
 }
 
+/// Where mpv puts the video and picture subtitles. The menu, a plugin or mpv.conf can change it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Placement {
+    pub keeps_shape: bool,
+    pub panscan: f64,
+    pub shifts: [bool; SHIFTS.len()],
+    /// Whether picture subtitles take the whole output instead of the video.
+    pub subtitles_on_bars: Option<bool>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     pub id: u64,
@@ -368,6 +411,7 @@ pub struct State {
     pub chapter: Option<i64>,
     pub width: i64,
     pub height: i64,
+    pub placement: Placement,
     pub fps: Option<f64>,
     pub video_bitrate: Option<f64>,
     pub audio_bitrate: Option<f64>,
@@ -754,6 +798,7 @@ impl Player {
                 rate: state.rate,
                 width: state.width,
                 height: state.height,
+                placement: state.placement,
                 video_output: state.video_output.clone(),
                 ..Default::default()
             };
@@ -799,8 +844,10 @@ impl Player {
         lock(&shared.skipper).reset();
         shared.update(|state| {
             let (paused, volume, muted, rate) = (state.paused, state.volume, state.muted, state.rate);
+            let placement = state.placement;
             *state = State {
                 id,
+                placement,
                 paused,
                 volume,
                 muted,
@@ -860,6 +907,11 @@ impl Player {
     pub fn set_fit(&self, stretch: bool, crop: bool) {
         self.inner.core.set("keepaspect", &json!(!stretch));
         self.inner.core.set("panscan", &json!(if crop { 1.0 } else { 0.0 }));
+    }
+
+    /// Whether picture subtitles take the whole output instead of the video.
+    pub fn set_subtitles_on_bars(&self, wanted: bool) {
+        self.inner.core.set("stretch-image-subs-to-screen", &json!(wanted));
     }
 
     pub fn select_audio(&self, track: TrackChoice) {
@@ -1165,6 +1217,18 @@ impl EventLoop {
             "current-vo" => shared.update(|state| state.video_output = value.as_str().map(str::to_owned)),
             "dwidth" => shared.update(|state| state.width = integer.unwrap_or_default()),
             "dheight" => shared.update(|state| state.height = integer.unwrap_or_default()),
+            "keepaspect" => shared.update(|state| state.placement.keeps_shape = flag),
+            "panscan" => shared.update(|state| state.placement.panscan = number.unwrap_or_default()),
+            "stretch-image-subs-to-screen" => {
+                shared.update(|state| state.placement.subtitles_on_bars = value.as_bool());
+            }
+            _ if let Some(at) = SHIFTS.iter().position(|(shift, _)| *shift == name) => {
+                let is_shifted = match value.as_str() {
+                    Some(text) => text != "no",
+                    None => number.is_some_and(|number| number != SHIFTS[at].1),
+                };
+                shared.update(|state| state.placement.shifts[at] = is_shifted);
+            }
             "sub-start" | "secondary-sub-start" => {
                 if let Some(area) = *lock(&shared.subtitle_area) {
                     let track = usize::from(name == "secondary-sub-start");

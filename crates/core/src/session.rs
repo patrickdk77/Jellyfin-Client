@@ -205,10 +205,13 @@ impl NowPlaying {
     pub fn second_subtitles(&self) -> impl Iterator<Item = &MediaStream> {
         let streams = self.source.media_streams.iter().filter(|s| s.kind == "Subtitle");
         streams.filter(|s| {
-            s.is_text_subtitle_stream
-                && s.index != self.subtitle_stream_index
-                && (self.source.is_direct() || self.external_subtitles.iter().any(|file| file.index == s.index))
+            s.is_text_subtitle_stream && s.index != self.subtitle_stream_index && self.has_subtitle(s.index)
         })
+    }
+
+    /// Whether mpv gets this subtitle. The server draws the others into the video.
+    pub fn has_subtitle(&self, index: i32) -> bool {
+        self.source.is_direct() || self.external_subtitles.iter().any(|file| file.index == index)
     }
 }
 
