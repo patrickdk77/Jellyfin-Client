@@ -266,6 +266,8 @@ pub struct Video {
     fit: &'static str,
     night_mode: bool,
     sleep: Option<Sleep>,
+    /// Which button of the open menu is the choice that is on.
+    pub(super) chosen: Cell<usize>,
     started: Option<Arc<NowPlaying>>,
     change: Option<Event>,
     progress: Option<Instant>,
@@ -284,6 +286,10 @@ pub struct Video {
 
 impl Video {
     pub fn new(window: &Window, store: Store, cx: &mut Context<super::Desktop>) -> Result<Self, String> {
+        if super::is_tv() {
+            // Only the TV itself changes the volume there.
+            store.update(|s| s.playback.volume = 100.);
+        }
         let options = PlayerOptions::from_settings(&store.get().playback, store.dir());
         #[cfg(windows)]
         let (surface, player) = {
@@ -454,6 +460,7 @@ impl Video {
             fit: "Auto",
             night_mode: false,
             sleep: None,
+            chosen: Default::default(),
             started: None,
             change: None,
             progress: None,
@@ -1712,7 +1719,8 @@ impl Video {
         div()
             .id(key)
             .size_10()
-            .flex_shrink_0()
+            // On a TV the row never wraps, the buttons move closer together instead.
+            .when(!super::is_tv(), |d| d.flex_shrink_0())
             .rounded_full()
             .flex()
             .items_center()
@@ -1738,6 +1746,11 @@ impl Video {
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(video) = this.video.as_mut() {
                     video.key(key, window);
+                    if super::is_tv() && video.menu.is_some() {
+                        cx.on_next_frame(window, |_, window, cx| {
+                            cx.on_next_frame(window, |app, window, cx| app.aim_at_choice(window, cx));
+                        });
+                    }
                     cx.notify();
                 }
             }))
@@ -2295,17 +2308,19 @@ impl Video {
                 .and_then(|stats| stats.transcoding(now.as_ref()?));
             let lines = playback_stats(&state, now.as_deref(), transcoding);
             let hidden = super::margin(px(0.), super::TV_END);
+            let rem = window.rem_size();
+            let space = (window.viewport_size().height - rem * 10. - hidden * 2.).max(px(80.));
+            // A remote cannot scroll here, so on a TV the lines are as high as the space allows.
+            let line = super::is_tv().then(|| (space / (lines.len() as f32 + 4.)).min(rem * 1.2));
             let mut panel = div()
                 .id("playback-stats")
                 .absolute()
                 .right_4()
                 .top(rems(4.5))
-                .when(super::is_tv(), |d| {
-                    d.right(px(super::TV_SIDE)).top(window.rem_size() * 4.5 + hidden)
-                })
+                .when(super::is_tv(), |d| d.right(px(super::TV_SIDE)).top(rem * 4.5 + hidden))
                 .w(rems(34.))
                 .max_w_full()
-                .max_h((window.viewport_size().height - window.rem_size() * 10. - hidden * 2.).max(px(80.)))
+                .max_h(space)
                 .overflow_y_scroll()
                 .occlude()
                 .rounded_lg()
@@ -2314,13 +2329,20 @@ impl Video {
                 .flex()
                 .flex_col()
                 .gap_1()
+                .when_some(line, |d, line| {
+                    let d = d.w(line * 30.).p(line * 0.75).gap_0();
+                    d.text_size(line * 0.75).line_height(line)
+                })
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Stats for Nerds"))
-                        .child(self.button("i", IconName::Close, "Close stats", cx)),
+                        // On a TV the button above the panel closes it.
+                        .when(line.is_none(), |d| {
+                            d.child(self.button("i", IconName::Close, "Close stats", cx))
+                        }),
                 );
             for (label, value) in lines {
                 if value.is_empty() {
@@ -2339,7 +2361,13 @@ impl Video {
                         .flex_shrink_0()
                         .justify_between()
                         .gap_2()
-                        .child(div().w(rems(8.)).flex_shrink_0().opacity(0.72).child(label))
+                        .child(
+                            div()
+                                .w(line.map_or(rem * 8., |line| line * 7.))
+                                .flex_shrink_0()
+                                .opacity(0.72)
+                                .child(label),
+                        )
                         .child(div().flex_1().min_w_0().child(value)),
                 );
             }
@@ -2348,6 +2376,8 @@ impl Video {
         if !self.controls_visible {
             return view.into_any_element();
         }
+        // On a TV a menu lies over the bars at the right side.
+        let mut side = None;
         if let Some(kind) = self.menu
             && let Some(now) = &now
         {
@@ -2472,15 +2502,22 @@ impl Video {
                 .id(SharedString::from(format!("player-{kind}")))
                 .w(rems(21.875))
                 .max_w_full()
-                .max_h(rems(15.625))
                 .overflow_y_scroll()
-                .p_2()
-                .rounded_lg()
-                .bg(rgba(0x0c1017f5));
+                .map(|d| {
+                    if super::is_tv() {
+                        d.flex_1().min_h_0()
+                    } else {
+                        d.max_h(rems(15.625)).p_2().rounded_lg().bg(rgba(0x0c1017f5))
+                    }
+                });
+            let has_delay = kind == "Audio" || (kind == "Subtitle" && now.subtitle_stream_index != NO_SUBTITLE);
+            let is_on = |(choice, _, is_on): &(Choice, String, bool)| *is_on && !matches!(choice, Choice::NightMode);
+            let chosen = choices.iter().position(is_on).unwrap_or(0);
+            self.chosen.set(chosen + if has_delay { 3 } else { 0 });
             if choices.is_empty() {
                 menu = menu.child(format!("No {} available", kind.to_lowercase()));
             }
-            if kind == "Audio" || (kind == "Subtitle" && now.subtitle_stream_index != NO_SUBTITLE) {
+            if has_delay {
                 let delay = if kind == "Audio" {
                     state.audio_delay
                 } else {
@@ -2597,14 +2634,37 @@ impl Video {
                         })),
                 );
             }
-            view = view.child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .px_4()
-                    .when(super::is_tv(), |d| d.px(px(super::TV_SIDE)))
-                    .child(menu),
-            );
+            view = if super::is_tv() {
+                let title = match kind {
+                    "Subtitle" => "Subtitles",
+                    "Speed" => "Playback speed",
+                    "Queue" => "Play queue",
+                    "Sleep" => "Sleep timer",
+                    "Aspect" => "Aspect ratio",
+                    kind => kind,
+                };
+                side = Some(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .h_full()
+                        .max_w_full()
+                        .occlude()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .pl_4()
+                        .pr(px(super::TV_SIDE))
+                        .py(px(super::TV_END))
+                        .bg(rgba(0x0c1017f5))
+                        .child(div().px_3().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(menu),
+                );
+                view
+            } else {
+                view.child(div().flex().justify_end().px_4().child(menu))
+            };
         }
         let total = state.duration.unwrap_or_default();
         let video = now
@@ -2634,7 +2694,7 @@ impl Video {
         };
         let row = div()
             .flex()
-            .flex_wrap()
+            .when(!super::is_tv(), |d| d.flex_wrap())
             .items_center()
             .px_3()
             .pb_3()
@@ -2665,11 +2725,11 @@ impl Video {
                 d.child(self.button("pageup", IconName::ChevronLast, "Next chapter", cx))
             })
             .child(self.button("next", IconName::SkipForward, "Next", cx))
-            .child(
-                div()
-                    .px_2()
-                    .child(format!("{} / {}", timestamp(state.position), timestamp(total))),
-            )
+            .child(div().px_2().when(super::is_tv(), |d| d.flex_shrink_0()).child(format!(
+                "{} / {}",
+                timestamp(state.position),
+                timestamp(total)
+            )))
             .child(div().flex_1())
             .child(self.button(
                 "m",
@@ -2681,12 +2741,15 @@ impl Video {
                 if state.muted { "Unmute" } else { "Mute" },
                 cx,
             ))
-            .child(
-                div()
-                    .w_24()
-                    .child(Slider::new(&self.volume).accessibility_label("Volume")),
-            )
-            .child(div().w_12().text_center().child(format!("{:.0}%", state.volume)))
+            // The remote of a TV has its own keys for the volume.
+            .when(!super::is_tv(), |d| {
+                d.child(
+                    div()
+                        .w_24()
+                        .child(Slider::new(&self.volume).accessibility_label("Volume")),
+                )
+                .child(div().w_12().text_center().child(format!("{:.0}%", state.volume)))
+            })
             .when(self.sync.is_none(), |d| {
                 d.child(self.button("Speed", IconName::Gauge, "Playback speed", cx))
             })
@@ -2694,7 +2757,9 @@ impl Video {
                 let label = format!("Last channel: {}", channel.name);
                 self.button("backspace", IconName::Undo2, label, cx)
             }))
-            .child(self.button("Chapters", IconName::BookOpen, "Chapters", cx))
+            .when(has_chapters, |d| {
+                d.child(self.button("Chapters", IconName::BookOpen, "Chapters", cx))
+            })
             .when(self.sync.is_none(), |d| {
                 d.child(self.button("Queue", IconName::ListVideo, "Play queue", cx))
                     .child(self.button("Sleep", IconName::Moon, sleep, cx))
@@ -2734,6 +2799,7 @@ impl Video {
                 "videoOsdBottom",
             ),
         )
+        .children(side)
         .into_any_element()
     }
 }

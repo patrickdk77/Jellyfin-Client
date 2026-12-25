@@ -222,6 +222,7 @@ impl Desktop {
             .filter(|t| self.steering() && (!in_menu || t.scroller.is_some()));
         let target = match current {
             Some(current) => next(&stops, &current, key),
+            None if in_menu && is_tv() => return self.aim_at_choice(window, cx),
             None => {
                 let from = if self.photos.is_some() || self.reader.is_some() {
                     point(view.width / 2., px(0.))
@@ -246,6 +247,21 @@ impl Desktop {
             self.point_at(position, window, cx);
         }
         cx.notify();
+    }
+
+    /// Selects the choice that is on in the menu of the player.
+    pub(super) fn aim_at_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(video) = self.video.as_ref().filter(|video| video.menu.is_some()) else {
+            return;
+        };
+        let mut stops = stops(window.click_targets(None), window.viewport_size());
+        stops.retain(|t| t.scroller.is_some());
+        let Some(target) = stops.get(video.chosen.get()).or(stops.last()) else {
+            return;
+        };
+        let position = reveal(target, window);
+        self.steer = true;
+        self.point_at(position, window, cx);
     }
 
     fn point_at(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
