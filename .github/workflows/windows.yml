@@ -98,7 +98,9 @@ jobs:
       - uses: actions/cache@v6
         id: libmpv
         with:
-          path: android/build/native/*/libmpv.so
+          path: |
+            android/build/native/*/libmpv.so
+            android/build/native/*/libavfilter.so
           key: libmpv-${{ matrix.arch }}-${{ hashFiles('android/libmpv/*') }}
       - name: Build libmpv
         if: steps.libmpv.outputs.cache-hit != 'true'
@@ -122,10 +124,11 @@ jobs:
           bash android/gradlew -p android assembleRelease ${{ matrix.abis }}
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs android/build/outputs/apk/release/*.apk |
             grep -Fx "Signer #1 certificate SHA-256 digest: 563dc6069fa69ba47d97b3ab4489d1999e63ce59c80bc517d61ed02a139ca269"
-      - name: Check that the APK has this libmpv
+      - name: Check that the APK has these libraries
         run: |
           for library in ${{ matrix.libraries }}; do
             unzip -p android/build/outputs/apk/*/*.apk "lib/$library/libmpv.so" | grep -ac sub-image
+            unzip -p android/build/outputs/apk/*/*.apk "lib/$library/libavfilter.so" | grep -ac acompressor
           done
       - uses: actions/upload-artifact@v7
         with:
