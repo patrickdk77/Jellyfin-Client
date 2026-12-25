@@ -95,10 +95,9 @@ fn answer(line: &str, text: &str) -> String {
     } else if line.contains("/MediaSegments/") {
         json!({ "Items": [{ "Type": "Intro", "StartTicks": 0, "EndTicks": 300_000_000 }] })
     } else if line.contains("/Episodes") {
-        json!({ "Items": [
-            { "Id": "e0" }, { "Id": "e1" }, { "Id": "gone", "LocationType": "Virtual" },
-            { "Id": "e2", "Type": "Episode", "MediaType": "Video", "SeriesId": "show" }
-        ] })
+        let here = |id| json!({ "Id": id, "Type": "Episode", "MediaType": "Video", "SeriesId": "show" });
+        let gone = json!({ "Id": "gone", "LocationType": "Virtual" });
+        json!({ "Items": [here("e0"), here("e1"), gone, here("e2")] })
     } else {
         return reply("200 OK", "");
     };
@@ -307,7 +306,7 @@ fn restart_keeps_the_position_the_pause_and_the_source() {
 fn reports_and_continues_with_the_next_episode() {
     let s = setup();
     s.session.play(vec![episode("e1")], 0, PlayOptions::default());
-    until("next episode", || s.session.queue().entries().len() == 2);
+    until("both neighbors", || s.session.queue().entries().len() == 3);
     until("segments", || s.player.segments.lock().unwrap().len() == 1);
     let extra = Segment {
         start: 50.0,
@@ -338,6 +337,73 @@ fn reports_and_continues_with_the_next_episode() {
     assert!(s.events.iter().any(|event| matches!(event, SessionEvent::Stopped)));
     assert_eq!(s.loads(), 2);
     assert!(s.session.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+fn an_episode_has_the_one_before_and_after() {
+    let s = setup();
+    let names = || {
+        let queue = s.session.queue();
+        let entries = queue.entries();
+        let names: Vec<_> = entries.iter().map(|entry| entry.item.id.as_str()).collect();
+        names.join(" ")
+    };
+    s.session.play(vec![episode("e2")], 0, PlayOptions::default());
+    until("the one before the last", || names() == "e1 e2");
+    s.session.previous();
+    until("previous", || s.loads() == 2);
+    assert_eq!(s.session.queue().current().unwrap().item.id, "e1");
+    until("one more", || names() == "e0 e1 e2");
+    s.session.next();
+    until("next", || s.loads() == 3);
+    assert_eq!(s.session.queue().current().unwrap().item.id, "e2");
+
+    // The one before is in the queue already, but later.
+    s.session.play(
+        vec![episode("e1"), episode("e2"), episode("e0")],
+        0,
+        PlayOptions::default(),
+    );
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(names(), "e1 e2 e0");
+
+    // A list that goes on with something else keeps its beginning.
+    let asked = s.sent("/Episodes").len();
+    s.session
+        .play(vec![episode("e1"), episode("other")], 0, PlayOptions::default());
+    until("asked", || s.sent("/Episodes").len() > asked);
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(names(), "e1 other");
+}
+
+#[test]
+fn specials_do_not_come_before_the_first_season() {
+    let episode = |id: &str, season: i32, here: bool| -> Item {
+        let place = if here { "FileSystem" } else { "Virtual" };
+        serde_json::from_value(json!({ "Id": id, "ParentIndexNumber": season, "LocationType": place })).unwrap()
+    };
+    // The server can also put a special between the episodes of a season.
+    let all = [
+        ("s1", 0, true),
+        ("s2", 0, true),
+        ("a", 1, true),
+        ("gone", 1, false),
+        ("x", 0, true),
+        ("b", 1, true),
+    ];
+    let around = |id: &str| {
+        let list = all.map(|(id, season, here)| episode(id, season, here)).into();
+        let (previous, next) = neighbors(list, id);
+        [previous, next]
+            .map(|item| item.map_or("-".to_owned(), |item| item.id.clone()))
+            .join(" ")
+    };
+    assert_eq!(around("a"), "- x");
+    assert_eq!(around("x"), "a b");
+    assert_eq!(around("b"), "x -");
+    assert_eq!(around("s2"), "s1 a");
+    assert_eq!(around("s1"), "- s2");
+    assert_eq!(around("nobody"), "- -");
 }
 
 #[test]

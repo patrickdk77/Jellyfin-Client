@@ -75,6 +75,27 @@ impl Queue {
         self.insert(items, false);
     }
 
+    /// What was before the current item, in the order of the queue.
+    pub fn before(&self) -> impl Iterator<Item = &Entry> {
+        let before = self.order.iter().take(self.place().unwrap_or_default());
+        before.filter_map(|id| self.entries.iter().find(|entry| entry.id == *id))
+    }
+
+    pub fn has_item(&self, id: &str) -> bool {
+        self.entries.iter().any(|entry| entry.item.id == id)
+    }
+
+    /// Puts an item right before the current one.
+    pub fn insert_before(&mut self, item: Item) {
+        let made = self.make(vec![item]);
+        let at = self.place().unwrap_or_default();
+        let entry_at = self.entries.iter().position(|entry| Some(entry.id) == self.current);
+        let entry_at = entry_at.unwrap_or_default();
+        self.order.splice(at..at, made.iter().map(|entry| entry.id));
+        self.entries.splice(entry_at..entry_at, made);
+        self.current = self.current.or(self.order.first().copied());
+    }
+
     fn insert(&mut self, items: Vec<Item>, after_current: bool) {
         let made = self.make(items);
         let ids: Vec<_> = made.iter().map(|entry| entry.id).collect();
@@ -295,5 +316,9 @@ mod tests {
         q.remove(ids[5]);
         assert_eq!(name(q.current()), "c");
         assert_eq!(name(q.peek_next()), "none");
+        q.insert_before(items("w").remove(0));
+        assert_eq!((names(&q).as_str(), name(q.current())), ("xybwc", "c"));
+        assert_eq!(q.before().count(), 4);
+        assert!(q.has_item("w") && !q.has_item("a"));
     }
 }

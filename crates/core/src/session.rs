@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -248,8 +248,16 @@ enum Command {
 }
 
 enum Extra {
-    Segments { id: u64, segments: Vec<Segment> },
-    NextEpisode { id: u64, item: Box<Item> },
+    Segments {
+        id: u64,
+        segments: Vec<Segment>,
+    },
+    /// The episodes before and after the one that plays.
+    Neighbors {
+        id: u64,
+        previous: Option<Box<Item>>,
+        next: Option<Box<Item>>,
+    },
 }
 
 enum Message {
@@ -333,6 +341,7 @@ impl PlaybackSession {
             last: last.clone(),
             quality: None,
             picked: BTreeMap::new(),
+            intros: HashSet::new(),
             second_shown: false,
             next: None,
             next_report: Instant::now(),
@@ -520,9 +529,26 @@ struct Worker {
     last: Arc<LastPlayed>,
     quality: Option<Quality>,
     picked: BTreeMap<String, String>,
+    /// What cinema mode has put before the item that was started.
+    intros: HashSet<String>,
     second_shown: bool,
     next: Option<Next>,
     next_report: Instant,
+}
+
+/// The episodes before and after one in the list of the server, without those that have no file.
+fn neighbors(mut episodes: Vec<Item>, id: &str) -> (Option<Item>, Option<Item>) {
+    let is_here = |episode: &Item| episode.location_type.as_deref() != Some("Virtual");
+    let Some(at) = episodes.iter().position(|episode| episode.id == id) else {
+        return (None, None);
+    };
+    let next = episodes.split_off(at + 1).into_iter().find(is_here);
+    // The list starts with the specials. They do not come before the first season.
+    let first = episodes
+        .iter()
+        .position(|episode| episode.parent_index_number != Some(0));
+    let previous = episodes.drain(first.unwrap_or(0)..at).rfind(is_here);
+    (previous, next)
 }
 
 impl Worker {
@@ -559,6 +585,7 @@ impl Worker {
                 index,
                 mut options,
             } => {
+                self.intros.clear();
                 let picked = items.get(index).zip(options.media_source_id.take());
                 self.picked = picked.map(|(item, id)| (item.id.clone(), id)).into_iter().collect();
                 if let Some((item, subtitle)) = items.get(index).zip(options.subtitle_stream_index) {
@@ -573,6 +600,7 @@ impl Worker {
                     && self.store.get().playback.cinema_mode
                 {
                     let intros = self.client.intros(&first.id).unwrap_or_default();
+                    self.intros.extend(intros.iter().map(|intro| intro.id.clone()));
                     items.splice(index..index, intros);
                 }
                 self.shared.queue(|queue| queue.set(items, index));
@@ -768,13 +796,24 @@ impl Worker {
                 current.server_segments = segments;
                 self.send_segments();
             }
-            Extra::NextEpisode { id, item } if id == current.id => {
+            Extra::Neighbors { id, previous, next } if id == current.id => {
+                let intros = &self.intros;
                 let added = self.shared.queue(|queue| {
-                    let wanted = queue.peek_next().is_none() && queue.repeat == Repeat::Off;
-                    if wanted {
-                        queue.append(vec![*item]);
+                    if queue.repeat != Repeat::Off {
+                        return false;
                     }
-                    wanted
+                    let after = queue.peek_next().map(|entry| entry.item.id.clone());
+                    // A playlist that goes on with something else keeps its beginning.
+                    let is_series = after.is_none() || after == next.as_ref().map(|item| item.id.clone());
+                    let is_first = queue.before().all(|entry| intros.contains(&entry.item.id));
+                    let previous = previous.filter(|item| is_series && is_first && !queue.has_item(&item.id));
+                    let next = next.filter(|_| after.is_none());
+                    let added = previous.is_some() || next.is_some();
+                    if let Some(item) = previous {
+                        queue.insert_before(*item);
+                    }
+                    queue.append(next.map(|item| *item).into_iter().collect());
+                    added
                 });
                 if added {
                     self.shared.emit(&SessionEvent::QueueChanged);
@@ -1096,24 +1135,24 @@ impl Worker {
         }
         let modes = self.store.get().playback.skip.clone();
         let (client, extras) = (self.client.clone(), self.extras.0.clone());
-        let last = self.shared.queue(|queue| queue.peek_next().is_none());
+        let intros = &self.intros;
+        let is_edge = self.shared.queue(|queue| {
+            let is_first = queue.before().all(|entry| intros.contains(&entry.item.id));
+            queue.peek_next().is_none() || is_first
+        });
         thread::spawn(move || {
             if item.media_type == "Video" && modes.values().any(|mode| *mode != SkipMode::Off) {
                 let segments = skip::from_server(&client.segments(&item.id).unwrap_or_default(), &modes);
                 let _ = extras.send(Extra::Segments { id, segments });
             }
-            if let Some(series) = item.series_id.as_deref().filter(|_| last && item.kind == "Episode") {
+            if let Some(series) = item.series_id.as_deref().filter(|_| is_edge && item.kind == "Episode") {
                 let episodes = client.episodes(series, None).unwrap_or_default();
-                let after = episodes.into_iter().skip_while(|episode| episode.id != item.id).skip(1);
-                let next = after
-                    .into_iter()
-                    .find(|episode| episode.location_type.as_deref() != Some("Virtual"));
-                if let Some(next) = next {
-                    let _ = extras.send(Extra::NextEpisode {
-                        id,
-                        item: Box::new(next),
-                    });
-                }
+                let (previous, next) = neighbors(episodes, &item.id);
+                let _ = extras.send(Extra::Neighbors {
+                    id,
+                    previous: previous.map(Box::new),
+                    next: next.map(Box::new),
+                });
             }
         });
     }
