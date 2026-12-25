@@ -1453,6 +1453,82 @@ impl Desktop {
             None => page,
         }
     }
+    /// Opens what is behind a card.
+    pub(super) fn open_card(&mut self, row: usize, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((name, items)) = self.content.rows.get(row) else {
+            return;
+        };
+        let Some(item) = items.get(n) else { return };
+        let is_home = self.page == Page::Home;
+        let is_library = is_home && row == 0;
+        let is_live = self.page == Page::LiveTv || (is_home && name == "On Now");
+        let (id, title) = (item.id.clone(), item.name.clone());
+        let facet = match item.kind.as_str() {
+            "Genre" | "MusicGenre" => Some(0),
+            "Studio" => Some(4),
+            _ => None,
+        };
+        if !self.selected_items.is_empty() && !is_library {
+            self.toggle_item(Some((row, n)), cx);
+        } else if is_live {
+            let channel = item.clone();
+            self.play_queue(vec![channel], Default::default(), window, cx);
+        } else if is_library {
+            let options = browse::LibraryOptions {
+                kind: item.collection_type.clone().unwrap_or_default(),
+                ..Default::default()
+            };
+            self.go(Page::Library(id, title, options), cx)
+        } else if let Some(facet) = facet
+            && let Page::Library(id, name, options) = &self.page
+        {
+            let mut options = browse::LibraryOptions {
+                kind: options.kind.clone(),
+                opened: Some(facet),
+                ..Default::default()
+            };
+            options.facets[facet] = title;
+            self.go(Page::Library(id.clone(), name.clone(), options), cx)
+        } else if item.kind == "RemoteTrailer"
+            && let Some(link) = item.external_urls.first()
+        {
+            cx.open_url(&link.url)
+        } else if item.kind == "Extras"
+            && let Page::Details(parent) = &self.page
+        {
+            self.go(Page::Extras(parent.clone(), title), cx)
+        } else if item.kind == "Photo" {
+            self.open_photos(items.clone(), &id, false, window, cx)
+        } else {
+            self.open(id, cx)
+        }
+    }
+
+    /// Asks what the titles of the library can be filtered by.
+    pub(super) fn load_filters(&mut self, cx: &mut Context<Self>, show: fn(&mut Self, media::FilterOptions)) {
+        let Page::Library(id, _, options) = &self.page else {
+            return;
+        };
+        let Some(client) = self.client.clone() else { return };
+        let (id, kind) = (id.clone(), options.item_kind());
+        let generation = self.generation.load(std::sync::atomic::Ordering::Relaxed);
+        let task = cx.background_spawn(async move { client.library_filters(&id, kind) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if generation != app.generation.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                match result {
+                    Ok(options) => show(app, options.into()),
+                    Err(e) => app.notice = e.to_string(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn library(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut index_bar = None;
         let mut view = div()
@@ -1625,35 +1701,14 @@ impl Desktop {
                                             return;
                                         }
                                         let _ = app.update(cx, |app, cx| {
-                                            if label == "More filters"
-                                                && let Page::Library(id, _, options) = &app.page
-                                                && let Some(client) = app.client.clone()
-                                            {
-                                                let (id, kind) = (id.clone(), options.item_kind());
-                                                let facets = options.facets.clone();
-                                                let generation =
-                                                    app.generation.load(std::sync::atomic::Ordering::Relaxed);
-                                                let task = cx
-                                                    .background_spawn(async move { client.library_filters(&id, kind) });
-                                                cx.spawn(async move |this, cx| {
-                                                    let result = task.await;
-                                                    let _ = this.update(cx, |app, cx| {
-                                                        if generation
-                                                            != app.generation.load(std::sync::atomic::Ordering::Relaxed)
-                                                        {
-                                                            return;
-                                                        }
-                                                        match result {
-                                                            Ok(options) => {
-                                                                app.media_dialog =
-                                                                    Some(media::Dialog::Filters(options.into(), facets))
-                                                            }
-                                                            Err(e) => app.notice = e.to_string(),
-                                                        }
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .detach();
+                                            if label == "More filters" {
+                                                app.load_filters(cx, |app, options| {
+                                                    if let Page::Library(_, _, view) = &app.page {
+                                                        let facets = view.facets.clone();
+                                                        app.media_dialog =
+                                                            Some(media::Dialog::Filters(options, facets));
+                                                    }
+                                                });
                                                 return;
                                             }
                                             app.change_view(cx, |options| match name {
@@ -1886,7 +1941,7 @@ impl Desktop {
             let hidden = (margin(px(32.) * scale, TV_SIDE) - px(32.) * scale) * 2.;
             let hidden = f32::from(hidden + index_bar.as_ref().map_or(px(0.), |_| margin(px(0.), TV_SIDE))) / scale;
             let area = f32::from(window.viewport_size().width) / scale - if index_bar.is_some() { 112. } else { 64. };
-            let area = area - hidden;
+            let area = area - hidden - if is_tv() { tv::INSIDE * 16. } else { 0. };
             let list = match &self.page {
                 Page::Library(_, _, options) => options.list,
                 _ => name == "Tracks" || (name == "Episodes" && settings.ui.episode_list),
@@ -1919,10 +1974,7 @@ impl Desktop {
                 row = row.child("No results")
             }
             for (n, item) in items.iter().enumerate() {
-                let id = item.id.clone();
                 let title = item.name.clone();
-                let photo = item.kind == "Photo";
-                let kind = item.collection_type.clone().unwrap_or_default();
                 let (caption, sub) = if live {
                     (
                         (title.clone(), vec![]),
@@ -1983,21 +2035,10 @@ impl Desktop {
                         })
                         .into_any_element()
                 };
-                let extras = item.kind == "Extras";
-                let trailer = item
-                    .external_urls
-                    .first()
-                    .filter(|_| item.kind == "RemoteTrailer")
-                    .map(|link| link.url.clone());
                 let square = matches!(
                     item.kind.as_str(),
                     "Audio" | "MusicAlbum" | "MusicArtist" | "Genre" | "MusicGenre" | "Photo" | "PhotoAlbum"
                 );
-                let facet = match item.kind.as_str() {
-                    "Genre" | "MusicGenre" => Some(0),
-                    "Studio" => Some(4),
-                    _ => None,
-                };
                 let image_width = if square && list { 72. } else { image_width };
                 let app = cx.weak_entity();
                 let picture = near(move |is_visible, cx| {
@@ -2100,39 +2141,7 @@ impl Desktop {
                                 })
                             }),
                     )
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        if !app.selected_items.is_empty() && !library {
-                            app.toggle_item(Some((index, n)), cx);
-                        } else if live {
-                            if let Some(channel) = app.content.rows.get(index).and_then(|r| r.1.get(n)).cloned() {
-                                app.play_queue(vec![channel], Default::default(), window, cx);
-                            }
-                        } else if library {
-                            let options = browse::LibraryOptions {
-                                kind: kind.clone(),
-                                ..Default::default()
-                            };
-                            app.go(Page::Library(id.clone(), title.clone(), options), cx)
-                        } else if let Some(facet) = facet
-                            && let Page::Library(id, name, options) = &app.page
-                        {
-                            let mut options = browse::LibraryOptions {
-                                kind: options.kind.clone(),
-                                opened: Some(facet),
-                                ..Default::default()
-                            };
-                            options.facets[facet] = title.clone();
-                            app.go(Page::Library(id.clone(), name.clone(), options), cx)
-                        } else if let Some(url) = &trailer {
-                            cx.open_url(url)
-                        } else if extras && let Page::Details(parent) = &app.page {
-                            app.go(Page::Extras(parent.clone(), title.clone()), cx)
-                        } else if photo && let Some((_, items)) = app.content.rows.get(index) {
-                            app.open_photos(items.clone(), &id, false, window, cx)
-                        } else {
-                            app.open(id.clone(), cx)
-                        }
-                    }));
+                    .on_click(cx.listener(move |app, _, window, cx| app.open_card(index, n, window, cx)));
                 row = row.child(self.styles.apply(card, path));
             }
             let mut heading = div().id(("heading", index)).mt_5().flex().items_center().child(
@@ -2248,7 +2257,8 @@ impl Render for Desktop {
                 .apply(root.bg(rgb(0x101010)), "backgroundContainer")
                 .when_some(self.styles.custom_color("background"), |d, c| d.bg(c))
                 .when_some(self.styles.custom_color("text"), |d, c| d.text_color(c));
-            if self.client.is_some() {
+            let is_framed = is_tv() && self.client.is_some();
+            if self.client.is_some() && !is_framed {
                 let width = window.viewport_size().width / window.rem_size() * 16.;
                 let compact = width < 830.;
                 let settings = self.store.get();
@@ -2554,9 +2564,6 @@ impl Render for Desktop {
                 } else {
                     header.child(left).child(tabs).child(right)
                 };
-                if is_tv() {
-                    header = header.h_auto().px(px(TV_SIDE)).pt(px(TV_END)).pb_2();
-                }
                 root = root.child(
                     self.styles.apply(header, "skinHeader").when_some(
                         self.styles
@@ -2568,6 +2575,7 @@ impl Render for Desktop {
             }
             if let Some(group) = &self.group
                 && self.page != Page::SyncPlay
+                && !is_framed
             {
                 root = root.child(
                     div().flex().justify_center().child(
@@ -2577,7 +2585,7 @@ impl Render for Desktop {
                 );
             }
             root = root.children(self.media_bar(cx));
-            if !self.notice.is_empty() {
+            if !self.notice.is_empty() && !is_framed {
                 root = root.child(
                     div()
                         .id("notice")
@@ -2596,7 +2604,11 @@ impl Render for Desktop {
                         })),
                 );
             }
-            let content = if self.client.is_none() {
+            let tv_page = self.tv_page(window, cx);
+            let is_old = is_framed && tv_page.is_none();
+            let content = if let Some(page) = tv_page {
+                page
+            } else if self.client.is_none() {
                 let mut form = div()
                     .flex()
                     .flex_col()
@@ -4140,6 +4152,10 @@ impl Render for Desktop {
                 }
             };
             let mut page = div().flex_1().min_h_0().child(content);
+            if is_old {
+                let is_title = matches!(self.page, Page::Details(_));
+                page = page.pl(rems(tv::INSIDE)).when(!is_title, |d| d.pt(rems(tv::ABOVE)));
+            }
             if let Some(client) = self.client.clone() {
                 let requests = self.requests.clone();
                 let art = self.art.clone();
@@ -4170,6 +4186,9 @@ impl Render for Desktop {
                         pending.insert(url);
                     }
                 });
+            }
+            if is_framed {
+                page = page.relative().children(self.tv_frame(window, cx));
             }
             root = root.child(page);
         }

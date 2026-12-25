@@ -1,0 +1,357 @@
+use super::*;
+
+/// What an entry of the menu does.
+#[derive(Clone)]
+pub(super) enum Goal {
+    Account,
+    Shortcut(&'static str),
+    Page(Page),
+}
+
+pub(super) struct Entry {
+    icon: IconName,
+    pub(super) name: String,
+    goal: Goal,
+    /// The page that is open.
+    pub(super) is_here: bool,
+}
+
+const OPTION: &str =
+    "mainDrawer drawer-open > mainDrawer-scrollContainer scrollContainer > <a navMenuOption lnkMediaFolder";
+const OPEN_OPTION: &str = "mainDrawer drawer-open > mainDrawer-scrollContainer scrollContainer > <a navMenuOption lnkMediaFolder navMenuOption-selected";
+/// The entries on top of each other, with the space between them.
+const STEP: f32 = 80.;
+
+pub(super) fn library_icon(kind: &str) -> IconName {
+    match kind {
+        "movies" => IconName::Clapperboard,
+        "tvshows" => IconName::Tv,
+        "music" => IconName::Music,
+        "livetv" => IconName::Radio,
+        "books" => IconName::BookOpen,
+        "homevideos" | "photos" => IconName::Image,
+        "musicvideos" => IconName::ListVideo,
+        "playlists" => IconName::ListMusic,
+        "boxsets" => IconName::Layers,
+        _ => IconName::Folder,
+    }
+}
+
+impl Desktop {
+    /// The account, everything that scrolls, and the settings.
+    pub(super) fn tv_entries(&self) -> Vec<Entry> {
+        let entry = |icon, name: &str, goal, is_here| Entry {
+            icon,
+            name: name.to_owned(),
+            goal,
+            is_here,
+        };
+        let is_live = matches!(
+            self.page,
+            Page::LiveTv | Page::Guide(_) | Page::Recordings | Page::Timers(_)
+        );
+        let settings = self.store.get();
+        let user = settings.active().map(|server| server.user_name.clone());
+        let mut entries = vec![
+            entry(IconName::CircleUser, &user.unwrap_or_default(), Goal::Account, false),
+            entry(
+                IconName::Search,
+                "Search",
+                Goal::Shortcut("Search"),
+                matches!(self.page, Page::Search(_)),
+            ),
+            entry(IconName::House, "Home", Goal::Shortcut("Home"), self.page == Page::Home),
+        ];
+        for (id, name, kind) in &self.libraries {
+            let options = browse::LibraryOptions {
+                kind: kind.clone(),
+                ..Default::default()
+            };
+            let is_here = match &self.page {
+                Page::Library(open, ..) => open == id,
+                _ => is_live && kind == "livetv",
+            };
+            let goal = Goal::Page(Page::Library(id.clone(), name.clone(), options));
+            entries.push(entry(library_icon(kind), name, goal, is_here));
+        }
+        let has_live = self.libraries.iter().any(|(.., kind)| kind == "livetv");
+        if self.policy.enable_live_tv_access && !has_live && !self.libraries.is_empty() {
+            entries.push(entry(IconName::Radio, "Live TV", Goal::Shortcut("Live TV"), is_live));
+        }
+        entries.push(entry(
+            IconName::Heart,
+            "Favorites",
+            Goal::Shortcut("Favorites"),
+            self.page == Page::Favorites,
+        ));
+        for (name, route) in self.plugins.pages() {
+            let page = Page::Custom(route.to_owned());
+            let is_here = self.page == page;
+            entries.push(entry(IconName::Puzzle, name, Goal::Page(page), is_here));
+        }
+        entries.push(entry(
+            IconName::Settings,
+            "Settings",
+            Goal::Shortcut("Settings"),
+            matches!(self.page, Page::Settings | Page::Themes | Page::Plugins),
+        ));
+        entries
+    }
+
+    pub(super) fn tv_open_menu(&mut self) {
+        let entries = self.tv_entries();
+        let at = entries.iter().position(|entry| entry.is_here).unwrap_or(2);
+        self.tv_select_entry(at);
+    }
+
+    fn tv_select_entry(&mut self, at: usize) {
+        self.tv.menu = Some(at);
+        self.tv.entries.scroll_to_item(at.saturating_sub(1));
+    }
+
+    pub(super) fn tv_menu_key(&mut self, at: usize, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let last = self.tv_entries().len() - 1;
+        match key {
+            "up" => self.tv_select_entry(at.saturating_sub(1)),
+            "down" => self.tv_select_entry((at + 1).min(last)),
+            "enter" => self.tv_enter_entry(at, window, cx),
+            "right" | "escape" => {
+                self.tv.menu = None;
+                // A page without anything to select has nothing but the menu.
+                if key == "escape" && self.tv_form().is_some() && self.tv_is_empty() && self.tv_chips().is_empty() {
+                    return self.tv_back(cx);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn tv_enter_entry(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.tv_entries().into_iter().nth(at) else {
+            return;
+        };
+        self.tv.menu = None;
+        match entry.goal {
+            Goal::Account => self.tv_open_list(Kind::Account, cx),
+            Goal::Shortcut(name) => self.shortcut(name, window, cx),
+            Goal::Page(page) => self.go(page, cx),
+        }
+    }
+
+    fn tv_face(&self, entry: &Entry) -> AnyElement {
+        let face = div()
+            .size(u(64.))
+            .flex_none()
+            .rounded_full()
+            .overflow_hidden()
+            .bg(rgb(0x3c5a78))
+            .text_color(white())
+            .text_size(u(28.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .flex()
+            .items_center()
+            .justify_center();
+        match self.avatar.clone().and_then(|url| self.artwork(url)) {
+            Some(image) => face.child(img(image).size_full().rounded_full().object_fit(ObjectFit::Cover)),
+            None => {
+                let letter = entry.name.chars().next().unwrap_or('?');
+                face.child(letter.to_uppercase().to_string())
+            }
+        }
+        .into_any_element()
+    }
+
+    /// The icons of the menu while it is closed.
+    pub(super) fn tv_rail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let paint = &self.tv.paint;
+        let entries = self.tv_entries();
+        let icon = |entry: &Entry| {
+            let mark = div()
+                .absolute()
+                .left(u(14.))
+                .top(u(20.))
+                .w(u(6.))
+                .h(u(32.))
+                .rounded(u(3.))
+                .bg(paint.accent);
+            let glyph = div()
+                .text_color(paint.dim(0.62))
+                .child(Icon::new(entry.icon).size(u(44.)));
+            let glyph = self.styles.look(glyph, OPTION).border_0();
+            div()
+                .relative()
+                .flex_none()
+                .w(u(144.))
+                .h(u(72.))
+                .mb(u(STEP - 72.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph.when(entry.is_here, |d| d.text_color(paint.ink)))
+                .when(entry.is_here, |d| d.child(mark))
+        };
+        let (account, rest) = entries.split_first().expect("the menu has fixed entries");
+        let (settings, rest) = rest.split_last().expect("the menu has fixed entries");
+        div()
+            .size_full()
+            .pt(u(54.))
+            .pb(u(54.))
+            .flex()
+            .flex_col()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _, _, cx| {
+                    app.tv_open_menu();
+                    cx.notify();
+                }),
+            )
+            .child(div().ml(u(40.)).mb(u(44.)).child(self.tv_face(account)))
+            .child(
+                div()
+                    .id("tv-rail")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.tv.entries)
+                    .flex()
+                    .flex_col()
+                    .children(rest.iter().map(&icon)),
+            )
+            .child(icon(settings))
+            .into_any_element()
+    }
+
+    pub(super) fn tv_menu(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let paint = &self.tv.paint;
+        let entries = self.tv_entries();
+        let selected = self.tv.menu;
+        let settings = self.store.get();
+        let server = settings.active().map(|server| server.name.clone()).unwrap_or_default();
+        let row = |n: usize, height: f32| {
+            div()
+                .h(u(height))
+                .flex_none()
+                .rounded(u(height / 2.))
+                .flex()
+                .items_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _, window, cx| {
+                        app.tv_enter_entry(n, window, cx);
+                        cx.notify();
+                    }),
+                )
+        };
+        let option = |n: usize, entry: &Entry| {
+            let is_selected = selected == Some(n);
+            let look = if entry.is_here { OPEN_OPTION } else { OPTION };
+            let line = row(n, 72.)
+                .mb(u(STEP - 72.))
+                .px(u(28.))
+                .gap(u(28.))
+                .text_size(u(30.))
+                .line_height(u(42.))
+                .text_color(paint.dim(0.8));
+            let line = self.styles.look(line, look).rounded(u(36.));
+            let line = button(if entry.is_here { calm(line, paint) } else { line }, paint, is_selected);
+            line.child(Icon::new(entry.icon).size(u(44.)))
+                .child(div().flex_1().min_w_0().truncate().child(entry.name.clone()))
+        };
+        let (account, rest) = entries.split_first().expect("the menu has fixed entries");
+        let (last, rest) = rest.split_last().expect("the menu has fixed entries");
+        let is_account = selected == Some(0);
+        let names = div()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .truncate()
+                    .text_size(u(28.))
+                    .line_height(u(38.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(account.name.clone()),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(u(24.))
+                    .line_height(u(33.))
+                    .text_color(if is_account {
+                        paint.on_fill.opacity(0.7)
+                    } else {
+                        paint.dim(0.5)
+                    })
+                    .child(server),
+            );
+        let drawer = self
+            .styles
+            .look(div().size_full().px(u(32.)).flex().flex_col(), "mainDrawer drawer-open");
+        let drawer = over(drawer, paint);
+        div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .w(u(470.))
+            .h_full()
+            .occlude()
+            .bg(paint.panel())
+            .shadow(vec![BoxShadow {
+                offset: point(px(0.), px(0.)),
+                blur_radius: window.rem_size() * 2.,
+                spread_radius: px(0.),
+                color: black().opacity(0.8),
+                inset: false,
+            }])
+            .child(
+                drawer
+                    .child(
+                        button(row(0, 88.), paint, is_account)
+                            .mt(u(46.))
+                            .mb(u(29.))
+                            .px(u(12.))
+                            .gap(u(24.))
+                            .child(self.tv_face(account))
+                            .child(names),
+                    )
+                    .child(
+                        div()
+                            .id("tv-menu")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.tv.entries)
+                            .flex()
+                            .flex_col()
+                            .children(rest.iter().enumerate().map(|(n, entry)| option(n + 1, entry))),
+                    )
+                    .child(option(entries.len() - 1, last).mt(u(8.)).mb(u(54.))),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::card::ICONS, library_icon};
+    use crate::{AssetSource, ClientAssets};
+
+    #[test]
+    fn every_icon_is_in_the_app() {
+        let kinds = [
+            "movies",
+            "tvshows",
+            "music",
+            "livetv",
+            "books",
+            "photos",
+            "musicvideos",
+            "playlists",
+            "boxsets",
+            "",
+        ];
+        for icon in kinds.map(library_icon).into_iter().chain(ICONS.iter().copied()) {
+            assert!(ClientAssets.load(&icon.path()).unwrap().is_some(), "{}", icon.path());
+        }
+    }
+}

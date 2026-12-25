@@ -1,4 +1,4 @@
-use super::Desktop;
+use super::{Desktop, is_tv};
 use gpui_kit::{
     component::{
         color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect},
@@ -20,7 +20,7 @@ pub struct Styles {
     editor: Entity<TextareaState>,
     engine: css::Engine,
     cache: RefCell<css::StyleCache>,
-    native: RefCell<std::collections::HashMap<(&'static str, css::State), StyleRefinement>>,
+    native: RefCell<std::collections::HashMap<(&'static str, css::State, bool), StyleRefinement>>,
     styled: bool,
     env: css::Env,
     plugins: Vec<String>,
@@ -34,6 +34,8 @@ pub struct Styles {
     active: String,
     pub elegant: bool,
     pub scale: f32,
+    /// Another number after every change of the theme.
+    pub revision: usize,
 }
 
 impl Styles {
@@ -67,6 +69,7 @@ impl Styles {
             active: String::new(),
             pickers: Default::default(),
             scale: 1.,
+            revision: 0,
             elegant: false,
             store,
             themes,
@@ -164,6 +167,7 @@ impl Styles {
                 app.plugins.engine.post(jfc_plugins::Event::ThemeChanged { tokens });
                 app.styles.native.get_mut().clear();
                 app.styles.styled = styled;
+                app.styles.revision += 1;
                 app.styles.engine = engine;
                 app.styles.local = local;
                 app.styles.compiling = false;
@@ -208,19 +212,42 @@ impl Styles {
         self.apply_state(el, classes, css::State::default())
     }
 
-    pub fn apply_state<T: Styled>(&self, mut el: T, classes: &'static str, state: css::State) -> T {
+    pub fn apply_state<T: Styled>(&self, el: T, classes: &'static str, state: css::State) -> T {
+        self.refine(el, classes, state, true)
+    }
+
+    /// Takes the colors, fonts, corners, borders and shadows of a theme, but nothing that moves the element or changes
+    /// its size.
+    pub fn look<T: Styled>(&self, el: T, classes: &'static str) -> T {
+        self.refine(el, classes, css::State::default(), false)
+    }
+
+    /// The color of the text and the one behind everything.
+    pub fn page_colors(&self) -> (Hsla, Hsla) {
+        let page = self.look(StyleRefinement::default(), "backgroundContainer");
+        let paper = page.background.as_ref().and_then(|fill| fill.color());
+        let paper = paper.and_then(|color| color.as_solid()).filter(|color| color.a == 1.);
+        let text = self.custom_color("text").map(Hsla::from).or(page.text.color);
+        let paper = self.custom_color("background").map(Hsla::from).or(paper);
+        (
+            text.unwrap_or(rgb(0xf6f6f6).into()),
+            paper.unwrap_or(rgb(0x101010).into()),
+        )
+    }
+
+    fn refine<T: Styled>(&self, mut el: T, classes: &'static str, state: css::State, is_placed: bool) -> T {
         if !self.styled {
             return el;
         }
         let mut native = self.native.borrow_mut();
-        let refinement = native.entry((classes, state)).or_insert_with(|| {
+        let refinement = native.entry((classes, state, is_placed)).or_insert_with(|| {
             let mut el = StyleRefinement::default();
             let mut cache = self.cache.borrow_mut();
             let mut walker = css::Walker::new(&self.engine, &self.env, &mut cache);
             let root = walker.enter(
                 &css::ElementInfo {
                     tag: "html",
-                    classes: &["layout-desktop", "size-large"],
+                    classes: &[if is_tv() { "layout-tv" } else { "layout-desktop" }, "size-large"],
                     ..Default::default()
                 },
                 css::SiblingInfo::ONLY,
@@ -235,21 +262,22 @@ impl Styles {
             );
             let mut style = body.clone();
             for node in classes.split('>') {
-                let classes: Vec<_> = node.split_ascii_whitespace().filter(|s| !s.starts_with('#')).collect();
-                let id = node
-                    .split_ascii_whitespace()
-                    .find_map(|s| s.strip_prefix('#'))
-                    .unwrap_or("");
+                let words = || node.split_ascii_whitespace();
+                let classes: Vec<_> = words().filter(|s| !s.starts_with(['#', '<'])).collect();
+                let id = words().find_map(|s| s.strip_prefix('#')).unwrap_or("");
+                let tag = words().find_map(|s| s.strip_prefix('<'));
                 style = walker.enter(
                     &css::ElementInfo {
-                        tag: if classes
-                            .iter()
-                            .any(|c| matches!(*c, "emby-tab-button" | "button-submit" | "emby-button"))
-                        {
-                            "button"
-                        } else {
-                            "div"
-                        },
+                        tag: tag.unwrap_or(
+                            if classes
+                                .iter()
+                                .any(|c| matches!(*c, "emby-tab-button" | "button-submit" | "emby-button"))
+                            {
+                                "button"
+                            } else {
+                                "div"
+                            },
+                        ),
                         state,
                         id,
                         classes: &classes,
@@ -260,23 +288,25 @@ impl Styles {
             }
             let s = &*style;
             let scaled = |n: f32| px(n * self.scale);
-            if s.display == css::Display::None || s.visibility != css::Visibility::Visible {
-                return el.hidden();
+            if is_placed {
+                if s.display == css::Display::None || s.visibility != css::Visibility::Visible {
+                    return el.hidden();
+                }
+                el = layout(el, s, self.scale);
             }
-            el = layout(el, s, self.scale);
             if s.color != css::Rgba::new(1., 1., 1., 1.) {
                 el = el.text_color(color(s.color))
             }
             if let Some(family) = s.font_family.first() {
                 el = el.font_family(family.to_string());
             }
-            if s.font_size != 16. {
+            if is_placed && s.font_size != 16. {
                 el = el.text_size(scaled(s.font_size))
             }
             if s.font_weight != 400. {
                 el = el.font_weight(FontWeight(s.font_weight))
             }
-            if s.opacity != 1. {
+            if is_placed && s.opacity != 1. {
                 el = el.opacity(s.opacity)
             }
             let mut background = s;

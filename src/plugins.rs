@@ -740,6 +740,35 @@ impl Plugins {
         }
     }
 
+    /// Name and route of every page that a plugin has put into the menu.
+    pub fn pages(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.registrations.values().filter_map(|(_, reg)| match reg {
+            Registration::NavItem { title, route, .. } => Some((title.as_str(), route.as_str())),
+            _ => None,
+        })
+    }
+
+    /// Whether `slot("home")` shows something.
+    pub fn is_on_home(&self) -> bool {
+        self.registrations.iter().any(|(id, (_, reg))| {
+            let (items, node) = match reg {
+                Registration::HomeSection { items, .. } => (items.as_ref(), None),
+                Registration::Insert { selector, node, .. } if matches!(selector.as_str(), "home" | "#homeTab") => {
+                    (None, Some(node))
+                }
+                _ => return false,
+            };
+            match self.views.get(id) {
+                Some(PluginView::Items(items)) => !items.is_empty(),
+                Some(PluginView::Node(node)) => node.text.is_some() || !node.children.is_empty(),
+                _ => {
+                    items.is_some_and(|items| !items.is_empty())
+                        || node.is_some_and(|node| node.text.is_some() || !node.children.is_empty())
+                }
+            }
+        })
+    }
+
     pub fn slot(&self, name: &str, item: Option<&jfc_core::api::Item>, cx: &mut Context<Desktop>) -> AnyElement {
         let mut container = div().flex().gap_2().when(name != "player", |v| v.flex_col());
         for (&id, (_, reg)) in &self.registrations {
@@ -830,6 +859,10 @@ impl Plugins {
             container = container.child(block);
         }
         container.into_any_element()
+    }
+
+    pub fn has_dialog(&self) -> bool {
+        self.dialog.is_some()
     }
 
     pub fn dialog(&self, cx: &mut Context<Desktop>) -> Option<AnyElement> {

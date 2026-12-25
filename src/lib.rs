@@ -28,6 +28,7 @@ mod syncplay;
 mod taskbar;
 #[cfg(not(mobile))]
 mod tray;
+mod tv;
 mod ui;
 #[cfg(any(windows, target_os = "linux"))]
 mod update;
@@ -53,7 +54,7 @@ use jfc_core::{
 };
 use jfc_plugins::Event;
 #[cfg(mobile)]
-use mobile::is_tv;
+use mobile::{has_24_hours, is_tv};
 use player::Video;
 use plugins::Plugins;
 use std::{
@@ -88,6 +89,7 @@ struct View {
     shelves: Vec<ScrollHandle>,
     scroll: ScrollHandle,
     aimed: Point<Pixels>,
+    place: tv::Place,
 }
 
 fn follow_monitor(window: &Window, settings: &Settings) {
@@ -199,6 +201,7 @@ struct Desktop {
     aim_at: Option<Point<Pixels>>,
     /// Where the selection was when a video started.
     left_at: Point<Pixels>,
+    tv: tv::Tv,
     offset: usize,
     last_played: Arc<LastPlayed>,
     selected_source: Option<String>,
@@ -354,18 +357,24 @@ impl Desktop {
                 }
             });
         }
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while let Ok(first) = rx.recv_async().await {
                 if this
-                    .update(cx, |app, cx| {
+                    .update_in(cx, |app, window, cx| {
+                        let mut is_shown = false;
                         let current = app.generation.load(std::sync::atomic::Ordering::Relaxed);
                         for (url, image, epoch) in std::iter::once(first).chain(rx.drain()) {
                             if epoch == current {
+                                is_shown |= app.tv_waits_for(&url, image.as_ref(), window, cx);
                                 app.requests.borrow_mut().pending.remove(&url);
                                 app.images.insert(url, image);
                             }
                         }
-                        cx.notify();
+                        if is_shown {
+                            cx.notify();
+                        } else {
+                            app.tv_ask_ahead();
+                        }
                     })
                     .is_err()
                 {
@@ -392,7 +401,9 @@ impl Desktop {
                         let current = jiff::Timestamp::now().as_second() / 60;
                         if current != minute {
                             minute = current;
-                            if !app.watching() && (app.content.item.is_some() || matches!(app.page, Page::Guide(_))) {
+                            if !app.watching()
+                                && (is_tv() || app.content.item.is_some() || matches!(app.page, Page::Guide(_)))
+                            {
                                 cx.notify();
                             }
                         }
@@ -539,6 +550,7 @@ impl Desktop {
             scroll: ScrollHandle::new(),
             aim_at: None,
             left_at: Default::default(),
+            tv: Default::default(),
             offset: 0,
             last_played: Default::default(),
             selected_source: None,
@@ -934,6 +946,7 @@ impl Desktop {
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         self.close_photos(cx);
         self.close_reader(cx);
+        self.tv.close();
         let page = match page {
             Page::Library(_, _, options) if options.kind == "livetv" => Page::LiveTv,
             page => self.with_view(page),
@@ -959,6 +972,7 @@ impl Desktop {
     fn back(&mut self, cx: &mut Context<Self>) {
         self.close_photos(cx);
         self.close_reader(cx);
+        self.tv.close();
         let last = self.history.pop().unwrap_or(Visited {
             page: Page::Home,
             offset: 0,
@@ -988,6 +1002,7 @@ impl Desktop {
             shelves: std::mem::take(&mut self.shelves),
             scroll: std::mem::take(&mut self.scroll),
             aimed: self.aimed,
+            place: self.tv.place.take(),
         })
     }
 
@@ -1097,10 +1112,12 @@ impl Desktop {
         self.requests = Default::default();
         let is_shown = view.is_some();
         self.aim_at = view.as_ref().map(|view| view.aimed).filter(|_| self.steer);
+        self.tv.load(is_shown);
         View {
             content: self.content,
             shelves: self.shelves,
             scroll: self.scroll,
+            place: self.tv.place,
             ..
         } = view.unwrap_or_default();
         self.notice.clear();
@@ -1129,7 +1146,7 @@ impl Desktop {
         {
             return;
         }
-        let offset = self.offset;
+        let offset = self.tv_start().unwrap_or(self.offset);
         if let Some(item) = self.content.item.clone() {
             self.opened(&item, cx);
         }
@@ -1165,7 +1182,10 @@ impl Desktop {
             if tx.is_disconnected() {
                 return;
             }
-            if let Ok(content) = &result {
+            // On a TV a part from the middle of the list is only there to refresh the page.
+            if let Ok(content) = &result
+                && (offset == 0 || !is_tv())
+            {
                 cache::save_page(&dir, &page, offset, content);
             }
             let _ = tx.send((result, true));
@@ -1205,7 +1225,7 @@ impl Desktop {
                                 {
                                     app.opened(item, cx);
                                 }
-                                app.content = content;
+                                app.content = app.tv_take(content, offset, done);
                                 if app.selected_source.is_none()
                                     && let Some(item) = &app.content.item
                                 {
@@ -1223,7 +1243,10 @@ impl Desktop {
                                     app.library_scan(false, cx);
                                 }
                             }
-                            Err(e) => app.notice = e.to_string(),
+                            Err(e) => {
+                                app.tv.has_failed = true;
+                                app.notice = e.to_string();
+                            }
                         }
                         cx.notify();
                     })
@@ -1536,6 +1559,10 @@ gpui_kit::assets::icon_assets!(
         House,
         Cast,
         Puzzle,
+        Clapperboard,
+        Music,
+        Radio,
+        ArrowDownUp,
         LogOut,
         Power,
         Server,
@@ -1644,6 +1671,11 @@ fn is_tv() -> bool {
     false
 }
 
+#[cfg(not(mobile))]
+fn has_24_hours() -> bool {
+    true
+}
+
 /// The frame of a TV may hide 48 dp at the sides and 27 dp at the top and bottom.
 const TV_SIDE: f32 = 48.;
 const TV_END: f32 = 27.;
@@ -1671,12 +1703,10 @@ pub fn run(app: Application) {
     app.with_assets(ClientAssets).run(|cx| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
-        #[cfg(mobile)]
-        let is_new = jfc_core::store::data_dir().is_ok_and(|dir| !dir.join("settings.json").exists());
         let store = Store::open().expect("Open settings");
-        #[cfg(mobile)]
-        if is_new && is_tv() {
-            store.update(|s| s.ui.scale = 115);
+        // Older versions set this on every new TV. The buttons of the setting do not lead there from 100.
+        if is_tv() && store.get().ui.scale == 115 {
+            store.update(|s| s.ui.scale = 100);
         }
         Theme::global_mut(cx).font_size = px(0.16 * f32::from(store.get().ui.scale.clamp(75, 200)));
         cx.set_quit_mode(QuitMode::Explicit);

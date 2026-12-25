@@ -25,6 +25,7 @@ libmpv is included. [The install guide](docs/install.md) has every step for each
 ## Features
 
 - Movies, shows, music, playlists, favorites and Live TV with a guide and recordings
+- On a TV, a menu at the left side and pages for a remote, with sorting, filters and letters in the library
 - Seek bar previews, chapters, intro skipping, playback speed, aspect ratio, and audio and subtitle delay
 - Night mode, which makes speech louder and loud scenes quieter
 - Sleep timer, by minutes or at the end of what is playing

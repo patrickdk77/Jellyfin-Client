@@ -24,3 +24,5 @@ The client maps Jellyfin Web class names to native controls. It supports:
 - `backdrop-filter`, on Windows only and not over playing video
 
 Masks, image URLs, animations and selectors that need the full browser page have little or no effect.
+
+On a TV the root element has the class `layout-tv` instead of `layout-desktop`. On Home and in the libraries of a TV, a theme changes colors, fonts, corners, borders and shadows. Sizes and positions stay as they are.

@@ -16,7 +16,7 @@ use std::{
 
 pub(super) enum Dialog {
     Info(Box<Item>),
-    Filters(Box<[Vec<(String, String)>; 7]>, Box<[String; 10]>),
+    Filters(FilterOptions, Box<[String; 10]>),
     Queue(Vec<Item>),
     Devices(Vec<serde_json::Value>),
     Lists(&'static str, Vec<String>, Vec<Item>),
@@ -34,6 +34,46 @@ impl Drop for Download {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
+}
+
+/// What a library has to filter by, for the first seven of `browse::FACETS`.
+pub(super) type FilterOptions = Box<[Vec<(String, String)>; 7]>;
+
+/// What one of `browse::FACETS` can be set to. The first choice switches it off.
+pub(super) fn filter_choices(
+    index: usize,
+    options: &[Vec<(String, String)>; 7],
+    kind: Option<&str>,
+) -> Vec<(String, String)> {
+    let features = [
+        ("hasTrailer=true", "Trailer"),
+        ("hasSpecialFeature=true", "Special features"),
+        ("hasThemeSong=true", "Theme song"),
+        ("hasThemeVideo=true", "Theme video"),
+        ("hasSubtitles=true", "Subtitles"),
+    ];
+    let fixed: &[(&str, &str)] = match (browse::FACETS[index].0, kind) {
+        ("Status", Some("Series")) => &[
+            ("Continuing", "Continuing"),
+            ("Ended", "Ended"),
+            ("Unreleased", "Unreleased"),
+        ],
+        ("Video", Some("Movie" | "Episode")) => &[
+            ("is4K=true", "4K"),
+            ("isHd=true", "HD"),
+            ("isHd=false", "SD"),
+            ("is3D=true", "3D"),
+            ("videoTypes=BluRay", "Blu-ray"),
+            ("videoTypes=Dvd", "DVD"),
+        ],
+        ("Features", Some("Movie")) => &features,
+        ("Features", Some("Series")) => &features[..4],
+        _ => &[],
+    };
+    std::iter::once((String::new(), "All".into()))
+        .chain(options.get(index).into_iter().flatten().cloned())
+        .chain(fixed.iter().map(|(value, name)| (value.to_string(), name.to_string())))
+        .collect()
 }
 
 fn media_fields(data: &serde_json::Value) -> Vec<(&'static str, String)> {
@@ -597,36 +637,8 @@ impl Desktop {
                     Page::Library(_, _, options) => options.item_kind(),
                     _ => None,
                 };
-                let features = [
-                    ("hasTrailer=true", "Trailer"),
-                    ("hasSpecialFeature=true", "Special features"),
-                    ("hasThemeSong=true", "Theme song"),
-                    ("hasThemeVideo=true", "Theme video"),
-                    ("hasSubtitles=true", "Subtitles"),
-                ];
                 for (index, (label, _)) in browse::FACETS.into_iter().enumerate() {
-                    let fixed: &[(&str, &str)] = match (label, kind) {
-                        ("Status", Some("Series")) => &[
-                            ("Continuing", "Continuing"),
-                            ("Ended", "Ended"),
-                            ("Unreleased", "Unreleased"),
-                        ],
-                        ("Video", Some("Movie" | "Episode")) => &[
-                            ("is4K=true", "4K"),
-                            ("isHd=true", "HD"),
-                            ("isHd=false", "SD"),
-                            ("is3D=true", "3D"),
-                            ("videoTypes=BluRay", "Blu-ray"),
-                            ("videoTypes=Dvd", "DVD"),
-                        ],
-                        ("Features", Some("Movie")) => &features,
-                        ("Features", Some("Series")) => &features[..4],
-                        _ => &[],
-                    };
-                    let choices = std::iter::once((String::new(), "All".into()))
-                        .chain(options.get(index).into_iter().flatten().cloned())
-                        .chain(fixed.iter().map(|(value, name)| (value.to_string(), name.to_string())))
-                        .collect::<Vec<_>>();
+                    let choices = filter_choices(index, options, kind);
                     if choices.len() == 1 {
                         continue;
                     }

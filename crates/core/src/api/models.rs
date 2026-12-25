@@ -326,6 +326,8 @@ model! {
         user_data: UserData,
         media_sources: Vec<MediaSource>,
         media_streams: Vec<MediaStream>,
+        width: Option<i32>,
+        height: Option<i32>,
         chapters: Vec<Chapter>,
         trickplay: BTreeMap<String, BTreeMap<String, TrickplayInfo>>,
         provider_ids: BTreeMap<String, String>,

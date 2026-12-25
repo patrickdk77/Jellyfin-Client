@@ -1,0 +1,557 @@
+use super::*;
+use jfc_core::store::EpisodeArtwork;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Shape {
+    Poster,
+    Wide,
+    Square,
+}
+
+impl Shape {
+    /// The shape of a row or a grid with these titles.
+    pub(super) fn of(items: &[Item], is_wide: bool) -> Self {
+        let is_square = items.first().is_some_and(|item| {
+            matches!(
+                item.kind.as_str(),
+                "Audio" | "MusicAlbum" | "MusicArtist" | "Genre" | "MusicGenre" | "Photo" | "PhotoAlbum"
+            )
+        });
+        match (is_wide, is_square) {
+            (true, _) => Self::Wide,
+            (_, true) => Self::Square,
+            _ => Self::Poster,
+        }
+    }
+
+    pub(super) fn height(self, width: f32) -> f32 {
+        match self {
+            Self::Poster => width * 1.5,
+            Self::Wide => (width * 0.5625).round(),
+            Self::Square => width,
+        }
+    }
+}
+
+/// Where a part of a card is in Jellyfin Web, for cards of every shape.
+macro_rules! part {
+    ($path:literal) => {
+        [
+            concat!("itemsContainer focuscontainer-x > card overflowPortraitCard portraitCard card-hoverable card-withuserdata > cardBox cardBox-bottompadded > ", $path),
+            concat!("itemsContainer focuscontainer-x > card overflowBackdropCard backdropCard card-hoverable card-withuserdata > cardBox cardBox-bottompadded > ", $path),
+            concat!("itemsContainer focuscontainer-x > card overflowSquareCard squareCard card-hoverable card-withuserdata > cardBox cardBox-bottompadded > ", $path),
+        ]
+    };
+}
+
+type Part = [&'static str; 3];
+
+const FRAME: Part = part!("cardScalable");
+const PICTURE: Part = part!("cardScalable > cardImageContainer coveredImage cardContent itemAction");
+const TITLE: Part = part!("cardText cardTextCentered cardText-first");
+const SUBTITLE: Part = part!("cardText cardTextCentered cardText-secondary");
+const PLAYED: Part = part!("cardScalable > cardIndicators > playedIndicator indicator");
+const COUNT: Part = part!("cardScalable > cardIndicators > countIndicator indicator");
+const BAR: Part = part!(
+    "cardScalable > cardImageContainer > innerCardFooter fullInnerCardFooter innerCardFooterClear > itemProgressBar"
+);
+const FILL: Part = part!(
+    "cardScalable > cardImageContainer > innerCardFooter fullInnerCardFooter innerCardFooterClear > itemProgressBar > itemProgressBarForeground"
+);
+
+/// The icons that only the pages of a TV use.
+#[cfg(test)]
+pub(super) const ICONS: &[IconName] = &[
+    IconName::Clapperboard,
+    IconName::Music,
+    IconName::ArrowDownUp,
+    IconName::Funnel,
+    IconName::Shuffle,
+    IconName::Heart,
+    IconName::House,
+    IconName::Star,
+    IconName::Check,
+];
+
+/// "1 h 52 min"
+pub(super) fn length(seconds: f64) -> String {
+    let minutes = (seconds / 60.).round().max(1.) as u64;
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
+fn time_left(item: &Item) -> Option<String> {
+    let position = item.resume_position();
+    let left = item.duration()? - position;
+    (position > 0. && left > 0.).then(|| format!("{} left", length(left)))
+}
+
+/// "S2 E4"
+pub(super) fn episode_number(item: &Item) -> Option<String> {
+    let episode = item.index_number?;
+    Some(match item.parent_index_number {
+        Some(season) => format!("S{season} E{episode}"),
+        None => format!("E{episode}"),
+    })
+}
+
+/// The two lines below a card.
+pub(super) fn caption(item: &Item, episode_format: Option<&[String; 2]>) -> [String; 2] {
+    let join = |parts: [Option<String>; 2]| parts.into_iter().flatten().collect::<Vec<_>>().join(", ");
+    if let Some(program) = &item.current_program {
+        return [item.name.clone(), program.name.clone()];
+    }
+    if item.kind != "Episode" {
+        let detail = time_left(item).or_else(|| match item.kind.as_str() {
+            "Audio" | "MusicAlbum" => item.album_artist.clone(),
+            "Series" => browse::series_caption(item, false),
+            _ => item.production_year.map(|year| year.to_string()),
+        });
+        return [item.name.clone(), detail.unwrap_or_default()];
+    }
+    let series = item.series_name.clone().unwrap_or_default();
+    if let Some(lines) = episode_format {
+        let (season, episode) = (item.parent_index_number, item.index_number);
+        let lines = lines.each_ref().map(|line| {
+            let (season, episode) = (season.unwrap_or_default(), episode.unwrap_or_default());
+            browse::episode_label(line, &item.name, &series, season, episode).0
+        });
+        if lines.iter().any(|line| !line.trim().is_empty()) {
+            return lines;
+        }
+    }
+    let detail = time_left(item).unwrap_or_else(|| item.name.clone());
+    if series.is_empty() {
+        return [item.name.clone(), join([episode_number(item), time_left(item)])];
+    }
+    [series, join([episode_number(item), Some(detail)])]
+}
+
+/// What every card of a row or a grid has in common.
+#[derive(Clone, Copy)]
+pub(super) struct Cards {
+    pub(super) shape: Shape,
+    pub(super) width: f32,
+    pub(super) gap: f32,
+    pub(super) text: f32,
+    /// How far the title moves down below the ring.
+    pub(super) shift: f32,
+}
+
+impl Cards {
+    fn height(&self) -> f32 {
+        self.shape.height(self.width) + 14. + self.shift + self.text * 1.375 * 2.
+    }
+}
+
+/// The cards of a row that are on the screen.
+pub(super) struct Row<'a> {
+    /// Its place on the screen.
+    pub(super) n: usize,
+    pub(super) seat: Seat,
+    /// A title is missing while the server has not sent it yet.
+    pub(super) items: Vec<Option<&'a Item>>,
+    pub(super) selected: Option<usize>,
+    pub(super) cards: Cards,
+}
+
+/// Where the first card of a row belongs.
+#[derive(Clone, Copy)]
+pub(super) enum Seat {
+    Shelf { row: usize, first: usize },
+    Grid { first: usize },
+}
+
+impl Desktop {
+    /// The address of the picture on a card, in the size that the card has on the screen.
+    pub(super) fn tv_art(&self, item: &Item, cards: &Cards, window: &Window) -> Option<Arc<str>> {
+        let client = self.client.as_ref()?;
+        let width = u(cards.width).to_pixels(window.rem_size());
+        let width = (f32::from(width) * window.scale_factor() / 20.).ceil() as u32 * 20;
+        let is_wide = cards.shape == Shape::Wide;
+        let mut art = self.tv.art.borrow_mut();
+        let urls = art.entry(key((&item.id, is_wide, width))).or_insert_with(|| {
+            let own = Some(self.settings.ui.episode_artwork);
+            let own = own.filter(|mode| *mode != EpisodeArtwork::Still && item.kind == "Episode");
+            let modes = own.into_iter().chain([EpisodeArtwork::Still]);
+            modes
+                .filter_map(|mode| browse::sized_artwork(client, item, is_wide, mode, width))
+                .map(Arc::from)
+                .collect()
+        });
+        urls.iter()
+            .find(|url| !matches!(self.images.get(&***url), Some(None)))
+            .cloned()
+    }
+
+    /// Draws a row in one go, without an element for every part of a card, because that takes most of the time.
+    pub(super) fn tv_cards(&self, row: Row, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Row {
+            n,
+            seat,
+            items,
+            selected,
+            cards,
+        } = row;
+        let (is_home, scale) = (self.page == Page::Home, self.styles.scale.to_bits());
+        let mut content = DefaultHasher::new();
+        (is_home, scale, selected).hash(&mut content);
+        (cards.shape as u8, cards.width.to_bits(), items.len()).hash(&mut content);
+        let mut images = Vec::with_capacity(items.len());
+        for item in &items {
+            let url = item.and_then(|item| self.tv_art(item, &cards, window));
+            let image = url.as_ref().and_then(|url| match self.images.get(&**url) {
+                Some(image) => image.clone(),
+                None => {
+                    self.requests.borrow_mut().visible.push(url.to_string());
+                    self.tv.wanted.borrow_mut().insert(url.clone());
+                    None
+                }
+            });
+            (url.is_some(), image.as_ref().map(|image| image.id())).hash(&mut content);
+            if let Some(item) = item {
+                let data = &item.user_data;
+                (&item.id, &item.name, data.played, data.unplayed_item_count).hash(&mut content);
+                (data.playback_position_ticks, data.played_percentage.map(f64::to_bits)).hash(&mut content);
+                item.current_program
+                    .as_ref()
+                    .map(|program| &program.name)
+                    .hash(&mut content);
+            }
+            images.push((url.is_some(), image));
+        }
+        let step = cards.width + cards.gap;
+        let size = (step * items.len() as f32, cards.height());
+        let format = self.settings.ui.episode_format.as_ref();
+        self.tv_part(("cards", n), content.finish(), size, cx, || {
+            let pictures = items
+                .iter()
+                .zip(images)
+                .enumerate()
+                .map(|(column, (item, (has_url, image)))| Picture {
+                    lines: item
+                        .map(|item| caption(item, format).map(SharedString::from))
+                        .unwrap_or_default(),
+                    mark: item.and_then(|item| self.tv_mark(item)),
+                    progress: item.and_then(progress),
+                    icon: item.filter(|_| !has_url).map(icon),
+                    image,
+                    cards,
+                    is_selected: selected == Some(column),
+                    paint: self.tv.paint,
+                    finish: self.tv.finish[cards.shape as usize].clone(),
+                });
+            let pictures: std::rc::Rc<[Picture]> = pictures.collect();
+            move |_, _, cx| {
+                let pictures = pictures.clone();
+                let paint = move |row: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+                    let (base, step) = (window.text_style(), u(step).to_pixels(window.rem_size()));
+                    for (column, picture) in pictures.iter().enumerate() {
+                        picture.paint(row.origin + point(step * column as f32, px(0.)), &base, window, cx);
+                    }
+                };
+                div()
+                    .size_full()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                            let x = event.position.x / window.rem_size() * 32.;
+                            app.tv_press_card(seat, ((x - LEFT) / step).max(0.) as usize, window, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .child(canvas(|_, _, _| (), paint).size_full())
+                    .into_any_element()
+            }
+        })
+    }
+
+    /// The mark in the corner: watched, or how many episodes are left.
+    fn tv_mark(&self, item: &Item) -> Option<Mark> {
+        let data = &item.user_data;
+        let is_watchable = item.kind != "Program"
+            && (matches!(item.kind.as_str(), "Season" | "Series" | "BoxSet" | "Folder")
+                || item.media_type == "Book"
+                || (item.media_type == "Video" && item.kind != "TvChannel")
+                || (item.media_type == "Audio" && item.kind == "AudioBook"));
+        match data.unplayed_item_count.filter(|count| *count > 0) {
+            _ if !is_watchable => None,
+            Some(_) if self.page == Page::Home => None,
+            Some(100..) => Some(Mark::Count("99+".into())),
+            Some(count) => Some(Mark::Count(count.to_string().into())),
+            None => is_played(item).then_some(Mark::Played),
+        }
+    }
+}
+
+fn is_played(item: &Item) -> bool {
+    item.user_data.played || item.user_data.played_percentage.is_some_and(|part| part >= 100.)
+}
+
+fn progress(item: &Item) -> Option<f32> {
+    let part = item.user_data.played_percentage? as f32 / 100.;
+    (part > 0. && !is_played(item)).then_some(part.min(1.))
+}
+
+/// Stands for a picture that the server does not have.
+fn icon(item: &Item) -> IconName {
+    match item.kind.as_str() {
+        "Movie" => IconName::Clapperboard,
+        "Series" | "Season" | "Episode" => IconName::Tv,
+        "Audio" | "MusicAlbum" | "MusicArtist" | "MusicGenre" => IconName::Music,
+        "TvChannel" | "Program" => IconName::Radio,
+        "Playlist" => IconName::ListMusic,
+        "Book" | "AudioBook" => IconName::BookOpen,
+        "Photo" | "PhotoAlbum" => IconName::Image,
+        "BoxSet" | "Genre" | "Studio" => IconName::Layers,
+        _ => menu::library_icon(item.collection_type.as_deref().unwrap_or_default()),
+    }
+}
+
+#[derive(Clone)]
+enum Mark {
+    Played,
+    Count(SharedString),
+}
+
+/// How the theme wants the parts of a card to look.
+#[derive(Default)]
+pub(super) struct Finish {
+    frame: Style,
+    title: TextStyleRefinement,
+    detail: TextStyleRefinement,
+    played: Style,
+    count: Style,
+    bar: Style,
+    fill: Style,
+}
+
+impl Finish {
+    /// One for every shape.
+    pub(super) fn all(styles: &Styles, paint: &Paint) -> [std::rc::Rc<Self>; 3] {
+        [0, 1, 2].map(|shape| Self::new(shape, styles, paint).into())
+    }
+
+    fn new(shape: usize, styles: &Styles, paint: &Paint) -> Self {
+        let look = |base: StyleRefinement, parts: &[Part]| {
+            let look = parts.iter().fold(base, |look, part| styles.look(look, part[shape]));
+            let mut style = Style::default();
+            style.refine(&look);
+            style
+        };
+        // The accent of Appearance comes before the one of the theme.
+        let own = styles.custom_color("accent").map(Fill::from);
+        let accented = |mut style: Style| {
+            style.background = own.clone().or(style.background);
+            style
+        };
+        let base = StyleRefinement::default;
+        let mark = base().rounded(u(20.)).bg(paint.accent).text_color(white());
+        let fill = base().rounded(u(4.)).bg(paint.accent);
+        Self {
+            frame: look(base().rounded(u(12.)).bg(paint.dim(0.1)), &[FRAME, PICTURE]),
+            title: look(base(), &[TITLE]).text,
+            detail: look(base(), &[SUBTITLE]).text,
+            played: accented(look(mark.clone(), &[PLAYED])),
+            count: accented(look(mark, &[COUNT])),
+            bar: look(base().rounded(u(4.)).bg(rgba(0xffffff59)), &[BAR]),
+            fill: accented(look(fill, &[FILL])),
+        }
+    }
+}
+
+/// The color of the progress on a card, which stands for the accent of the theme.
+pub(super) fn accent(styles: &Styles) -> Option<Hsla> {
+    solid(&styles.look(StyleRefinement::default(), FILL[Shape::Poster as usize]))
+}
+
+/// Everything that a card shows. It is painted without an element for each part, because a page has many cards.
+#[derive(Clone)]
+struct Picture {
+    lines: [SharedString; 2],
+    mark: Option<Mark>,
+    progress: Option<f32>,
+    icon: Option<IconName>,
+    image: Option<Arc<Image>>,
+    cards: Cards,
+    is_selected: bool,
+    paint: Paint,
+    finish: std::rc::Rc<Finish>,
+}
+
+impl Picture {
+    fn paint(&self, origin: Point<Pixels>, base: &TextStyle, window: &mut Window, cx: &mut App) {
+        let rem = window.rem_size();
+        let p = |pixels: f32| u(pixels).to_pixels(rem);
+        let Cards {
+            shape,
+            width,
+            text,
+            shift,
+            ..
+        } = self.cards;
+        let frame = Bounds::new(origin, size(p(width), p(shape.height(width))));
+        let image = self.image.clone().and_then(|image| image.use_render_image(window, cx));
+        let corners = self.finish.frame.corner_radii.to_pixels(rem);
+        self.finish.frame.paint(frame, window, cx, |window, cx| {
+            if let Some(image) = image {
+                let whole = ObjectFit::Cover.get_bounds(frame, image.size(0));
+                let _ = window.paint_image(frame, whole, corners, image, 0, false);
+            } else if let Some(icon) = self.icon {
+                let side = p(72.);
+                let place = Bounds::centered_at(frame.center(), size(side, side));
+                self.paint_icon(icon, place, self.paint.dim(0.25), window, cx);
+            }
+            if let Some(progress) = self.progress {
+                let mut bar = frame;
+                bar.origin += point(p(14.), frame.size.height - p(22.));
+                bar.size = size(frame.size.width - p(28.), p(8.));
+                self.finish.bar.paint(bar, window, cx, |_, _| {});
+                bar.size.width *= progress;
+                self.finish.fill.paint(bar, window, cx, |_, _| {});
+            }
+            if let Some(mark) = &self.mark {
+                self.paint_mark(mark, frame, base, window, cx);
+            }
+        });
+        if self.is_selected {
+            let corners = corners.map(|corner| *corner + p(10.));
+            let ring = quad(
+                frame.dilate(p(10.)),
+                corners,
+                transparent_black(),
+                p(6.),
+                self.paint.fill,
+                BorderStyle::Solid,
+            );
+            window.paint_quad(ring);
+        }
+        let mut top = frame.bottom() + p(14. + if self.is_selected { shift } else { 0. });
+        let strength = if self.is_selected { 0.85 } else { 0.6 };
+        let styles = [
+            (&self.finish.title, text, 1.),
+            (&self.finish.detail, text - 2., strength),
+        ];
+        for (n, (line, (look, height, strength))) in self.lines.iter().zip(styles).enumerate() {
+            let mut style = base.clone();
+            style.color = self.paint.dim(strength);
+            style.refine(look);
+            if n == 0 && self.is_selected {
+                style.font_weight = FontWeight::SEMIBOLD;
+            }
+            let line = text_line(line, &style, p(height), Some(frame.size.width), window);
+            let high = p(height * 1.375);
+            let _ = line.paint(point(frame.left(), top), high, TextAlign::Left, None, window, cx);
+            top += high;
+        }
+    }
+
+    fn paint_mark(&self, mark: &Mark, frame: Bounds<Pixels>, base: &TextStyle, window: &mut Window, cx: &mut App) {
+        let rem = window.rem_size();
+        let p = |pixels: f32| u(pixels).to_pixels(rem);
+        let (style, count) = match mark {
+            Mark::Played => (&self.finish.played, None),
+            Mark::Count(count) => (&self.finish.count, Some(count)),
+        };
+        let mut text = base.clone();
+        text.refine(&style.text);
+        text.font_weight = FontWeight::SEMIBOLD;
+        let line = count.map(|count| text_line(count, &text, p(22.), None, window));
+        let width = line.as_ref().map_or(p(40.), |line| (line.width() + p(20.)).max(p(40.)));
+        let place = Bounds::new(
+            point(frame.right() - p(12.) - width, frame.top() + p(12.)),
+            size(width, p(40.)),
+        );
+        style.paint(place, window, cx, |window, cx| match line {
+            Some(line) => {
+                let left = place.center().x - line.width() / 2.;
+                let _ = line.paint(point(left, place.top()), p(40.), TextAlign::Left, None, window, cx);
+            }
+            None => {
+                let check = Bounds::centered_at(place.center(), size(p(26.), p(26.)));
+                self.paint_icon(IconName::Check, check, text.color, window, cx);
+            }
+        });
+    }
+
+    fn paint_icon(&self, icon: IconName, place: Bounds<Pixels>, color: Hsla, window: &mut Window, cx: &App) {
+        let _ = window.paint_svg(place, icon.path(), None, TransformationMatrix::unit(), color, cx);
+    }
+}
+
+/// One line of text, with an ellipsis if it is wider than `width`.
+fn text_line(
+    text: &SharedString,
+    style: &TextStyle,
+    size: Pixels,
+    width: Option<Pixels>,
+    window: &Window,
+) -> ShapedLine {
+    let system = window.text_system();
+    let runs = [style.to_run(text.len())];
+    let Some(width) = width else {
+        return system.shape_line(text.clone(), size, &runs, None);
+    };
+    let mut wrapper = system.line_wrapper(style.font(), size);
+    let (text, runs) = wrapper.truncate_line(text.clone(), width, "\u{2026}", &runs, TruncateFrom::End);
+    system.shape_line(text, size, &runs, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Item, Shape, caption, length};
+    use serde_json::json;
+
+    fn item(value: serde_json::Value) -> Item {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn times_are_short() {
+        assert_eq!(length(6720.), "1 h 52 min");
+        assert_eq!(length(7200.), "2 h");
+        assert_eq!(length(2880.), "48 min");
+        assert_eq!(length(3.), "1 min");
+    }
+
+    #[test]
+    fn the_second_line_says_what_is_next() {
+        let hour = 36_000_000_000i64;
+        let film = json!({"Type": "Movie", "Name": "Film", "ProductionYear": 2019, "RunTimeTicks": 2 * hour});
+        assert_eq!(caption(&item(film.clone()), None), ["Film", "2019"]);
+        let mut started = film;
+        started["UserData"] = json!({"PlaybackPositionTicks": hour});
+        assert_eq!(caption(&item(started), None), ["Film", "1 h left"]);
+
+        let mut episode = json!({
+            "Type": "Episode", "Name": "Low Tide", "SeriesName": "Harbor Street",
+            "ParentIndexNumber": 2, "IndexNumber": 4, "RunTimeTicks": hour
+        });
+        assert_eq!(
+            caption(&item(episode.clone()), None),
+            ["Harbor Street", "S2 E4, Low Tide"]
+        );
+        episode["UserData"] = json!({"PlaybackPositionTicks": hour / 2});
+        assert_eq!(
+            caption(&item(episode.clone()), None),
+            ["Harbor Street", "S2 E4, 30 min left"]
+        );
+        let own = ["{title}".to_owned(), "{series} {season}x{episode}".to_owned()];
+        assert_eq!(caption(&item(episode), Some(&own)), ["Low Tide", "Harbor Street 2x4"]);
+        let nameless = json!({"Type": "Episode", "Name": "Pilot", "IndexNumber": 1});
+        assert_eq!(caption(&item(nameless), None), ["Pilot", "E1"]);
+    }
+
+    #[test]
+    fn pictures_have_the_shape_of_their_kind() {
+        let film = [item(json!({"Type": "Movie"}))];
+        assert_eq!(Shape::of(&film, false), Shape::Poster);
+        assert_eq!(Shape::of(&film, true), Shape::Wide);
+        assert_eq!(Shape::of(&[item(json!({"Type": "MusicAlbum"}))], false), Shape::Square);
+        assert_eq!(Shape::Wide.height(380.), 214.);
+    }
+}

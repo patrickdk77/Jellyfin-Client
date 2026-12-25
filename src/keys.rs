@@ -48,7 +48,7 @@ fn bound(keys: &BTreeMap<String, String>, name: &str) -> Vec<String> {
         .collect()
 }
 
-fn stops(mut targets: Vec<ClickTarget>, viewport: Size<Pixels>) -> Vec<ClickTarget> {
+pub(super) fn stops(mut targets: Vec<ClickTarget>, viewport: Size<Pixels>) -> Vec<ClickTarget> {
     targets.retain(|t| t.bounds.size.width < viewport.width * 0.9 || t.bounds.size.height < viewport.height * 0.5);
     let cards: Vec<_> = targets
         .iter()
@@ -177,6 +177,7 @@ impl Desktop {
 
     pub(super) fn steering(&self) -> bool {
         self.steer
+            && !self.tv_owns_keys()
             && self.video.as_ref().is_none_or(|v| v.minimized || v.controls_visible)
             && self.photos.as_ref().is_none_or(|p| p.controls)
             && self.reader.as_ref().is_none_or(|r| r.controls)
@@ -191,7 +192,7 @@ impl Desktop {
             || self.screensaver_view(window).is_some()
             || window.has_focused_input(cx)
             || window.context_stack().iter().any(|c| c.contains("PopupMenu"));
-        if is_busy || !(self.steer || is_tv()) {
+        if is_busy || !(self.steer || is_tv()) || !self.tv_aims_at_old(window, cx) {
             return;
         }
         if let Some(position) = self.aim_at.take() {
@@ -204,13 +205,20 @@ impl Desktop {
             return;
         }
         let stops = stops(window.click_targets(None), window.viewport_size());
-        let on_page = |t: &ClickTarget| self.client.is_none() || t.scroller.is_some();
+        let on_page = |t: &ClickTarget| self.client.is_none() || t.scroller.is_some() || self.tv_form().is_some();
         if stops.iter().any(|t| on_page(t) && !t.visible.is_empty()) {
             self.step("down", window, cx);
         }
     }
 
-    fn step(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether something in this direction can be selected.
+    pub(super) fn has_next(&self, key: &str, window: &Window) -> bool {
+        let stops = stops(window.click_targets(None), window.viewport_size());
+        self.current(window)
+            .is_some_and(|current| next(&stops, &current, key).is_some())
+    }
+
+    pub(super) fn step(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let view = window.viewport_size();
         let mut stops = stops(window.click_targets(None), view);
         let in_menu = self.watching() && self.video.as_ref().is_some_and(|v| v.menu.is_some());
@@ -278,7 +286,7 @@ impl Desktop {
         cx.notify();
     }
 
-    fn click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.current(window) else { return };
         let area = target.visible;
         let inner = window.click_targets(None);
@@ -375,6 +383,11 @@ impl Desktop {
                 }
                 _ => return forward(window, cx),
             }
+        }
+        if is_tv() && self.tv_key(key, window, cx) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
         }
         let steering = self.steering();
         if self.watching()

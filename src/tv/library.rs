@@ -1,0 +1,947 @@
+use super::{
+    card::{Cards, Row, Seat, Shape},
+    *,
+};
+
+const TOP: f32 = 236.;
+/// Without tabs and buttons.
+const HIGH_TOP: f32 = 150.;
+/// Room for the ring around the cards at the left and upper side.
+const RING: f32 = 16.;
+const LETTERS: &str = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+/// How many titles stay in memory, and how far before the end of them the next ones are loaded.
+const KEPT: usize = 600;
+const AHEAD: usize = 60;
+
+/// How the titles are laid out.
+struct Grid {
+    cards: Cards,
+    top: f32,
+    columns: usize,
+    /// From one row to the next.
+    step: f32,
+    /// How many rows are complete on the screen.
+    rows: usize,
+    total: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Chip {
+    Tab(usize),
+    Sort,
+    Filter,
+    Shuffle,
+    Play,
+}
+
+pub(super) fn sort_name(sort: usize) -> &'static str {
+    match browse::SORTS[sort].0 {
+        "Title" => "Name",
+        name => name,
+    }
+}
+
+fn letter_of(item: &Item) -> char {
+    let name = item.sort_name.as_ref().unwrap_or(&item.name);
+    let first = name.chars().next().unwrap_or('#').to_ascii_uppercase();
+    if first.is_ascii_uppercase() { first } else { '#' }
+}
+
+/// Where a key leads in a grid.
+#[derive(Debug, PartialEq)]
+enum Step {
+    To(usize),
+    Menu,
+    Letters,
+    Above,
+    Below,
+    Nowhere,
+}
+
+/// A key that is held moves faster and faster, and stops at the first and the last row.
+fn step(key: &str, at: usize, columns: usize, total: usize, repeats: usize) -> Step {
+    let rows = (1 + repeats / 8).min(6);
+    let last = total.saturating_sub(1);
+    let (row, column) = (at / columns, at % columns);
+    match key {
+        "left" if column == 0 => Step::Menu,
+        "left" => Step::To(at - 1),
+        "right" if column + 1 == columns || at == last => Step::Letters,
+        "right" => Step::To(at + 1),
+        "up" if row > 0 => Step::To(row.saturating_sub(rows) * columns + column),
+        "down" if row < last / columns => Step::To((at + rows * columns).min(last)),
+        "up" if repeats == 0 => Step::Above,
+        "down" if repeats == 0 => Step::Below,
+        _ => Step::Nowhere,
+    }
+}
+
+/// Puts a part of a list where it belongs, and returns where the list starts then. A part that does not touch what is
+/// there replaces it.
+fn join(old: Vec<Item>, start: usize, part: Vec<Item>, part_start: usize) -> (Vec<Item>, usize) {
+    let end = start + old.len();
+    let part_end = part_start + part.len();
+    if old.is_empty() || part_start > end || part_end < start {
+        return (part, part_start);
+    }
+    let mut old = old.into_iter();
+    let mut items: Vec<_> = old.by_ref().take(part_start.saturating_sub(start)).collect();
+    let replaced = part_end.saturating_sub(start.max(part_start));
+    items.extend(part);
+    items.extend(old.skip(replaced));
+    (items, start.min(part_start))
+}
+
+/// Drops what is far away from the selection.
+fn trim(items: &mut Vec<Item>, start: &mut usize, at: usize) {
+    if items.len() <= KEPT {
+        return;
+    }
+    let from = at.saturating_sub(*start + KEPT / 2).min(items.len() - KEPT);
+    items.truncate(from + KEPT);
+    items.drain(..from);
+    *start += from;
+}
+
+impl Desktop {
+    pub(super) fn tv_chips(&self) -> Vec<Chip> {
+        let Page::Library(_, _, options) = &self.page else {
+            return Vec::new();
+        };
+        let mut chips: Vec<_> = (0..options.tabs().len()).map(Chip::Tab).collect();
+        let is_playable =
+            options.kind != "books" && !matches!(options.tab(), "Suggestions" | "Upcoming" | "Genres" | "Studios");
+        if is_playable {
+            chips.extend([Chip::Sort, Chip::Filter]);
+            if self.tv_has_cards() && options.tab() != "Collections" {
+                chips.extend([Chip::Shuffle, Chip::Play]);
+            }
+        }
+        chips
+    }
+
+    fn tv_total(&self) -> usize {
+        let len = self.content.rows.first().map_or(0, |(_, items)| items.len());
+        self.content.total.max(self.offset + len)
+    }
+
+    fn tv_grid(&self, window: &Window) -> Grid {
+        let (screen, bottom) = self.tv_size(window);
+        let items = self.content.rows.first().map_or(&[][..], |(_, items)| items);
+        let tab = match &self.page {
+            Page::Library(_, _, options) => options.tab(),
+            _ => "",
+        };
+        let shape = match (items.is_empty(), tab) {
+            (true, "Genres" | "Albums" | "Album artists" | "Artists" | "Songs") => Shape::Square,
+            _ => Shape::of(items, matches!(tab, "Studios" | "Episodes")),
+        };
+        let (best, gap) = if shape == Shape::Wide { (380., 28.) } else { (212., 26.) };
+        let area = screen - LEFT - 104.;
+        let columns = ((area + gap) / (best + gap)).round().max(1.);
+        let width = ((area + gap) / columns - gap).floor();
+        let step = shape.height(width) + 107.;
+        let top = if self.tv_chips().is_empty() { HIGH_TOP } else { TOP };
+        Grid {
+            cards: Cards {
+                shape,
+                width,
+                gap,
+                text: 24.,
+                shift: 0.,
+            },
+            columns: columns as usize,
+            step,
+            top,
+            rows: ((bottom - top) / step + 0.05).max(1.) as usize,
+            total: self.tv_total(),
+        }
+    }
+
+    /// The letters jump, so they need a list in the order of the names.
+    fn tv_has_letters(&self) -> bool {
+        let Page::Library(_, _, options) = &self.page else {
+            return false;
+        };
+        options.sort == 0
+            && !matches!(options.tab(), "Suggestions" | "Upcoming" | "Episodes" | "Songs")
+            && self.tv_total() > 0
+    }
+
+    fn tv_item(&self, at: usize) -> Option<&Item> {
+        self.content.rows.first()?.1.get(at.checked_sub(self.offset)?)
+    }
+
+    fn tv_letter(&self) -> Option<char> {
+        self.tv_item(self.tv.place.at).map(letter_of)
+    }
+
+    pub(super) fn tv_enter_chips(&mut self) -> bool {
+        let chips = self.tv_chips();
+        if chips.is_empty() {
+            return false;
+        }
+        let open = match &self.page {
+            Page::Library(_, _, options) => chips.iter().position(|chip| *chip == Chip::Tab(options.tab)),
+            _ => None,
+        };
+        let chip = self.tv.place.chip.or(open).unwrap_or(0).min(chips.len() - 1);
+        self.tv.place.spot = Spot::Chips;
+        self.tv_select_chip(chip);
+        true
+    }
+
+    fn tv_select_chip(&mut self, chip: usize) {
+        self.tv.place.chip = Some(chip);
+        self.tv.chips.scroll_to_item(chip);
+    }
+
+    fn tv_leave_chips(&mut self) {
+        if self.tv_has_cards() {
+            self.tv.place.spot = Spot::Cards;
+        }
+    }
+
+    pub(super) fn tv_chips_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let chips = self.tv_chips();
+        let at = self.tv.place.chip.unwrap_or(0).min(chips.len().saturating_sub(1));
+        match key {
+            "left" if at == 0 => self.tv_open_menu(),
+            "left" => self.tv_select_chip(at - 1),
+            "right" if at + 1 < chips.len() => self.tv_select_chip(at + 1),
+            "right" if self.tv_has_letters() => self.tv_enter_letters(),
+            "down" => self.tv_leave_chips(),
+            "up" => self.tv_leave(false, window, cx),
+            "enter" => {
+                if let Some(chip) = chips.get(at) {
+                    self.tv_press_chip(*chip, window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn tv_press_chip(&mut self, chip: Chip, window: &mut Window, cx: &mut Context<Self>) {
+        match chip {
+            Chip::Tab(tab) => {
+                let Page::Library(_, _, options) = &mut self.page else {
+                    return;
+                };
+                *options = browse::LibraryOptions {
+                    kind: std::mem::take(&mut options.kind),
+                    tab,
+                    ..Default::default()
+                };
+                self.tv.facets = None;
+                self.offset = 0;
+                self.tv_reload(cx);
+            }
+            Chip::Sort => self.tv_open_list(Kind::Sort, cx),
+            Chip::Filter => self.tv_open_list(Kind::Filter, cx),
+            Chip::Shuffle | Chip::Play => {
+                let label = if chip == Chip::Play {
+                    "Play library"
+                } else {
+                    "Shuffle library"
+                };
+                if let Some(first) = self.content.rows.first().and_then(|row| row.1.first()).cloned() {
+                    self.media_action(label, vec![first], false, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Loads the page again and leaves the selection on the chip.
+    fn tv_reload(&mut self, cx: &mut Context<Self>) {
+        let chip = self.tv.place.chip;
+        self.reload(cx);
+        self.tv.place.spot = Spot::Chips;
+        self.tv.place.chip = chip;
+    }
+
+    /// Changes the sorting or a filter.
+    pub(super) fn tv_change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut browse::LibraryOptions)) {
+        let chip = self.tv.place.chip;
+        self.change_view(cx, change);
+        self.tv.place.spot = Spot::Chips;
+        self.tv.place.chip = chip;
+        if self.tv.list.is_some() && self.tv.facets.is_none() {
+            self.load_filters(cx, |app, facets| app.tv.facets = Some(facets));
+        }
+    }
+
+    pub(super) fn tv_grid_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let grid = self.tv_grid(window);
+        let repeats = self.tv.repeats(key);
+        let at = self.tv.place.at;
+        if key == "enter" {
+            if self.tv_item(at).is_some() {
+                self.open_card(0, at - self.offset, window, cx);
+            }
+            return;
+        }
+        match step(key, at, grid.columns, grid.total, repeats) {
+            Step::To(at) => self.tv.place.at = at,
+            Step::Menu => self.tv_open_menu(),
+            Step::Letters if self.tv_has_letters() => self.tv_enter_letters(),
+            Step::Above if self.tv_enter_chips() => {}
+            Step::Above => self.tv_leave(false, window, cx),
+            Step::Below => self.tv_leave(true, window, cx),
+            _ => {}
+        }
+        if self.tv.place.at != at {
+            self.tv_show_row(&grid);
+            self.tv_fill(cx);
+            if repeats > 2 && matches!(key, "up" | "down") && self.tv_has_letters() {
+                self.tv_flash_letter(cx);
+            }
+        }
+    }
+
+    /// The selected row is the last complete one on the screen, so the page moves below the selection.
+    fn tv_show_row(&mut self, grid: &Grid) {
+        let top = self.tv_first_row(grid);
+        self.tv.grid.scroll_to_item_strict(top, ScrollStrategy::Top);
+    }
+
+    fn tv_first_row(&self, grid: &Grid) -> usize {
+        (self.tv.place.at / grid.columns).saturating_sub(grid.rows - 1)
+    }
+
+    fn tv_flash_letter(&mut self, cx: &mut Context<Self>) {
+        let known = self.tv.letter.as_ref().map(|(letter, _)| *letter);
+        let Some(letter) = self.tv_letter().or(known) else {
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(700)).await;
+            let _ = this.update(cx, |app, cx| {
+                app.tv.letter = None;
+                cx.notify();
+            });
+        });
+        self.tv.letter = Some((letter, task));
+    }
+
+    fn tv_enter_letters(&mut self) {
+        let letter = self.tv_letter().unwrap_or('#');
+        self.tv.place.letter = LETTERS.find(letter).unwrap_or(0);
+        self.tv.place.spot = Spot::Letters;
+    }
+
+    pub(super) fn tv_letters_key(&mut self, key: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let at = self.tv.place.letter;
+        match key {
+            "left" => self.tv.place.spot = Spot::Cards,
+            "up" if at == 0 => {
+                let chips = self.tv_chips().len();
+                if chips > 0 {
+                    self.tv.place.spot = Spot::Chips;
+                    self.tv_select_chip(chips - 1);
+                }
+            }
+            "up" => self.tv.place.letter -= 1,
+            "down" => self.tv.place.letter = (at + 1).min(LETTERS.len() - 1),
+            "enter" => self.tv_jump(at, cx),
+            _ => {}
+        }
+    }
+
+    /// Selects the first title with this letter, or the next one if there is none.
+    fn tv_jump(&mut self, letter: usize, cx: &mut Context<Self>) {
+        let (Page::Library(id, _, options), Some(client)) = (&self.page, self.client.clone()) else {
+            return;
+        };
+        let is_descending = options.descending;
+        // In the reversed order a letter comes after all the ones that follow it.
+        let limit = LETTERS.chars().nth(letter + usize::from(is_descending));
+        let mut query = options.query(id, 0);
+        query.limit = Some(0);
+        query.name_less_than = limit.map(String::from);
+        let path = options.path();
+        let total = self.tv_total();
+        let is_start = if is_descending { limit.is_none() } else { letter == 0 };
+        let task = cx.background_spawn(async move {
+            if is_start {
+                return Ok(0);
+            }
+            let before = client.page(path, &query)?.total_record_count as usize;
+            jfc_core::api::Result::Ok(if is_descending {
+                total - before.min(total)
+            } else {
+                before
+            })
+        });
+        self.tv.part = Some(cx.spawn(async move |this, cx| {
+            let at = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.tv.part = None;
+                match at {
+                    Ok(at) => {
+                        app.tv.place.at = at.min(app.tv_total().saturating_sub(1));
+                        app.tv.place.spot = Spot::Cards;
+                        app.tv_fill(cx);
+                    }
+                    Err(e) => app.notice = e.to_string(),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Where the server starts when the page is loaded again. The part around the selection is the one that matters.
+    pub(crate) fn tv_start(&self) -> Option<usize> {
+        let is_shown = self.tv_form()? == Form::Grid && !self.content.rows.is_empty();
+        let part = self.tv.place.at.saturating_sub(browse::PAGE_SIZE / 2).max(self.offset);
+        // Without its titles a page starts at the top, where the selection is.
+        Some(if is_shown { part } else { 0 })
+    }
+
+    /// Takes what the server has sent for the page. In a grid that is only a part of the list.
+    pub(crate) fn tv_take(&mut self, mut content: Content, start: usize, is_complete: bool) -> Content {
+        self.tv.is_complete |= is_complete;
+        self.tv.near = 0..0;
+        match self.tv_form() {
+            None => return content,
+            Some(Form::Rows) => {
+                let old = self.tv_shelves();
+                let before = std::mem::replace(&mut self.content, content);
+                self.tv_keep_rows(&old, &before.rows);
+                return std::mem::take(&mut self.content);
+            }
+            Some(Form::Grid) => {}
+        }
+        let selected = self.tv_item(self.tv.place.at).map(|item| item.id.clone());
+        let is_same = self.tv_total() == content.total.max(start) && self.tv_has_same(&content, start);
+        let old = self.content.rows.first_mut().map(|(_, items)| std::mem::take(items));
+        let old = old.filter(|_| is_same).unwrap_or_default();
+        let Some((_, items)) = content.rows.first_mut() else {
+            return content;
+        };
+        let part = std::mem::take(items);
+        let moved = part.iter().position(|item| Some(&item.id) == selected.as_ref());
+        if let Some(moved) = moved {
+            self.tv.place.at = start + moved;
+        }
+        (*items, self.offset) = join(old, self.offset, part, start);
+        trim(items, &mut self.offset, self.tv.place.at);
+        let total = content.total.max(self.offset + items.len());
+        self.tv.place.at = self.tv.place.at.min(total.saturating_sub(1));
+        content
+    }
+
+    /// Whether the titles are still in the same order.
+    fn tv_has_same(&self, content: &Content, start: usize) -> bool {
+        let items = content.rows.iter().take(1).flat_map(|(_, items)| items).enumerate();
+        let mut known = items.filter_map(|(n, item)| Some((item, self.tv_item(start + n)?)));
+        known.all(|(new, old)| new.id == old.id)
+    }
+
+    /// Loads the titles around the selection that are not here.
+    fn tv_fill(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone().filter(|_| self.tv.part.is_none()) else {
+            return;
+        };
+        let len = self.content.rows.first().map_or(0, |(_, items)| items.len());
+        let (from, to) = (self.offset, self.offset + len);
+        let at = self.tv.place.at;
+        let size = if matches!(self.page, Page::Library(..)) {
+            browse::PAGE_SIZE
+        } else {
+            browse::SHORT_PAGE
+        };
+        let start = if at + AHEAD < from || at >= to + AHEAD {
+            at.saturating_sub(size / 2)
+        } else if at + AHEAD >= to && to < self.tv_total() {
+            to
+        } else if at < from + AHEAD && from > 0 {
+            from.saturating_sub(size)
+        } else {
+            return;
+        };
+        let (page, settings) = (self.page.clone(), self.store.get());
+        let task = cx.background_spawn(async move { page.load(&client, start, &settings.ui, |_| true) });
+        self.tv.part = Some(cx.spawn(async move |this, cx| {
+            let part = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.tv.part = None;
+                match part {
+                    // The server can count more titles than it has.
+                    Ok(part) if part.rows.iter().all(|(_, items)| items.is_empty()) => {
+                        let total = start.max(to);
+                        app.content.total = total;
+                        app.tv.place.at = app.tv.place.at.min(total.saturating_sub(1));
+                        app.tv_fill(cx);
+                    }
+                    Ok(part) => {
+                        let is_complete = app.tv.is_complete;
+                        app.content = app.tv_take(part, start, is_complete);
+                        app.tv_fill(cx);
+                    }
+                    Err(e) => app.notice = e.to_string(),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn tv_library(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let is_empty = self.tv_is_empty();
+        if is_empty && self.tv.place.spot == Spot::Cards {
+            self.tv_enter_chips();
+        }
+        let paint = self.tv.paint;
+        let (screen, bottom) = self.tv_size(window);
+        let (name, count) = match &self.page {
+            Page::Library(_, name, options) => {
+                let parts = [name, &options.facets[0], &options.facets[4]];
+                let opened = |n: usize| options.opened == Some(if n == 1 { 0 } else { 4 });
+                let parts = parts.into_iter().enumerate();
+                let parts = parts.filter(|(n, part)| !part.is_empty() && (*n == 0 || opened(*n)));
+                let name = parts.map(|(_, part)| part.as_str()).collect::<Vec<_>>().join(", ");
+                (name, self.tv_total())
+            }
+            Page::Playlists => ("Playlists".into(), self.tv_total()),
+            _ => ("Favorites".into(), self.tv_total()),
+        };
+        let has_count = form == Form::Grid && (count > 0 || self.tv.is_complete);
+        let title = div()
+            .absolute()
+            .left(u(LEFT))
+            .top(u(48.))
+            .right(u(330.))
+            .flex()
+            .items_end()
+            .gap(u(24.))
+            .child(
+                self.styles.look(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(u(48.))
+                        .line_height(u(66.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(name),
+                    "skinHeader > headerTop > headerLeft > <h3 pageTitle",
+                ),
+            )
+            .when(has_count, |d| {
+                d.child(
+                    self.styles.look(
+                        div()
+                            .flex_none()
+                            .text_size(u(28.))
+                            .line_height(u(38.))
+                            // On one line with the name.
+                            .mb(u(6.))
+                            .text_color(paint.dim(0.5))
+                            .child(count.to_string()),
+                        "libraryPage > listPaging > <span listTotalRecordCount",
+                    ),
+                )
+            });
+        let chips = (self.tv_chips().len(), self.tv.place.chip, self.tv_selects(Spot::Chips));
+        let view = match &self.page {
+            Page::Library(id, _, options) => (id, options.tab, options.sort, options.filter, &options.facets[..]),
+            _ => (&String::new(), 0, 0, 0, &[][..]),
+        };
+        let has_letters = self.tv_has_letters();
+        let width = screen - LEFT + RING - if has_letters { 110. } else { 0. };
+        let chips = self.tv_part(("chips", 0), key((view, chips)), (width, 60. + 2. * RING), cx, || {
+            |app, _, cx| app.tv_draw_chips(cx)
+        });
+        let chips = div().absolute().left(u(LEFT - RING)).top(u(134. - RING)).child(chips);
+        let page = div().size_full().child(title).child(chips);
+        if is_empty {
+            let is_filtered = matches!(&self.page, Page::Library(_, _, options)
+                if options.filter > 0 || options.facets.iter().any(|value| !value.is_empty()));
+            let text = if self.tv.has_failed {
+                "The server does not answer"
+            } else if is_filtered {
+                "No title matches the filter"
+            } else {
+                "Nothing here yet"
+            };
+            return page.child(
+                div()
+                    .absolute()
+                    .left(u(LEFT))
+                    .top(u(TOP + 40.))
+                    .text_size(u(32.))
+                    .line_height(u(44.))
+                    .text_color(paint.dim(0.6))
+                    .child(text),
+            );
+        }
+        if form == Form::Rows {
+            let rows = self.tv_rows(TOP - 12., window, cx);
+            return page.children(rows);
+        }
+        let grid = self.tv_grid(window);
+        self.tv_look_ahead(&grid, window, cx);
+        self.tv_show_row(&grid);
+        let shown = self.tv_first_row(&grid)..self.tv_first_row(&grid) + grid.rows + 1;
+        let total = if grid.total == 0 { grid.columns * 2 } else { grid.total };
+        let rows = total.div_ceil(grid.columns);
+        let width = grid.columns as f32 * (grid.cards.width + grid.cards.gap) - grid.cards.gap;
+        let top = grid.top;
+        let list = uniform_list(
+            "tv-grid",
+            rows,
+            cx.processor(move |app, range: Range<usize>, window, cx| {
+                range
+                    .map(|row| {
+                        // The list measures one row more than it shows.
+                        let is_shown = shown.contains(&row);
+                        app.tv_grid_row(is_shown.then_some(row), &grid, total, window, cx)
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        );
+        let list = list
+            .with_width_from_item(Some(rows - 1))
+            .track_scroll(&self.tv.grid)
+            .absolute()
+            .left(u(LEFT - RING))
+            .top(u(top - RING))
+            .bottom_0()
+            .w(u(width + 2. * RING))
+            .pt(u(RING))
+            .px(u(RING));
+        let letter = self.tv.letter.as_ref().map(|(letter, _)| {
+            div()
+                .absolute()
+                .left(u(LEFT + width / 2. - 110.))
+                .top(u(430.))
+                .size(u(220.))
+                .rounded(u(32.))
+                .bg(paint.panel().opacity(0.94))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(u(128.))
+                .line_height(u(176.))
+                .font_weight(FontWeight::BOLD)
+                .child(letter.to_string())
+        });
+        page.child(list)
+            .children(has_letters.then(|| {
+                let selected = self.tv_selects(Spot::Letters).then_some(self.tv.place.letter);
+                let key = key((self.tv_letter(), selected));
+                let letters = self.tv_part(("letters", 0), key, (40., bottom - 154.), cx, || {
+                    |app, window, cx| app.tv_draw_letters(window, cx)
+                });
+                div().absolute().left(u(screen - 94.)).top(u(154.)).child(letters)
+            }))
+            .children(letter)
+    }
+
+    fn tv_grid_row(
+        &self,
+        row: Option<usize>,
+        grid: &Grid,
+        total: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let line = div().h(u(grid.step));
+        let Some(row) = row else { return line };
+        let place = &self.tv.place;
+        let titles = row * grid.columns..((row + 1) * grid.columns).min(total);
+        let is_here = self.tv_selects(Spot::Cards) && titles.contains(&place.at);
+        let selected = is_here.then(|| place.at - titles.start);
+        let cards = Row {
+            n: row - self.tv_first_row(grid),
+            seat: Seat::Grid { first: titles.start },
+            items: titles.map(|at| self.tv_item(at)).collect(),
+            selected,
+            cards: grid.cards,
+        };
+        line.child(self.tv_cards(cards, window, cx))
+    }
+
+    /// Asks for the pictures of the next two rows, decodes them before they are on the screen, and drops the decoded
+    /// ones that are far away.
+    fn tv_look_ahead(&mut self, grid: &Grid, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.tv_first_row(grid);
+        let near = row.saturating_sub(1) * grid.columns..(row + grid.rows + 2) * grid.columns;
+        if self.tv.near == near {
+            return;
+        }
+        let next = (row + grid.rows) * grid.columns..near.end;
+        let urls = |titles: Range<usize>| {
+            let items = titles.filter_map(|at| self.tv_item(at));
+            items
+                .filter_map(|item| self.tv_art(item, &grid.cards, window))
+                .collect::<Vec<_>>()
+        };
+        let (next, shown) = (urls(next), urls(near.clone()));
+        self.tv_prepare(&next, window, cx);
+        let image = |url: &Arc<str>| self.images.get(&**url).cloned().flatten();
+        let kept: Vec<_> = shown.iter().filter_map(image).map(|image| image.id()).collect();
+        for image in self.tv.decoded.iter().filter_map(image) {
+            // Two titles can have the same picture.
+            if !kept.contains(&image.id()) {
+                image.release_asset(cx);
+            }
+        }
+        if self.images.len() > KEPT {
+            let avatar = self.avatar.as_ref();
+            self.images
+                .retain(|url, _| shown.iter().any(|shown| **shown == **url) || Some(url) == avatar);
+        }
+        (self.tv.near, self.tv.decoded) = (near, shown);
+    }
+
+    /// Loads and decodes pictures that are not on the screen yet.
+    pub(super) fn tv_prepare(&self, urls: &[Arc<str>], window: &mut Window, cx: &mut Context<Self>) {
+        for url in urls {
+            match self.images.get(&**url) {
+                Some(Some(image)) => {
+                    image.clone().get_render_image(window, cx);
+                }
+                Some(None) => {}
+                None => self.requests.borrow_mut().nearby.push(url.to_string()),
+            }
+        }
+    }
+
+    /// Asks for the pictures of the next rows that did not fit into the queue before.
+    pub(crate) fn tv_ask_ahead(&self) {
+        let Some(client) = &self.client else { return };
+        let mut requests = self.requests.borrow_mut();
+        for url in &self.tv.decoded {
+            if self.images.contains_key(&**url) || requests.pending.contains(&**url) {
+                continue;
+            }
+            let artwork = Artwork {
+                client: client.clone(),
+                url: url.to_string(),
+                dir: self.cache_dir.clone(),
+                epoch: self.generation.load(std::sync::atomic::Ordering::Relaxed),
+            };
+            if self.art.try_send(artwork).is_err() {
+                return;
+            }
+            requests.pending.insert(url.to_string());
+        }
+    }
+
+    fn tv_draw_chips(&self, cx: &mut Context<Self>) -> AnyElement {
+        let paint = &self.tv.paint;
+        const TAB: &str =
+            "skinHeader > headerTabs sectionTabs > emby-tabs > emby-tabs-slider > <button emby-tab-button emby-button";
+        const OPEN_TAB: &str = "skinHeader > headerTabs sectionTabs > emby-tabs > emby-tabs-slider > <button emby-tab-button emby-button emby-tab-button-active";
+        const TOOL: &str = "libraryPage > flex padded-top padded-left padded-right > <button paper-icon-button-light autoSize btnFilter btnSort btnShuffle";
+        let Page::Library(_, _, options) = &self.page else {
+            return div().into_any_element();
+        };
+        let chips = self.tv_chips();
+        let selected = self.tv.place.chip.filter(|_| self.tv_selects(Spot::Chips));
+        let selected = selected.map(|chip| chip.min(chips.len().saturating_sub(1)));
+        let facets = options.facets.iter().filter(|value| !value.is_empty()).count();
+        let facets = facets - usize::from(options.opened.is_some());
+        let has_accent = self.styles.custom_color("accent").is_some();
+        let row = chips.iter().enumerate().map(|(n, chip)| {
+            let (icon, name, look) = match chip {
+                Chip::Tab(tab) => {
+                    let name = options.tabs()[*tab];
+                    let name = if *tab == 0 {
+                        format!("All {}", name.to_lowercase())
+                    } else {
+                        name.to_owned()
+                    };
+                    (None, name, if options.tab == *tab { OPEN_TAB } else { TAB })
+                }
+                Chip::Sort => (Some(IconName::ArrowDownUp), sort_name(options.sort).to_owned(), TOOL),
+                Chip::Filter => {
+                    let name = match (options.filter, facets) {
+                        (0, 0) => "Filter".to_owned(),
+                        (0, facets) => format!("Filter, {facets}"),
+                        (filter, 0) => browse::FILTERS[filter].0.to_owned(),
+                        (filter, facets) => format!("{} and {facets}", browse::FILTERS[filter].0),
+                    };
+                    (Some(IconName::Funnel), name, TOOL)
+                }
+                // The names of six tabs leave no room for this one.
+                Chip::Shuffle if options.tabs().len() > 5 => (Some(IconName::Shuffle), String::new(), TOOL),
+                Chip::Shuffle => (Some(IconName::Shuffle), "Shuffle".to_owned(), TOOL),
+                Chip::Play => (Some(IconName::Play), String::new(), TOOL),
+            };
+            let is_on = match chip {
+                Chip::Tab(tab) => options.tab == *tab,
+                Chip::Filter => options.filter > 0 || facets > 0,
+                _ => false,
+            };
+            let is_first_tool = *chip == Chip::Sort && n > 0;
+            let bright = Hsla {
+                l: if paint.paper.l > 0.6 { 0.3 } else { 0.73 },
+                ..paint.accent
+            };
+            let chip = *chip;
+            let line = div()
+                .h(u(60.))
+                .flex_none()
+                .rounded(u(30.))
+                .px(u(if name.is_empty() { 16. } else { 28. }))
+                .gap(u(14.))
+                .flex()
+                .items_center()
+                .text_size(u(26.))
+                .line_height(u(36.))
+                .bg(paint.dim(0.1));
+            let chosen = |line: Div| line.bg(paint.accent.opacity(0.28)).text_color(bright);
+            let line = if is_on { chosen(line) } else { line };
+            let line = self.styles.look(line, look).rounded(u(30.));
+            let line = match is_on {
+                true if has_accent => chosen(line),
+                true => calm(line, paint),
+                false => line,
+            };
+            // Bold text would push the chips after it to the side.
+            button(line, paint, selected == Some(n))
+                .font_weight(FontWeight::NORMAL)
+                .when(is_first_tool, |d| d.ml(u(34.)))
+                .children(icon.map(|icon| Icon::new(icon).size(u(28.))))
+                .children(Some(name).filter(|name| !name.is_empty()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _, window, cx| {
+                        app.tv.place.spot = Spot::Chips;
+                        app.tv_select_chip(n);
+                        app.tv_press_chip(chip, window, cx);
+                        cx.notify();
+                    }),
+                )
+        });
+        div()
+            .id("tv-chips")
+            .size_full()
+            .p(u(RING))
+            .overflow_x_scroll()
+            .track_scroll(&self.tv.chips)
+            .flex()
+            .gap(u(14.))
+            .children(row)
+            .into_any_element()
+    }
+
+    fn tv_draw_letters(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let paint = &self.tv.paint;
+        const LETTER: &str = "alphaPicker alphaPicker-fixed alphaPicker-vertical alphaPicker-fixed-right > alphaPickerRow alphaPickerRow-vertical > <button alphaPickerButton alphaPickerButton-vertical alphaPickerButton-tv paper-icon-button-light";
+        const HERE: &str = "alphaPicker alphaPicker-fixed alphaPicker-vertical alphaPicker-fixed-right > alphaPickerRow alphaPickerRow-vertical > <button alphaPickerButton alphaPickerButton-vertical alphaPickerButton-tv paper-icon-button-light alphaPickerButton-selected";
+        let (_, bottom) = self.tv_size(window);
+        let height = ((bottom - 154. - 35.) / LETTERS.len() as f32).min(33.);
+        let place = &self.tv.place;
+        let here = self.tv_letter();
+        let letters = LETTERS.chars().enumerate().map(|(n, letter)| {
+            let is_here = here == Some(letter);
+            let line = div()
+                .w(u(40.))
+                .h(u(height))
+                .rounded(u(height / 2.))
+                .text_size(u((height * 0.8).min(23.)))
+                .line_height(u(height))
+                .text_center()
+                .text_color(paint.dim(0.45))
+                .when(is_here, |d| d.text_color(paint.ink).font_weight(FontWeight::BOLD));
+            let line = self.styles.look(line, if is_here { HERE } else { LETTER });
+            let is_selected = self.tv_selects(Spot::Letters) && place.letter == n;
+            let line = if is_here { calm(line, paint) } else { line };
+            button(line.rounded(u(height / 2.)).border_0(), paint, is_selected)
+                .child(letter.to_string())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _, _, cx| {
+                        app.tv_jump(n, cx);
+                        cx.notify();
+                    }),
+                )
+        });
+        div().size_full().children(letters).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Item, KEPT, Step, join, letter_of, step, trim};
+    use serde_json::json;
+
+    fn items(range: std::ops::Range<usize>) -> Vec<Item> {
+        range
+            .map(|n| serde_json::from_value(json!({"Id": n.to_string()})).unwrap())
+            .collect()
+    }
+
+    fn ids(items: &[Item]) -> Vec<usize> {
+        items.iter().map(|item| item.id.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn keys_move_in_the_grid() {
+        // Three rows, the last one with two titles.
+        let go = |key, at| step(key, at, 7, 16, 0);
+        assert_eq!(go("right", 0), Step::To(1));
+        assert_eq!(go("right", 6), Step::Letters);
+        assert_eq!(go("right", 15), Step::Letters);
+        assert_eq!(go("left", 8), Step::To(7));
+        assert_eq!(go("left", 7), Step::Menu);
+        assert_eq!(go("down", 3), Step::To(10));
+        assert_eq!(go("down", 12), Step::To(15));
+        assert_eq!(go("down", 14), Step::Below);
+        assert_eq!(go("up", 10), Step::To(3));
+        assert_eq!(go("up", 3), Step::Above);
+        assert_eq!(go("left", 0), Step::Menu);
+        assert_eq!(step("down", 0, 7, 0, 0), Step::Below);
+        assert_eq!(step("up", 0, 7, 0, 0), Step::Above);
+    }
+
+    #[test]
+    fn a_held_key_gets_faster_and_stops_at_the_end() {
+        assert_eq!(step("down", 0, 7, 500, 7), Step::To(7));
+        assert_eq!(step("down", 0, 7, 500, 8), Step::To(14));
+        assert_eq!(step("down", 0, 7, 500, 900), Step::To(42));
+        assert_eq!(step("up", 10, 7, 500, 900), Step::To(3));
+        assert_eq!(step("up", 3, 7, 500, 900), Step::Nowhere);
+        assert_eq!(step("down", 499, 7, 500, 900), Step::Nowhere);
+    }
+
+    #[test]
+    fn parts_of_a_list_come_together() {
+        let (list, start) = join(Vec::new(), 0, items(0..100), 0);
+        assert_eq!((list.len(), start), (100, 0));
+        let (list, start) = join(list, start, items(100..200), 100);
+        assert_eq!((ids(&list), start), ((0..200).collect(), 0));
+        // The same part again.
+        let (list, start) = join(list, start, items(50..150), 50);
+        assert_eq!((ids(&list), start), ((0..200).collect(), 0));
+        // Far away.
+        let (list, start) = join(list, start, items(400..500), 400);
+        assert_eq!((ids(&list), start), ((400..500).collect(), 400));
+        let (list, start) = join(list, start, items(300..400), 300);
+        assert_eq!((ids(&list), start), ((300..500).collect(), 300));
+        let (list, start) = join(list, start, items(250..350), 250);
+        assert_eq!((ids(&list), start), ((250..500).collect(), 250));
+    }
+
+    #[test]
+    fn a_long_list_keeps_what_is_near() {
+        let (mut list, mut start) = (items(1000..1700), 1000);
+        trim(&mut list, &mut start, 1690);
+        assert_eq!((start, list.len()), (1100, KEPT));
+        assert_eq!(ids(&list)[590], 1690);
+        let (mut list, mut start) = (items(1000..1700), 1000);
+        trim(&mut list, &mut start, 1010);
+        assert_eq!((start, ids(&list)[10]), (1000, 1010));
+    }
+
+    #[test]
+    fn the_letter_comes_from_the_name_that_sorts() {
+        let letter = |name: &str, sort: Option<&str>| {
+            letter_of(&serde_json::from_value(json!({"Name": name, "SortName": sort})).unwrap())
+        };
+        assert_eq!(letter("The Harbor", Some("harbor")), 'H');
+        assert_eq!(letter("12 Monkeys", Some("0000000012 monkeys")), '#');
+        assert_eq!(letter("Harbor", None), 'H');
+    }
+}

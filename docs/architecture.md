@@ -78,6 +78,18 @@ The cascade is: built-in base sheet, enabled themes in order, plugin styles, Qui
 
 The CSS engine is based on the one in Equicord-2 (GPL-3.0).
 
+## TV
+
+On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere else `is_tv()` is false and that folder does nothing.
+
+- Loading, `Page`, `Content` and the actions are the same as on the desktop. The files in `src/tv` draw a page and decide where a key leads.
+- `Desktop::tv_form` names the pages that have a TV form. The others show their usual form inside the TV frame, which is the menu at the left and the clock.
+- On a page with a TV form the selection is an index in `Place`, and the history keeps it with the page. On the others it is still the position of the pointer, see `src/keys.rs`.
+- Sizes are pixels of a 1920x1080 screen. `u` turns them into rem.
+- Themes reach these pages through `Styles::look`. It takes colors, fonts, corners, borders and shadows, and leaves out everything that would move or resize an element. The root element has the class `layout-tv`.
+- The app draws everything on one thread, and TV boxes have slow processors. `tv_part` draws a part of the page again only when its key has changed, so the key has to contain everything that the part shows. A row of cards is one part.
+- A library loads 100 titles at a time around the selection and keeps up to 600 of them.
+
 ## Plugins
 
 A plugin is a folder with a `manifest.json` and an `index.ts` or `index.js`.

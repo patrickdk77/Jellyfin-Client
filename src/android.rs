@@ -25,8 +25,8 @@ fn android_main(app: AndroidApp) {
     jni::install_panic_hook();
     jni::init_platform(&app);
     if is_tv() {
-        // The width that Android gives a TV, for 720p, 1080p and 4K.
-        set_logical_width(960.);
+        // More than the 960 that Android gives a TV, because its viewers want to see more at once.
+        set_logical_width(1130.);
     }
     if let Some(dir) = app.internal_data_path() {
         unsafe { std::env::set_var("JELLYFIN_CLIENT_DIR", dir) };
@@ -60,6 +60,27 @@ pub(super) fn is_tv() -> bool {
             || jni::has_system_feature("amazon.hardware.fire_tv")
     });
     *IS_TV
+}
+
+/// Whether the clock of the device shows 20:42 and not 8:42 PM.
+pub(super) fn has_24_hours() -> bool {
+    static HAS_24_HOURS: LazyLock<bool> = LazyLock::new(|| {
+        let answer = jni::with_env(|env| {
+            let activity = jni::activity(env)?;
+            let answer = env.call_static_method(
+                jni_str!("android/text/format/DateFormat"),
+                jni_str!("is24HourFormat"),
+                jni_sig!("(Landroid/content/Context;)Z"),
+                &[JValue::Object(&activity)],
+            );
+            answer.and_then(|answer| answer.z()).map_err(|error| {
+                env.exception_clear();
+                error.to_string()
+            })
+        });
+        answer.unwrap_or(true)
+    });
+    *HAS_24_HOURS
 }
 
 /// The screen stays on as long as one of these exists.

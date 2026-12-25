@@ -5,7 +5,7 @@ use jfc_core::store::{APP_SETTINGS, ChannelOrder, EpisodeArtwork, JELLYFIN_SETTI
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 
-use crate::reader::PREFERENCES;
+use crate::{is_tv, reader::PREFERENCES};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
@@ -48,6 +48,8 @@ pub struct LibraryOptions {
 }
 
 pub const PAGE_SIZE: usize = 100;
+/// The lists that are not a library.
+pub const SHORT_PAGE: usize = 60;
 pub const FILTERS: &[(&str, &str)] = &[
     ("All", ""),
     ("Unwatched", "IsUnplayed"),
@@ -211,6 +213,7 @@ pub fn series_caption(item: &Item, updated: bool) -> Option<String> {
 impl LibraryOptions {
     pub fn tabs(&self) -> &'static [&'static str] {
         match self.kind.as_str() {
+            "movies" if is_tv() => &["Movies", "Suggestions", "Genres", "Collections", "Studios"],
             "movies" => &["Movies", "Suggestions", "Genres", "Studios"],
             "tvshows" => &["Shows", "Suggestions", "Upcoming", "Episodes", "Genres", "Studios"],
             "music" => &["Albums", "Suggestions", "Album artists", "Artists", "Songs", "Genres"],
@@ -284,6 +287,7 @@ impl LibraryOptions {
             "Episodes" => Some("Episode"),
             "Albums" => Some("MusicAlbum"),
             "Songs" => Some("Audio"),
+            "Collections" => Some("BoxSet"),
             _ => None,
         }
     }
@@ -297,7 +301,7 @@ impl LibraryOptions {
             limit: Some(PAGE_SIZE),
             ..Default::default()
         };
-        if matches!(self.tab(), "Episodes" | "Albums" | "Songs") {
+        if matches!(self.tab(), "Episodes" | "Albums" | "Songs" | "Collections") {
             query.recursive = true;
         }
         match self.tab() {
@@ -1356,7 +1360,7 @@ impl Page {
             Self::Library(..) | Self::Favorites | Self::Search(_) => {
                 let mut query = ItemsQuery {
                     start,
-                    limit: Some(60),
+                    limit: Some(SHORT_PAGE),
                     sort_by: vec!["SortName".into()],
                     ..Default::default()
                 };
@@ -1462,6 +1466,16 @@ fn extras_card(label: &str, source: &Item) -> Item {
 }
 
 pub fn artwork(client: &Client, item: &Item, wide: bool, preference: EpisodeArtwork) -> Option<String> {
+    sized_artwork(client, item, wide, preference, if wide { 640 } else { 360 })
+}
+
+pub fn sized_artwork(
+    client: &Client,
+    item: &Item,
+    wide: bool,
+    preference: EpisodeArtwork,
+    width: u32,
+) -> Option<String> {
     if item.kind == "RemoteTrailer"
         && let Some(url) = item
             .external_urls
@@ -1530,7 +1544,7 @@ pub fn artwork(client: &Client, item: &Item, wide: bool, preference: EpisodeArtw
             kind,
             &ImageOptions {
                 tag: tag.cloned(),
-                max_width: Some(if wide { 640 } else { 360 }),
+                max_width: Some(width),
                 format: Some("Jpg".into()),
                 quality: Some(88),
                 ..Default::default()
