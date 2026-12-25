@@ -427,6 +427,7 @@ impl Desktop {
                                 app.notice = error;
                             }
                         }
+                        app.tv_player_tick(window, cx);
                         app.sync_events(window, cx);
                         app.remember_window(window);
                         #[cfg(not(mobile))]

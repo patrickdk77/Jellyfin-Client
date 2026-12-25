@@ -14,6 +14,7 @@ use jfc_core::{
     api::{Client, Item, MediaStream, SessionInfo, TranscodingInfo, TrickplayInfo, TrickplayTile},
     mpv::{Event as MpvEvent, Player, PlayerOptions},
     quality::{self, Quality},
+    queue::Repeat,
     session::{LastPlayed, NO_SUBTITLE, NowPlaying, PlayOptions, PlaybackSession, SessionEvent},
     skip::Segment,
     store::Store,
@@ -28,7 +29,7 @@ use souvlaki::{
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     collections::{BTreeMap, HashMap},
     rc::Rc,
     sync::Arc,
@@ -152,6 +153,18 @@ fn use_software(reason: &str, from_now_on: bool) {
     }
 }
 
+/// The sizes of subtitles in the settings, and what a TV calls them.
+pub(super) const SUBTITLE_SIZES: [(f64, &str); 8] = [
+    (24., "Tiny"),
+    (32., "Smaller"),
+    (38., "Small"),
+    (45., "Normal"),
+    (54., "Large"),
+    (64., "Larger"),
+    (72., "Very large"),
+    (90., "Huge"),
+];
+
 const ANSWER_LIFETIME: Duration = Duration::from_secs(5);
 const NOTICE_LIFETIME: Duration = Duration::from_secs(8);
 
@@ -186,11 +199,11 @@ impl ServerStats {
 }
 
 #[derive(Default)]
-struct TrackInfo {
+pub(super) struct TrackInfo {
     item: Option<Item>,
     art: Option<std::path::PathBuf>,
-    cover: Option<Arc<Image>>,
-    lyrics: jfc_core::api::Lyrics,
+    pub(super) cover: Option<Arc<Image>>,
+    pub(super) lyrics: jfc_core::api::Lyrics,
 }
 
 impl TrackInfo {
@@ -208,7 +221,7 @@ impl TrackInfo {
 pub struct Video {
     pub sync: Option<super::syncplay::Control>,
     pub(super) track: Option<Item>,
-    track_info: TrackInfo,
+    pub(super) track_info: TrackInfo,
     track_request: Option<flume::Receiver<TrackInfo>>,
     #[cfg(windows)]
     surface: Surface,
@@ -228,7 +241,7 @@ pub struct Video {
     surface: Option<SoftwareVideo>,
     #[cfg(not(windows))]
     frame: Option<Arc<RenderImage>>,
-    store: Store,
+    pub(super) store: Store,
     volume: Entity<SliderState>,
     adjusting_volume: bool,
     pub player: Arc<Player>,
@@ -237,8 +250,8 @@ pub struct Video {
     playback: flume::Receiver<MpvEvent>,
     pub error: Option<String>,
     pub versions: HashMap<String, String>,
-    notice: Option<(Instant, String)>,
-    title: String,
+    pub(super) notice: Option<(Instant, String)>,
+    pub(super) title: String,
     closing: bool,
     pub minimized: bool,
     fullscreen: bool,
@@ -247,27 +260,28 @@ pub struct Video {
     bars: Rc<Cell<[Bounds<Pixels>; 2]>>,
     has_pointer: bool,
     last_controls: Option<(Instant, Arc<jfc_core::mpv::State>)>,
-    stats: bool,
+    pub(super) stats: bool,
     server_stats: Option<ServerStats>,
-    seek_hover: Option<f32>,
-    preview: Option<TrickplayTile>,
+    pub(super) seek_hover: Option<f32>,
+    pub(super) preview: Option<TrickplayTile>,
     sheet: Option<(String, Option<Arc<Image>>)>,
     sheet_request: Option<flume::Receiver<(String, Option<Arc<Image>>)>>,
     /// The sizes of the preview pictures for every version of the title.
     previews: Previews,
     previews_request: Option<flume::Receiver<Previews>>,
-    mouse: Point<Pixels>,
+    pub(super) mouse: Point<Pixels>,
     pub(super) skip: Option<Segment>,
-    next: Option<Item>,
-    next_dismissed: bool,
+    pub(super) next: Option<Item>,
+    pub(super) next_dismissed: bool,
     unattended: u32,
-    asking: bool,
+    pub(super) asking: bool,
     pub(super) menu: Option<&'static str>,
     fit: &'static str,
     night_mode: bool,
     sleep: Option<Sleep>,
-    /// Which button of the open menu is the choice that is on.
-    pub(super) chosen: Cell<usize>,
+    listed: OnceCell<Listed>,
+    /// What only a TV needs.
+    pub(super) osd: super::tv::Osd,
     started: Option<Arc<NowPlaying>>,
     change: Option<Event>,
     progress: Option<Instant>,
@@ -460,7 +474,8 @@ impl Video {
             fit: "Auto",
             night_mode: false,
             sleep: None,
-            chosen: Default::default(),
+            listed: Default::default(),
+            osd: super::tv::Osd::new(),
             started: None,
             change: None,
             progress: None,
@@ -636,9 +651,11 @@ impl Video {
         let mut started = false;
         if let Some(events) = &self.events {
             for event in events.try_iter() {
+                self.listed.take();
                 match event {
                     SessionEvent::Loading(item) => {
                         self.title = item.name.clone();
+                        self.osd.item = Some(item.clone());
                         self.track_request = None;
                         self.track_info.replace(Default::default(), cx);
                         self.track = (item.media_type == "Audio").then(|| item.clone());
@@ -930,7 +947,6 @@ impl Video {
             cx.notify();
             self.sheet_request = None;
         }
-        let limit = (f32::from(window.rem_size() * 16.) * window.scale_factor()) as u32;
         let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
         let playback = &self.store.get().playback;
         let ending = state.loaded && state.duration.is_some_and(|total| total - state.position <= 30.);
@@ -955,16 +971,7 @@ impl Video {
             self.previews = previews;
             self.previews_request = None;
         }
-        let preview = self.seek_hover.zip(client).zip(now).and_then(|((ratio, client), now)| {
-            let sizes = self.previews.get(&now.source.id)?.values();
-            let info = sizes
-                .clone()
-                .filter(|i| i.width >= limit)
-                .min_by_key(|i| i.width)
-                .or(sizes.max_by_key(|i| i.width))?;
-            let time = state.duration.unwrap_or_default() * f64::from(ratio);
-            client.trickplay_tile(&now.item.id, &now.source.id, info, time)
-        });
+        let preview = client.and_then(|client| self.preview_tile(client, &state, window));
         if self.preview != preview {
             self.preview = preview;
             cx.notify();
@@ -982,33 +989,8 @@ impl Video {
             })
             .detach();
         }
-        let interval = Duration::from_millis(if self.minimized { 1000 } else { 100 });
-        let is_on_bar =
-            self.controls_visible && self.has_pointer && window.is_window_hovered() && self.is_on_bar(self.mouse);
-        let visible = self.track.is_some()
-            || is_on_bar
-            || self.adjusting_volume
-            || self.menu.is_some()
-            || self.notice.is_some()
-            || self.active.elapsed() < Duration::from_secs(3)
-            || state.paused
-            || state.buffering
-            || !state.loaded
-            || self.skip.is_some();
-        if visible != self.controls_visible
-            || ((visible || self.stats || self.next.is_some())
-                && self.last_controls.as_ref().is_none_or(|(at, previous)| {
-                    state.paused != previous.paused
-                        || state.loaded != previous.loaded
-                        || (at.elapsed() >= interval && !Arc::ptr_eq(previous, &state))
-                }))
-        {
-            self.last_controls = Some((Instant::now(), state));
-            cx.notify();
-        }
-        self.controls_visible = visible;
-        if !visible {
-            self.seek_hover = None;
+        if !super::is_tv() || self.minimized {
+            self.show_controls(state, window, cx);
         }
         #[cfg(target_os = "linux")]
         if let Some(gpu) = &mut self.gpu {
@@ -1104,7 +1086,67 @@ impl Video {
         true
     }
 
-    fn seek(&self, seconds: f64) {
+    /// The preview picture of the place that the user points at.
+    pub(super) fn preview_tile(
+        &self,
+        client: &Client,
+        state: &jfc_core::mpv::State,
+        window: &Window,
+    ) -> Option<TrickplayTile> {
+        let limit = (f32::from(window.rem_size() * 16.) * window.scale_factor()) as u32;
+        let ratio = self.seek_hover?;
+        let now = self.session.as_ref()?.now_playing()?;
+        let sizes = self.previews.get(&now.source.id)?.values();
+        let info = sizes
+            .clone()
+            .filter(|i| i.width >= limit)
+            .min_by_key(|i| i.width)
+            .or(sizes.max_by_key(|i| i.width))?;
+        let time = state.duration.unwrap_or_default() * f64::from(ratio);
+        client.trickplay_tile(&now.item.id, &now.source.id, info, time)
+    }
+
+    /// Shows the controls or hides them, and draws them again when they show something else.
+    fn show_controls(&mut self, state: Arc<jfc_core::mpv::State>, window: &Window, cx: &mut Context<super::Desktop>) {
+        let interval = Duration::from_millis(if self.minimized { 1000 } else { 100 });
+        let is_on_bar =
+            self.controls_visible && self.has_pointer && window.is_window_hovered() && self.is_on_bar(self.mouse);
+        let visible = self.track.is_some()
+            || is_on_bar
+            || self.adjusting_volume
+            || self.menu.is_some()
+            || self.notice.is_some()
+            || self.active.elapsed() < Duration::from_secs(3)
+            || state.paused
+            || state.buffering
+            || !state.loaded
+            || self.skip.is_some();
+        if visible != self.controls_visible
+            || ((visible || self.stats || self.next.is_some())
+                && self.last_controls.as_ref().is_none_or(|(at, previous)| {
+                    state.paused != previous.paused
+                        || state.loaded != previous.loaded
+                        || (at.elapsed() >= interval && !Arc::ptr_eq(previous, &state))
+                }))
+        {
+            self.last_controls = Some((Instant::now(), state));
+            cx.notify();
+        }
+        self.controls_visible = visible;
+        if !visible {
+            self.seek_hover = None;
+        }
+    }
+
+    /// Whether mpv puts the subtitles on the video, and not the app.
+    pub(super) fn draws_subtitles(&self) -> bool {
+        #[cfg(target_os = "android")]
+        return self.layer.as_ref().is_none_or(|layer| layer.output() == DRAWN);
+        #[cfg(not(target_os = "android"))]
+        true
+    }
+
+    pub(super) fn seek(&self, seconds: f64) {
         match &self.sync {
             Some(sync) => sync.seek(seconds),
             None => self.player.seek(seconds),
@@ -1219,12 +1261,17 @@ impl Video {
         }
     }
 
-    pub fn key(&mut self, key: &str, window: &mut Window) {
-        let state = self.player.state();
-        let settings = self.store.get();
+    /// Remembers that somebody is there.
+    pub(super) fn touch(&mut self) {
         self.active = Instant::now();
         self.unattended = 0;
         self.asking = false;
+    }
+
+    pub fn key(&mut self, key: &str, window: &mut Window) {
+        let state = self.player.state();
+        let settings = self.store.get();
+        self.touch();
         let key = match key {
             "n" => "next",
             "p" => "previous",
@@ -1388,8 +1435,15 @@ fn without_opacity(pixels: &[u8]) -> Vec<u8> {
 }
 
 /// Draws a subtitle as mpv does: sizes are for a window 720 units high, `position` 100 is the bottom and 0 the top.
+/// It keeps away from what the controls have `covered` at the top and at the bottom.
 #[cfg(target_os = "android")]
-fn subtitle(text: &str, style: &jfc_core::store::SubtitleStyle, position: i64, height: Pixels) -> Div {
+fn subtitle(
+    text: &str,
+    style: &jfc_core::store::SubtitleStyle,
+    position: i64,
+    height: Pixels,
+    covered: [Pixels; 2],
+) -> Div {
     let color = |name: &str| {
         let argb = u32::from_str_radix(name.trim_start_matches('#'), 16).unwrap_or(0xffffffff);
         rgba(argb.rotate_left(8))
@@ -1431,10 +1485,10 @@ fn subtitle(text: &str, style: &jfc_core::store::SubtitleStyle, position: i64, h
         .child(line(color(&style.color)).relative());
     let area = div().absolute().inset_0().flex().flex_col().items_center();
     let area = if position == 0 {
-        area.justify_start().pt(unit * 34.)
+        area.justify_start().pt((unit * 34.).max(covered[0]))
     } else {
-        area.justify_end()
-            .pb(unit * 34. + height * ((100 - position).clamp(0, 100) as f32 / 100.))
+        let below = unit * 34. + height * ((100 - position).clamp(0, 100) as f32 / 100.);
+        area.justify_end().pb(below.max(covered[1]))
     };
     area.when(!text.is_empty(), |d| d.child(block))
 }
@@ -1443,7 +1497,7 @@ type Previews = BTreeMap<String, BTreeMap<String, TrickplayInfo>>;
 
 /// When the sleep timer stops playback.
 #[derive(Clone, Copy, PartialEq)]
-enum Sleep {
+pub(super) enum Sleep {
     At(Instant),
     End,
 }
@@ -1707,7 +1761,302 @@ pub(super) fn timestamp(seconds: f64) -> String {
     }
 }
 
+/// What can be chosen in the menus.
+#[derive(Clone)]
+pub(super) enum Choice {
+    Version(String),
+    Quality(Option<Quality>),
+    Audio(i32),
+    Subtitle(i32),
+    SecondSubtitle(i32),
+    Seek(f64),
+    Speed(f64),
+    Queue(u64),
+    Shuffle,
+    Repeat,
+    Fit(&'static str),
+    NightMode,
+    Sleep(Option<Sleep>),
+}
+
+/// The queue as the menus need it. A copy of a long one takes a while.
+pub(super) struct Listed {
+    /// The id, the name and the number of the episode.
+    pub(super) entries: Vec<(u64, SharedString, Option<SharedString>)>,
+    pub(super) is_shuffled: bool,
+    pub(super) repeat: Repeat,
+    pub(super) has_previous: bool,
+    pub(super) has_next: bool,
+}
+
 impl Video {
+    pub(super) fn listed(&self) -> &Listed {
+        self.listed.get_or_init(|| {
+            let queue = self.session.as_ref().map(PlaybackSession::queue).unwrap_or_default();
+            let entries = queue.entries().into_iter();
+            let entries = entries.map(|entry| {
+                let number = super::tv::episode_number(&entry.item).map(SharedString::from);
+                (entry.id, entry.item.name.clone().into(), number)
+            });
+            Listed {
+                entries: entries.collect(),
+                is_shuffled: queue.is_shuffled(),
+                repeat: queue.repeat,
+                has_previous: queue.has_previous(),
+                has_next: queue.peek_next().is_some(),
+            }
+        })
+    }
+
+    /// Whether the player has this menu for what plays.
+    pub(super) fn has_menu(&self, kind: &str, now: Option<&NowPlaying>) -> bool {
+        let is_alone = self.sync.is_none();
+        let video = now.filter(|now| is_alone && now.source.video().is_some());
+        match kind {
+            "Version" => video.is_some_and(|now| now.item.media_sources.len() > 1),
+            "Quality" => video.is_some(),
+            "Speed" | "Queue" | "Sleep" => is_alone,
+            "Chapters" => self.chapters().len() > 1,
+            "Aspect" => self.track.is_none(),
+            _ => true,
+        }
+    }
+
+    /// The entries of a menu, with the name and whether it is the one that is on.
+    pub(super) fn choices(
+        &self,
+        kind: &str,
+        now: &NowPlaying,
+        state: &jfc_core::mpv::State,
+    ) -> Vec<(Choice, String, bool)> {
+        let mut choices = Vec::new();
+        match kind {
+            "Version" if self.sync.is_none() => {
+                let sources = &now.item.media_sources;
+                for (label, source) in quality::version_labels(sources).into_iter().zip(sources) {
+                    choices.push((Choice::Version(source.id.clone()), label, source.id == now.source.id));
+                }
+            }
+            "Quality" if self.sync.is_none() => {
+                choices.push((Choice::Quality(None), self.original_label(now), now.quality.is_none()));
+                let limit = self.store.get().playback.max_bitrate;
+                for step in self.session.as_ref().unwrap().qualities() {
+                    let selected = now.quality == Some(step);
+                    choices.push((Choice::Quality(Some(step)), step.label(limit), selected));
+                }
+            }
+            "Speed" => {
+                for rate in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {
+                    choices.push((
+                        Choice::Speed(rate),
+                        format!("{rate}×"),
+                        (state.rate - rate).abs() < 0.001,
+                    ));
+                }
+            }
+            "Sleep" => {
+                choices.push((Choice::Sleep(None), "Off".into(), self.sleep.is_none()));
+                if state.duration.is_some() {
+                    let end = Some(Sleep::End);
+                    choices.push((Choice::Sleep(end), "When this ends".into(), self.sleep == end));
+                }
+                let now = Instant::now();
+                for minutes in [15, 30, 45, 60, 90, 120] {
+                    let at = Sleep::At(now + Duration::from_secs(minutes * 60));
+                    choices.push((Choice::Sleep(Some(at)), format!("{minutes} minutes"), false));
+                }
+            }
+            "Aspect" => {
+                for fit in ["Auto", "Cover", "Fill"] {
+                    choices.push((Choice::Fit(fit), fit.into(), self.fit == fit));
+                }
+            }
+            "Chapters" => {
+                let chapters = self.chapters();
+                let current = chapters.iter().rposition(|(t, _)| *t <= state.position);
+                for (i, (time, name)) in chapters.into_iter().enumerate() {
+                    choices.push((
+                        Choice::Seek(time),
+                        format!("{}   {name}", timestamp(time)),
+                        current == Some(i),
+                    ));
+                }
+            }
+            "Queue" => {
+                let queue = self.listed();
+                choices.push((Choice::Shuffle, "Shuffle".into(), queue.is_shuffled));
+                choices.push((
+                    Choice::Repeat,
+                    format!("Repeat: {:?}", queue.repeat),
+                    queue.repeat != Repeat::Off,
+                ));
+                for (id, name, _) in &queue.entries {
+                    choices.push((Choice::Queue(*id), name.to_string(), *id == now.entry_id));
+                }
+            }
+            _ => {
+                let selected = if kind == "Audio" {
+                    now.audio_stream_index
+                } else {
+                    Some(now.subtitle_stream_index)
+                };
+                if kind == "Subtitle" {
+                    choices.push((
+                        Choice::Subtitle(NO_SUBTITLE),
+                        "Off".into(),
+                        selected == Some(NO_SUBTITLE),
+                    ));
+                } else {
+                    let on = self.store.get().playback.audio_night_mode;
+                    choices.push((Choice::NightMode, "Night mode".into(), on));
+                }
+                let title = |stream: &MediaStream| {
+                    let title = stream.display_title.clone().or_else(|| stream.title.clone());
+                    title.unwrap_or_else(|| format!("{} {}", stream.language.as_deref().unwrap_or(kind), stream.index))
+                };
+                for stream in now.source.media_streams.iter().filter(|s| s.kind == kind) {
+                    let choice = if kind == "Audio" {
+                        Choice::Audio(stream.index)
+                    } else {
+                        Choice::Subtitle(stream.index)
+                    };
+                    choices.push((choice, title(stream), selected == Some(stream.index)));
+                }
+                if kind == "Subtitle" && now.second_subtitles().next().is_some() {
+                    let shown = now.second_subtitle_index;
+                    choices.push((Choice::SecondSubtitle(NO_SUBTITLE), "Off".into(), shown == NO_SUBTITLE));
+                    for stream in now.second_subtitles() {
+                        let choice = Choice::SecondSubtitle(stream.index);
+                        choices.push((choice, title(stream), shown == stream.index));
+                    }
+                }
+            }
+        }
+        choices
+    }
+
+    pub(super) fn choose(&mut self, choice: &Choice) {
+        let Some(session) = &self.session else { return };
+        match choice {
+            Choice::Version(id) => session.select_version(id.clone()),
+            Choice::Quality(quality) => session.select_quality(*quality),
+            Choice::Audio(index) => session.select_audio(*index),
+            Choice::Subtitle(index) => session.select_subtitle(*index),
+            Choice::SecondSubtitle(index) => session.select_second_subtitle(*index),
+            Choice::Seek(time) => self.seek(*time),
+            Choice::Fit(fit) => {
+                self.player.set_fit(*fit == "Fill", *fit == "Cover");
+                self.fit = fit;
+            }
+            Choice::Speed(rate) => self.player.set_rate(*rate),
+            Choice::Sleep(sleep) => {
+                session.stop_after_current(*sleep == Some(Sleep::End));
+                self.sleep = *sleep;
+            }
+            Choice::NightMode => self.store.update(|s| {
+                s.playback.audio_night_mode = !s.playback.audio_night_mode;
+            }),
+            Choice::Queue(id) => session.edit_queue(|q| {
+                q.jump(*id);
+            }),
+            Choice::Shuffle => session.edit_queue(|q| q.shuffle(!q.is_shuffled())),
+            Choice::Repeat => session.edit_queue(|q| {
+                q.repeat = match q.repeat {
+                    Repeat::Off => Repeat::All,
+                    Repeat::All => Repeat::One,
+                    Repeat::One => Repeat::Off,
+                }
+            }),
+        }
+        self.listed.take();
+        if !matches!(choice, Choice::Shuffle | Choice::Repeat | Choice::NightMode) {
+            self.menu = None;
+        }
+        self.active = Instant::now();
+    }
+
+    pub(super) fn decoder_label(&self, state: &jfc_core::mpv::State) -> String {
+        if self.store.get().playback.hwdec == "no" {
+            "CPU".to_owned()
+        } else if let Some(hw) = &state.hwdec {
+            format!("GPU ({hw})")
+        } else {
+            "GPU auto (CPU fallback)".to_owned()
+        }
+    }
+
+    /// When the sleep timer stops playback, if it is on.
+    pub(super) fn sleep_label(&self) -> Option<String> {
+        Some(match self.sleep? {
+            Sleep::End => "when this ends".into(),
+            Sleep::At(at) => {
+                let left = at.saturating_duration_since(Instant::now()).as_secs().div_ceil(60);
+                format!("{left} min left")
+            }
+        })
+    }
+
+    /// What the skip button says. In a group nobody skips alone.
+    pub(super) fn skip_label(&self) -> Option<String> {
+        let skip = self.skip.as_ref().filter(|_| self.sync.is_none())?;
+        Some(if skip.label.is_empty() {
+            format!("Skip {}", skip.kind)
+        } else {
+            skip.label.clone()
+        })
+    }
+
+    pub(super) fn status(&self, state: &jfc_core::mpv::State) -> String {
+        if !state.loaded {
+            "Loading".into()
+        } else if state.buffering {
+            format!("Buffering {}%", state.buffer_percent)
+        } else {
+            String::new()
+        }
+    }
+
+    pub(super) fn stats_lines(&self, state: &jfc_core::mpv::State) -> Vec<(&'static str, String)> {
+        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        let transcoding = self
+            .server_stats
+            .as_ref()
+            .and_then(|stats| stats.transcoding(now.as_ref()?));
+        playback_stats(state, now.as_deref(), transcoding)
+    }
+
+    /// The sheet with the preview picture and its size, as soon as it is here and decoded.
+    pub(super) fn preview_sheet(&self, window: &mut Window, cx: &mut App) -> Option<(Arc<Image>, Size<DevicePixels>)> {
+        let tile = self.preview.as_ref()?;
+        let (_, sheet) = self.sheet.as_ref().filter(|(url, _)| *url == tile.url)?;
+        let sheet = sheet.clone()?;
+        let size = sheet.clone().get_render_image(window, cx)?.size(0);
+        Some((sheet, size))
+    }
+
+    /// The preview picture for the place that the user points at, as soon as it is here.
+    pub(super) fn preview_picture(&self, width: Pixels, window: &mut Window, cx: &mut App) -> Option<Div> {
+        let tile = self.preview.as_ref()?;
+        let (sheet, size) = self.preview_sheet(window, cx)?;
+        let scale = width / tile.width as f32;
+        Some(
+            div()
+                .relative()
+                .w_full()
+                .h(scale * tile.height as f32)
+                .overflow_hidden()
+                .child(
+                    img(sheet)
+                        .absolute()
+                        .left(scale * -(tile.x as f32))
+                        .top(scale * -(tile.y as f32))
+                        .w(scale * size.width.0 as f32)
+                        .h(scale * size.height.0 as f32)
+                        .object_fit(ObjectFit::Fill),
+                ),
+        )
+    }
+
     fn button(
         &self,
         key: &'static str,
@@ -1719,8 +2068,7 @@ impl Video {
         div()
             .id(key)
             .size_10()
-            // On a TV the row never wraps, the buttons move closer together instead.
-            .when(!super::is_tv(), |d| d.flex_shrink_0())
+            .flex_shrink_0()
             .rounded_full()
             .flex()
             .items_center()
@@ -1746,11 +2094,6 @@ impl Video {
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(video) = this.video.as_mut() {
                     video.key(key, window);
-                    if super::is_tv() && video.menu.is_some() {
-                        cx.on_next_frame(window, |_, window, cx| {
-                            cx.on_next_frame(window, |app, window, cx| app.aim_at_choice(window, cx));
-                        });
-                    }
                     cx.notify();
                 }
             }))
@@ -1842,28 +2185,7 @@ impl Video {
                 )
             })
             .when_some(self.seek_hover.filter(|_| total > 0.), |d, ratio| {
-                let frame = self.preview.as_ref().and_then(|tile| {
-                    let (_, sheet) = self.sheet.as_ref().filter(|(url, _)| *url == tile.url)?;
-                    let sheet = sheet.clone()?;
-                    let size = sheet.clone().get_render_image(window, cx)?.size(0);
-                    let scale = rem * 16. / tile.width as f32;
-                    Some(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(scale * tile.height as f32)
-                            .overflow_hidden()
-                            .child(
-                                img(sheet)
-                                    .absolute()
-                                    .left(scale * -(tile.x as f32))
-                                    .top(scale * -(tile.y as f32))
-                                    .w(scale * size.width.0 as f32)
-                                    .h(scale * size.height.0 as f32)
-                                    .object_fit(ObjectFit::Fill),
-                            ),
-                    )
-                });
+                let frame = self.preview_picture(rem * 16., window, cx);
                 let hovered = chapter(total * f64::from(ratio), window);
                 let label = hovered.as_ref().map_or(px(0.), |(_, label)| *label);
                 let bubble = if frame.is_some() {
@@ -1997,11 +2319,14 @@ impl Video {
                         if state.muted { "Unmute" } else { "Mute" },
                         cx,
                     ))
-                    .child(
-                        div()
-                            .w_24()
-                            .child(Slider::new(&self.volume).accessibility_label("Volume")),
-                    )
+                    // The remote of a TV has its own keys for the volume.
+                    .when(!super::is_tv(), |d| {
+                        d.child(
+                            div()
+                                .w_24()
+                                .child(Slider::new(&self.volume).accessibility_label("Volume")),
+                        )
+                    })
                     .child(self.button("stop", IconName::Close, "Stop", cx)),
             )
             .into_any_element()
@@ -2021,12 +2346,57 @@ impl Video {
         canvas(measure, |_, _, _, _| ()).absolute().inset_0()
     }
 
+    pub(super) fn quality_label(&self, now: &NowPlaying) -> String {
+        now.quality
+            .map_or_else(|| self.original_label(now), |quality| quality.name.to_owned())
+    }
+
     fn original_label(&self, now: &NowPlaying) -> String {
         let converts = self.session.as_ref().is_some_and(PlaybackSession::may_convert);
         let limit = self.store.get().playback.max_bitrate.filter(|_| converts);
         quality::original_label(&now.source, limit)
     }
 
+    /// The subtitles that the app draws. They keep away from the controls of a TV.
+    #[cfg(target_os = "android")]
+    pub(super) fn subtitles(&self, window: &Window) -> Vec<AnyElement> {
+        if self.layer.is_none() {
+            return Vec::new();
+        }
+        let style = &self.store.get().playback.subtitle_style;
+        let height = window.viewport_size().height;
+        let covered = self.osd.covered.map(|part| height * part);
+        let [first, second] = &self.subtitles;
+        let scale = window.scale_factor();
+        let pictures = self.subtitle_pictures.iter().flat_map(|pictures| &pictures.images);
+        let pictures: Vec<_> = pictures
+            .map(|(place, image)| (place.map(|pixels| px(pixels as f32 / scale)), image))
+            .collect();
+        let end = pictures
+            .iter()
+            .map(|(place, _)| place.bottom())
+            .max()
+            .unwrap_or_default();
+        let shift = (end - (height - covered[1])).max(px(0.));
+        let pictures = pictures.into_iter().map(|(place, image)| {
+            let is_low = place.top() > height / 2.;
+            img(image.clone())
+                .absolute()
+                .left(place.left())
+                .top(place.top() - if is_low { shift } else { px(0.) })
+                .w(place.size.width)
+                .h(place.size.height)
+                .object_fit(ObjectFit::Fill)
+                .into_any_element()
+        });
+        let texts = [
+            subtitle(first, style, style.position, height, covered),
+            subtitle(second, style, 0, height, covered),
+        ];
+        pictures.chain(texts.map(Div::into_any_element)).collect()
+    }
+
+    /// On a TV `slot` is everything that lies over the video.
     pub fn view(
         &self,
         window: &mut Window,
@@ -2057,61 +2427,35 @@ impl Video {
         }
         #[cfg(target_os = "android")]
         if self.layer.is_some() {
-            let style = &self.store.get().playback.subtitle_style;
-            let height = window.viewport_size().height;
-            let [first, second] = &self.subtitles;
-            let scale = window.scale_factor();
-            let pictures = self.subtitle_pictures.iter().flat_map(|pictures| &pictures.images);
-            view = view
-                .bg(rgba(0x00000001))
-                .children(pictures.map(|(place, image)| {
-                    let place = place.map(|pixels| px(pixels as f32 / scale));
-                    img(image.clone())
-                        .absolute()
-                        .left(place.left())
-                        .top(place.top())
-                        .w(place.size.width)
-                        .h(place.size.height)
-                        .object_fit(ObjectFit::Fill)
-                }))
-                .child(subtitle(first, style, style.position, height))
-                .child(subtitle(second, style, 0, height));
+            view = view.bg(rgba(0x00000001));
+            if !super::is_tv() {
+                view = view.children(self.subtitles(window));
+            }
         }
         #[cfg(target_os = "linux")]
         if let Some(frame) = self.gpu.as_ref().and_then(|gpu| gpu.frame.clone()) {
             view = view.child(surface(frame).absolute().inset_0().size_full());
         }
+        if super::is_tv() {
+            return view.child(slot).into_any_element();
+        }
         if self.controls_visible {
-            let status = if !state.loaded {
-                "Loading".into()
-            } else if state.buffering {
-                format!("Buffering {}%", state.buffer_percent)
-            } else {
-                String::new()
-            };
             view = view.child(
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
                     .p_3()
-                    .map(super::clear_top)
                     .bg(rgba(0x090b10cc))
                     .child(self.bar_area(0))
                     .child(self.button("back", IconName::ArrowLeft, "Back", cx))
                     .child(div().flex_1().truncate().text_lg().child(self.title.clone()))
                     .when(state.width > 0, |d| {
-                        let label = if self.store.get().playback.hwdec == "no" {
-                            "Decoder: CPU".to_owned()
-                        } else if let Some(hw) = &state.hwdec {
-                            format!("Decoder: GPU ({hw})")
-                        } else {
-                            "Decoder: GPU auto (CPU fallback)".to_owned()
-                        };
+                        let label = format!("Decoder: {}", self.decoder_label(&state));
                         d.child(self.button("decoder", IconName::Cpu, label, cx))
                     })
                     .child(self.button("i", IconName::ChartColumn, "Stats for Nerds (I)", cx))
-                    .child(status),
+                    .child(self.status(&state)),
             );
         }
         let mut screen = div().id("screen").flex_1().min_h_0();
@@ -2189,7 +2533,7 @@ impl Video {
         let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
         if let Some((_, message)) = &self.notice {
             view = view.child(
-                div().flex().justify_end().p_4().map(super::clear_bottom).child(
+                div().flex().justify_end().p_4().child(
                     div()
                         .rounded_lg()
                         .px_4()
@@ -2199,16 +2543,9 @@ impl Video {
                 ),
             );
         }
-        if self.sync.is_none()
-            && let Some(skip) = &self.skip
-        {
-            let label = if skip.label.is_empty() {
-                format!("Skip {}", skip.kind)
-            } else {
-                skip.label.clone()
-            };
+        if let Some(label) = self.skip_label() {
             view =
-                view.child(div().flex().justify_end().p_4().map(super::clear_bottom).child(
+                view.child(div().flex().justify_end().p_4().child(
                     div().rounded_lg().bg(rgb(0x007da9)).child(
                         super::ui::button("skip", label).bg(rgb(0x007da9)).on_click(cx.listener(
                             |app, _, window, cx| {
@@ -2228,7 +2565,7 @@ impl Video {
                 _ => next.name.clone(),
             };
             view = view.child(
-                div().flex().justify_end().p_4().map(super::clear_bottom).child(
+                div().flex().justify_end().p_4().child(
                     div()
                         .max_w(rems(26.))
                         .rounded_lg()
@@ -2302,25 +2639,15 @@ impl Video {
             );
         }
         if self.stats {
-            let transcoding = self
-                .server_stats
-                .as_ref()
-                .and_then(|stats| stats.transcoding(now.as_ref()?));
-            let lines = playback_stats(&state, now.as_deref(), transcoding);
-            let hidden = super::margin(px(0.), super::TV_END);
-            let rem = window.rem_size();
-            let space = (window.viewport_size().height - rem * 10. - hidden * 2.).max(px(80.));
-            // A remote cannot scroll here, so on a TV the lines are as high as the space allows.
-            let line = super::is_tv().then(|| (space / (lines.len() as f32 + 4.)).min(rem * 1.2));
+            let lines = self.stats_lines(&state);
             let mut panel = div()
                 .id("playback-stats")
                 .absolute()
                 .right_4()
                 .top(rems(4.5))
-                .when(super::is_tv(), |d| d.right(px(super::TV_SIDE)).top(rem * 4.5 + hidden))
                 .w(rems(34.))
                 .max_w_full()
-                .max_h(space)
+                .max_h((window.viewport_size().height - window.rem_size() * 10.).max(px(80.)))
                 .overflow_y_scroll()
                 .occlude()
                 .rounded_lg()
@@ -2329,20 +2656,13 @@ impl Video {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .when_some(line, |d, line| {
-                    let d = d.w(line * 30.).p(line * 0.75).gap_0();
-                    d.text_size(line * 0.75).line_height(line)
-                })
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Stats for Nerds"))
-                        // On a TV the button above the panel closes it.
-                        .when(line.is_none(), |d| {
-                            d.child(self.button("i", IconName::Close, "Close stats", cx))
-                        }),
+                        .child(self.button("i", IconName::Close, "Close stats", cx)),
                 );
             for (label, value) in lines {
                 if value.is_empty() {
@@ -2361,13 +2681,7 @@ impl Video {
                         .flex_shrink_0()
                         .justify_between()
                         .gap_2()
-                        .child(
-                            div()
-                                .w(line.map_or(rem * 8., |line| line * 7.))
-                                .flex_shrink_0()
-                                .opacity(0.72)
-                                .child(label),
-                        )
+                        .child(div().w(rems(8.)).flex_shrink_0().opacity(0.72).child(label))
                         .child(div().flex_1().min_w_0().child(value)),
                 );
             }
@@ -2376,148 +2690,26 @@ impl Video {
         if !self.controls_visible {
             return view.into_any_element();
         }
-        // On a TV a menu lies over the bars at the right side.
-        let mut side = None;
         if let Some(kind) = self.menu
             && let Some(now) = &now
         {
-            enum Choice {
-                Version(String),
-                Quality(Option<Quality>),
-                Track(i32),
-                SecondSubtitle(i32),
-                Seek(f64),
-                Speed(f64),
-                Queue(u64),
-                Shuffle,
-                Repeat,
-                Fit(&'static str),
-                NightMode,
-                Sleep(Option<Sleep>),
-            }
-            let mut choices = Vec::new();
-            let mut second = usize::MAX;
-            match kind {
-                "Version" if self.sync.is_none() => {
-                    let sources = &now.item.media_sources;
-                    for (label, source) in quality::version_labels(sources).into_iter().zip(sources) {
-                        choices.push((Choice::Version(source.id.clone()), label, source.id == now.source.id));
-                    }
-                }
-                "Quality" if self.sync.is_none() => {
-                    choices.push((Choice::Quality(None), self.original_label(now), now.quality.is_none()));
-                    let limit = self.store.get().playback.max_bitrate;
-                    for step in self.session.as_ref().unwrap().qualities() {
-                        let selected = now.quality == Some(step);
-                        choices.push((Choice::Quality(Some(step)), step.label(limit), selected));
-                    }
-                }
-                "Speed" => {
-                    for rate in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {
-                        choices.push((
-                            Choice::Speed(rate),
-                            format!("{rate}×"),
-                            (state.rate - rate).abs() < 0.001,
-                        ));
-                    }
-                }
-                "Sleep" => {
-                    choices.push((Choice::Sleep(None), "Off".into(), self.sleep.is_none()));
-                    if state.duration.is_some() {
-                        let end = Some(Sleep::End);
-                        choices.push((Choice::Sleep(end), "When this ends".into(), self.sleep == end));
-                    }
-                    let now = Instant::now();
-                    for minutes in [15, 30, 45, 60, 90, 120] {
-                        let at = Sleep::At(now + Duration::from_secs(minutes * 60));
-                        choices.push((Choice::Sleep(Some(at)), format!("{minutes} minutes"), false));
-                    }
-                }
-                "Aspect" => {
-                    for fit in ["Auto", "Cover", "Fill"] {
-                        choices.push((Choice::Fit(fit), fit.into(), self.fit == fit));
-                    }
-                }
-                "Chapters" => {
-                    let chapters = self.chapters();
-                    let current = chapters.iter().rposition(|(t, _)| *t <= state.position);
-                    for (i, (time, name)) in chapters.into_iter().enumerate() {
-                        choices.push((
-                            Choice::Seek(time),
-                            format!("{}   {name}", timestamp(time)),
-                            current == Some(i),
-                        ));
-                    }
-                }
-                "Queue" => {
-                    let queue = self.session.as_ref().unwrap().queue();
-                    choices.push((Choice::Shuffle, "Shuffle".into(), queue.is_shuffled()));
-                    choices.push((
-                        Choice::Repeat,
-                        format!("Repeat: {:?}", queue.repeat),
-                        queue.repeat != jfc_core::queue::Repeat::Off,
-                    ));
-                    for entry in queue.entries() {
-                        choices.push((
-                            Choice::Queue(entry.id),
-                            entry.item.name.clone(),
-                            entry.id == now.entry_id,
-                        ));
-                    }
-                }
-                _ => {
-                    let selected = if kind == "Audio" {
-                        now.audio_stream_index
-                    } else {
-                        Some(now.subtitle_stream_index)
-                    };
-                    if kind == "Subtitle" {
-                        choices.push((Choice::Track(NO_SUBTITLE), "Off".into(), selected == Some(NO_SUBTITLE)));
-                    } else {
-                        let on = self.store.get().playback.audio_night_mode;
-                        choices.push((Choice::NightMode, "Night mode".into(), on));
-                    }
-                    let title = |stream: &MediaStream| {
-                        let title = stream.display_title.clone().or_else(|| stream.title.clone());
-                        title.unwrap_or_else(|| {
-                            format!("{} {}", stream.language.as_deref().unwrap_or(kind), stream.index)
-                        })
-                    };
-                    for stream in now.source.media_streams.iter().filter(|s| s.kind == kind) {
-                        let choice = Choice::Track(stream.index);
-                        choices.push((choice, title(stream), selected == Some(stream.index)));
-                    }
-                    if kind == "Subtitle" && now.second_subtitles().next().is_some() {
-                        second = choices.len();
-                        let shown = now.second_subtitle_index;
-                        choices.push((Choice::SecondSubtitle(NO_SUBTITLE), "Off".into(), shown == NO_SUBTITLE));
-                        for stream in now.second_subtitles() {
-                            let choice = Choice::SecondSubtitle(stream.index);
-                            choices.push((choice, title(stream), shown == stream.index));
-                        }
-                    }
-                }
-            }
+            let choices = self.choices(kind, now, &state);
+            let second = choices
+                .iter()
+                .position(|(choice, ..)| matches!(choice, Choice::SecondSubtitle(_)));
             let mut menu = div()
                 .id(SharedString::from(format!("player-{kind}")))
                 .w(rems(21.875))
                 .max_w_full()
+                .max_h(rems(15.625))
                 .overflow_y_scroll()
-                .map(|d| {
-                    if super::is_tv() {
-                        d.flex_1().min_h_0()
-                    } else {
-                        d.max_h(rems(15.625)).p_2().rounded_lg().bg(rgba(0x0c1017f5))
-                    }
-                });
-            let has_delay = kind == "Audio" || (kind == "Subtitle" && now.subtitle_stream_index != NO_SUBTITLE);
-            let is_on = |(choice, _, is_on): &(Choice, String, bool)| *is_on && !matches!(choice, Choice::NightMode);
-            let chosen = choices.iter().position(is_on).unwrap_or(0);
-            self.chosen.set(chosen + if has_delay { 3 } else { 0 });
+                .p_2()
+                .rounded_lg()
+                .bg(rgba(0x0c1017f5));
             if choices.is_empty() {
                 menu = menu.child(format!("No {} available", kind.to_lowercase()));
             }
-            if has_delay {
+            if kind == "Audio" || (kind == "Subtitle" && now.subtitle_stream_index != NO_SUBTITLE) {
                 let delay = if kind == "Audio" {
                     state.audio_delay
                 } else {
@@ -2568,7 +2760,7 @@ impl Video {
                 );
             }
             for (index, (choice, label, selected)) in choices.into_iter().enumerate() {
-                if index == second {
+                if Some(index) == second {
                     menu = menu.child(
                         div()
                             .px_3()
@@ -2590,115 +2782,39 @@ impl Video {
                         .hover(|s| s.bg(rgba(0xffffff20)))
                         .child(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(video) = this.video.as_mut()
-                                && let Some(s) = &video.session
-                            {
-                                use jfc_core::queue::Repeat;
-                                match choice {
-                                    Choice::Version(ref id) => s.select_version(id.clone()),
-                                    Choice::Quality(quality) => s.select_quality(quality),
-                                    Choice::Track(n) if kind == "Audio" => s.select_audio(n),
-                                    Choice::Track(n) => s.select_subtitle(n),
-                                    Choice::SecondSubtitle(n) => s.select_second_subtitle(n),
-                                    Choice::Seek(time) => video.seek(time),
-                                    Choice::Fit(fit) => {
-                                        video.player.set_fit(fit == "Fill", fit == "Cover");
-                                        video.fit = fit;
-                                    }
-                                    Choice::Speed(rate) => video.player.set_rate(rate),
-                                    Choice::Sleep(sleep) => {
-                                        s.stop_after_current(sleep == Some(Sleep::End));
-                                        video.sleep = sleep;
-                                    }
-                                    Choice::NightMode => video.store.update(|s| {
-                                        s.playback.audio_night_mode = !s.playback.audio_night_mode;
-                                    }),
-                                    Choice::Queue(id) => s.edit_queue(|q| {
-                                        q.jump(id);
-                                    }),
-                                    Choice::Shuffle => s.edit_queue(|q| q.shuffle(!q.is_shuffled())),
-                                    Choice::Repeat => s.edit_queue(|q| {
-                                        q.repeat = match q.repeat {
-                                            Repeat::Off => Repeat::All,
-                                            Repeat::All => Repeat::One,
-                                            Repeat::One => Repeat::Off,
-                                        }
-                                    }),
-                                }
-                                if !matches!(choice, Choice::Shuffle | Choice::Repeat | Choice::NightMode) {
-                                    video.menu = None;
-                                }
-                                video.active = Instant::now();
+                            if let Some(video) = this.video.as_mut() {
+                                video.choose(&choice);
                                 cx.notify();
                             }
                         })),
                 );
             }
-            view = if super::is_tv() {
-                let title = match kind {
-                    "Subtitle" => "Subtitles",
-                    "Speed" => "Playback speed",
-                    "Queue" => "Play queue",
-                    "Sleep" => "Sleep timer",
-                    "Aspect" => "Aspect ratio",
-                    kind => kind,
-                };
-                side = Some(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .h_full()
-                        .max_w_full()
-                        .occlude()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .pl_4()
-                        .pr(px(super::TV_SIDE))
-                        .py(px(super::TV_END))
-                        .bg(rgba(0x0c1017f5))
-                        .child(div().px_3().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(menu),
-                );
-                view
-            } else {
-                view.child(div().flex().justify_end().px_4().child(menu))
-            };
+            view = view.child(div().flex().justify_end().px_4().child(menu));
         }
         let total = state.duration.unwrap_or_default();
-        let video = now
-            .as_ref()
-            .filter(|now| self.sync.is_none() && now.source.video().is_some());
-        let version = video.filter(|now| now.item.media_sources.len() > 1).map(|now| {
+        let has = |kind| self.has_menu(kind, now.as_deref());
+        let version = now.as_ref().filter(|_| has("Version")).map(|now| {
             let label = quality::format_label(&now.source);
             self.button("Version", IconName::Layers, format!("Version: {label}"), cx)
         });
-        let quality = video.map(|now| {
-            let label = now
-                .quality
-                .map_or_else(|| self.original_label(now), |quality| quality.name.to_owned());
+        let quality = now.as_ref().filter(|_| has("Quality")).map(|now| {
+            let label = self.quality_label(now);
             self.button("Quality", IconName::SlidersHorizontal, format!("Quality: {label}"), cx)
         });
         let settings = self.store.get();
-        let has_chapters = self.chapters().len() > 1;
+        let has_chapters = has("Chapters");
         let last_channel = self.session.as_ref().filter(|_| self.sync.is_none());
         let last_channel = last_channel.and_then(PlaybackSession::last_channel);
-        let sleep = match self.sleep {
+        let sleep = match self.sleep_label() {
             None => "Sleep timer".into(),
-            Some(Sleep::End) => "Sleep timer: when this ends".into(),
-            Some(Sleep::At(at)) => {
-                let left = at.saturating_duration_since(Instant::now()).as_secs().div_ceil(60);
-                format!("Sleep timer: {left} min left")
-            }
+            Some(label) => format!("Sleep timer: {label}"),
         };
         let row = div()
             .flex()
-            .when(!super::is_tv(), |d| d.flex_wrap())
+            .flex_wrap()
             .items_center()
             .px_3()
             .pb_3()
-            .map(super::clear_bottom)
             .child(self.button("previous", IconName::SkipBack, "Previous", cx))
             .when(has_chapters, |d| {
                 d.child(self.button("pagedown", IconName::ChevronFirst, "Previous chapter", cx))
@@ -2725,11 +2841,11 @@ impl Video {
                 d.child(self.button("pageup", IconName::ChevronLast, "Next chapter", cx))
             })
             .child(self.button("next", IconName::SkipForward, "Next", cx))
-            .child(div().px_2().when(super::is_tv(), |d| d.flex_shrink_0()).child(format!(
-                "{} / {}",
-                timestamp(state.position),
-                timestamp(total)
-            )))
+            .child(
+                div()
+                    .px_2()
+                    .child(format!("{} / {}", timestamp(state.position), timestamp(total))),
+            )
             .child(div().flex_1())
             .child(self.button(
                 "m",
@@ -2741,16 +2857,13 @@ impl Video {
                 if state.muted { "Unmute" } else { "Mute" },
                 cx,
             ))
-            // The remote of a TV has its own keys for the volume.
-            .when(!super::is_tv(), |d| {
-                d.child(
-                    div()
-                        .w_24()
-                        .child(Slider::new(&self.volume).accessibility_label("Volume")),
-                )
-                .child(div().w_12().text_center().child(format!("{:.0}%", state.volume)))
-            })
-            .when(self.sync.is_none(), |d| {
+            .child(
+                div()
+                    .w_24()
+                    .child(Slider::new(&self.volume).accessibility_label("Volume")),
+            )
+            .child(div().w_12().text_center().child(format!("{:.0}%", state.volume)))
+            .when(has("Speed"), |d| {
                 d.child(self.button("Speed", IconName::Gauge, "Playback speed", cx))
             })
             .children(last_channel.map(|channel| {
@@ -2760,34 +2873,31 @@ impl Video {
             .when(has_chapters, |d| {
                 d.child(self.button("Chapters", IconName::BookOpen, "Chapters", cx))
             })
-            .when(self.sync.is_none(), |d| {
+            .when(has("Queue"), |d| {
                 d.child(self.button("Queue", IconName::ListVideo, "Play queue", cx))
                     .child(self.button("Sleep", IconName::Moon, sleep, cx))
             })
-            .when(self.track.is_none(), |d| {
+            .when(has("Aspect"), |d| {
                 d.child(self.button("Aspect", IconName::Proportions, "Aspect ratio", cx))
             })
             .children(version)
             .children(quality)
             .child(self.button("Audio", IconName::AudioLines, "Audio", cx))
             .child(self.button("Subtitle", IconName::Captions, "Subtitles", cx))
-            // The app always fills a TV.
-            .when(!super::is_tv(), |d| {
-                d.child(self.button(
-                    "f",
-                    if window.is_fullscreen() {
-                        IconName::Minimize
-                    } else {
-                        IconName::Maximize
-                    },
-                    if window.is_fullscreen() {
-                        "Exit fullscreen"
-                    } else {
-                        "Fullscreen"
-                    },
-                    cx,
-                ))
-            });
+            .child(self.button(
+                "f",
+                if window.is_fullscreen() {
+                    IconName::Minimize
+                } else {
+                    IconName::Maximize
+                },
+                if window.is_fullscreen() {
+                    "Exit fullscreen"
+                } else {
+                    "Fullscreen"
+                },
+                cx,
+            ));
         view.child(
             styles.apply(
                 div()
@@ -2799,7 +2909,6 @@ impl Video {
                 "videoOsdBottom",
             ),
         )
-        .children(side)
         .into_any_element()
     }
 }

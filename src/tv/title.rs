@@ -71,12 +71,23 @@ pub(super) struct Season {
 }
 
 /// What a button, the choice of a track or a season shows.
-struct Piece {
-    icon: Option<(IconName, f32)>,
-    name: String,
+#[derive(Default)]
+pub(super) struct Piece {
+    pub(super) icon: Option<(IconName, f32)>,
+    pub(super) name: String,
     progress: Option<f32>,
     note: String,
     is_on: bool,
+}
+
+impl Piece {
+    pub(super) fn new(icon: Option<(IconName, f32)>, name: String) -> Self {
+        Self {
+            icon,
+            name,
+            ..Self::default()
+        }
+    }
 }
 
 /// The button that is selected when the one from before is gone. It must not change anything, because a second press can
@@ -107,7 +118,7 @@ pub(crate) fn next_episode(client: &Client, item: &Item) -> jfc_core::api::Resul
 }
 
 /// "English 5.1"
-fn track_name(stream: &MediaStream) -> String {
+pub(super) fn track_name(stream: &MediaStream) -> String {
     let title = stream.display_title.as_ref().or(stream.title.as_ref());
     let name = title.and_then(|title| title.split(" - ").next());
     let name = name.or(stream.language.as_deref()).unwrap_or(&stream.codec);
@@ -119,6 +130,34 @@ fn track_name(stream: &MediaStream) -> String {
         Some(layout) => format!("{name} {layout}"),
         None => name.to_owned(),
     }
+}
+
+/// The tracks as the lists show them. Behind the name of a subtitle is its kind, so the codec is not in the name.
+pub(super) fn track_lines(streams: &[MediaStream], kind: &str) -> Vec<(Option<i32>, String, &'static str)> {
+    let choices = Desktop::track_choices(streams, kind);
+    let short = |(index, title): &(Option<i32>, String)| {
+        let mut subtitles = streams.iter().filter(|stream| stream.kind == "Subtitle");
+        let Some(stream) = subtitles.find(|stream| Some(stream.index) == *index) else {
+            return (*index, title.clone(), "");
+        };
+        let parts = title.split(" - ");
+        let parts = parts.filter(|part| !part.eq_ignore_ascii_case(&stream.codec));
+        let is_text = stream.is_text_subtitle_stream;
+        let value = if is_text { "Text" } else { "Picture" };
+        (*index, parts.collect::<Vec<_>>().join(", "), value)
+    };
+    let lines: Vec<_> = choices.iter().map(short).collect();
+    let is_clear = |(_, name, value): &(Option<i32>, String, &str)| {
+        let same = lines.iter().filter(|(_, other, kind)| other == name && kind == value);
+        !name.is_empty() && same.count() == 1
+    };
+    let names = lines.iter().zip(&choices);
+    let names = names.map(|(line, (_, title))| if is_clear(line) { &line.1 } else { title });
+    lines
+        .iter()
+        .zip(names)
+        .map(|((index, _, value), name)| (*index, name.clone(), *value))
+        .collect()
 }
 
 /// Where the words stand on the page. The buttons follow them at once, so that a title without a plot leaves no
@@ -653,7 +692,7 @@ impl Desktop {
             let line = |(source, label): (&jfc_core::api::MediaSource, String)| {
                 let id = source.id.clone();
                 Line {
-                    value: source.name.clone(),
+                    value: source.name.clone().into(),
                     is_checked: Some(&source.id) == open,
                     ..Line::new(&label, move |app, _, _| {
                         app.tv.list = None;
@@ -670,8 +709,9 @@ impl Desktop {
             self.selected_subtitle
         };
         let streams = self.opened_streams(item);
-        let choices = Self::track_choices(streams, if is_audio { "Audio" } else { "Subtitle" });
-        let line = |(index, name): (Option<i32>, String)| Line {
+        let choices = track_lines(streams, if is_audio { "Audio" } else { "Subtitle" });
+        let line = |(index, name, value): (Option<i32>, String, &str)| Line {
+            value: value.into(),
             is_checked: chosen == index,
             ..Line::new(&name, move |app, _, _| {
                 app.tv.list = None;
@@ -748,7 +788,7 @@ impl Desktop {
         lines.extend(apart(others.into_iter().map(action).collect()));
         let manage = self.manage_actions(std::slice::from_ref(item), false);
         lines.extend(apart(manage.into_iter().map(action).collect()));
-        let plugins = self.plugins.buttons(item).map(|(id, name)| Line {
+        let plugins = self.plugins.buttons("details", item).map(|(id, name)| Line {
             icon: Some(IconName::Puzzle),
             ..Line::new(name, move |app, _, _| {
                 app.tv.list = None;
@@ -1079,12 +1119,15 @@ impl Desktop {
         selected: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        const PLAY: &str = "detailPagePrimaryContainer padded-left padded-right detailRibbon > mainDetailButtons focuscontainer-x > <button button-flat btnPlay detailButton emby-button";
+        const OTHER: &str = "detailPagePrimaryContainer padded-left padded-right detailRibbon > mainDetailButtons focuscontainer-x > <button button-flat detailButton emby-button";
         const TRACK: &str = "detailPagePrimaryContainer padded-left padded-right > trackSelections focuscontainer-x > selectContainer trackSelectionFieldContainer > <select detailTrackSelect emby-select-withcolor emby-select";
         let is_button = spot == Spot::Buttons;
+        let is_play = |piece: &Piece| matches!(piece.icon, Some((IconName::Play, _)));
         let row = pieces.iter().enumerate().map(|(n, piece)| {
             let is_selected = selected == Some(n);
             let line = if is_button {
-                self.tv_button(piece, is_selected)
+                self.tv_button(piece, is_selected, BUTTON, if is_play(piece) { PLAY } else { OTHER })
             } else {
                 let look = match (spot, piece.is_on) {
                     (Spot::Tracks, _) => TRACK,
@@ -1115,26 +1158,25 @@ impl Desktop {
             .into_any_element()
     }
 
-    fn tv_button(&self, piece: &Piece, is_selected: bool) -> Div {
-        const PLAY: &str = "detailPagePrimaryContainer padded-left padded-right detailRibbon > mainDetailButtons focuscontainer-x > <button button-flat btnPlay detailButton emby-button";
-        const OTHER: &str = "detailPagePrimaryContainer padded-left padded-right detailRibbon > mainDetailButtons focuscontainer-x > <button button-flat detailButton emby-button";
+    pub(super) fn tv_button(&self, piece: &Piece, is_selected: bool, height: f32, look: &'static str) -> Div {
         let paint = &self.tv.paint;
         let is_round = piece.name.is_empty();
-        let is_play = matches!(piece.icon, Some((IconName::Play, _)));
+        // The buttons of the player are a little smaller.
+        let (side, text) = if height < BUTTON { (28., 26.) } else { (34., 28.) };
         let line = div()
-            .h(u(BUTTON))
+            .h(u(height))
             .flex_none()
-            .rounded(u(BUTTON / 2.))
+            .rounded(u(height / 2.))
             .flex()
             .items_center()
             .justify_center()
-            .map(|d| if is_round { d.w(u(BUTTON)) } else { d.px(u(34.)) })
+            .map(|d| if is_round { d.w(u(height)) } else { d.px(u(side)) })
             .gap(u(18.))
-            .text_size(u(28.))
+            .text_size(u(text))
             .line_height(u(38.))
             .bg(paint.dim(0.14));
-        let line = self.styles.look(line, if is_play { PLAY } else { OTHER });
-        let mut line = calm(line.rounded(u(BUTTON / 2.)), paint);
+        let line = self.styles.look(line, look);
+        let mut line = calm(line.rounded(u(height / 2.)), paint);
         // Themes can have the same color for the button and what is on it.
         let own = solid(line.style()).filter(|color| color.a > 0.5);
         let ground = if is_selected {
@@ -1179,7 +1221,7 @@ impl Desktop {
             .font_weight(FontWeight::MEDIUM)
             .when(is_selected, |d| d.shadow(vec![shadow]))
             .children(icon)
-            .children((!is_round).then(|| piece.name.clone()))
+            .children((!is_round).then(|| div().max_w(u(480.)).truncate().child(piece.name.clone())))
             .children(bar)
             .children((!piece.note.is_empty()).then(|| {
                 let note = div().font_weight(FontWeight::NORMAL);
@@ -1217,7 +1259,7 @@ impl Desktop {
 mod tests {
     use super::{
         BUTTON, LINE, ORDER, PLOT_LINE, Press, SIMILAR, Words, first_press, has_form, has_place, next_in, space,
-        track_name,
+        track_lines, track_name,
     };
     use jfc_core::api::{Item, MediaStream};
     use serde_json::{Value, json};
@@ -1305,6 +1347,34 @@ mod tests {
         assert_eq!(name(plain), "aac stereo");
         let text = json!({"Type": "Subtitle", "DisplayTitle": "German - SUBRIP"});
         assert_eq!(name(text), "German");
+    }
+
+    #[test]
+    fn lists_say_what_kind_a_subtitle_is() {
+        let subtitle = |index: i32, title: &str, codec: &str, is_text: bool| json!({"Type": "Subtitle", "Index": index, "DisplayTitle": title, "Codec": codec, "IsTextSubtitleStream": is_text});
+        let streams = json!([
+            {"Type": "Audio", "Index": 1, "DisplayTitle": "English - AAC - Stereo", "Codec": "aac"},
+            subtitle(2, "English - Default - SUBRIP", "subrip", true),
+            subtitle(3, "Japanese - PGSSUB", "pgssub", false),
+            subtitle(4, "French - SUBRIP", "subrip", true),
+            subtitle(5, "French - ASS", "ass", true),
+            subtitle(6, "SUBRIP", "subrip", true),
+        ]);
+        let streams: Vec<MediaStream> = serde_json::from_value(streams).unwrap();
+        let lines = track_lines(&streams, "Subtitle");
+        let lines: Vec<_> = lines.iter().map(|(_, name, value)| (name.as_str(), *value)).collect();
+        let expected = [
+            ("Auto", ""),
+            ("Off", ""),
+            ("English, Default", "Text"),
+            ("Japanese", "Picture"),
+            // Without the codec nobody could tell these two apart.
+            ("French - SUBRIP", "Text"),
+            ("French - ASS", "Text"),
+            ("SUBRIP", "Text"),
+        ];
+        assert_eq!(lines, expected);
+        assert_eq!(track_lines(&streams, "Audio")[1].1, "English - AAC - Stereo");
     }
 
     #[test]

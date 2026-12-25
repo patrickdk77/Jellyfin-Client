@@ -15,23 +15,26 @@ pub(super) enum Kind {
     More,
     /// The whole text about a title.
     About,
+    /// The menus of the player.
+    Player(player::Menu),
 }
 
 /// A list at the right side, over the page.
 pub(super) struct List {
-    kind: Kind,
+    pub(super) kind: Kind,
     at: usize,
     /// The name of the selected line. The list can get more lines while it is open.
-    name: String,
+    name: SharedString,
     scroll: UniformListScrollHandle,
     text: ScrollHandle,
 }
 
 pub(super) type Action = dyn Fn(&mut Desktop, &mut Window, &mut Context<Desktop>);
 
+/// The names are shared, because a queue can have hundreds of lines.
 pub(super) struct Line {
-    pub(super) name: String,
-    pub(super) value: String,
+    pub(super) name: SharedString,
+    pub(super) value: SharedString,
     pub(super) is_checked: bool,
     pub(super) icon: Option<IconName>,
     /// A line above it.
@@ -42,8 +45,8 @@ pub(super) struct Line {
 impl Line {
     pub(super) fn new(name: &str, run: impl Fn(&mut Desktop, &mut Window, &mut Context<Desktop>) + 'static) -> Self {
         Self {
-            name: name.to_owned(),
-            value: String::new(),
+            name: name.to_owned().into(),
+            value: SharedString::default(),
             is_checked: false,
             icon: None,
             is_apart: false,
@@ -53,6 +56,8 @@ impl Line {
 }
 
 const HEIGHT: f32 = 88.;
+/// A longer name does not fit into two lines.
+const TWO_LINES: usize = 56;
 /// How far a key moves the text about a title.
 const STEP: f32 = 200.;
 
@@ -65,19 +70,31 @@ impl Desktop {
         self.tv.list = Some(List {
             kind,
             at: 0,
-            name: String::new(),
+            name: SharedString::default(),
             scroll: UniformListScrollHandle::new(),
             text: ScrollHandle::new(),
         });
+        let lines = self.tv_lines();
         let at = match kind {
             Kind::Account | Kind::More | Kind::About => 0,
-            _ => self.tv_lines().iter().position(|line| line.is_checked).unwrap_or(0),
+            _ => lines.iter().position(|line| line.is_checked).unwrap_or(0),
         };
-        self.tv_select_line(at);
+        self.tv_select_line(at, &lines);
+        if let Some(list) = &self.tv.list {
+            list.scroll.scroll_to_item(at, ScrollStrategy::Center);
+        }
     }
 
-    fn tv_select_line(&mut self, at: usize) {
-        let name = self.tv_lines().get(at).map(|line| line.name.clone());
+    /// Opens a list on the line with this name.
+    pub(super) fn tv_open_list_on(&mut self, kind: Kind, name: &str, cx: &mut Context<Self>) {
+        self.tv_open_list(kind, cx);
+        let lines = self.tv_lines();
+        let at = lines.iter().position(|line| line.name == name);
+        self.tv_select_line(at.unwrap_or(0), &lines);
+    }
+
+    fn tv_select_line(&mut self, at: usize, lines: &[Line]) {
+        let name = lines.get(at).map(|line| line.name.clone());
         if let Some(list) = &mut self.tv.list {
             list.at = at;
             list.name = name.unwrap_or_default();
@@ -85,17 +102,23 @@ impl Desktop {
         }
     }
 
-    /// Keeps the selection on its line when there are others now.
-    pub(super) fn tv_keep_line(&mut self) {
-        let Some(list) = &self.tv.list else { return };
-        let (lines, at) = (self.tv_lines(), list.at);
+    /// The lines of the list. The selection stays on its line when there are others now.
+    pub(super) fn tv_keep_line(&mut self) -> Vec<Line> {
+        let lines = self.tv_lines();
+        let Some(list) = &self.tv.list else { return lines };
+        let at = list.at;
         let now = find(&lines, at, |line| line.name == list.name);
         if now != Some(at) && !lines.is_empty() {
-            self.tv_select_line(now.unwrap_or(at.min(lines.len() - 1)));
+            // The next title has other tracks and chapters.
+            let is_player = matches!(list.kind, Kind::Player(_));
+            let chosen = lines.iter().position(|line| line.is_checked).filter(|_| is_player);
+            let now = now.or(chosen).unwrap_or(at.min(lines.len() - 1));
+            self.tv_select_line(now, &lines);
         }
+        lines
     }
 
-    fn tv_lines(&self) -> Vec<Line> {
+    pub(super) fn tv_lines(&self) -> Vec<Line> {
         let Some(kind) = self.tv.list.as_ref().map(|list| list.kind) else {
             return Vec::new();
         };
@@ -157,7 +180,7 @@ impl Desktop {
                     let choices = media::filter_choices(n, self.tv.facets.as_deref()?, options.item_kind());
                     let value = choices.iter().find(|(value, _)| *value == options.facets[n]);
                     (choices.len() > 1).then(|| Line {
-                        value: value.map_or_else(|| options.facets[n].clone(), |(_, name)| name.clone()),
+                        value: value.map_or(&options.facets[n], |(_, name)| name).clone().into(),
                         ..Line::new(name, move |app, _, cx| app.tv_open_list(Kind::Facet(n), cx))
                     })
                 });
@@ -175,7 +198,7 @@ impl Desktop {
                     ..Line::new(&name, move |app, _, cx| {
                         let value = value.clone();
                         app.tv_change(cx, |options| options.facets[facet] = value);
-                        app.tv_back_to_filters(facet, cx);
+                        app.tv_open_list_on(Kind::Filter, browse::FACETS[facet].0, cx);
                     })
                 };
                 choices.into_iter().flatten().map(line).collect()
@@ -183,25 +206,12 @@ impl Desktop {
             Kind::Version | Kind::Audio | Kind::Subtitles => self.tv_track_lines(kind),
             Kind::More => self.tv_more_lines(),
             Kind::About => Vec::new(),
+            Kind::Player(menu) => self.tv_player_lines(menu),
         }
     }
 
-    /// Goes back from the text to the line that has opened it.
-    fn tv_back_to_more(&mut self, cx: &mut Context<Self>) {
-        self.tv_open_list(Kind::More, cx);
-        let at = self.tv_lines().iter().position(|line| line.name == title::ABOUT);
-        self.tv_select_line(at.unwrap_or(0));
-    }
-
-    fn tv_back_to_filters(&mut self, facet: usize, cx: &mut Context<Self>) {
-        self.tv_open_list(Kind::Filter, cx);
-        let name = browse::FACETS[facet].0;
-        let at = self.tv_lines().iter().position(|line| line.name == name);
-        self.tv_select_line(at.unwrap_or(0));
-    }
-
     pub(super) fn tv_list_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.tv_keep_line();
+        let lines = self.tv_keep_line();
         let Some((kind, at)) = self.tv.list.as_ref().map(|list| (list.kind, list.at)) else {
             return;
         };
@@ -214,11 +224,10 @@ impl Desktop {
             }
             return;
         }
-        let lines = self.tv_lines();
         let last = lines.len().saturating_sub(1);
         match key {
-            "up" => self.tv_select_line(at.saturating_sub(1)),
-            "down" => self.tv_select_line((at + 1).min(last)),
+            "up" => self.tv_select_line(at.saturating_sub(1), &lines),
+            "down" => self.tv_select_line((at + 1).min(last), &lines),
             "enter" => {
                 if let Some(line) = lines.get(at) {
                     let run = line.run.clone();
@@ -226,15 +235,17 @@ impl Desktop {
                 }
             }
             "left" | "escape" => match kind {
-                Kind::Facet(facet) => self.tv_back_to_filters(facet, cx),
-                Kind::About => self.tv_back_to_more(cx),
+                // Goes back to the line that has opened it.
+                Kind::Facet(facet) => self.tv_open_list_on(Kind::Filter, browse::FACETS[facet].0, cx),
+                Kind::About => self.tv_open_list_on(Kind::More, title::ABOUT, cx),
+                Kind::Player(menu) => self.tv_leave_player_list(menu, cx),
                 _ => self.tv.list = None,
             },
             _ => {}
         }
     }
 
-    pub(super) fn tv_list(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn tv_list(&self, lines: Vec<Line>, cx: &mut Context<Self>) -> AnyElement {
         let Some(list) = &self.tv.list else {
             return div().into_any_element();
         };
@@ -253,16 +264,17 @@ impl Desktop {
             Kind::Audio => "Audio".into(),
             Kind::Subtitles => "Subtitles".into(),
             Kind::More | Kind::About => self.tv_opened().map(|item| item.name.clone()).unwrap_or_default(),
+            Kind::Player(menu) => menu.title().into(),
         };
         let paint = self.tv.paint;
         let is_text = list.kind == Kind::About;
+        let is_player = matches!(list.kind, Kind::Player(_));
         let text = is_text.then(|| self.tv_about(&list.text));
         let lines = uniform_list(
             "tv-lines",
-            self.tv_lines().len(),
+            lines.len(),
             cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
                 let at = app.tv.list.as_ref().map_or(0, |list| list.at);
-                let lines = app.tv_lines();
                 let shown = lines.iter().enumerate().skip(range.start).take(range.len());
                 shown
                     .map(|(n, line)| app.tv_line(n, line, n == at, &paint, cx))
@@ -295,7 +307,7 @@ impl Desktop {
             .w(u(if is_text { 960. } else { 680. }))
             .h_full()
             .occlude()
-            .bg(paint.panel())
+            .bg(paint.panel().opacity(if is_player { 0.96 } else { 1. }))
             .shadow(vec![BoxShadow {
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(32.),
@@ -349,13 +361,22 @@ impl Desktop {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |app, _, window, cx| {
-                            app.tv_select_line(n);
+                            app.tv_select_line(n, &app.tv_lines());
                             run(app, window, cx);
                             cx.notify();
                         }),
                     )
                     .children(line.icon.map(|icon| Icon::new(icon).size(u(34.))))
-                    .child(div().flex_1().min_w_0().truncate().child(line.name.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            // The names of tracks often differ at the end only.
+                            .when(line.name.len() > TWO_LINES, |d| d.text_ellipsis_middle())
+                            .child(line.name.clone()),
+                    )
                     .when(!line.value.is_empty(), |d| d.child(value))
                     .when(line.is_checked, |d| d.child(Icon::new(IconName::Check).size(u(34.)))),
             )

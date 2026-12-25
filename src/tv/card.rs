@@ -80,6 +80,23 @@ pub(super) const ICONS: &[IconName] = &[
     IconName::Captions,
     IconName::SquareCheck,
     IconName::Settings,
+    IconName::Play,
+    IconName::Pause,
+    IconName::SkipBack,
+    IconName::SkipForward,
+    IconName::BookOpen,
+    IconName::SlidersHorizontal,
+    IconName::Gauge,
+    IconName::ListVideo,
+    IconName::Proportions,
+    IconName::Moon,
+    IconName::Undo2,
+    IconName::Volume2,
+    IconName::VolumeX,
+    IconName::Cpu,
+    IconName::ChartColumn,
+    IconName::Puzzle,
+    IconName::Close,
 ];
 
 /// "1 h 52 min"
@@ -99,7 +116,7 @@ fn time_left(item: &Item) -> Option<String> {
 }
 
 /// "S2 E4"
-pub(super) fn episode_number(item: &Item) -> Option<String> {
+pub(crate) fn episode_number(item: &Item) -> Option<String> {
     let episode = item.index_number?;
     Some(match item.parent_index_number {
         Some(season) => format!("S{season} E{episode}"),

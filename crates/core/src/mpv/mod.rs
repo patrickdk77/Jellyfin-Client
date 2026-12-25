@@ -857,6 +857,16 @@ impl Player {
         self.inner.core.set("sub-delay", &json!(seconds));
     }
 
+    pub fn set_subtitle_size(&self, size: f64) {
+        self.inner.core.set("sub-font-size", &json!(size));
+    }
+
+    /// Where mpv puts the two subtitles: 100 is the bottom of the screen and 0 the top.
+    pub fn set_subtitle_places(&self, first: i64, second: i64) {
+        self.inner.core.set("sub-pos", &json!(first));
+        self.inner.core.set("secondary-sub-pos", &json!(second));
+    }
+
     pub fn set_fit(&self, stretch: bool, crop: bool) {
         self.inner.core.set("keepaspect", &json!(!stretch));
         self.inner.core.set("panscan", &json!(if crop { 1.0 } else { 0.0 }));

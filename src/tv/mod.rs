@@ -11,11 +11,14 @@ mod library;
 mod list;
 mod menu;
 mod part;
+mod player;
 mod title;
 
+pub(super) use card::episode_number;
 use home::find;
 use list::Kind;
 use part::key;
+pub(super) use player::Osd;
 pub(super) use title::next_episode;
 
 /// Where the usual form of a page starts, in rem. It keeps `TV_SIDE` to the edges itself.
@@ -212,6 +215,7 @@ fn over(mut panel: Div, paint: &Paint) -> Div {
     if (ground - paint.ink.l).abs() < 0.4 {
         panel.style().background = None;
     }
+    panel.style().backdrop_filter = None;
     panel.rounded_none().shadow(Vec::new())
 }
 
@@ -300,6 +304,9 @@ impl Desktop {
 
     /// The selection is not where the pointer is.
     pub(super) fn tv_owns_keys(&self) -> bool {
+        if self.tv_plays() {
+            return !self.tv_points_in_player();
+        }
         let is_over = self.tv.menu.is_some() || self.tv.list.is_some();
         !self.tv_is_covered() && (is_over || (self.tv_form().is_some() && !self.tv_is_outside()))
     }
@@ -417,6 +424,9 @@ impl Desktop {
 
     /// Handles a key of the remote. Without a rule of its own the key moves the pointer.
     pub(super) fn tv_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.tv_plays() {
+            return self.tv_player_key(key, window, cx);
+        }
         if key == "escape" && self.client.is_some() && !self.watching() && self.media_dialog.take().is_some() {
             return true;
         }
@@ -486,21 +496,25 @@ impl Desktop {
         }
     }
 
+    /// Draws everything again when the colors, the theme or the settings are others than in the last frame.
+    fn tv_follow_look(&mut self, paint: Paint) {
+        let colors = [paint.ink, paint.paper, paint.fill, paint.accent];
+        let colors = colors.map(|color| [color.h, color.s, color.l, color.a].map(f32::to_bits));
+        let colors = key((self.styles.revision, colors));
+        let is_same =
+            |(known, settings): &(u64, Arc<Settings>)| *known == colors && Arc::ptr_eq(settings, &self.settings);
+        if !self.tv.drawn_with.as_ref().is_some_and(is_same) {
+            self.tv.look += 1;
+            self.tv.drawn_with = Some((colors, self.settings.clone()));
+            self.tv.finish = card::Finish::all(&self.styles, &paint);
+        }
+        self.tv.paint = paint;
+    }
+
     /// The page, if it has a form for a TV.
     pub(super) fn tv_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if is_tv() {
-            let paint = self.tv_paint();
-            let colors = [paint.ink, paint.paper, paint.fill, paint.accent];
-            let colors = colors.map(|color| [color.h, color.s, color.l, color.a].map(f32::to_bits));
-            let colors = key((self.styles.revision, colors));
-            let is_same =
-                |(known, settings): &(u64, Arc<Settings>)| *known == colors && Arc::ptr_eq(settings, &self.settings);
-            if !self.tv.drawn_with.as_ref().is_some_and(is_same) {
-                self.tv.look += 1;
-                self.tv.drawn_with = Some((colors, self.settings.clone()));
-                self.tv.finish = card::Finish::all(&self.styles, &paint);
-            }
-            self.tv.paint = paint;
+            self.tv_follow_look(self.tv_paint());
             self.tv.screen = self.tv_size(window);
         }
         let form = self.tv_form()?;
@@ -623,7 +637,7 @@ impl Desktop {
             parts.push(self.tv_menu(window, cx));
         }
         if self.tv.list.is_some() {
-            self.tv_keep_line();
+            let lines = self.tv_keep_line();
             parts.push(
                 div()
                     .absolute()
@@ -632,7 +646,7 @@ impl Desktop {
                     .bg(rgba(0x00000073))
                     .into_any_element(),
             );
-            parts.push(self.tv_list(cx));
+            parts.push(self.tv_list(lines, cx));
         }
         if self.notice.is_empty() {
             self.tv.toast = None;
@@ -647,29 +661,32 @@ impl Desktop {
                 });
                 self.tv.toast = Some((self.notice.clone(), task));
             }
-            let toast = div()
-                .max_w(u(1200.))
-                .px(u(36.))
-                .py(u(20.))
-                .rounded(u(16.))
-                .bg(rgb(0x2c2c2c))
-                .text_color(white())
-                .text_size(u(28.))
-                .line_height(u(38.))
-                .shadow_lg()
-                .child(self.notice.clone());
-            parts.push(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(u(54.))
-                    .flex()
-                    .justify_center()
-                    .child(self.styles.look(toast, "toastContainer > toast"))
-                    .into_any_element(),
-            );
+            parts.push(self.tv_toast(&self.notice, 54.));
         }
         parts
+    }
+
+    /// A message for a short time.
+    fn tv_toast(&self, text: &str, bottom: f32) -> AnyElement {
+        let toast = div()
+            .max_w(u(1200.))
+            .px(u(36.))
+            .py(u(20.))
+            .rounded(u(16.))
+            .bg(rgb(0x2c2c2c))
+            .text_color(white())
+            .text_size(u(28.))
+            .line_height(u(38.))
+            .shadow_lg()
+            .child(text.to_owned());
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(u(bottom))
+            .flex()
+            .justify_center()
+            .child(self.styles.look(toast, "toastContainer > toast"))
+            .into_any_element()
     }
 }

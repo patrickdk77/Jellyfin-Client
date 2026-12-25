@@ -92,6 +92,10 @@ On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere
 - A library loads 100 titles at a time around the selection and keeps up to 600 of them.
 - The page of a title is in `title.rs`. Until the server answers it shows what the list knew about the title, so the user can press Play at once. The episodes of the open season are a row of `Content` that only a TV has.
 - A button that cannot do anything for a title is not there. Android does not open links and has no folder for downloads, so a TV offers neither.
+- The player is in `player.rs`. What a menu contains and what a choice does comes from `Video::choices` and `Video::choose`, for the desktop too. `Osd` holds what only a TV needs, such as the selected button.
+- `tv_player_tick` runs after every key press and in between. It hides the bar, moves the video after the user has let go of the key, and asks for a new frame only if `osd_shown` has changed. Something new on the screen has to be in `osd_shown`, or it appears too late. Without the bar the app draws nothing over the video, except for its own subtitles.
+- While the bar is visible, subtitles move up. `Osd::covered` says how much of the screen the bar takes. The app moves the subtitles that it draws itself, and mpv gets a new place for the others.
+- No theme can put a blur behind the controls. On Android the app cannot read the video behind its window, and reading it back would end HDR.
 
 ## Plugins
 

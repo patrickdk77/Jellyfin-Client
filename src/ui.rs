@@ -2246,10 +2246,14 @@ impl Render for Desktop {
                     app.back(cx)
                 }
             }))
+            .on_key_up(cx.listener(|app, event: &KeyUpEvent, _, _| app.tv_release(&event.keystroke.key)))
             .child(screensaver::mouse(cx));
+        let controls = (is_tv() && self.watching()).then(|| self.tv_player(window, cx));
         if let Some(video) = self.video.as_ref().filter(|v| !v.minimized) {
-            let now = video.session.as_ref().and_then(|session| session.now_playing());
-            let slot = self.plugins.slot("player", now.as_ref().map(|n| &n.item), cx);
+            let slot = controls.unwrap_or_else(|| {
+                let now = video.session.as_ref().and_then(|session| session.now_playing());
+                self.plugins.slot("player", now.as_ref().map(|n| &n.item), cx)
+            });
             root = root.child(video.view(window, cx, slot, &self.styles));
         } else {
             root = self
@@ -3529,9 +3533,9 @@ impl Render for Desktop {
                                 .child(
                                     Self::media_selector(
                                         "Subtitle size",
-                                        [24., 32., 38., 45., 54., 64., 72., 90.]
+                                        player::SUBTITLE_SIZES
                                             .into_iter()
-                                            .map(|size| (size, format!("{size}")))
+                                            .map(|(size, _)| (size, format!("{size}")))
                                             .collect(),
                                         style.size,
                                         |app, size| app.store.update(|s| s.playback.subtitle_style.size = size),

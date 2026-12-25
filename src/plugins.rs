@@ -793,10 +793,10 @@ impl Plugins {
             && (!conditional || is_visible())
     }
 
-    /// The number and the name of every button that plugins have for the page of a title.
-    pub fn buttons<'a>(&'a self, item: &'a jfc_core::api::Item) -> impl Iterator<Item = (u64, &'a str)> {
-        self.registrations.iter().filter_map(|(&id, (_, reg))| match reg {
-            Registration::MenuItem { title, .. } if self.has_button(id, "details", item) => Some((id, title.as_str())),
+    /// The number and the name of every button that plugins have in this slot for this title.
+    pub fn buttons<'a>(&'a self, name: &'a str, item: &'a jfc_core::api::Item) -> impl Iterator<Item = (u64, &'a str)> {
+        self.registrations.iter().filter_map(move |(&id, (_, reg))| match reg {
+            Registration::MenuItem { title, .. } if self.has_button(id, name, item) => Some((id, title.as_str())),
             _ => None,
         })
     }
