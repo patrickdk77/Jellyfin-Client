@@ -5,7 +5,7 @@
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <application android:label="Kasafin" android:theme="@android:style/Theme.Material.NoActionBar"
-        android:icon="@drawable/logo" android:banner="@drawable/banner" android:allowBackup="false" android:usesCleartextTraffic="true"
+        android:icon="@mipmap/ic_launcher" android:banner="@drawable/banner" android:allowBackup="false" android:usesCleartextTraffic="true"
         android:enableOnBackInvokedCallback="false">
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|smallestScreenSize|screenLayout|uiMode|density"

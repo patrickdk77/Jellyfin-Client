@@ -1,7 +1,0 @@
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:width="320dp" android:height="180dp">
-        <shape><solid android:color="#101010"/></shape>
-    </item>
-    <item android:left="28dp" android:width="84dp" android:height="84dp" android:gravity="left|center_vertical" android:drawable="@drawable/logo"/>
-    <item android:left="122dp" android:width="171.5dp" android:height="31.5dp" android:gravity="left|center_vertical" android:drawable="@drawable/name"/>
-</layer-list>
