@@ -48,6 +48,17 @@ fn bound(keys: &BTreeMap<String, String>, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The keys of an action, as the settings show them.
+pub(super) fn shown(keys: &BTreeMap<String, String>, name: &str) -> String {
+    let mut keys = bound(keys, name);
+    keys.retain(|key| cfg!(mobile) || key.starts_with("gamepad"));
+    if keys.is_empty() {
+        "None".into()
+    } else {
+        keys.join(", ")
+    }
+}
+
 pub(super) fn stops(mut targets: Vec<ClickTarget>, viewport: Size<Pixels>) -> Vec<ClickTarget> {
     targets.retain(|t| t.bounds.size.width < viewport.width * 0.9 || t.bounds.size.height < viewport.height * 0.5);
     let cards: Vec<_> = targets
@@ -315,6 +326,10 @@ impl Desktop {
         if let Some(name) = self.binding {
             cx.stop_propagation();
             cx.notify();
+            // The second press of the button that has chosen the line is not meant for it.
+            if self.tv_has_just_bound() {
+                return;
+            }
             if pressed == "escape" {
                 self.binding = None;
             } else if pressed.len() > 1 && !matches!(pressed, "up" | "down" | "left" | "right" | "enter" | "backspace")
@@ -364,6 +379,10 @@ impl Desktop {
                 "escape" => {
                     cx.stop_propagation();
                     return self.focus.focus(window, cx);
+                }
+                "enter" if is_tv() && self.tv_typed(window, cx) => {
+                    cx.stop_propagation();
+                    return cx.notify();
                 }
                 _ => return forward(window, cx),
             }
@@ -564,8 +583,6 @@ impl Desktop {
             .gap_2()
             .child(div().text_2xl().mb_3().child(KEYS))
             .children(ACTIONS.map(|(name, _)| {
-                let mut keys = bound(&settings.ui.keys, name);
-                keys.retain(|key| cfg!(mobile) || key.starts_with("gamepad"));
                 div()
                     .id(name)
                     .flex()
@@ -583,10 +600,8 @@ impl Desktop {
                     .child(name)
                     .child(if self.binding == Some(name) {
                         "Press a button to add or remove it".into()
-                    } else if keys.is_empty() {
-                        "None".into()
                     } else {
-                        keys.join(", ")
+                        shown(&settings.ui.keys, name)
                     })
             }))
             .child(

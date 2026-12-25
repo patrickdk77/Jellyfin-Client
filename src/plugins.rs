@@ -525,7 +525,6 @@ impl Plugins {
                 .map(String::from)
                 .collect::<Vec<_>>()
                 .join(", ");
-            let permissions = json!(m.permissions);
             let mut card = div()
                 .flex()
                 .flex_col()
@@ -551,18 +550,7 @@ impl Plugins {
                         .child(
                             button(if enabled { "Disable" } else { "Enable" }, format!("toggle-{id}")).on_click(
                                 cx.listener(move |app, _, _, cx| {
-                                    if enabled {
-                                        app.plugins.engine.disable(&id);
-                                    } else if let Err(e) = app.plugins.engine.enable(&id) {
-                                        app.notice = e.to_string();
-                                        cx.notify();
-                                        return;
-                                    }
-                                    app.store.update(|s| {
-                                        let record = s.plugins.entry(id.clone()).or_default();
-                                        record.enabled = !enabled;
-                                        record.settings.insert("permissions".into(), permissions.clone());
-                                    });
+                                    app.enable_plugin(&id, !enabled);
                                     cx.notify();
                                 }),
                             ),
@@ -577,30 +565,9 @@ impl Plugins {
                 if matches!(setting.kind, SettingKind::Text | SettingKind::Secret) {
                     let id = m.id.clone();
                     let key = setting.key.clone();
-                    let field = self
-                        .inputs
-                        .entry((id.clone(), key.clone()))
-                        .or_insert_with(|| {
-                            let input = cx.new(|cx| {
-                                InputState::new(window, cx)
-                                    .masked(setting.kind == SettingKind::Secret)
-                                    .default_value(value.as_str().unwrap_or_default().to_owned())
-                            });
-                            let id = id.clone();
-                            let key = key.clone();
-                            cx.subscribe(&input, move |app, input, event: &InputEvent, cx| {
-                                if matches!(event, InputEvent::Change) {
-                                    let text = input.read(cx).value();
-                                    if let Err(e) = app.plugins.engine.set_setting(&id, &key, json!(text.as_ref())) {
-                                        app.notice = e.to_string();
-                                    }
-                                    cx.notify();
-                                }
-                            })
-                            .detach();
-                            input
-                        })
-                        .clone();
+                    let is_secret = setting.kind == SettingKind::Secret;
+                    let text = value.as_str().unwrap_or_default().to_owned();
+                    let field = Self::field(&mut self.inputs, &id, &key, is_secret, text, window, cx);
                     let label = setting.label.trim_end_matches(" (stored locally in plain text)");
                     let default = setting.default.clone();
                     card = card.child(div().text_sm().mt_1().child(label.to_owned()));
@@ -730,6 +697,62 @@ impl Plugins {
             grid = grid.child(card);
         }
         list.child(grid).into_any_element()
+    }
+
+    /// The field for a setting that is text.
+    fn field(
+        inputs: &mut HashMap<(String, String), Entity<InputState>>,
+        id: &str,
+        key: &str,
+        is_secret: bool,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Desktop>,
+    ) -> Entity<InputState> {
+        let (id, key) = (id.to_owned(), key.to_owned());
+        let field = inputs.entry((id.clone(), key.clone())).or_insert_with(|| {
+            let input = cx.new(|cx| InputState::new(window, cx).masked(is_secret).default_value(text));
+            cx.subscribe(&input, move |app, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = input.read(cx).value();
+                    if let Err(e) = app.plugins.engine.set_setting(&id, &key, json!(text.as_ref())) {
+                        app.notice = e.to_string();
+                    }
+                    cx.notify();
+                }
+            })
+            .detach();
+            input
+        });
+        field.clone()
+    }
+
+    /// Makes the fields for the settings of a plugin that are text.
+    pub fn make_fields(&mut self, id: &str, window: &mut Window, cx: &mut Context<Desktop>) {
+        let Some(plugin) = self.installed.iter().find(|plugin| plugin.manifest.id == id) else {
+            return;
+        };
+        let values = self.engine.settings(id).unwrap_or_default();
+        for setting in &plugin.manifest.settings {
+            let is_secret = setting.kind == SettingKind::Secret;
+            if is_secret || setting.kind == SettingKind::Text {
+                let value = values.get(&setting.key).unwrap_or(&setting.default);
+                let text = value.as_str().unwrap_or_default().to_owned();
+                Self::field(&mut self.inputs, id, &setting.key, is_secret, text, window, cx);
+            }
+        }
+    }
+
+    pub fn input(&self, id: &str, key: &str) -> Option<&Entity<InputState>> {
+        self.inputs.get(&(id.to_owned(), key.to_owned()))
+    }
+
+    pub fn installed(&self) -> &[PluginInfo] {
+        &self.installed
+    }
+
+    pub fn errors(&self) -> &[String] {
+        &self.errors
     }
 
     pub fn render_page(&self, route: &str) {
@@ -878,6 +901,44 @@ impl Plugins {
         self.dialog.is_some()
     }
 
+    pub fn dialog_parts(&self) -> Option<DialogParts> {
+        let Some((
+            _,
+            HostRequest::Dialog {
+                title,
+                text,
+                body,
+                buttons,
+            },
+            _,
+        )) = &self.dialog
+        else {
+            return None;
+        };
+        let mut texts: Vec<_> = text.iter().cloned().collect();
+        let mut pressed = Vec::new();
+        if let Some(node) = body {
+            read_node(node, &mut texts, &mut pressed);
+        }
+        let buttons = buttons.iter();
+        pressed.extend(buttons.map(|button| (button.label.clone(), Pressed::Button(button.id.clone()))));
+        Some(DialogParts {
+            title: title.clone(),
+            text: texts.join("\n"),
+            pressed,
+        })
+    }
+
+    /// Closes the dialog and tells the plugin which button it was.
+    pub fn close_dialog(&mut self, button: Option<&str>) {
+        if let Some((_, _, done)) = self.dialog.take() {
+            done.resolve(match button {
+                Some(id) => Content::Json(json!(id).to_string()),
+                None => Content::Empty,
+            });
+        }
+    }
+
     pub fn dialog(&self, cx: &mut Context<Desktop>) -> Option<AnyElement> {
         let Some((
             _,
@@ -913,18 +974,14 @@ impl Plugins {
             let id = choice.id.clone();
             panel = panel.child(
                 button(choice.label.clone(), format!("dialog-{id}")).on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some((_, _, done)) = app.plugins.dialog.take() {
-                        done.resolve(Content::Json(json!(id).to_string()));
-                    }
+                    app.plugins.close_dialog(Some(&id));
                     cx.notify();
                 })),
             );
         }
         panel = panel.child(
             button("Close", "plugin-dialog-close").on_click(cx.listener(|app, _, _, cx| {
-                if let Some((_, _, done)) = app.plugins.dialog.take() {
-                    done.resolve(Content::Empty);
-                }
+                app.plugins.close_dialog(None);
                 cx.notify();
             })),
         );
@@ -941,6 +998,46 @@ impl Plugins {
                 .into_any_element(),
         )
     }
+}
+
+/// What a TV shows of the dialog of a plugin.
+pub struct DialogParts {
+    pub title: String,
+    pub text: String,
+    /// The names of what can be pressed besides "Close".
+    pub pressed: Vec<(String, Pressed)>,
+}
+
+/// Something that can be pressed in a dialog.
+#[derive(Clone)]
+pub enum Pressed {
+    /// The number of the handler and the title that it opens.
+    Node(Option<u64>, Option<String>),
+    Button(String),
+}
+
+fn opened_item(node: &Node) -> Option<String> {
+    let route = || node.navigate.as_deref()?.strip_prefix("item/").map(str::to_owned);
+    node.item_id.clone().or_else(route)
+}
+
+/// Collects the texts of a dialog and what can be pressed in it.
+fn read_node(node: &Node, texts: &mut Vec<String>, pressed: &mut Vec<(String, Pressed)>) {
+    let item = opened_item(node);
+    if node.on_click.is_none() && item.is_none() {
+        texts.extend(node.text.clone());
+        for child in &node.children {
+            read_node(child, texts, pressed);
+        }
+        return;
+    }
+    let mut own: Vec<_> = node.text.iter().cloned().collect();
+    let mut inside = Vec::new();
+    for child in &node.children {
+        read_node(child, &mut own, &mut inside);
+    }
+    pressed.push((own.join(" "), Pressed::Node(node.on_click, item)));
+    pressed.append(&mut inside);
 }
 
 /// Whether a plugin means this slot, by its name or by the element that Jellyfin Web has there.
@@ -973,10 +1070,7 @@ fn tree(node: &Node, key: String, cx: &mut Context<Desktop>) -> AnyElement {
         .gap_2()
         .when(node.tag != "row", |v| v.flex_col())
         .children(node.text.clone());
-    let item = node
-        .item_id
-        .clone()
-        .or_else(|| node.navigate.as_deref()?.strip_prefix("item/").map(str::to_owned));
+    let item = opened_item(node);
     let click = node.on_click;
     if click.is_some() || item.is_some() {
         view = view
@@ -1062,5 +1156,72 @@ fn fetch(request: HostRequest, client: Option<Client>) -> Result<Content, Box<dy
             }))
         }
         _ => Err("Unsupported request".into()),
+    }
+}
+
+impl Desktop {
+    pub(super) fn press_in_dialog(&mut self, pressed: &Pressed, cx: &mut Context<Self>) {
+        match pressed {
+            Pressed::Button(id) => self.plugins.close_dialog(Some(id)),
+            Pressed::Node(handler, item) => {
+                if let Some(handler) = handler {
+                    self.plugins.engine.invoke(*handler, Value::Null);
+                }
+                if let Some(item) = item {
+                    self.plugins.close_dialog(None);
+                    self.open(item.clone(), cx);
+                }
+            }
+        }
+    }
+
+    /// Starts or stops a plugin and remembers it, with the permissions that the user has seen.
+    pub(super) fn enable_plugin(&mut self, id: &str, is_on: bool) {
+        if !is_on {
+            self.plugins.engine.disable(id);
+        } else if let Err(e) = self.plugins.engine.enable(id) {
+            self.notice = e.to_string();
+            return;
+        }
+        let info = self.plugins.installed.iter().find(|p| p.manifest.id == id);
+        let permissions = info.map(|p| json!(p.manifest.permissions));
+        self.store.update(|s| {
+            let record = s.plugins.entry(id.to_owned()).or_default();
+            record.enabled = is_on;
+            record
+                .settings
+                .extend(permissions.map(|list| ("permissions".to_owned(), list)));
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Pressed, read_node};
+
+    #[test]
+    fn a_dialog_becomes_a_text_and_lines() {
+        let node = serde_json::json!({
+            "tag": "column", "children": [
+                {"tag": "text", "text": "Two seasons"},
+                {"tag": "row", "onClick": 7, "children": [{"tag": "text", "text": "Season"}, {"tag": "text", "text": "One"}]},
+                {"tag": "row", "text": "The Ferry", "itemId": "abc"},
+                {"tag": "row", "text": "Low Tide", "navigate": "item/def"},
+                {"tag": "text", "text": "Nothing else"}
+            ]
+        });
+        let (mut texts, mut pressed) = (Vec::new(), Vec::new());
+        read_node(&serde_json::from_value(node).unwrap(), &mut texts, &mut pressed);
+        assert_eq!(texts, ["Two seasons", "Nothing else"]);
+        let shown = pressed.iter().map(|(name, pressed)| match pressed {
+            Pressed::Node(handler, item) => format!("{name} {handler:?} {item:?}"),
+            Pressed::Button(id) => id.clone(),
+        });
+        let expected = [
+            "Season One Some(7) None",
+            r#"The Ferry None Some("abc")"#,
+            r#"Low Tide None Some("def")"#,
+        ];
+        assert_eq!(shown.collect::<Vec<_>>(), expected);
     }
 }

@@ -14,6 +14,7 @@ Modified for this project:
 - `surface` on Linux, which draws an RGBA image from a DMA-BUF. The wgpu renderer imports the buffer through Vulkan. `gpu_specs` returns the render node and the format modifiers to allocate it with.
 - `Window::monitors` and `Window::set_fullscreen_monitor`, on X11 and Wayland.
 - `Window::click_targets`, which lists what can be clicked and how to scroll to it, for remotes and gamepads.
+- `set_keyboard_input` in `gpui-mobile` works on Android, too. The activity asks for a keyboard without suggestions for a password, and the return key of a field with an action arrives as the key `enter`. The app builds its own copy of the activity, `android/src/main/java/dev/gpui/mobile/GpuiInputActivity.java`. A change belongs into both files.
 - In `gpui-mobile`, names for gamepad, media and color keys, triggers as keys, and volume keys left to Android. `set_high_frame_rate` lets a video on another layer decide about the refresh rate. Android gets grayscale text, because subpixel text has no opacity of its own.
 
 `git log -p vendor` shows the changes. `gpui` and `gpui_renderer_d3d11` start from the stock code.

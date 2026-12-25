@@ -109,6 +109,23 @@ pub const HOME_SECTIONS: [(&str, &str); 8] = [
     ("latest", "Latest"),
     ("active_recordings", "Active Recordings"),
 ];
+/// The rows with the results of a search on a TV, and the kinds of titles in them.
+pub const RESULTS: [(&str, &[&str]); 13] = [
+    ("Movies", &["Movie"]),
+    ("Shows", &["Series"]),
+    ("Episodes", &["Episode"]),
+    ("Collections", &["BoxSet"]),
+    ("Videos", &["Video", "MusicVideo", "Trailer"]),
+    ("Artists", &["MusicArtist"]),
+    ("Albums", &["MusicAlbum"]),
+    ("Songs", &["Audio"]),
+    ("Channels", &["LiveTvChannel"]),
+    ("Programs", &["LiveTvProgram"]),
+    ("Books", &["Book", "AudioBook"]),
+    ("Photos", &["Photo", "PhotoAlbum"]),
+    ("Playlists", &["Playlist"]),
+];
+
 const PROFILE_SECTIONS: [&str; 8] = [
     "smalllibrarytiles",
     "resume",
@@ -1349,6 +1366,7 @@ impl Page {
                     content.rows.push(("Suggestions".into(), Vec::new()));
                 }
             }
+            Self::Search(term) if is_tv() && !term.is_empty() => search(client, term, &mut content, publish)?,
             Self::Library(..) | Self::Favorites | Self::Search(_) => {
                 let mut query = ItemsQuery {
                     start,
@@ -1410,6 +1428,61 @@ pub fn titles(client: &Client, id: &str) -> Result<Vec<Item>> {
     let query = ItemsQuery {
         parent_id: Some(id.to_owned()),
         sort_by: vec!["SortName".into()],
+        ..Default::default()
+    };
+    Ok(client.items(&query)?.items)
+}
+
+/// Asks for each of `RESULTS` on its own. What has come is published also when others fail.
+fn search(client: &Client, term: &str, content: &mut Content, mut publish: impl FnMut(&Content) -> bool) -> Result<()> {
+    let (done, found) = flume::unbounded();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            let (done, next) = (done.clone(), &next);
+            scope.spawn(move || {
+                let next = || next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                while let Some((name, _)) = RESULTS.get(next()) {
+                    let titles = results(client, term, name, 0);
+                    // With a server that is away all four end here, and nobody waits for the rest.
+                    let is_last = titles.is_err();
+                    if done.send((*name, titles)).is_err() || is_last {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(done);
+        let place = |name: &str| RESULTS.iter().position(|(other, _)| *other == name);
+        let mut answer = Ok(());
+        for (name, titles) in found {
+            match titles {
+                Ok(titles) => {
+                    let at = content.rows.partition_point(|(other, _)| place(other) < place(name));
+                    content.rows.insert(at, (name.to_owned(), titles));
+                    if !publish(content) {
+                        break;
+                    }
+                }
+                Err(e) => answer = Err(e),
+            }
+        }
+        answer
+    })
+}
+
+/// The titles for one of `RESULTS`.
+pub fn results(client: &Client, term: &str, row: &str, start: usize) -> Result<Vec<Item>> {
+    let kinds = RESULTS
+        .iter()
+        .find(|(name, _)| *name == row)
+        .map_or(&[][..], |(_, kinds)| kinds);
+    let query = ItemsQuery {
+        types: kinds.iter().map(|kind| (*kind).to_owned()).collect(),
+        search: Some(term.to_owned()),
+        recursive: true,
+        start,
+        limit: Some(SHORT_PAGE),
         ..Default::default()
     };
     Ok(client.items(&query)?.items)
@@ -1579,6 +1652,69 @@ pub(crate) mod tests {
             ["b", "m", "a"]
         );
         assert_eq!(result[0].kind, "Series");
+    }
+
+    #[test]
+    fn a_row_of_results_asks_for_its_kinds() {
+        let client = serve(|request, _| {
+            let titles = if request.contains("startIndex=60") {
+                r#"{"Id":"late"}"#
+            } else {
+                r#"{"Id":"a"},{"Id":"b"}"#
+            };
+            let is_right = [
+                "includeItemTypes=Book%2CAudioBook",
+                "searchTerm=sea",
+                "recursive=true",
+                "limit=60",
+            ];
+            if is_right.iter().all(|part| request.contains(part)) {
+                ("200 OK", format!(r#"{{"Items":[{titles}]}}"#))
+            } else {
+                ("400 Bad Request", request.to_owned())
+            }
+        });
+        let ids = |start| {
+            let titles = super::results(&client, "sea", "Books", start).unwrap();
+            titles.into_iter().map(|title| title.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(0), ["a", "b"]);
+        assert_eq!(ids(60), ["late"]);
+        let mut kinds: Vec<_> = super::RESULTS.iter().flat_map(|(_, kinds)| *kinds).collect();
+        let count = kinds.len();
+        kinds.sort();
+        kinds.dedup();
+        assert_eq!(kinds.len(), count);
+    }
+
+    #[test]
+    fn the_rows_that_came_stay_when_another_one_fails() {
+        use std::sync::{Arc, Mutex};
+        let ask = |failing: &'static [&'static str]| {
+            let asked = Arc::new(Mutex::new(0));
+            let count = asked.clone();
+            let client = serve(move |request, _| {
+                *count.lock().unwrap() += 1;
+                if failing.iter().any(|kind| request.contains(kind)) {
+                    ("500 Internal Server Error", String::new())
+                } else {
+                    ("200 OK", r#"{"Items":[{"Id":"a"}]}"#.to_owned())
+                }
+            });
+            let mut shown = Vec::new();
+            let result = super::search(&client, "sea", &mut Content::default(), |content| {
+                shown = content.rows.iter().map(|(name, _)| name.clone()).collect();
+                true
+            });
+            let asked = *asked.lock().unwrap();
+            (result.is_ok(), shown, asked)
+        };
+        let names: Vec<_> = super::RESULTS.iter().map(|(name, _)| (*name).to_owned()).collect();
+        assert_eq!(ask(&[]), (true, names.clone(), 13));
+        let others = [&names[..1], &names[2..]].concat();
+        assert_eq!(ask(&["includeItemTypes=Series"]), (false, others, 13));
+        // Nobody waits for the other requests if the server is away.
+        assert_eq!(ask(&["includeItemTypes"]), (false, Vec::new(), 4));
     }
 
     pub(crate) fn serve(mut answer: impl FnMut(&str, &str) -> (&'static str, String) + Send + 'static) -> Client {

@@ -429,9 +429,12 @@ impl Desktop {
         }
         match self.tv_form() {
             None => return content,
-            Some(form @ (Form::Rows | Form::Title)) => {
+            Some(Form::Settings | Form::SignIn) => return content,
+            Some(form @ (Form::Rows | Form::Title | Form::Search)) => {
                 if form == Form::Title {
                     self.tv_fill_title(&mut content);
+                } else if form == Form::Search {
+                    self.tv_take_results(&mut content);
                 }
                 let old = self.tv_shelves();
                 let before = std::mem::replace(&mut self.content, content);
@@ -586,7 +589,7 @@ impl Desktop {
             let is_filtered = matches!(&self.page, Page::Library(_, _, options)
                 if options.filter > 0 || options.facets.iter().any(|value| !value.is_empty()));
             let text = if self.tv.has_failed {
-                "The server does not answer"
+                NOT_LOADED
             } else if is_filtered {
                 "No title matches the filter"
             } else {
@@ -686,6 +689,7 @@ impl Desktop {
             items: titles.map(|at| self.tv_item(at)).collect(),
             selected,
             cards: grid.cards,
+            left: LEFT,
         };
         line.child(self.tv_cards(cards, window, cx))
     }

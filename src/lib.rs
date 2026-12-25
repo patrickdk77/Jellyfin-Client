@@ -21,6 +21,7 @@ mod plugins;
 mod reader;
 mod remote;
 mod screensaver;
+mod settings;
 mod styles;
 mod subtitles;
 mod syncplay;
@@ -313,18 +314,7 @@ impl Desktop {
             let Page::Search(term) = &mut this.page else { return };
             let value = field.read(cx).value().trim().to_owned();
             match event {
-                InputEvent::Change if *term != value => {
-                    *term = value;
-                    this.offset = 0;
-                    if term.is_empty() {
-                        this.reload(cx);
-                        return;
-                    }
-                    this.request = Some(cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(Duration::from_millis(180)).await;
-                        let _ = this.update(cx, |app, cx| app.reload(cx));
-                    }));
-                }
+                InputEvent::Change => this.search_for(value, cx),
                 InputEvent::PressEnter { .. } => {
                     *term = value;
                     this.offset = 0;
@@ -334,6 +324,14 @@ impl Desktop {
             }
         })
         .detach();
+        if is_tv() {
+            // The keyboard of a TV keeps a word open until it is closed, and the field reports no change until then.
+            let follow = |app: &mut Self, field: Entity<InputState>, cx: &mut Context<Self>| {
+                let value = field.read(cx).value().trim().to_owned();
+                app.search_for(value, cx);
+            };
+            cx.observe(&search, follow).detach();
+        }
         let generation = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (art, requests) = flume::bounded::<Artwork>(4);
         let (tx, rx) = flume::bounded(12);
@@ -697,7 +695,11 @@ impl Desktop {
                             input.set_value("", window, cx);
                             input.set_masked(false, window, cx);
                         });
-                        app.password.read(cx).focus_handle(cx).focus(window, cx);
+                        if is_tv() {
+                            app.tv_follow_reset(window, cx);
+                        } else {
+                            app.password.read(cx).focus_handle(cx).focus(window, cx);
+                        }
                     }
                     Ok(_) => {
                         app.notice =
@@ -731,8 +733,10 @@ impl Desktop {
                             input.set_value(pin, window, cx);
                             input.set_masked(true, window, cx);
                         });
-                        app.notice =
-                            "The PIN is now your password. Change it in your profile after you sign in.".into();
+                        app.notice = PIN_TAKEN.into();
+                        if is_tv() {
+                            app.tv_follow_reset(window, cx);
+                        }
                     }
                     Err(jfc_core::api::Error::NotFound) => app.notice = "The PIN is wrong or has expired.".into(),
                     Err(e) => app.notice = e.to_string(),
@@ -775,7 +779,11 @@ impl Desktop {
         let address = self.address.read(cx).value().trim().to_owned();
         let user = self.username.read(cx).value().to_string();
         let password = self.password.read(cx).value().to_string();
-        self.password.update(cx, |input, cx| input.set_value("", window, cx));
+        // Typing with a remote is slow, so on a TV the password stays until the server has taken it.
+        if !is_tv() {
+            self.password.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        let is_typed = saved.is_none() && !quick;
         let settings = self.store.get();
         self.loading = true;
         self.notice.clear();
@@ -832,7 +840,7 @@ impl Desktop {
             };
             Ok((client, server, avatar, user.policy))
         });
-        self.request = Some(cx.spawn(async move |this, cx| {
+        self.request = Some(cx.spawn_in(window, async move |this, cx| {
             if let Ok((url, code)) = receiver.recv_async().await {
                 let _ = this.update(cx, |app, cx| {
                     if app.quick_browser {
@@ -845,11 +853,12 @@ impl Desktop {
             }
             let result = task.await;
             drop(receiver);
-            let _ = this.update(cx, |app, cx| {
+            let _ = this.update_in(cx, |app, window, cx| {
                 app.quick_code = None;
                 app.loading = false;
                 match result {
                     Ok((client, server, avatar, policy)) => {
+                        app.password.update(cx, |input, cx| input.set_value("", window, cx));
                         app.policy = policy;
                         app.avatar = avatar;
                         app.saving_profile = false;
@@ -875,6 +884,10 @@ impl Desktop {
                         app.client = Some(client);
                         app.go(Page::Home, cx);
                     }
+                    Err(jfc_core::api::Error::Unauthorized) if is_tv() && is_typed => {
+                        app.notice = "The name or the password is wrong.".into();
+                        app.find_servers(cx);
+                    }
                     Err(e) => {
                         app.notice = e.to_string();
                         app.find_servers(cx);
@@ -882,6 +895,24 @@ impl Desktop {
                 }
                 cx.notify();
             });
+        }));
+    }
+
+    /// Searches when the user has stopped typing for a moment.
+    fn search_for(&mut self, value: String, cx: &mut Context<Self>) {
+        let Page::Search(term) = &mut self.page else { return };
+        if *term == value {
+            return;
+        }
+        *term = value;
+        self.offset = 0;
+        if term.is_empty() {
+            self.reload(cx);
+            return;
+        }
+        self.request = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(180)).await;
+            let _ = this.update(cx, |app, cx| app.renew(cx));
         }));
     }
 
@@ -1000,6 +1031,7 @@ impl Desktop {
                 | Page::Extras(..)
                 | Page::Search(_)
         );
+        let is_list = is_list || (is_tv() && matches!(self.page, Page::Settings | Page::Themes | Page::Plugins));
         let is_empty = self.content.rows.is_empty() && self.content.item.is_none();
         let is_ready = (!is_empty && !self.loading) || self.tv_is_usable();
         (is_list && is_ready).then(|| {
@@ -1143,6 +1175,9 @@ impl Desktop {
             ..
         } = view.unwrap_or_default();
         self.tv_start_page(is_shown);
+        let is_old = self.tv_has_old_results();
+        self.tv.is_complete &= !is_old;
+        let is_known = is_shown && !is_old;
         self.notice.clear();
         self.loading = false;
         cx.notify();
@@ -1160,10 +1195,12 @@ impl Desktop {
             self.plugins.render_page(route);
             return;
         }
-        if page == Page::Settings {
+        let is_catalog = matches!(page, Page::Themes | Page::Plugins);
+        // On a TV the three are one page.
+        if page == Page::Settings || (is_tv() && is_catalog) {
             self.sync_home(None, cx);
         }
-        if matches!(page, Page::Themes | Page::Plugins)
+        if is_catalog
             || (page == Page::Settings && !self.libraries.is_empty())
             || matches!(&page, Page::Search(term) if term.is_empty())
         {
@@ -1181,12 +1218,12 @@ impl Desktop {
         self.loading = !is_shown;
         let (tx, rx) = flume::unbounded();
         std::thread::spawn(move || {
-            let snapshot = if is_shown {
+            let snapshot = if is_known {
                 None
             } else {
                 cache::page(&dir, &page, offset)
             };
-            let cached = is_shown || snapshot.is_some();
+            let cached = is_known || snapshot.is_some();
             if let Some(content) = snapshot
                 && tx.send((Ok(content), false)).is_err()
             {
@@ -1269,7 +1306,11 @@ impl Desktop {
                             }
                             Err(e) => {
                                 app.tv.has_failed = true;
-                                app.notice = e.to_string();
+                                app.notice = if app.tv_lacks_results() {
+                                    format!("Some results are missing. {e}")
+                                } else {
+                                    e.to_string()
+                                };
                             }
                         }
                         cx.notify();
@@ -1701,6 +1742,8 @@ fn is_tv() -> bool {
 fn has_24_hours() -> bool {
     true
 }
+
+const PIN_TAKEN: &str = "The PIN is now your password. Change it in your profile after you sign in.";
 
 /// The frame of a TV may hide 48 dp at the sides and 27 dp at the top and bottom.
 const TV_SIDE: f32 = 48.;

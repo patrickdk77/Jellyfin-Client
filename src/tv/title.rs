@@ -354,14 +354,11 @@ impl Desktop {
             let is_season = name == EPISODES;
             let is_wide = is_season || name.starts_with(SEASON) || name == "Extras";
             let shelf = Shelf {
-                index,
-                start: 0,
-                len: items.len(),
                 title: (!is_season).then(|| name.clone()),
-                shape: Shape::of(items, is_wide),
                 is_season,
                 // An empty row is still on its way.
                 has_plots: is_season && (items.is_empty() || items.iter().any(|item| item.overview.is_some())),
+                ..Shelf::new(index, items.len(), Shape::of(items, is_wide))
             };
             if !LONG.contains(&name.as_str()) {
                 shelves.push(shelf);
@@ -963,7 +960,7 @@ impl Desktop {
                 .text_size(u(32.))
                 .line_height(u(44.))
                 .text_color(self.tv.paint.dim(0.6))
-                .child("This title cannot be loaded");
+                .child(NOT_LOADED);
             return page.children(self.tv.has_failed.then_some(text));
         };
         let shelves = self.tv_shelves();
@@ -1080,6 +1077,7 @@ impl Desktop {
             items: vec![Some(item)],
             selected: None,
             cards,
+            left: 0.,
         };
         let poster = self.tv_cards(row, window, cx);
         let poster = div().absolute().right(u(RIGHT)).top(u(TOP)).child(poster);

@@ -44,6 +44,8 @@ A setting belongs to the user, so it lives in the Jellyfin profile on the server
 
 Three lists in `crates/core/src/store.rs` say where each setting lives. A test fails if a new setting is in none of them.
 
+`src/settings.rs` has every setting with a list of values, in the order of the desktop. The desktop and the TV draw their pages from it, so a new setting appears on both. `place` in `src/tv/settings.rs` decides which group of the TV has it. A test fails when a setting is neither on the TV nor in the list of those that cannot do anything there.
+
 Server tokens, plugins and their settings stay in `settings.json` and the plugin folders. They can hold secrets.
 
 ## Screensaver
@@ -83,15 +85,23 @@ The CSS engine is based on the one in Equicord-2 (GPL-3.0).
 On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere else `is_tv()` is false and that folder does nothing.
 
 - Loading, `Page`, `Content` and the actions are the same as on the desktop. The files in `src/tv` draw a page and decide where a key leads.
-- `Desktop::tv_form` names the pages that have a TV form. The others show their usual form inside the TV frame, which is the menu at the left and the clock. Albums, artists, books and photos are among them.
+- `Desktop::tv_form` names the pages that have a TV form. The others show their usual form inside the TV frame, which is the menu at the left and the clock. Albums, artists, books, photos, Live TV and the administration of the server are among them.
 - On a page with a TV form the selection is an index in `Place`, and the history keeps it with the page. On the others it is still the position of the pointer, see `src/keys.rs`.
 - An answer of the server must not move the selection. `tv_keep_rows` finds the selected title in the new rows by its id, and the menu and the lists at the side keep the name of the selected line. The first selection is never a button that marks or deletes a title, because a second OK can arrive before the user has seen the page.
+- Sometimes the selection has to move without a key: the selected line is gone, or a list or other lines have opened. `Tv::moved_at` notes when that was, and for 0.7 seconds `Tv::is_late` ignores an OK, because the user meant it for the line before. Any other key ends that.
 - Sizes are pixels of a 1920x1080 screen. `u` turns them into rem.
 - Themes reach these pages through `Styles::look`. It takes colors, fonts, corners, borders and shadows, and leaves out everything that would move or resize an element. The root element has the class `layout-tv`.
 - The app draws everything on one thread, and TV boxes have slow processors. `tv_part` draws a part of the page again only when its key has changed, so the key has to contain everything that the part shows. A row of cards is one part.
 - A library loads 100 titles at a time around the selection and keeps up to 600 of them.
 - The page of a title is in `title.rs`. Until the server answers it shows what the list knew about the title, so the user can press Play at once. The episodes of the open season are a row of `Content` that only a TV has.
 - A button that cannot do anything for a title is not there. Android does not open links and has no folder for downloads, so a TV offers neither.
+- The settings, the themes and the plugins are one page in `settings.rs`: groups at the left, lines at the right. An `Entry` from `entry.rs` is a line and says what OK does with it. The page to sign in uses the same entries.
+- `Line::choice` is one value of a setting. OK on the value that is set only closes the list. `with_own` adds that value if the list does not have it.
+- Only whole lines are on the screen. `shown` picks them and keeps the selected one in the middle.
+- The keyboard of a TV lies over the lower half of the page and the window keeps its size, so `tv_end` ends the lines above it. The button of the keyboard that goes on arrives as the key `enter`, and `tv_typed` runs what belongs to the field. `Typing` tells Android what the field is for. Without it the keyboard shows a password in its suggestions. When the field loses the focus, the next one gets the usual keyboard again.
+- A search on a TV sends one request for each row of results. In a single list, hundreds of episodes would come before the first movie. The rows of the word before stay until the first answer for the new word. Then the selection goes back to the field, because nobody has seen the new titles yet. If a request fails, the other rows stay.
+- On the page to sign in, the name, the password and the PIN belong to one server. They are gone when the user selects another server or opens the keyboard for the address.
+- A question like "Sign out?" is a list at the side that starts on the line that changes nothing.
 - The player is in `player.rs`. What a menu contains and what a choice does comes from `Video::choices` and `Video::choose`, for the desktop too. `Osd` holds what only a TV needs, such as the selected button.
 - `tv_player_tick` runs after every key press and in between. It hides the bar, moves the video after the user has let go of the key, and asks for a new frame only if `osd_shown` has changed. Something new on the screen has to be in `osd_shown`, or it appears too late. Without the bar the app draws nothing over the video, except for its own subtitles.
 - While the bar is visible, subtitles move up. `Osd::covered` says how much of the screen the bar takes. The app moves the subtitles that it draws itself, and mpv gets a new place for the others.

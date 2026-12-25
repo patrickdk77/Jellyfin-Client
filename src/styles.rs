@@ -177,7 +177,7 @@ impl Styles {
         .detach();
     }
 
-    fn set_color(&self, key: &str, color: Option<Rgba>) {
+    pub fn set_color(&self, key: &str, color: Option<Rgba>) {
         self.store.update(|s| {
             let colors = s.ui.theme_colors.entry(self.active.clone()).or_default();
             if let Some(color) = color {
@@ -389,6 +389,115 @@ impl Styles {
         el
     }
 
+    /// Turns a theme, an addition to one or a file on or off. `variants` is the theme if only one of them can be on.
+    pub fn choose(&self, variants: Option<&themes::catalog::CatalogTheme>, source: &str) {
+        self.store.update(|settings| {
+            let list = &mut settings.themes.enabled;
+            let is_on = list.iter().any(|s| s == source);
+            if variants.is_some() {
+                list.retain(|s| {
+                    catalog::find(s).is_none_or(|(t, v)| !is_on && Some(t) == variants && t.addons.contains(v))
+                });
+                if !is_on {
+                    list.insert(0, source.to_owned());
+                }
+            } else if is_on {
+                list.retain(|s| s != source);
+            } else {
+                list.push(source.to_owned());
+            }
+        });
+        self.themes.configure(self.store.get().themes.clone());
+    }
+
+    /// Loads the themes from the Internet again.
+    pub fn refresh(&mut self, cx: &mut App) {
+        if let Some((_, Some(old))) = self.preview.take() {
+            old.remove_asset(cx);
+        }
+        self.themes.refresh();
+        self.dirty = true;
+    }
+
+    /// Uses what is in the editor.
+    pub fn apply_css(&mut self, cx: &App) {
+        self.error = self
+            .themes
+            .set_quick_css(&self.editor.read(cx).value())
+            .err()
+            .map(|e| e.to_string());
+    }
+
+    /// The picture of a theme, which is loaded when it is asked for the first time.
+    pub fn preview(&mut self, theme: &catalog::CatalogTheme, cx: &mut Context<Desktop>) -> Option<Arc<Image>> {
+        let url = theme.previews.first().and_then(|p| themes::normalize_link(p))?;
+        if self.preview.as_ref().is_none_or(|(key, _)| key != &url) {
+            if let Some((_, Some(old))) = self.preview.replace((url.clone(), None)) {
+                old.remove_asset(cx);
+            }
+            let request = url.clone();
+            let task = cx.background_spawn(async move {
+                let agent: ureq::Agent = ureq::Agent::config_builder()
+                    .https_only(true)
+                    .tls_config(jfc_core::api::tls_config())
+                    .timeout_global(Some(Duration::from_secs(12)))
+                    .build()
+                    .into();
+                let bytes = agent
+                    .get(&request)
+                    .call()
+                    .ok()?
+                    .body_mut()
+                    .with_config()
+                    .limit(12 * 1024 * 1024)
+                    .read_to_vec()
+                    .ok()?;
+                super::art_image(bytes)
+            });
+            cx.spawn(async move |this, cx| {
+                let image = task.await;
+                let _ = this.update(cx, |app, cx| {
+                    if let Some((key, preview)) = &mut app.styles.preview
+                        && *key == url
+                    {
+                        *preview = image;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        self.preview.as_ref()?.1.clone()
+    }
+
+    /// The name of the theme whose colors can be changed.
+    pub fn active_name(&self) -> &str {
+        let local = || self.local.iter().find(|t| t.source == self.active);
+        catalog::find(&self.active).map_or_else(
+            || local().map_or("Default", |t| t.name.as_str()),
+            |(_, v)| v.name.as_str(),
+        )
+    }
+
+    /// What went wrong with the themes that are on.
+    pub fn problems(&self) -> Vec<String> {
+        let loaded = self.themes.styles();
+        let problems = loaded.problems.iter().map(|p| format!("{}: {}", p.source, p.message));
+        self.error.iter().cloned().chain(problems).collect()
+    }
+
+    pub fn editor(&self) -> &Entity<TextareaState> {
+        &self.editor
+    }
+
+    pub fn local(&self) -> &[themes::ThemeInfo] {
+        &self.local
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.themes.styles().loading
+    }
+
     pub fn view(&mut self, window: &mut Window, cx: &mut Context<Desktop>) -> AnyElement {
         let loaded = self.themes.styles();
         let settings = self.store.get();
@@ -510,15 +619,7 @@ impl Styles {
                             ),
                     ),
             );
-            let name = catalog::find(&self.active).map_or_else(
-                || {
-                    self.local
-                        .iter()
-                        .find(|t| t.source == self.active)
-                        .map_or("Default", |t| &t.name)
-                },
-                |(_, v)| v.name.as_str(),
-            );
+            let name = self.active_name();
             pane = pane.child(div().text_lg().mb_2().child(format!("{name} colors")));
             for (key, label) in [
                 ("background", "Background"),
@@ -576,12 +677,7 @@ impl Styles {
                 super::ui::button("apply", "Apply")
                     .bg(rgb(0x007fa9))
                     .on_click(cx.listener(|app, _, _, cx| {
-                        let styles = &mut app.styles;
-                        styles.error = styles
-                            .themes
-                            .set_quick_css(&styles.editor.read(cx).value())
-                            .err()
-                            .map(|e| e.to_string());
+                        app.styles.apply_css(cx);
                         cx.notify();
                     })),
             );
@@ -599,64 +695,22 @@ impl Styles {
             pane = pane.child(heading.child(
                 super::ui::button("refresh", if loaded.loading { "Loading..." } else { "Refresh" }).on_click(
                     cx.listener(|app, _, _, cx| {
-                        if let Some((_, Some(old))) = app.styles.preview.take() {
-                            old.remove_asset(cx);
-                        }
-                        app.styles.themes.refresh();
-                        app.styles.dirty = true;
+                        app.styles.refresh(cx);
                         cx.notify();
                     }),
                 ),
             ));
             if let Some(t) = theme {
                 pane = pane.child(div().text_sm().opacity(0.75).mb_4().child(format!("By {}", t.author)));
-                if let Some(url) = t.previews.first().and_then(|p| themes::normalize_link(p)) {
-                    if self.preview.as_ref().is_none_or(|(key, _)| key != &url) {
-                        if let Some((_, Some(old))) = self.preview.replace((url.clone(), None)) {
-                            old.remove_asset(cx);
-                        }
-                        let request = url.clone();
-                        let task = cx.background_spawn(async move {
-                            let agent: ureq::Agent = ureq::Agent::config_builder()
-                                .https_only(true)
-                                .tls_config(jfc_core::api::tls_config())
-                                .timeout_global(Some(Duration::from_secs(12)))
-                                .build()
-                                .into();
-                            let bytes = agent
-                                .get(&request)
-                                .call()
-                                .ok()?
-                                .body_mut()
-                                .with_config()
-                                .limit(12 * 1024 * 1024)
-                                .read_to_vec()
-                                .ok()?;
-                            super::art_image(bytes)
-                        });
-                        cx.spawn(async move |this, cx| {
-                            let image = task.await;
-                            let _ = this.update(cx, |app, cx| {
-                                if let Some((key, preview)) = &mut app.styles.preview
-                                    && *key == url
-                                {
-                                    *preview = image;
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .detach();
-                    }
-                    if let Some((_, Some(image))) = &self.preview {
-                        preview = Some(
-                            img(image.clone())
-                                .w_full()
-                                .h(px(if compact { 180. } else { 310. }) * self.scale)
-                                .mt_5()
-                                .rounded_lg()
-                                .object_fit(ObjectFit::Contain),
-                        );
-                    }
+                if let Some(image) = self.preview(t, cx) {
+                    preview = Some(
+                        img(image.clone())
+                            .w_full()
+                            .h(px(if compact { 180. } else { 310. }) * self.scale)
+                            .mt_5()
+                            .rounded_lg()
+                            .object_fit(ObjectFit::Contain),
+                    );
                 }
                 for (title, choices) in [("Variants", &t.variants), ("Add-ons", &t.addons)] {
                     sections.push((
@@ -715,37 +769,16 @@ impl Styles {
                                 )
                                 .child(div().text_sm().child(label))
                                 .on_click(cx.listener(move |app, _, _, cx| {
-                                    let styles = &mut app.styles;
-                                    styles.store.update(|settings| {
-                                        let list = &mut settings.themes.enabled;
-                                        if base {
-                                            list.retain(|s| {
-                                                catalog::find(s).is_none_or(|(t, v)| {
-                                                    !active && Some(t) == theme && t.addons.contains(v)
-                                                })
-                                            });
-                                            if !active {
-                                                list.insert(0, source.clone());
-                                            }
-                                        } else if active {
-                                            list.retain(|s| s != &source);
-                                        } else {
-                                            list.push(source.clone());
-                                        }
-                                    });
-                                    styles.themes.configure(styles.store.get().themes.clone());
+                                    app.styles.choose(theme.filter(|_| base), &source);
                                     cx.notify();
                                 }))
                         })),
                 );
         }
-        pane = pane.children(preview).children(
-            self.error
-                .iter()
-                .cloned()
-                .chain(loaded.problems.iter().map(|p| format!("{}: {}", p.source, p.message)))
-                .map(|e| div().mt_3().text_color(rgb(0xffaaaa)).child(e)),
-        );
+        let problems = self.problems().into_iter();
+        pane = pane
+            .children(preview)
+            .children(problems.map(|e| div().mt_3().text_color(rgb(0xffaaaa)).child(e)));
         div()
             .size_full()
             .flex()

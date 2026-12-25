@@ -56,9 +56,29 @@ pub(super) struct Shelf {
     /// The episodes of a season, and whether they have plots. The one of the selected episode is below them.
     pub(super) is_season: bool,
     pub(super) has_plots: bool,
+    /// How far to the right the row starts, if it is on one line with the row before.
+    pub(super) beside: Option<f32>,
 }
 
 impl Shelf {
+    pub(super) fn new(index: usize, len: usize, shape: Shape) -> Self {
+        Self {
+            index,
+            start: 0,
+            len,
+            title: None,
+            shape,
+            is_season: false,
+            has_plots: false,
+            beside: None,
+        }
+    }
+
+    /// How wide the row is with all its cards.
+    pub(super) fn width(&self) -> f32 {
+        self.len as f32 * (self.cards().width + GAP) - GAP
+    }
+
     pub(super) fn cards(&self) -> Cards {
         let title = self.title.as_deref().unwrap_or_default();
         Cards {
@@ -108,6 +128,13 @@ impl Shelf {
 pub(super) fn find<T>(list: &[T], at: usize, is_it: impl Fn(&T) -> bool) -> Option<usize> {
     let same = list.get(at).is_some_and(&is_it).then_some(at);
     same.or_else(|| list.iter().position(is_it))
+}
+
+/// The rows that stand next to each other with this one.
+fn line_of(shelves: &[Shelf], row: usize) -> Range<usize> {
+    let start = (0..=row).rev().find(|n| shelves[*n].beside.is_none()).unwrap_or(0);
+    let end = (row + 1..shelves.len()).find(|n| shelves[*n].beside.is_none());
+    start..end.unwrap_or(shelves.len())
 }
 
 /// The row that has this place of a long list, or the last one if the list is shorter now.
@@ -240,6 +267,7 @@ impl Desktop {
         match self.tv_form() {
             Some(Form::Rows) => {}
             Some(Form::Title) => return self.tv_title_shelves(),
+            Some(Form::Search) => return self.tv_result_shelves(),
             _ => return Vec::new(),
         }
         let is_home = self.page == Page::Home;
@@ -249,16 +277,11 @@ impl Desktop {
                 || (is_home && index == 0)
                 || matches!(name.as_str(), "Continue Watching" | "Next Up" | "On Now");
             Shelf {
-                index,
-                start: 0,
-                len: items.len(),
                 title: Some(match name.strip_prefix("Latest ") {
                     Some(library) if is_home => format!("Recently Added in {library}"),
                     _ => name.clone(),
                 }),
-                shape: Shape::of(items, is_wide),
-                is_season: false,
-                has_plots: false,
+                ..Shelf::new(index, items.len(), Shape::of(items, is_wide))
             }
         };
         let rows = self.content.rows.iter().enumerate();
@@ -405,9 +428,24 @@ impl Desktop {
             }
             app.tv.place.row = next;
         };
-        let above = (0..row).rev().find(|n| shelves[*n].len > 0);
-        let below = (row + 1..shelves.len()).find(|n| shelves[*n].len > 0);
+        let own = line_of(&shelves, row);
+        let place = shelf.beside.unwrap_or(0.) + (at - first) as f32 * (shelf.cards().width + GAP);
+        // On a line with several rows the one above or below the card is next.
+        let nearest = |n: usize| {
+            let line = line_of(&shelves, n);
+            line.rev().find(|n| shelves[*n].beside.unwrap_or(0.) <= place)
+        };
+        let above = (0..own.start).rev().find(|n| shelves[*n].len > 0).and_then(nearest);
+        let below = (own.end..shelves.len()).find(|n| shelves[*n].len > 0).and_then(nearest);
         match key {
+            "left" if at == 0 && row > own.start => {
+                self.tv.place.row = row - 1;
+                self.tv.place.cards[row - 1].0 = shelves[row - 1].len - 1;
+            }
+            "right" if at + 1 == shelf.len && row + 1 < own.end => {
+                self.tv.place.row = row + 1;
+                self.tv.place.cards[row + 1].0 = 0;
+            }
             "left" if at == 0 => self.tv_open_menu(),
             "left" | "right" if shelf.len > 0 => {
                 self.tv.place.cards[row] = slide((at, first), key, shelf.len, fitting);
@@ -432,10 +470,13 @@ impl Desktop {
 
     /// Selects what lies above the rows, if the page has something there.
     fn tv_go_above(&mut self) -> bool {
-        if self.tv_form() == Some(Form::Title) {
-            self.tv_enter_line(usize::MAX)
-        } else {
-            self.tv_enter_chips()
+        match self.tv_form() {
+            Some(Form::Title) => self.tv_enter_line(usize::MAX),
+            Some(Form::Search) => {
+                self.tv.place.spot = Spot::Field;
+                true
+            }
+            _ => self.tv_enter_chips(),
         }
     }
 
@@ -505,23 +546,21 @@ impl Desktop {
         let mut parts = Vec::new();
         let place = &self.tv.place;
         let is_selecting = self.tv_selects(Spot::Cards);
-        let title = |title: &str, y: f32| {
+        let title = |title: &str, x: f32, y: f32, width: f32| {
             let title = div()
                 .absolute()
-                .left(u(left))
+                .left(u(x))
                 .top(u(y))
-                .w(u(screen - left - RIGHT))
+                .w(u(width))
                 .truncate()
                 .text_size(u(32.))
                 .line_height(u(44.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title.to_owned());
-            let mut title = self.styles.look(
+            marked(self.styles.look(
                 title,
                 "homeSectionsContainer > verticalSection > sectionTitleContainer sectionTitleContainer-cards > <h2 sectionTitle sectionTitle-cards",
-            );
-            let has_line = title.style().border_widths.left.is_some();
-            title.when(has_line, |d| d.pl(u(16.)))
+            ))
         };
         if shelves.is_empty() && self.tv_form() == Some(Form::Rows) {
             if self.tv_is_empty() {
@@ -533,15 +572,25 @@ impl Desktop {
                 items: vec![None; 5],
                 selected: is_selecting.then_some(0),
                 cards: Cards::of(Shape::Wide),
+                left,
             };
             let row = self.tv_cards(row, window, cx);
             parts.push(div().absolute().left(u(left)).top(u(y + TITLE)).child(row));
             return parts;
         }
-        for (n, shelf) in shelves.iter().enumerate().skip(place.row) {
+        let first_row = shelves
+            .get(place.row)
+            .map_or(place.row, |_| line_of(&shelves, place.row).start);
+        let mut line = y;
+        for (n, shelf) in shelves.iter().enumerate().skip(first_row) {
+            if shelf.beside.is_some() {
+                y = line;
+            }
             if y >= bottom {
                 break;
             }
+            line = y;
+            let left = left + shelf.beside.unwrap_or(0.);
             let (at, first) = self.tv_card(&shelves, n);
             let cards = y + shelf.head();
             let items = shelf.items(&self.content).iter().skip(first);
@@ -549,7 +598,7 @@ impl Desktop {
             let season = self.tv.season.as_ref().filter(|season| season.is_here);
             if let Some(season) = season.filter(|_| items.is_empty()) {
                 let text = if season.has_failed {
-                    "The server does not answer"
+                    NOT_LOADED
                 } else {
                     "No episodes yet"
                 };
@@ -564,18 +613,21 @@ impl Desktop {
                 items = vec![None; shelf.fitting(left, screen) + 1];
             }
             let row = Row {
-                n: n - place.row,
+                n: n - first_row,
                 seat: Seat::Shelf { row: n, first },
                 items,
                 selected: (is_selecting && n == place.row).then(|| at - first),
                 cards: shelf.cards(),
+                left,
             };
             let row = div()
                 .absolute()
                 .left(u(left))
                 .top(u(cards))
                 .child(self.tv_cards(row, window, cx));
-            parts.extend(shelf.title.as_ref().map(|name| title(name, y)));
+            let is_alone = shelf.beside.is_none() && shelves.get(n + 1).is_none_or(|next| next.beside.is_none());
+            let width = if is_alone { screen - left - RIGHT } else { shelf.width() };
+            parts.extend(shelf.title.as_ref().map(|name| title(name, left, y, width)));
             parts.push(row);
             if shelf.is_season {
                 let plot = cards + shelf.shape.height(shelf.cards().width) + EPISODE_PLOT;
@@ -932,13 +984,8 @@ mod tests {
     #[test]
     fn a_long_list_has_several_rows() {
         let list = |len| Shelf {
-            index: 3,
-            start: 0,
-            len,
             title: Some("Items".into()),
-            shape: Shape::Poster,
-            is_season: false,
-            has_plots: false,
+            ..Shelf::new(3, len, Shape::Poster)
         };
         let rows: Vec<_> = list(16).split(7).collect();
         let parts: Vec<_> = rows.iter().map(|row| (row.index, row.start, row.len)).collect();

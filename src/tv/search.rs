@@ -1,0 +1,277 @@
+use super::{card::Shape, home::Shelf, *};
+use gpui_kit::component::input::Input;
+
+/// These have wide pictures.
+const WIDE: [&str; 4] = ["Episodes", "Videos", "Channels", "Programs"];
+/// From the top of the screen to the title of the first row.
+const TOP: f32 = 196.;
+/// Between two short rows that stand next to each other.
+const BESIDE: f32 = 72.;
+/// A row gets more titles when the selection comes this close to its end, up to `MOST`.
+const AHEAD: usize = 20;
+const MOST: usize = 600;
+/// The size of the field.
+const WIDTH: f32 = 1200.;
+const HEIGHT: f32 = 92.;
+const HINT: &str = "Search movies, shows, music";
+
+/// Puts a row next to the one before if both are complete there.
+fn stand_beside(shelves: &mut [Shelf], width: f32) {
+    let mut end = f32::INFINITY;
+    for n in 0..shelves.len() {
+        let own = shelves[n].width();
+        let left = end + BESIDE;
+        let is_same = n > 0 && shelves[n - 1].shape == shelves[n].shape;
+        let is_beside = is_same && left + own <= width;
+        shelves[n].beside = is_beside.then_some(left);
+        end = if is_beside { left + own } else { own };
+    }
+}
+
+impl Desktop {
+    pub(super) fn tv_result_shelves(&self) -> Vec<Shelf> {
+        let rows = self.content.rows.iter().enumerate();
+        let mut shelves: Vec<_> = rows
+            .filter(|(_, (_, items))| !items.is_empty())
+            .map(|(index, (name, items))| Shelf {
+                title: Some(name.clone()),
+                ..Shelf::new(index, items.len(), Shape::of(items, WIDE.contains(&name.as_str())))
+            })
+            .collect();
+        stand_beside(&mut shelves, self.tv.screen.0 - LEFT - RIGHT);
+        shelves
+    }
+
+    /// Whether the rows belong to another word. They stay until the first answer for this one.
+    pub(crate) fn tv_has_old_results(&self) -> bool {
+        matches!(&self.page, Page::Search(term) if is_tv() && self.tv.place.results.as_ref() != Some(term))
+    }
+
+    /// Whether only some of the rows for the word are here.
+    pub(crate) fn tv_lacks_results(&self) -> bool {
+        let is_part = self.tv_form() == Some(Form::Search) && !self.tv.is_complete && !self.tv_has_old_results();
+        is_part && !self.tv_shelves().is_empty()
+    }
+
+    /// The first answer for another word replaces all rows. The selection leaves them, because nobody has seen the new
+    /// titles yet. For the same word the server sends the first part of every row again, and the other parts stay.
+    pub(super) fn tv_take_results(&mut self, content: &mut Content) {
+        let Page::Search(term) = &self.page else { return };
+        if self.tv_has_old_results() {
+            let place = &mut self.tv.place;
+            place.results = Some(term.clone());
+            place.cards.clear();
+            place.row = 0;
+            if place.spot == Spot::Cards {
+                place.spot = Spot::Field;
+                self.tv.moved_at = Some(Instant::now());
+            }
+            return;
+        }
+        for (name, titles) in &mut content.rows {
+            let old = self.content.rows.iter().find(|(other, _)| other == name);
+            if let Some((_, old)) = old.filter(|_| titles.len() == browse::SHORT_PAGE) {
+                titles.extend(old.iter().skip(browse::SHORT_PAGE).cloned());
+            }
+        }
+    }
+
+    /// Loads the next titles of the selected row. The server sends them in parts.
+    pub(super) fn tv_more_results(&mut self, cx: &mut Context<Self>) {
+        let shelves = self.tv_shelves();
+        let row = self.tv.place.row;
+        let (Some(shelf), Page::Search(term)) = (shelves.get(row), &self.page) else {
+            return;
+        };
+        let name = self.content.rows[shelf.index].0.clone();
+        let is_near = self.tv_card(&shelves, row).0 + AHEAD >= shelf.len;
+        let is_part =
+            shelf.len.is_multiple_of(browse::SHORT_PAGE) && shelf.len < MOST && !self.tv.whole.contains(&name);
+        let is_done = self.tv.is_complete || self.tv.has_failed;
+        let is_wanted = self.tv.place.spot == Spot::Cards && is_done && self.tv.part.is_none();
+        let Some(client) = self.client.clone().filter(|_| is_near && is_part && is_wanted) else {
+            return;
+        };
+        let (term, start) = (term.clone(), shelf.len);
+        let task = cx.background_spawn(async move { (browse::results(&client, &term, &name, start), name) });
+        self.tv.part = Some(cx.spawn(async move |this, cx| {
+            let (titles, name) = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.tv.part = None;
+                let row = app.content.rows.iter_mut().find(|(other, _)| *other == name);
+                match (titles, row) {
+                    (Ok(titles), Some((_, row))) if !titles.is_empty() => row.extend(titles),
+                    (titles, _) => {
+                        app.tv.whole.push(name);
+                        if let Err(e) = titles {
+                            app.notice = e.to_string();
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Opens the keyboard on the page that was just opened.
+    pub(crate) fn tv_start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tv.menu = None;
+        self.tv.place.spot = Spot::Field;
+        self.tv_type(&self.search.clone(), Typing::Text, window, cx);
+    }
+
+    pub(super) fn tv_field_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tv.is_late(key) {
+            return;
+        }
+        match key {
+            "enter" => self.tv_start_search(window, cx),
+            "left" => self.tv_open_menu(),
+            "up" => self.tv_leave(false, window, cx),
+            "down" if self.tv_shelves().is_empty() => self.tv_leave(true, window, cx),
+            "down" => self.tv.place.spot = Spot::Cards,
+            _ => {}
+        }
+    }
+
+    /// The button of the keyboard that goes on leads to the results, if they are here. After an error it asks again.
+    pub(super) fn tv_typed_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.focus.focus(window, cx);
+        let is_same = self.tv.place.results.as_deref() == Some(self.search.read(cx).value().trim());
+        let is_done = self.tv.is_complete || self.tv.has_failed;
+        if self.tv.has_failed {
+            self.renew(cx);
+        }
+        if is_same && is_done && !self.tv_shelves().is_empty() {
+            self.tv.place.spot = Spot::Cards;
+            self.tv.place.row = 0;
+        }
+        true
+    }
+
+    pub(super) fn tv_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let Page::Search(term) = &self.page else { return div() };
+        let term = term.clone();
+        let is_typing = Focusable::focus_handle(self.search.read(cx), cx).is_focused(window);
+        if !is_typing && self.search.read(cx).value().trim() != term {
+            // Back has led to an older search.
+            self.search
+                .update(cx, |field, cx| field.set_value(term.clone(), window, cx));
+        }
+        if self.tv.has_failed && self.tv_has_old_results() {
+            self.content.rows.clear();
+            self.tv.place.spot = Spot::Field;
+        }
+        self.tv_more_results(cx);
+        let rows = self.tv_rows(TOP, window, cx);
+        let text = if term.is_empty() || !rows.is_empty() {
+            String::new()
+        } else if self.tv.has_failed {
+            NOT_LOADED.into()
+        } else if self.tv.is_complete && !self.tv_has_old_results() {
+            format!("Nothing found for \"{term}\"")
+        } else {
+            "Searching".into()
+        };
+        // The clock is at the right.
+        let width = WIDTH.min(self.tv.screen.0 - LEFT - 330.);
+        let text = div()
+            .absolute()
+            .left(u(LEFT))
+            .top(u(TOP + 40.))
+            .w(u(width))
+            .truncate()
+            .text_size(u(32.))
+            .line_height(u(44.))
+            .text_color(self.tv.paint.dim(0.6))
+            .child(text);
+        let value = self.search.read(cx).value();
+        let is_selected = self.tv_selects(Spot::Field);
+        let key = key((&value, is_selected, is_typing));
+        let field = self.tv_part(
+            ("field", 0),
+            if is_typing { 0 } else { key },
+            (width, HEIGHT),
+            cx,
+            || move |app, _, cx| app.tv_draw_field(is_selected, is_typing, cx),
+        );
+        div()
+            .size_full()
+            .child(div().absolute().left(u(LEFT)).top(u(54.)).child(field))
+            .child(text)
+            .children(rows)
+    }
+
+    fn tv_draw_field(&self, is_selected: bool, is_typing: bool, cx: &mut Context<Self>) -> AnyElement {
+        const LOOK: &str = "#searchPage page libraryPage > searchFields > searchFieldsInner flex align-items-center justify-content-center focuscontainer-x > inputContainer flex-grow > <input searchfields-txtSearch emby-input";
+        let paint = &self.tv.paint;
+        let line = div()
+            .size_full()
+            .rounded(u(46.))
+            .px(u(36.))
+            .gap(u(24.))
+            .flex()
+            .items_center()
+            .text_size(u(36.))
+            .line_height(u(50.))
+            .bg(paint.dim(0.1));
+        let line = calm(self.styles.look(line, LOOK).rounded(u(46.)), paint);
+        let field = self.search.read(cx);
+        let value = field.value();
+        let text = div().flex_1().min_w_0();
+        let text = if is_typing {
+            let field = Input::new(&self.search)
+                .appearance(false)
+                .px_0()
+                .h(u(70.))
+                .text_size(u(36.));
+            text.child(field.line_height(u(50.)).text_color(paint.on_fill))
+        } else if value.is_empty() {
+            text.truncate().opacity(0.6).child(HINT)
+        } else {
+            text.truncate().child(value)
+        };
+        button(line, paint, is_selected || is_typing)
+            .font_weight(FontWeight::MEDIUM)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _, window, cx| {
+                    app.tv_start_search(window, cx);
+                    cx.notify();
+                }),
+            )
+            .child(Icon::new(IconName::Search).size(u(40.)))
+            .child(text)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Shape, Shelf, stand_beside};
+
+    #[test]
+    fn short_rows_stand_next_to_each_other() {
+        let shelves = |sizes: &[(usize, Shape)]| {
+            let shelf = |(n, (len, shape)): (usize, &(usize, Shape))| Shelf::new(n, *len, *shape);
+            let mut shelves: Vec<_> = sizes.iter().enumerate().map(shelf).collect();
+            stand_beside(&mut shelves, 1988.);
+            shelves.iter().map(|shelf| shelf.beside).collect::<Vec<_>>()
+        };
+        let (poster, wide) = (Shape::Poster, Shape::Wide);
+        // Three posters are 728 wide.
+        assert_eq!(
+            shelves(&[(3, poster), (1, poster), (3, wide)]),
+            [None, Some(800.), None]
+        );
+        assert_eq!(
+            shelves(&[(3, poster), (1, poster), (2, poster)]),
+            [None, Some(800.), Some(1096.)]
+        );
+        assert_eq!(
+            shelves(&[(7, poster), (1, poster), (1, poster)]),
+            [None, None, Some(296.)]
+        );
+        assert_eq!(shelves(&[(500, poster), (1, poster)]), [None, None]);
+    }
+}

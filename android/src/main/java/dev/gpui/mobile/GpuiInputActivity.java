@@ -104,7 +104,8 @@ public class GpuiInputActivity extends NativeActivity {
         nativeA11yHostOffset(a11yHostX, a11yHostY);
     }
 
-    public void gpuiShowKeyboard(int keyboardType, long session) {
+    /** {@code action} is an EditorInfo.IME_ACTION_* for a field with one line, or 0 for one with several. */
+    public void gpuiShowKeyboard(int keyboardType, boolean secure, int action, long session) {
         runOnUiThread(() -> {
             if (input == null) {
                 input = new InputProxy();
@@ -113,7 +114,7 @@ public class GpuiInputActivity extends NativeActivity {
                 addContentView(input, new ViewGroup.LayoutParams(1, 1));
             }
             input.reset(session);
-            int type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+            int type = InputType.TYPE_CLASS_TEXT | (action == 0 ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : 0);
             switch (keyboardType) {
                 case 1: type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS; break;
                 case 2: type = InputType.TYPE_CLASS_PHONE; break;
@@ -121,8 +122,11 @@ public class GpuiInputActivity extends NativeActivity {
                 case 4: type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI; break;
                 case 5: type = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL; break;
             }
+            // The keyboard shows no suggestions then, and does not learn the text.
+            if (secure) type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
             input.setInputType(type);
-            input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | action);
+            input.setFocusableInTouchMode(true);
             input.requestFocus();
             InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
             // A proxy added and focused in this same pass has not been laid out, and the IME
@@ -146,7 +150,9 @@ public class GpuiInputActivity extends NativeActivity {
             input.reset(session);
             InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
             imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
-            input.clearFocus();
+            // Without a touch screen Android would give the focus back to the only view that can have it. Back would
+            // arrive twice then, and the keyboard would open again when the user comes back to the app.
+            input.setFocusable(false);
         });
     }
 
@@ -301,6 +307,7 @@ public class GpuiInputActivity extends NativeActivity {
                         nativeIme(session, 4, "", 0, 0);
                         return true;
                     }
+                    finishComposingText();
                     return commitText("\n", 1);
                 }
             };

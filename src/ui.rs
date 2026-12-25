@@ -8,10 +8,7 @@ use gpui_kit::component::{
     switch::Switch,
 };
 use jfc_core::api::{ImageKind, ImageOptions};
-use jfc_core::skip::SkipMode;
-use jfc_core::store::{
-    ChannelOrder, EpisodeArtwork, Normalization, OriginalTitle, Placement, Screensaver, SubtitleMode,
-};
+use jfc_core::store::{EpisodeArtwork, OriginalTitle, Placement};
 
 use gpui_kit::assets::IconName;
 
@@ -28,6 +25,22 @@ const SHORTCUTS: &[(&str, IconName, Placement)] = &[
     ("Play on", IconName::Cast, Placement::BesideAvatar),
     ("Fullscreen", IconName::Maximize, Placement::BesideAvatar),
     ("Search", IconName::Search, Placement::BesideAvatar),
+];
+
+/// What can be hidden on the page of an episode.
+pub(super) const EPISODE_INFO: [&str; 12] = [
+    "Season and episode",
+    "Release date",
+    "Runtime",
+    "Ends at",
+    "Age rating",
+    "Rating",
+    "Directors",
+    "Studios",
+    "Tags",
+    "Genres",
+    "Description",
+    "Provider links",
 ];
 
 fn placement(ui: &jfc_core::store::Ui, label: &str, default: Placement) -> Placement {
@@ -131,6 +144,14 @@ fn near(build: impl FnOnce(bool, &mut App) -> AnyElement + 'static) -> impl Into
 
 impl Desktop {
     pub(super) fn shortcut(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if is_tv() && self.client.is_none() {
+            // A remote has keys for these, also on the page to sign in.
+            return;
+        }
+        if is_tv() {
+            // The keyboard belongs to a field of the page before.
+            self.focus.focus(window, cx);
+        }
         match label {
             "Home" => self.go(Page::Home, cx),
             "Admin Panel" if self.policy.is_administrator => self.go(Page::Admin("Overview"), cx),
@@ -155,8 +176,12 @@ impl Desktop {
                 if !matches!(self.page, Page::Search(_)) {
                     self.go(Page::Search(self.search.read(cx).value().trim().to_owned()), cx);
                 }
+                if is_tv() {
+                    return self.tv_start_search(window, cx);
+                }
                 self.search.read(cx).focus_handle(cx).focus(window, cx);
             }
+            "Play on" if is_tv() && !self.watching() => self.tv_show_devices(cx),
             "Play on" => self.run_task(
                 cx,
                 |client| remote::devices(&client),
@@ -831,7 +856,7 @@ impl Desktop {
         label: &'static str,
         choices: Vec<(T, String)>,
         current: T,
-        select: impl Fn(&mut Desktop, T) + Copy + 'static,
+        select: impl Fn(&mut Desktop, T) + Clone + 'static,
         cx: &Context<Self>,
     ) -> Div {
         let name = choices
@@ -860,7 +885,7 @@ impl Desktop {
         id: String,
         choices: Vec<(T, String)>,
         current: T,
-        select: impl Fn(&mut Desktop, T) + Copy + 'static,
+        select: impl Fn(&mut Desktop, T) + Clone + 'static,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let name = choices
@@ -877,7 +902,7 @@ impl Desktop {
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu.scrollable(true);
                 for (value, label) in &choices {
-                    let app = app.clone();
+                    let (app, select) = (app.clone(), select.clone());
                     let value = value.clone();
                     menu = menu.item(PopupMenuItem::new(label.clone()).checked(value == current).on_click(
                         move |_, _, cx| {
@@ -892,31 +917,133 @@ impl Desktop {
             })
     }
 
+    fn setting(setting: settings::Setting, cx: &Context<Self>) -> Div {
+        let choices = (setting.choices)();
+        let names = choices.iter().map(|choice| choice.name.clone()).enumerate().collect();
+        let current = choices.iter().position(|choice| choice.is_on);
+        let changes: std::rc::Rc<[_]> = choices.into_iter().map(|choice| choice.change).collect();
+        let select = move |app: &mut Self, n: usize| app.change_setting(&*changes[n]);
+        Self::media_selector(setting.name, names, current.unwrap_or(usize::MAX), select, cx).justify_between()
+    }
+
+    fn settings_panel(panel: Div, groups: Vec<settings::Group>, cx: &Context<Self>) -> Div {
+        groups.into_iter().fold(panel, |panel, group| {
+            let title = group.title.map(|title| div().mt_5().mb_1().text_lg().child(title));
+            let settings = group.settings.into_iter().map(|setting| Self::setting(setting, cx));
+            panel.children(title).children(settings)
+        })
+    }
+
+    /// Writes the lines below the card of an episode in one of the usual ways.
+    pub(super) fn set_episode_lines(&mut self, preset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (_, patterns) = browse::EPISODE_PRESETS[preset];
+        for (field, pattern) in self.episode_lines.iter().zip(patterns) {
+            field.update(cx, |input, cx| input.set_value(pattern, window, cx));
+        }
+        self.store
+            .update(|s| s.ui.episode_format = (preset != 0).then(|| patterns.map(str::to_owned)));
+    }
+
+    /// Signs in the device that shows this code.
+    pub(super) fn approve_device(&mut self, code: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+        let value = code.read(cx).value().trim().to_owned();
+        let Some(client) = self.client.clone() else { return };
+        if value.is_empty() {
+            return;
+        }
+        code.update(cx, |state, cx| state.set_value("", window, cx));
+        let profile = self.cache_dir.clone();
+        let task = cx.background_spawn(async move { client.quick_connect_approve(&value) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if !Arc::ptr_eq(&profile, &app.cache_dir) {
+                    return;
+                }
+                app.notice = match result {
+                    Ok(true) => "Device approved".into(),
+                    Ok(false) | Err(jfc_core::api::Error::NotFound) => "Invalid or expired code".into(),
+                    Err(e) => e.to_string(),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The fields have the current password and two times the new one.
+    pub(super) fn change_password(
+        &mut self,
+        fields: &[Entity<InputState>; 3],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving_profile {
+            return;
+        }
+        let Some(client) = self.client.clone() else { return };
+        let [current, new, confirm] = fields.each_ref().map(|f| f.read(cx).value().to_string());
+        if new.is_empty() || new != confirm {
+            self.notice = if new.is_empty() {
+                "Enter a new password"
+            } else {
+                "New passwords do not match"
+            }
+            .into();
+            cx.notify();
+            return;
+        }
+        let fields = fields.clone();
+        let clear = move |window: &mut Window, cx: &mut Context<Self>| {
+            for field in &fields {
+                field.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+        };
+        // Typing with a remote is slow, so on a TV the text stays until the server has taken it.
+        if !is_tv() {
+            clear(window, cx);
+        }
+        let account = self.cache_dir.clone();
+        self.saving_profile = true;
+        cx.notify();
+        let task = cx.background_spawn(async move { client.change_password(&current, &new) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.client.is_none() || !Arc::ptr_eq(&account, &app.cache_dir) {
+                    return;
+                }
+                app.saving_profile = false;
+                if result.is_ok() {
+                    clear(window, cx);
+                }
+                app.notice = match result {
+                    Ok(()) => "Password updated".into(),
+                    Err(jfc_core::api::Error::Forbidden) => "Check your current password or account permissions".into(),
+                    Err(_) => "Password update failed. Check your connection and password.".into(),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn show_info(&self, name: &str, is_shown: bool) {
+        self.store.update(|s| {
+            s.ui.hidden_episode_info.retain(|value| value != name);
+            if !is_shown {
+                s.ui.hidden_episode_info.push(name.into());
+            }
+        });
+    }
+
     fn metadata_menu(mut menu: PopupMenu, app: WeakEntity<Self>, hidden: &[String]) -> PopupMenu {
-        for name in [
-            "Season and episode",
-            "Release date",
-            "Runtime",
-            "Ends at",
-            "Age rating",
-            "Rating",
-            "Directors",
-            "Studios",
-            "Tags",
-            "Genres",
-            "Description",
-            "Provider links",
-        ] {
+        for name in EPISODE_INFO {
             let visible = !hidden.iter().any(|s| s == name);
             let app = app.clone();
             menu = menu.item(PopupMenuItem::new(name).checked(visible).on_click(move |_, _, cx| {
                 let _ = app.update(cx, |app, cx| {
-                    app.store.update(|s| {
-                        s.ui.hidden_episode_info.retain(|value| value != name);
-                        if visible {
-                            s.ui.hidden_episode_info.push(name.into());
-                        }
-                    });
+                    app.show_info(name, !visible);
                     cx.notify();
                 });
             }));
@@ -2589,7 +2716,7 @@ impl Render for Desktop {
                 );
             }
             root = root.children(self.media_bar(cx));
-            if !self.notice.is_empty() && !is_framed {
+            if !self.notice.is_empty() && !is_tv() {
                 root = root.child(
                     div()
                         .id("notice")
@@ -2781,34 +2908,6 @@ impl Render for Desktop {
                         .into_any_element(),
                     (Page::Settings, section) => {
                         let settings = self.store.get();
-                        let columns = settings.ui.media_columns;
-                        let selected = match columns {
-                            None => "Auto".to_owned(),
-                            Some(0) => "Fit row".to_owned(),
-                            Some(n) => n.to_string(),
-                        };
-                        let app = cx.weak_entity();
-                        let layout = Button::new("media-layout")
-                            .label(selected)
-                            .dropdown_caret(true)
-                            .dropdown_menu(move |menu, _, _| {
-                                let mut menu = menu.scrollable(true);
-                                for (value, label) in [(None, "Auto".to_owned()), (Some(0), "Fit row".to_owned())]
-                                    .into_iter()
-                                    .chain((2..=16).map(|n| (Some(n), n.to_string())))
-                                {
-                                    let app = app.clone();
-                                    menu = menu.item(PopupMenuItem::new(label).checked(value == columns).on_click(
-                                        move |_, _, cx| {
-                                            let _ = app.update(cx, |app, cx| {
-                                                app.store.update(|s| s.ui.media_columns = value);
-                                                cx.notify();
-                                            });
-                                        },
-                                    ));
-                                }
-                                menu
-                            });
                         let patterns = self
                             .episode_lines
                             .each_ref()
@@ -2821,17 +2920,12 @@ impl Render for Desktop {
                             .label(selected.map_or("Custom", |i| browse::EPISODE_PRESETS[i].0))
                             .dropdown_caret(true)
                             .dropdown_menu(move |mut menu, _, _| {
-                                for (i, &(name, patterns)) in browse::EPISODE_PRESETS.iter().enumerate() {
+                                for (i, &(name, _)) in browse::EPISODE_PRESETS.iter().enumerate() {
                                     let app = app.clone();
                                     menu = menu.item(PopupMenuItem::new(name).checked(selected == Some(i)).on_click(
                                         move |_, window, cx| {
                                             let _ = app.update(cx, |app, cx| {
-                                                for (field, pattern) in app.episode_lines.iter().zip(patterns) {
-                                                    field.update(cx, |input, cx| input.set_value(pattern, window, cx));
-                                                }
-                                                app.store.update(|s| {
-                                                    s.ui.episode_format = (i != 0).then(|| patterns.map(str::to_owned))
-                                                });
+                                                app.set_episode_lines(i, window, cx);
                                                 cx.notify();
                                             });
                                         },
@@ -2843,20 +2937,6 @@ impl Render for Desktop {
                             .map(|pattern| browse::episode_label(&pattern, "Ghost Hunt", "Example Series", 2, 3).0);
                         let app = cx.weak_entity();
                         let hidden = settings.ui.hidden_episode_info.clone();
-                        let example_date = jiff::civil::date(2026, 4, 17);
-                        let style = &settings.playback.subtitle_style;
-                        let mut devices: Vec<_> = [("auto".to_owned(), "Auto".to_owned())]
-                            .into_iter()
-                            .chain(
-                                self.audio_devices
-                                    .iter()
-                                    .filter(|device| device.name != "auto")
-                                    .map(|device| (device.name.clone(), device.description.clone())),
-                            )
-                            .collect();
-                        if !devices.iter().any(|(name, _)| *name == settings.playback.audio_device) {
-                            devices.push((settings.playback.audio_device.clone(), "Not connected".into()));
-                        }
                         let mut monitors = vec![(String::new(), "Where the window is".to_owned())];
                         if section == Playback {
                             let connected = window.monitors().into_iter();
@@ -2869,6 +2949,7 @@ impl Render for Desktop {
                                 monitors.push((chosen.clone(), format!("{chosen}, not connected")));
                             }
                         }
+                        let groups = self.settings_of(section, monitors);
                         let panel = div().w_full().max_w(rems(42.)).flex().flex_col().gap_2();
                         let panel = match section {
                             SettingsSection::Home => {
@@ -2912,219 +2993,30 @@ impl Render for Desktop {
                                         )
                                     }),
                                 );
-                                panel
-                                    .when(!self.home.libraries.is_empty(), |d| d.child(self.library_settings(cx)))
-                                    .child(div().mt_5().mb_1().text_lg().child("Next Up"))
-                                    .child(
-                                        Self::media_selector(
-                                            "Keep shows you stopped watching",
-                                            [
-                                                (0, "Always"),
-                                                (30, "30 days"),
-                                                (90, "90 days"),
-                                                (180, "180 days"),
-                                                (365, "1 year"),
-                                                (730, "2 years"),
-                                            ]
-                                            .map(|(days, name)| (days, name.to_owned()))
-                                            .to_vec(),
-                                            settings.ui.max_days_for_next_up,
-                                            |app, days| app.store.update(|s| s.ui.max_days_for_next_up = days),
-                                            cx,
-                                        )
-                                        .justify_between(),
-                                    )
-                                    .child(
-                                        Self::media_selector(
-                                            "Include shows you watch again",
-                                            vec![(true, "On".into()), (false, "Off".into())],
-                                            settings.ui.rewatching_in_next_up,
-                                            |app, on| app.store.update(|s| s.ui.rewatching_in_next_up = on),
-                                            cx,
-                                        )
-                                        .justify_between(),
-                                    )
+                                let panel =
+                                    panel.when(!self.home.libraries.is_empty(), |d| d.child(self.library_settings(cx)));
+                                Self::settings_panel(panel, groups, cx)
                             }
-                            Details => panel
-                                .child(div().text_2xl().mb_3().child("Details"))
-                                .child(
-                                    Self::media_selector(
-                                        "Backdrops",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.ui.backdrops,
-                                        |app, enabled| app.store.update(|s| s.ui.backdrops = enabled),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Theme songs",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.ui.theme_songs,
-                                        |app, enabled| app.store.update(|s| s.ui.theme_songs = enabled),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Theme videos",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.ui.theme_videos,
-                                        |app, enabled| app.store.update(|s| s.ui.theme_videos = enabled),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .when(settings.ui.theme_songs || settings.ui.theme_videos, |d| {
-                                    d.child(
-                                        Self::media_selector(
-                                            "Theme volume",
-                                            [10., 20., 30., 40., 50., 60., 70., 80., 90., 100.]
-                                                .into_iter()
-                                                .map(|volume| (volume, format!("{volume}%")))
-                                                .collect(),
-                                            settings.ui.theme_song_volume,
-                                            |app, volume| app.store.update(|s| s.ui.theme_song_volume = volume),
-                                            cx,
-                                        )
-                                        .justify_between(),
-                                    )
-                                })
-                                .child(
-                                    Self::media_selector(
-                                        "Movie and show layout",
-                                        vec![(false, "Theme default".into()), (true, "Classic poster".into())],
-                                        settings.ui.classic_details,
-                                        |app, classic| app.store.update(|s| s.ui.classic_details = classic),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Actions",
-                                        vec![(true, "Icons".into()), (false, "Text".into())],
-                                        settings.ui.action_icons,
-                                        |app, icons| app.store.update(|s| s.ui.action_icons = icons),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Original title",
-                                        vec![
-                                            (OriginalTitle::Original, "Original".into()),
-                                            (OriginalTitle::Romaji, "Romaji".into()),
-                                            (OriginalTitle::Both, "Original and romaji".into()),
-                                            (OriginalTitle::Hidden, "Hidden".into()),
-                                        ],
-                                        settings.ui.original_title,
-                                        |app, mode| app.store.update(|s| s.ui.original_title = mode),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Date format",
-                                        browse::DATE_FORMATS
-                                            .iter()
-                                            .map(|&format| {
-                                                (format.to_owned(), example_date.strftime(format).to_string())
-                                            })
-                                            .collect(),
-                                        settings.ui.date_format.clone(),
-                                        |app, format| app.store.update(|s| s.ui.date_format = format),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .child("Episode metadata")
-                                        .child(
-                                            Button::new("metadata")
-                                                .label("Visible fields")
-                                                .dropdown_caret(true)
-                                                .dropdown_menu(move |menu, _, _| {
-                                                    Self::metadata_menu(menu, app.clone(), &hidden)
-                                                }),
-                                        ),
-                                ),
-                            Media => {
-                                panel
-                                    .child(div().text_2xl().mb_3().child("My Media"))
+                            Details => {
+                                Self::settings_panel(panel.child(div().text_2xl().mb_3().child("Details")), groups, cx)
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .child(div().text_sm().opacity(0.8).child("Cards per row"))
-                                            .child(layout),
+                                            .child("Episode metadata")
+                                            .child(
+                                                Button::new("metadata")
+                                                    .label("Visible fields")
+                                                    .dropdown_caret(true)
+                                                    .dropdown_menu(move |menu, _, _| {
+                                                        Self::metadata_menu(menu, app.clone(), &hidden)
+                                                    }),
+                                            ),
                                     )
-                                    .child(
-                                        Self::media_selector(
-                                            "Latest shows",
-                                            vec![(false, "Updated · Years".into()), (true, "Years only".into())],
-                                            settings.ui.hide_updated,
-                                            |app, hide| app.store.update(|s| s.ui.hide_updated = hide),
-                                            cx,
-                                        )
-                                        .justify_between(),
-                                    )
-                                    .child(
-                                        Self::media_selector(
-                                            "Year alignment",
-                                            ["Left", "Center", "Right"]
-                                                .into_iter()
-                                                .map(|v| (v.to_owned(), v.to_owned()))
-                                                .collect(),
-                                            settings.ui.year_alignment.clone(),
-                                            |app, value| app.store.update(|s| s.ui.year_alignment = value),
-                                            cx,
-                                        )
-                                        .justify_between(),
-                                    )
-                                    .child(
-                                        Self::media_selector(
-                                            "Episode layout",
-                                            vec![(false, "Grid".into()), (true, "List".into())],
-                                            settings.ui.episode_list,
-                                            |app, list| app.store.update(|s| s.ui.episode_list = list),
-                                            cx,
-                                        )
-                                        .justify_between(),
-                                    )
-                                    .child(
-                                        Self::media_selector(
-                                            "Episode artwork",
-                                            vec![
-                                                (EpisodeArtwork::Still, "Episode still".into()),
-                                                (EpisodeArtwork::Backdrop, "Series backdrop".into()),
-                                                (EpisodeArtwork::Thumb, "Series thumb".into()),
-                                            ],
-                                            settings.ui.episode_artwork,
-                                            |app, art| app.store.update(|s| s.ui.episode_artwork = art),
-                                            cx,
-                                        )
-                                        .justify_between(),
-                                    )
-                                    .child(
-                                        Self::media_selector(
-                                            "Quick play",
-                                            vec![(true, "Resume".into()), (false, "Start from beginning".into())],
-                                            settings.ui.resume_quick_play,
-                                            |app, resume| app.store.update(|s| s.ui.resume_quick_play = resume),
-                                            cx,
-                                        )
-                                        .justify_between(),
-                                    )
+                            }
+                            Media => {
+                                Self::settings_panel(panel.child(div().text_2xl().mb_3().child("My Media")), groups, cx)
                                     .child(
                                         div()
                                             .flex()
@@ -3163,700 +3055,114 @@ impl Render for Desktop {
                                 let code = window.use_keyed_state("quick-connect-code", cx, |window, cx| {
                                     InputState::new(window, cx).placeholder("Device code")
                                 });
-                                profile = profile
-                                    .child(div().mt_4().text_lg().child("Quick Connect"))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .opacity(0.8)
-                                            .child("Only enter a code from a device you want to sign in."),
-                                    )
-                                    .child(div().flex().gap_2().items_center().child(Input::new(&code)).child(
-                                        button("authorize", "Approve device").on_click(cx.listener(
-                                            move |app, _, window, cx| {
-                                                let value = code.read(cx).value().trim().to_owned();
-                                                let Some(client) = app.client.clone() else { return };
-                                                if value.is_empty() {
-                                                    return;
-                                                }
-                                                code.update(cx, |state, cx| state.set_value("", window, cx));
-                                                let profile = app.cache_dir.clone();
-                                                let task =
-                                                    cx.background_spawn(
-                                                        async move { client.quick_connect_approve(&value) },
-                                                    );
-                                                cx.spawn(async move |this, cx| {
-                                                    let result = task.await;
-                                                    let _ = this.update(cx, |app, cx| {
-                                                        if !Arc::ptr_eq(&profile, &app.cache_dir) {
-                                                            return;
-                                                        }
-                                                        app.notice = match result {
-                                                            Ok(true) => "Device approved".into(),
-                                                            Ok(false) => "Invalid or expired code".into(),
-                                                            Err(e) => e.to_string(),
-                                                        };
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .detach();
-                                            },
-                                        )),
-                                    ));
+                                profile =
+                                    profile
+                                        .child(div().mt_4().text_lg().child("Quick Connect"))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .opacity(0.8)
+                                                .child("Only enter a code from a device you want to sign in."),
+                                        )
+                                        .child(div().flex().gap_2().items_center().child(Input::new(&code)).child(
+                                            button("authorize", "Approve device").on_click(cx.listener(
+                                                move |app, _, window, cx| app.approve_device(&code, window, cx),
+                                            )),
+                                        ));
                                 let inputs = window.use_keyed_state("profile-passwords", cx, |window, cx| {
                                     ["Current password", "New password", "Confirm new password"].map(|label| {
                                         cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(label))
                                     })
                                 });
                                 let fields = inputs.read(cx).clone();
-                                profile.child(button("avatar-upload","Change avatar").mt_2().on_click(cx.listener(|app, _, _, cx| {
-                                    if app.saving_profile { return; }
-                                    let Some(client) = app.client.clone() else { return };
-                                    let account = app.cache_dir.clone();
-                                    let picker = cx.prompt_for_paths(PathPromptOptions { files:true, directories:false, multiple:false, prompt:Some("Choose avatar".into()) });
-                                    app.saving_profile = true;
-                                    cx.notify();
-                                    cx.spawn(async move |this, cx| {
-                                        let selection = picker.await;
-                                        let task = cx.background_spawn(async move {
-                                            let path = match selection {
-                                                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
-                                                Ok(Ok(_)) => return Ok(None),
-                                                _ => return Err("Could not open the file picker".to_string()),
-                                            };
-                                            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-                                            client.set_avatar(&bytes).map_err(|e| e.to_string())?;
-                                            let url = client.me().ok().and_then(|user| client.user_image_url(&user));
-                                            Ok(Some((url, art_image(bytes))))
-                                        });
-                                        let result = task.await;
-                                        let _ = this.update(cx, |app, cx| {
-                                            if app.client.is_none() || !Arc::ptr_eq(&account, &app.cache_dir) { return; }
-                                            app.saving_profile = false;
-                                            match result {
-                                                Ok(Some((url, image))) => {
-                                                    let key = url.unwrap_or_else(|| "profile-avatar".into());
-                                                    app.images.insert(key.clone(), image);
-                                                    app.avatar = Some(key);
-                                                    app.notice = "Avatar updated".into();
-                                                }
-                                                Ok(None) => {}
-                                                Err(e) => app.notice = e,
+                                profile
+                                    .child(button("avatar-upload", "Change avatar").mt_2().on_click(cx.listener(
+                                        |app, _, _, cx| {
+                                            if app.saving_profile {
+                                                return;
                                             }
-                                            cx.notify();
-                                        });
-                                    }).detach();
-                                })))
-                                .child(div().mt_5().mb_1().text_lg().child("Change password"))
-                                .children(fields.iter().map(Input::new))
-                                .child(button("change-password", if self.saving_profile { "Saving..." } else { "Update password" })
-                                    .on_click(cx.listener(move |app, _, window, cx| {
-                                        if app.saving_profile { return; }
-                                        let Some(client) = app.client.clone() else { return };
-                                        let [current, new, confirm] = fields.each_ref().map(|f| f.read(cx).value().to_string());
-                                        if new.is_empty() || new != confirm {
-                                            app.notice = if new.is_empty() { "Enter a new password" } else { "New passwords do not match" }.into();
-                                            cx.notify();
-                                            return;
-                                        }
-                                        for field in &fields { field.update(cx, |input, cx| input.set_value("", window, cx)); }
-                                        let account = app.cache_dir.clone();
-                                        app.saving_profile = true;
-                                        cx.notify();
-                                        let task = cx.background_spawn(async move { client.change_password(&current, &new) });
-                                        cx.spawn(async move |this, cx| {
-                                            let result = task.await;
-                                            let _ = this.update(cx, |app, cx| {
-                                                if app.client.is_none() || !Arc::ptr_eq(&account, &app.cache_dir) { return; }
-                                                app.saving_profile = false;
-                                                app.notice = match result {
-                                                    Ok(()) => "Password updated".into(),
-                                                    Err(jfc_core::api::Error::Forbidden) => "Check your current password or account permissions".into(),
-                                                    Err(_) => "Password update failed. Check your connection and password.".into(),
-                                                };
-                                                cx.notify();
+                                            let Some(client) = app.client.clone() else { return };
+                                            let account = app.cache_dir.clone();
+                                            let picker = cx.prompt_for_paths(PathPromptOptions {
+                                                files: true,
+                                                directories: false,
+                                                multiple: false,
+                                                prompt: Some("Choose avatar".into()),
                                             });
-                                        }).detach();
-                                    })))
-                            }
-                            Playback => panel
-                                .child(div().text_2xl().mb_3().child("Playback"))
-                                .children(
-                                    [
-                                        ("Seek backward", settings.playback.seek_back),
-                                        ("Seek forward", settings.playback.seek_forward),
-                                    ]
-                                    .map(|(label, current)| {
-                                        let mut choices = vec![5., 10., 15., 20., 30., 45., 60., 90., 120.];
-                                        if !choices.contains(&current) {
-                                            choices.push(current);
-                                        }
-                                        Self::media_selector(
-                                            label,
-                                            choices.into_iter().map(|n| (n, format!("{n} seconds"))).collect(),
-                                            current,
-                                            move |app, value| {
-                                                app.store.update(|s| {
-                                                    if label == "Seek backward" {
-                                                        s.playback.seek_back = value
-                                                    } else {
-                                                        s.playback.seek_forward = value
+                                            app.saving_profile = true;
+                                            cx.notify();
+                                            cx.spawn(async move |this, cx| {
+                                                let selection = picker.await;
+                                                let task = cx.background_spawn(async move {
+                                                    let path = match selection {
+                                                        Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
+                                                        Ok(Ok(_)) => return Ok(None),
+                                                        _ => return Err("Could not open the file picker".to_string()),
+                                                    };
+                                                    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+                                                    client.set_avatar(&bytes).map_err(|e| e.to_string())?;
+                                                    let url =
+                                                        client.me().ok().and_then(|user| client.user_image_url(&user));
+                                                    Ok(Some((url, art_image(bytes))))
+                                                });
+                                                let result = task.await;
+                                                let _ = this.update(cx, |app, cx| {
+                                                    if app.client.is_none() || !Arc::ptr_eq(&account, &app.cache_dir) {
+                                                        return;
                                                     }
-                                                })
-                                            },
-                                            cx,
-                                        )
-                                        .justify_between()
-                                    }),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Resume earlier",
-                                        [0, 3, 5, 7, 10, 20, 30, 60, 120, 300]
-                                            .map(|seconds| {
-                                                let name = match seconds {
-                                                    0 => "Off".into(),
-                                                    60 => "1 minute".into(),
-                                                    61.. => format!("{} minutes", seconds / 60),
-                                                    _ => format!("{seconds} seconds"),
-                                                };
-                                                (seconds, name)
+                                                    app.saving_profile = false;
+                                                    match result {
+                                                        Ok(Some((url, image))) => {
+                                                            let key = url.unwrap_or_else(|| "profile-avatar".into());
+                                                            app.images.insert(key.clone(), image);
+                                                            app.avatar = Some(key);
+                                                            app.notice = "Avatar updated".into();
+                                                        }
+                                                        Ok(None) => {}
+                                                        Err(e) => app.notice = e,
+                                                    }
+                                                    cx.notify();
+                                                });
                                             })
-                                            .to_vec(),
-                                        settings.playback.resume_preroll,
-                                        |app, seconds| app.store.update(|s| s.playback.resume_preroll = seconds),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .children(
-                                    [
-                                        ("Audio language", &settings.playback.audio_language),
-                                        ("Subtitle language", &settings.playback.subtitle_language),
-                                    ]
-                                    .map(|(label, current)| {
-                                        let languages = jfc_core::session::LANGUAGES;
-                                        let known =
-                                            languages.iter().find(|(_, codes)| codes.contains(&current.as_str()));
-                                        let current = known.map_or(current.clone(), |(_, codes)| codes[0].to_string());
-                                        let mut choices = vec![(String::new(), "Any language".to_string())];
-                                        choices.extend(
-                                            languages
-                                                .iter()
-                                                .map(|(name, codes)| (codes[0].to_string(), name.to_string())),
-                                        );
-                                        if !choices.iter().any(|(code, _)| *code == current) {
-                                            choices.push((current.clone(), current.clone()));
-                                        }
-                                        Self::media_selector(
-                                            label,
-                                            choices,
-                                            current,
-                                            move |app, value| {
-                                                app.store.update(|s| {
-                                                    if label == "Audio language" {
-                                                        s.playback.audio_language = value;
-                                                    } else {
-                                                        s.playback.subtitle_language = value;
-                                                    }
-                                                })
+                                            .detach();
+                                        },
+                                    )))
+                                    .child(div().mt_5().mb_1().text_lg().child("Change password"))
+                                    .children(fields.iter().map(Input::new))
+                                    .child(
+                                        button(
+                                            "change-password",
+                                            if self.saving_profile {
+                                                "Saving..."
+                                            } else {
+                                                "Update password"
                                             },
-                                            cx,
                                         )
-                                        .justify_between()
-                                    }),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Play default audio track regardless of language",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.playback.play_default_audio,
-                                        |app, v| app.store.update(|s| s.playback.play_default_audio = v),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .children(cfg!(target_os = "android").then(|| {
-                                    Self::media_selector(
-                                        "Video output",
-                                        [
-                                            ("", "Automatic"),
-                                            ("direct", "Straight to the screen"),
-                                            ("gpu", "Graphics chip (no HDR)"),
-                                            ("copy", "Processor (slow)"),
-                                        ]
-                                        .map(|(output, name)| (output.to_owned(), name.to_owned()))
-                                        .to_vec(),
-                                        settings.playback.video_output.clone(),
-                                        |app, output| app.store.update(|s| s.playback.video_output = output),
-                                        cx,
-                                    )
-                                    .justify_between()
-                                }))
-                                .child(
-                                    Self::media_selector(
-                                        "Remember audio track",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.playback.remember_audio,
-                                        |app, v| app.store.update(|s| s.playback.remember_audio = v),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Remember subtitle track",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.playback.remember_subtitles,
-                                        |app, v| app.store.update(|s| s.playback.remember_subtitles = v),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Video quality",
-                                        std::iter::once((None, "Automatic".into()))
-                                            .chain(
-                                                [1, 2, 4, 8, 10, 15, 20, 40, 60, 80, 120]
-                                                    .into_iter()
-                                                    .map(|rate| (Some(rate * 1_000_000), format!("{rate} Mbps"))),
-                                            )
-                                            .collect(),
-                                        settings.playback.max_bitrate,
-                                        |app, rate| app.store.update(|s| s.playback.max_bitrate = rate),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Video decoding",
-                                        vec![(false, "GPU (automatic)".into()), (true, "CPU".into())],
-                                        settings.playback.hwdec == "no",
-                                        |app, cpu| {
-                                            app.store.update(|s| {
-                                                s.playback.hwdec = if cpu { "no" } else { "auto-safe" }.into()
-                                            })
-                                        },
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .when(monitors.len() > 2, |d| {
-                                    d.child(
-                                        Self::media_selector(
-                                            "Monitor for fullscreen",
-                                            monitors,
-                                            settings.playback.fullscreen_monitor.clone(),
-                                            |app, name| app.store.update(|s| s.playback.fullscreen_monitor = name),
-                                            cx,
-                                        )
-                                        .justify_between(),
-                                    )
-                                })
-                                .child(
-                                    Self::media_selector(
-                                        "Cinema mode",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.playback.cinema_mode,
-                                        |app, enabled| app.store.update(|s| s.playback.cinema_mode = enabled),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Allow remote playback control",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.playback.remote_control,
-                                        |app, v| {
-                                            app.store.update(|s| s.playback.remote_control = v);
-                                            app.remote = app.client.clone().filter(|_| v).map(remote::Remote::new);
-                                        },
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Autoplay next episode",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.playback.auto_play_next,
-                                        |app, v| app.store.update(|s| s.playback.auto_play_next = v),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Next episode popup",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.playback.next_episode_popup,
-                                        |app, v| app.store.update(|s| s.playback.next_episode_popup = v),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Ask if still watching",
-                                        vec![
-                                            (0, "Never".into()),
-                                            (2, "After 2 episodes".into()),
-                                            (3, "After 3 episodes".into()),
-                                            (5, "After 5 episodes".into()),
-                                        ],
-                                        settings.playback.ask_after_episodes,
-                                        |app, v| app.store.update(|s| s.playback.ask_after_episodes = v),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Subtitles",
-                                        vec![
-                                            (SubtitleMode::Default, "Default".into()),
-                                            (SubtitleMode::Always, "Always".into()),
-                                            (SubtitleMode::OnlyForced, "Forced only".into()),
-                                            (SubtitleMode::Smart, "Smart".into()),
-                                            (SubtitleMode::None, "Off".into()),
-                                        ],
-                                        settings.playback.subtitle_mode,
-                                        |app, v| app.store.update(|s| s.playback.subtitle_mode = v),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(div().mt_5().mb_1().text_lg().child("Subtitle style"))
-                                .child(
-                                    Self::media_selector(
-                                        "Subtitle size",
-                                        player::SUBTITLE_SIZES
-                                            .into_iter()
-                                            .map(|(size, _)| (size, format!("{size}")))
-                                            .collect(),
-                                        style.size,
-                                        |app, size| app.store.update(|s| s.playback.subtitle_style.size = size),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Override styled subtitles",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        style.override_styled,
-                                        |app, enabled| {
-                                            app.store
-                                                .update(|s| s.playback.subtitle_style.override_styled = enabled)
-                                        },
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Subtitle font",
-                                        ["sans-serif", "serif", "monospace", "cursive"]
-                                            .into_iter()
-                                            .filter(|font| *font != style.font)
-                                            .chain([style.font.as_str()])
-                                            .map(|font| (font.to_owned(), font.to_owned()))
-                                            .collect(),
-                                        style.font.clone(),
-                                        |app, font| app.store.update(|s| s.playback.subtitle_style.font = font),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .children(
-                                    [
-                                        ("Subtitle color", &style.color),
-                                        ("Outline color", &style.outline_color),
-                                        ("Background", &style.background_color),
-                                    ]
-                                    .map(|(label, current)| {
-                                        let mut choices = if label == "Background" {
-                                            vec![
-                                                ("#00000000", "None"),
-                                                ("#80000000", "Translucent black"),
-                                                ("#FF000000", "Black"),
-                                                ("#FFFFFFFF", "White"),
-                                            ]
-                                        } else {
-                                            vec![
-                                                ("#FFFFFFFF", "White"),
-                                                ("#FFC0C0C0", "Gray"),
-                                                ("#FF000000", "Black"),
-                                                ("#FFFFFF00", "Yellow"),
-                                                ("#FF00FF00", "Green"),
-                                                ("#FF00FFFF", "Cyan"),
-                                                ("#FF0000FF", "Blue"),
-                                                ("#FFFF00FF", "Magenta"),
-                                                ("#FFFF0000", "Red"),
-                                            ]
-                                        };
-                                        if !choices.iter().any(|(color, _)| color == current) {
-                                            choices.push((current, current));
-                                        }
-                                        Self::media_selector(
-                                            label,
-                                            choices
-                                                .into_iter()
-                                                .map(|(color, name)| (color.to_owned(), name.to_owned()))
-                                                .collect(),
-                                            current.clone(),
-                                            move |app, color| {
-                                                app.store.update(|s| {
-                                                    let style = &mut s.playback.subtitle_style;
-                                                    match label {
-                                                        "Subtitle color" => style.color = color,
-                                                        "Outline color" => style.outline_color = color,
-                                                        _ => style.background_color = color,
-                                                    }
-                                                })
-                                            },
-                                            cx,
-                                        )
-                                        .justify_between()
-                                    }),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Outline size",
-                                        [0., 1., 2., 3., 4., 5., 6.]
-                                            .into_iter()
-                                            .map(|size| {
-                                                (size, if size == 0. { "None".into() } else { size.to_string() })
-                                            })
-                                            .collect(),
-                                        style.outline_size,
-                                        |app, size| app.store.update(|s| s.playback.subtitle_style.outline_size = size),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Bold",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        style.bold,
-                                        |app, bold| app.store.update(|s| s.playback.subtitle_style.bold = bold),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Vertical position",
-                                        [
-                                            (100, "Bottom"),
-                                            (95, "95%"),
-                                            (90, "90%"),
-                                            (80, "80%"),
-                                            (50, "Middle"),
-                                            (10, "Top"),
-                                        ]
-                                        .map(|(position, name)| (position, name.to_owned()))
-                                        .to_vec(),
-                                        style.position,
-                                        |app, position| {
-                                            app.store.update(|s| s.playback.subtitle_style.position = position)
-                                        },
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(div().mt_5().mb_1().text_lg().child("Skip segments"))
-                                .children(["Intro", "Recap", "Outro"].map(|kind| {
-                                    Self::media_selector(
-                                        kind,
-                                        vec![
-                                            (SkipMode::Ask, "Show button".into()),
-                                            (SkipMode::Auto, "Skip".into()),
-                                            (SkipMode::Off, "Off".into()),
-                                        ],
-                                        settings.playback.skip.get(kind).copied().unwrap_or_default(),
-                                        move |app, mode| {
-                                            app.store.update(|s| {
-                                                s.playback.skip.insert(kind.into(), mode);
-                                            })
-                                        },
-                                        cx,
-                                    )
-                                    .justify_between()
-                                }))
-                                .child(div().mt_5().mb_1().text_lg().child("Audio"))
-                                .child(
-                                    Self::media_selector(
-                                        "Output device",
-                                        devices,
-                                        settings.playback.audio_device.clone(),
-                                        |app, device| app.store.update(|s| s.playback.audio_device = device),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Speakers",
-                                        [
-                                            ("auto-safe", "Auto"),
-                                            ("stereo", "Stereo"),
-                                            ("5.1", "5.1"),
-                                            ("7.1", "7.1"),
-                                        ]
-                                        .map(|(layout, name)| (layout.to_owned(), name.to_owned()))
-                                        .to_vec(),
-                                        settings.playback.audio_channels.clone(),
-                                        |app, layout| app.store.update(|s| s.playback.audio_channels = layout),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Exclusive mode",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.playback.audio_exclusive,
-                                        |app, exclusive| app.store.update(|s| s.playback.audio_exclusive = exclusive),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Passthrough",
-                                        vec![
-                                            (String::new(), "Off".into()),
-                                            ("ac3,dts".into(), "Dolby Digital, DTS".into()),
-                                            ("ac3,eac3,dts-hd,truehd".into(), "All formats".into()),
-                                        ],
-                                        settings.playback.audio_passthrough.clone(),
-                                        |app, formats| app.store.update(|s| s.playback.audio_passthrough = formats),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Volume normalization",
-                                        vec![
-                                            (Normalization::Off, "Off".into()),
-                                            (Normalization::Track, "Track".into()),
-                                            (Normalization::Album, "Album".into()),
-                                        ],
-                                        settings.playback.normalization,
-                                        |app, mode| app.store.update(|s| s.playback.normalization = mode),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Night mode, quieter effects and louder speech",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.playback.audio_night_mode,
-                                        |app, on| app.store.update(|s| s.playback.audio_night_mode = on),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(div().mt_5().mb_1().text_lg().child("Always transcode"))
-                                .children(
-                                    [
-                                        ("hevc", "HEVC"),
-                                        ("av1", "AV1"),
-                                        ("h264-10bit", "10-bit H.264"),
-                                        ("hdr", "HDR"),
-                                        ("dolby-vision", "Dolby Vision"),
-                                        ("1080p", "Above 1080p"),
-                                    ]
-                                    .map(|(rule, name)| {
-                                        Self::media_selector(
-                                            name,
-                                            vec![(true, "On".into()), (false, "Off".into())],
-                                            settings.playback.transcode.contains(rule),
-                                            move |app, on| {
-                                                app.store.update(|s| {
-                                                    if on {
-                                                        s.playback.transcode.insert(rule.into());
-                                                    } else {
-                                                        s.playback.transcode.remove(rule);
-                                                    }
-                                                })
-                                            },
-                                            cx,
-                                        )
-                                        .justify_between()
-                                    }),
-                                )
-                                .child(div().mt_5().mb_1().text_lg().child("Advanced"))
-                                .child(
-                                    Self::media_selector(
-                                        "Deinterlacing",
-                                        [("no", "Off"), ("auto", "Auto"), ("yes", "On")]
-                                            .map(|(mode, name)| (mode.to_owned(), name.to_owned()))
-                                            .to_vec(),
-                                        settings.playback.deinterlace.clone(),
-                                        |app, mode| app.store.update(|s| s.playback.deinterlace = mode),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .when(cfg!(windows), |d| {
-                                    d.child(
-                                        Self::media_selector(
-                                            "Match refresh rate in fullscreen",
-                                            vec![(true, "On".into()), (false, "Off".into())],
-                                            settings.playback.match_refresh_rate,
-                                            |app, v| app.store.update(|s| s.playback.match_refresh_rate = v),
-                                            cx,
-                                        )
-                                        .justify_between(),
-                                    )
-                                })
-                                .child(
-                                    Self::media_selector(
-                                        "Cache size",
-                                        [50, 150, 500, 1000, 2000]
-                                            .map(|size| (size, format!("{size} MB")))
-                                            .to_vec(),
-                                        settings.playback.cache_mib,
-                                        |app, size| app.store.update(|s| s.playback.cache_mib = size),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .child(
-                                    Self::media_selector(
-                                        "Use mpv.conf",
-                                        vec![(true, "On".into()), (false, "Off".into())],
-                                        settings.playback.use_mpv_config,
-                                        |app, enabled| app.store.update(|s| s.playback.use_mpv_config = enabled),
-                                        cx,
-                                    )
-                                    .justify_between(),
-                                )
-                                .when(settings.playback.use_mpv_config, |d| {
-                                    d.child(div().flex().justify_end().child(
-                                        button("mpv-folder", "Open mpv folder").on_click(cx.listener(
-                                            |app, _, _, cx| {
-                                                let dir = app.store.dir().join("mpv");
-                                                match std::fs::create_dir_all(&dir) {
-                                                    Ok(()) => cx.open_with_system(&dir),
-                                                    Err(e) => {
-                                                        app.notice =
-                                                            format!("{} could not be created: {e}", dir.display())
-                                                    }
-                                                }
-                                                cx.notify();
-                                            },
+                                        .on_click(cx.listener(
+                                            move |app, _, window, cx| app.change_password(&fields, window, cx),
                                         )),
-                                    ))
-                                }),
+                                    )
+                            }
+                            Playback => {
+                                Self::settings_panel(panel.child(div().text_2xl().mb_3().child("Playback")), groups, cx)
+                                    .when(settings.playback.use_mpv_config, |d| {
+                                        d.child(div().flex().justify_end().child(
+                                            button("mpv-folder", "Open mpv folder").on_click(cx.listener(
+                                                |app, _, _, cx| {
+                                                    let dir = app.store.dir().join("mpv");
+                                                    match std::fs::create_dir_all(&dir) {
+                                                        Ok(()) => cx.open_with_system(&dir),
+                                                        Err(e) => {
+                                                            app.notice =
+                                                                format!("{} could not be created: {e}", dir.display())
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        ))
+                                    })
+                            }
                             Keys => panel.child(self.key_settings(cx)),
                             Display => {
                                 let panel = panel.child(div().text_2xl().mb_3().child("Display"));
@@ -3887,101 +3193,13 @@ impl Render for Desktop {
                                         .justify_between(),
                                     )
                                 });
-                                panel
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(div().text_sm().opacity(0.8).child("Device name"))
-                                            .child(div().w(px(240.)).child(Input::new(&self.device_name))),
-                                    )
-                                    .child(
-                                        Self::media_selector(
-                                            "Screensaver",
-                                            vec![
-                                                (Screensaver::None, "None".into()),
-                                                (Screensaver::Backdrops, "Backdrops".into()),
-                                                (Screensaver::Logo, "Logo".into()),
-                                            ],
-                                            settings.ui.screensaver,
-                                            |app, value| app.store.update(|s| s.ui.screensaver = value),
-                                            cx,
-                                        )
-                                        .justify_between(),
-                                    )
-                                    .when(is_tv() && settings.ui.screensaver != Screensaver::None, |d| {
-                                        d.child(
-                                            Self::media_selector(
-                                                "When the remote is not used",
-                                                vec![
-                                                    (true, "Stay on and show the screensaver".into()),
-                                                    (false, "Sleep as set on the TV".into()),
-                                                ],
-                                                settings.ui.keep_tv_on,
-                                                |app, on| app.store.update(|s| s.ui.keep_tv_on = on),
-                                                cx,
-                                            )
-                                            .justify_between(),
-                                        )
-                                    })
-                                    .when(settings.ui.screensaver != Screensaver::None, |d| {
-                                        d.child(
-                                            Self::media_selector(
-                                                "Start screensaver after",
-                                                [1, 3, 5, 10, 15, 30]
-                                                    .map(|n| {
-                                                        (n * 60, format!("{n} minute{}", if n == 1 { "" } else { "s" }))
-                                                    })
-                                                    .to_vec(),
-                                                settings.ui.screensaver_time,
-                                                |app, value| app.store.update(|s| s.ui.screensaver_time = value),
-                                                cx,
-                                            )
-                                            .justify_between(),
-                                        )
-                                    })
-                                    .when(settings.ui.screensaver == Screensaver::Backdrops, |d| {
-                                        d.child(
-                                            Self::media_selector(
-                                                "Change picture every",
-                                                [5, 10, 15, 30, 60].map(|n| (n, format!("{n} seconds"))).to_vec(),
-                                                settings.ui.backdrop_screensaver_interval,
-                                                |app, value| {
-                                                    app.store.update(|s| s.ui.backdrop_screensaver_interval = value)
-                                                },
-                                                cx,
-                                            )
-                                            .justify_between(),
-                                        )
-                                    })
-                                    .when(settings.ui.screensaver == Screensaver::Backdrops, |d| {
-                                        self.screensaver_settings(d, cx)
-                                    })
-                                    .child(div().mt_5().mb_1().text_lg().child("Live TV"))
-                                    .child(
-                                        Self::media_selector(
-                                            "Favorite channels first",
-                                            vec![(true, "On".into()), (false, "Off".into())],
-                                            settings.ui.favorite_channels_first,
-                                            |app, on| app.store.update(|s| s.ui.favorite_channels_first = on),
-                                            cx,
-                                        )
-                                        .justify_between(),
-                                    )
-                                    .child(
-                                        Self::media_selector(
-                                            "Order of channels",
-                                            vec![
-                                                (ChannelOrder::Number, "Number".into()),
-                                                (ChannelOrder::DatePlayed, "Last watched first".into()),
-                                            ],
-                                            settings.ui.channel_order,
-                                            |app, order| app.store.update(|s| s.ui.channel_order = order),
-                                            cx,
-                                        )
-                                        .justify_between(),
-                                    )
+                                let name = div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(div().text_sm().opacity(0.8).child("Device name"))
+                                    .child(div().w(px(240.)).child(Input::new(&self.device_name)));
+                                Self::settings_panel(panel.child(name), groups, cx)
                             }
                             Header => {
                                 let mut panel = panel.child(div().text_2xl().mb_3().child("Header"));
@@ -4203,7 +3421,8 @@ impl Render for Desktop {
             .children(self.photo_view(window, cx))
             .children(self.reader_view(window, cx))
             .children(self.media_overlay(window, cx))
-            .children(self.plugins.dialog(cx));
+            // On a page of a TV it is a list at the side.
+            .children(self.plugins.dialog(cx).filter(|_| !is_tv() || self.tv_is_covered()));
         let root = root.child(self.ring(cx));
         root.children(self.screensaver_view(window))
     }

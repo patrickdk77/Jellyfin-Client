@@ -59,6 +59,18 @@ pub(super) fn drain(
             }));
             continue;
         }
+        if event.kind == 1 && event.text == "\n" && super::jni::keyboard_has_action() {
+            input(PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke {
+                    key: "enter".into(),
+                    key_char: None,
+                    modifiers: Modifiers::default(),
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }));
+            continue;
+        }
         // No RefCell borrow spans a GPUI update (which may replace the handler).
         let Some(mut handler) = slot.borrow_mut().take() else {
             forward_legacy_text(event.kind, &event.text, event.start, |text| {

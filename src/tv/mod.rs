@@ -6,12 +6,16 @@ use jfc_core::api::{ImageKind, ImageOptions, UserData};
 use std::ops::Range;
 
 mod card;
+mod entry;
 mod home;
 mod library;
 mod list;
 mod menu;
 mod part;
 mod player;
+mod search;
+mod settings;
+mod sign_in;
 mod title;
 
 pub(super) use card::episode_number;
@@ -30,6 +34,10 @@ const RIGHT: f32 = 96.;
 /// The keys that arrive closer than this come from a key that is held.
 const HELD: Duration = Duration::from_millis(200);
 const TOAST: Duration = Duration::from_secs(6);
+/// Any error can be the reason, and the notice says which one it was.
+const NOT_LOADED: &str = "This could not be loaded";
+/// An OK that comes this soon after another one was meant for what was selected before.
+const SECOND_PRESS: Duration = Duration::from_millis(700);
 
 fn u(pixels: f32) -> Rems {
     rems(pixels / 32.)
@@ -48,6 +56,11 @@ enum Spot {
     /// The buttons on the page of a title, and below them the version and the tracks.
     Buttons,
     Tracks,
+    /// The field on the page to search.
+    Field,
+    /// The groups of the settings or the servers at the left side, and the lines at the right.
+    Groups,
+    Lines,
     /// Something above or below that the page does not draw itself, like the bar of the music that plays. The pointer
     /// selects there.
     Outside {
@@ -73,6 +86,13 @@ pub(super) struct Place {
     shown: Option<String>,
     /// The width of the page that `row` counts the rows of a long list for.
     width: f32,
+    /// The word whose results are in the rows.
+    results: Option<String>,
+    /// The open group of the settings, what is open in it, and the selected line with its name.
+    group: settings::Group,
+    opened: settings::Opened,
+    line: usize,
+    line_id: String,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -80,6 +100,20 @@ pub(super) enum Form {
     Rows,
     Grid,
     Title,
+    Search,
+    Settings,
+    SignIn,
+}
+
+/// What a field is for. The keyboard of the TV looks different then.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Typing {
+    Text,
+    Address,
+    /// No keyboard may show or learn it.
+    Secret,
+    /// The button that goes on starts a new line.
+    Lines,
 }
 
 #[derive(Default)]
@@ -134,6 +168,21 @@ pub(super) struct Tv {
     /// The letter that is shown in the middle while a key is held.
     letter: Option<(char, Task<()>)>,
     hero: home::Hero,
+    /// Waits until the field that has the keyboard loses it.
+    #[cfg(target_os = "android")]
+    typing: Option<Subscription>,
+    /// The fields of the settings that the desktop makes while it draws them.
+    fields: HashMap<&'static str, Entity<InputState>>,
+    /// When the user has chosen an action to give it another key.
+    bound_at: Option<Instant>,
+    /// When something was selected that the user has not gone to, because the line before is gone or a page or list has
+    /// opened. An OK that comes soon after that is not for it.
+    moved_at: Option<Instant>,
+    /// The other devices that can play, once the server has sent them.
+    devices: Option<Vec<serde_json::Value>>,
+    sign_in: sign_in::SignIn,
+    /// The rows of results that have all their titles.
+    whole: Vec<String>,
     toast: Option<(String, Task<()>)>,
 }
 
@@ -153,8 +202,15 @@ impl Tv {
         self.season = None;
         self.first.set(None);
         self.near = 0..0;
+        self.whole.clear();
         self.decoded.clear();
         self.art.get_mut().clear();
+    }
+
+    /// Whether an OK was meant for what was selected before. Any other key shows that the user knows the new selection.
+    fn is_late(&mut self, key: &str) -> bool {
+        self.moved_at = self.moved_at.filter(|at| key == "enter" && at.elapsed() < SECOND_PRESS);
+        self.moved_at.is_some()
     }
 
     /// How often the key was repeated while it was held.
@@ -184,6 +240,10 @@ impl Paint {
         self.ink.opacity(strength)
     }
 
+    fn error(&self) -> Hsla {
+        rgb(if self.paper.l > 0.6 { 0xb00020 } else { 0xffaaaa }).into()
+    }
+
     /// What lies over the page is a little lighter than the page.
     fn panel(&self) -> Hsla {
         Hsla {
@@ -205,6 +265,12 @@ fn calm(mut chosen: Div, paint: &Paint) -> Div {
         }
         _ => chosen,
     }
+}
+
+/// Some themes mark a title with a line at its left side. The text keeps away from it.
+fn marked(mut title: Div) -> Div {
+    let has_line = title.style().border_widths.left.is_some();
+    title.when(has_line, |d| d.pl(u(16.)))
 }
 
 /// Takes the background of a theme for a list or menu over the page. A theme may count on a blur behind it, which not
@@ -230,11 +296,16 @@ fn button(line: Div, paint: &Paint, is_selected: bool) -> Div {
 impl Desktop {
     /// The form of the page, if it has one for a TV.
     pub(super) fn tv_form(&self) -> Option<Form> {
-        if !is_tv() || self.client.is_none() {
+        if !is_tv() {
             return None;
+        }
+        if self.client.is_none() {
+            return Some(Form::SignIn);
         }
         match &self.page {
             Page::Home => Some(Form::Rows),
+            Page::Search(_) => Some(Form::Search),
+            Page::Settings | Page::Themes | Page::Plugins => Some(Form::Settings),
             Page::Library(_, _, options) if matches!(options.tab(), "Suggestions" | "Upcoming") => Some(Form::Rows),
             Page::Library(..) | Page::Favorites | Page::Playlists | Page::Extras(..) => Some(Form::Grid),
             Page::Details(_) => self.tv_opened().is_none_or(title::has_form).then_some(Form::Title),
@@ -244,14 +315,27 @@ impl Desktop {
 
     /// Selects what comes first on a page, if it was not open before.
     pub(super) fn tv_start_page(&mut self, was_open: bool) {
-        if self.tv_form() == Some(Form::Title) {
-            if !was_open {
-                self.tv.place.spot = Spot::Buttons;
-            }
-            self.tv_show_pieces();
+        let form = self.tv_form();
+        if form == Some(Form::SignIn) {
+            // The next account must not get what was typed for this one.
+            self.tv.fields.clear();
         } else {
+            self.tv.sign_in = Default::default();
+        }
+        match form {
+            Some(Form::Title) => {
+                if !was_open {
+                    self.tv.place.spot = Spot::Buttons;
+                }
+                self.tv_show_pieces();
+            }
+            Some(Form::Search) if !was_open => self.tv.place.spot = Spot::Field,
+            // The settings are not in the content of a page, so only the selection tells that they were open.
+            Some(Form::Settings) if !matches!(self.tv.place.spot, Spot::Groups | Spot::Lines) => {
+                self.tv_start_settings();
+            }
             // The page before has left the row somewhere else.
-            self.tv.chips.scroll_to_item(self.tv.place.chip.unwrap_or(0));
+            _ => self.tv.chips.scroll_to_item(self.tv.place.chip.unwrap_or(0)),
         }
         self.tv_fit_rows();
     }
@@ -316,12 +400,8 @@ impl Desktop {
         self.tv.place.spot == spot && !self.tv_is_covered()
     }
 
-    fn tv_is_covered(&self) -> bool {
-        self.watching()
-            || self.photos.is_some()
-            || self.reader.is_some()
-            || self.media_dialog.is_some()
-            || self.plugins.has_dialog()
+    pub(super) fn tv_is_covered(&self) -> bool {
+        self.watching() || self.photos.is_some() || self.reader.is_some() || self.media_dialog.is_some()
     }
 
     /// Selects something again, because a dialog covers what was selected.
@@ -329,6 +409,11 @@ impl Desktop {
         self.tv.is_new = true;
         self.tv.first.set(None);
         self.aim_at = None;
+    }
+
+    /// Whether the user has chosen an action only a moment ago.
+    pub(crate) fn tv_has_just_bound(&self) -> bool {
+        self.tv.bound_at.is_some_and(|at| at.elapsed() < SECOND_PRESS)
     }
 
     fn tv_is_deleting(&self) -> bool {
@@ -393,14 +478,16 @@ impl Desktop {
             return;
         }
         let rows = self.tv_shelves().len();
-        let is_title = self.tv_form() == Some(Form::Title);
+        let form = self.tv_form();
         let place = &mut self.tv.place;
         let is_above = place.spot == Spot::Outside { below: false };
         place.row = place.row.min(rows.saturating_sub(1));
-        place.spot = if is_title && (is_above || rows == 0) {
-            Spot::Buttons
-        } else {
-            Spot::Cards
+        place.spot = match form {
+            Some(Form::Title) if is_above || rows == 0 => Spot::Buttons,
+            Some(Form::Search) if is_above || rows == 0 => Spot::Field,
+            // A group without lines gets the selection back from them.
+            Some(Form::Settings) => Spot::Lines,
+            _ => Spot::Cards,
         };
     }
 
@@ -418,6 +505,8 @@ impl Desktop {
         match self.tv_form() {
             Some(Form::Rows) => !self.tv_shelves().is_empty(),
             Some(Form::Title) => self.tv_opened().is_some(),
+            // These have something to select at once.
+            Some(Form::Search | Form::Settings | Form::SignIn) => true,
             _ => self.content.rows.iter().any(|(_, items)| !items.is_empty()),
         }
     }
@@ -427,6 +516,10 @@ impl Desktop {
         if self.tv_plays() {
             return self.tv_player_key(key, window, cx);
         }
+        if self.client.is_none() {
+            let is_known = matches!(key, "up" | "down" | "left" | "right" | "enter" | "escape");
+            return is_known && self.tv_sign_in_key(key, window, cx);
+        }
         if key == "escape" && self.client.is_some() && !self.watching() && self.media_dialog.take().is_some() {
             return true;
         }
@@ -434,10 +527,7 @@ impl Desktop {
             // Nothing is selected yet, and the pointer can be on the button that deletes.
             return true;
         }
-        if self.client.is_none()
-            || self.tv_is_covered()
-            || !matches!(key, "up" | "down" | "left" | "right" | "enter" | "escape")
-        {
+        if self.tv_is_covered() || !matches!(key, "up" | "down" | "left" | "right" | "enter" | "escape") {
             return false;
         }
         if self.tv.list.is_some() {
@@ -448,7 +538,7 @@ impl Desktop {
             return self.tv_menu_key(key, window, cx);
         }
         if key == "escape" {
-            return self.tv_back(cx);
+            return self.tv_leaves_set() || self.tv_back(cx);
         }
         let Some(form) = self.tv_form() else {
             let is_at_edge = key == "left" && !self.has_next("left", window);
@@ -470,6 +560,8 @@ impl Desktop {
             Spot::Cards => self.tv_rows_key(key, window, cx),
             Spot::Chips if form != Form::Title => self.tv_chips_key(key, window, cx),
             Spot::Letters => self.tv_letters_key(key, window, cx),
+            Spot::Field => self.tv_field_key(key, window, cx),
+            Spot::Groups | Spot::Lines => self.tv_settings_key(key, window, cx),
             Spot::Buttons | Spot::Tracks | Spot::Chips => self.tv_title_key(key, window, cx),
         }
         true
@@ -514,13 +606,23 @@ impl Desktop {
     /// The page, if it has a form for a TV.
     pub(super) fn tv_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if is_tv() {
-            self.tv_follow_look(self.tv_paint());
+            let paint = self.tv_paint();
+            self.tv_follow_look(paint);
             self.tv.screen = self.tv_size(window);
+            // A field that has the keyboard is white, like everything that is selected.
+            let is_visible = (paint.accent.l - paint.fill.l).abs() > 0.3;
+            let caret = if is_visible { paint.accent } else { paint.on_fill };
+            if Theme::global(cx).caret != caret {
+                Theme::global_mut(cx).caret = caret;
+            }
         }
         let form = self.tv_form()?;
         self.tv_fit_rows();
         self.tv.wanted.get_mut().clear();
         let page = match (form, &self.page) {
+            (Form::SignIn, _) => self.tv_sign_in(window, cx),
+            (Form::Settings, _) => self.tv_settings(window, cx),
+            (Form::Search, _) => self.tv_search(window, cx),
             (_, Page::Home) => self.tv_home(window, cx),
             (Form::Title, _) => self.tv_title(window, cx),
             (form, _) => self.tv_library(form, window, cx),
@@ -636,8 +738,9 @@ impl Desktop {
             );
             parts.push(self.tv_menu(window, cx));
         }
+        self.tv_follow_dialog(cx);
         if self.tv.list.is_some() {
-            let lines = self.tv_keep_line();
+            let lines = self.tv_keep_line(cx);
             parts.push(
                 div()
                     .absolute()
@@ -688,5 +791,22 @@ impl Desktop {
             .justify_center()
             .child(self.styles.look(toast, "toastContainer > toast"))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Instant, SECOND_PRESS, Tv};
+
+    #[test]
+    fn an_ok_soon_after_the_selection_has_moved_does_nothing() {
+        let mut tv = Tv::default();
+        assert!(!tv.is_late("enter"));
+        tv.moved_at = Some(Instant::now());
+        assert!(tv.is_late("enter") && tv.is_late("enter"));
+        // Any other key works, and the next OK belongs to it.
+        assert!(!tv.is_late("down") && !tv.is_late("enter"));
+        tv.moved_at = Instant::now().checked_sub(SECOND_PRESS);
+        assert!(!tv.is_late("enter"));
     }
 }

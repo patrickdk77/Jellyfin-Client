@@ -155,15 +155,15 @@ impl Desktop {
         }
     }
 
-    fn tv_face(&self, entry: &Entry) -> AnyElement {
+    pub(super) fn tv_face(&self, name: &str, size: f32) -> AnyElement {
         let face = div()
-            .size(u(64.))
+            .size(u(size))
             .flex_none()
             .rounded_full()
             .overflow_hidden()
             .bg(rgb(0x3c5a78))
             .text_color(white())
-            .text_size(u(28.))
+            .text_size(u(size * 0.4375))
             .font_weight(FontWeight::SEMIBOLD)
             .flex()
             .items_center()
@@ -171,7 +171,7 @@ impl Desktop {
         match self.avatar.clone().and_then(|url| self.artwork(url)) {
             Some(image) => face.child(img(image).size_full().rounded_full().object_fit(ObjectFit::Cover)),
             None => {
-                let letter = entry.name.chars().next().unwrap_or('?');
+                let letter = name.chars().next().unwrap_or('?');
                 face.child(letter.to_uppercase().to_string())
             }
         }
@@ -222,7 +222,7 @@ impl Desktop {
                     cx.notify();
                 }),
             )
-            .child(div().ml(u(40.)).mb(u(44.)).child(self.tv_face(account)))
+            .child(div().ml(u(40.)).mb(u(44.)).child(self.tv_face(&account.name, 64.)))
             .child(
                 div()
                     .id("tv-rail")
@@ -327,7 +327,7 @@ impl Desktop {
                             .mb(u(29.))
                             .px(u(12.))
                             .gap(u(24.))
-                            .child(self.tv_face(account))
+                            .child(self.tv_face(&account.name, 64.))
                             .child(names),
                     )
                     .child(

@@ -735,6 +735,11 @@ fn library_types(kind: &str) -> Types {
     }
 }
 
+/// Whether the screensaver can show pictures from a library of this kind.
+pub(super) fn has_artwork(kind: &str) -> bool {
+    !library_types(kind).is_empty()
+}
+
 #[derive(Debug, PartialEq)]
 struct Source {
     library: Option<String>,
@@ -1151,54 +1156,6 @@ impl Desktop {
             |_, _, _, _| {},
         );
         Some(deferred(view.child(no_tooltip.absolute())).with_priority(usize::MAX))
-    }
-
-    pub(super) fn screensaver_settings(&self, panel: Div, cx: &Context<Self>) -> Div {
-        let settings = self.store.get();
-        let ratings = [
-            (0, "All ages (G, TV-G)"),
-            (7, "7 (TV-Y7)"),
-            (10, "10 (PG, TV-PG)"),
-            (13, "13 (PG-13)"),
-            (14, "14 (TV-14)"),
-            (17, "17 (R, TV-MA)"),
-            (18, "18 (NC-17, unrated)"),
-            (-1, "No limit"),
-        ];
-        let ratings = ratings.map(|(age, label)| (age, label.to_owned()));
-        let mut sources = vec![
-            (String::new(), "Same library".to_owned()),
-            ("all".into(), "All libraries".into()),
-        ];
-        let libraries = self
-            .home
-            .libraries
-            .iter()
-            .filter(|library| !library_types(&library.kind).is_empty());
-        sources.extend(libraries.map(|library| (library.id.clone(), library.name.clone())));
-        let source = sources.iter().find(|(id, _)| *id == settings.ui.screensaver_library);
-        let source = source.map(|(id, _)| id.clone()).unwrap_or_default();
-        panel
-            .child(
-                Self::media_selector(
-                    "Artwork from",
-                    sources,
-                    source,
-                    |app, library| app.store.update(|s| s.ui.screensaver_library.clone_from(&library)),
-                    cx,
-                )
-                .justify_between(),
-            )
-            .child(
-                Self::media_selector(
-                    "Highest age rating",
-                    ratings.to_vec(),
-                    settings.ui.screensaver_agerating_max,
-                    |app, age| app.store.update(|s| s.ui.screensaver_agerating_max = age),
-                    cx,
-                )
-                .justify_between(),
-            )
     }
 }
 

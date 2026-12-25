@@ -1,3 +1,4 @@
+use super::tv;
 use ::jni::{
     jni_sig, jni_str,
     objects::{Global, JObject, JValue},
@@ -7,7 +8,8 @@ use ::jni::{
 use android_activity::ndk::configuration::UiModeType;
 use android_activity::{AndroidApp, WindowManagerFlags};
 use gpui_kit::{
-    App, Application, Pixels, Size, Window, component::Theme, component::theme::ThemeToken, transparent_black,
+    App, Application, Pixels, Size, TextInputAction, Window, component::Theme, component::theme::ThemeToken,
+    transparent_black,
 };
 use gpui_mobile::android::{jni, window::set_logical_width};
 use jfc_core::mpv::Player;
@@ -60,6 +62,23 @@ pub(super) fn is_tv() -> bool {
             || jni::has_system_feature("amazon.hardware.fire_tv")
     });
     *IS_TV
+}
+
+/// What the user types with the keyboard of a TV. Its button that goes on arrives as the key "enter".
+pub(super) fn open_keyboard(typing: tv::Typing) {
+    use gpui_mobile::KeyboardType;
+    let (keyboard, action) = match typing {
+        tv::Typing::Address => (KeyboardType::URL, TextInputAction::Go),
+        tv::Typing::Lines => (KeyboardType::Default, TextInputAction::Enter),
+        tv::Typing::Text | tv::Typing::Secret => (KeyboardType::Default, TextInputAction::Go),
+    };
+    gpui_mobile::set_keyboard_input(keyboard, typing == tv::Typing::Secret, action);
+    gpui_mobile::show_keyboard_as_configured();
+}
+
+/// The next field gets the usual keyboard, unless it asks for another one.
+pub(super) fn forget_keyboard() {
+    gpui_mobile::set_keyboard_input(gpui_mobile::KeyboardType::Default, false, TextInputAction::Unspecified);
 }
 
 /// Whether the clock of the device shows 20:42 and not 8:42 PM.

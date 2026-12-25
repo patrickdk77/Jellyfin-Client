@@ -292,7 +292,8 @@ pub fn show_keyboard_with_type(keyboard_type: KeyboardType) {
 ///
 /// On iOS this configures the text input view; call it before the field takes
 /// focus (GPUI then opens the keyboard itself), or while the keyboard is up to
-/// change it in place. On other platforms this is a no-op.
+/// change it in place. On Android it is for the keyboards that open after it.
+/// On other platforms this is a no-op.
 pub fn set_keyboard_input(
     keyboard_type: KeyboardType,
     secure: bool,
@@ -309,7 +310,11 @@ pub fn set_keyboard_input(
             }
         }
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    {
+        android::jni::set_keyboard_input(keyboard_type, secure, action);
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         let _ = (keyboard_type, secure, action);
     }
@@ -318,8 +323,8 @@ pub fn set_keyboard_input(
 /// Show the soft keyboard with the traits last set by [`set_keyboard_input`],
 /// where [`show_keyboard`] resets them to the default.
 ///
-/// On iOS this makes the text input view first responder. On other platforms
-/// this is [`show_keyboard`].
+/// On iOS this makes the text input view first responder. On Android it opens the
+/// input method editor. On other platforms this is [`show_keyboard`].
 pub fn show_keyboard_as_configured() {
     #[cfg(target_os = "ios")]
     {
@@ -332,7 +337,9 @@ pub fn show_keyboard_as_configured() {
             }
         }
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    android::jni::show_configured_keyboard();
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     show_keyboard();
 }
 

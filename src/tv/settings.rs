@@ -1,0 +1,1122 @@
+use super::{
+    entry::{CUSTOM, Entry, INSET, What, shown},
+    list::{Line, with_own},
+    *,
+};
+use crate::browse::{HomeEdit, ProfileEdit};
+use jfc_core::themes::catalog;
+
+/// The groups at the left side.
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq)]
+pub(super) enum Group {
+    Profile,
+    Display,
+    Home,
+    #[default]
+    Playback,
+    Sound,
+    Subtitles,
+    Screensaver,
+    Themes,
+    Plugins,
+    Keys,
+    About,
+}
+
+impl Group {
+    pub(super) const ALL: [Self; 11] = [
+        Self::Profile,
+        Self::Display,
+        Self::Home,
+        Self::Playback,
+        Self::Sound,
+        Self::Subtitles,
+        Self::Screensaver,
+        Self::Themes,
+        Self::Plugins,
+        Self::Keys,
+        Self::About,
+    ];
+
+    fn look(self) -> (&'static str, IconName) {
+        match self {
+            Self::Profile => ("Profile", IconName::Users),
+            Self::Display => ("Display", IconName::Tv),
+            Self::Home => ("Home", IconName::House),
+            Self::Playback => ("Playback", IconName::Play),
+            Self::Sound => ("Sound", IconName::AudioLines),
+            Self::Subtitles => ("Subtitles", IconName::Captions),
+            Self::Screensaver => ("Screensaver", IconName::Moon),
+            Self::Themes => ("Themes", IconName::Palette),
+            Self::Plugins => ("Plugins", IconName::Puzzle),
+            Self::Keys => (keys::KEYS, IconName::SlidersHorizontal),
+            Self::About => ("About", IconName::Info),
+        }
+    }
+}
+
+/// What is open in a group instead of its own lines.
+#[derive(Clone, Debug, Default, Hash, PartialEq)]
+pub(super) enum Opened {
+    #[default]
+    Nothing,
+    Password,
+    Css,
+    /// The color with this name in the settings.
+    Color(&'static str),
+    Theme(String),
+    Plugin(String),
+}
+
+/// From the top of the screen to the first line.
+const TOP: f32 = 150.;
+/// Where the lines at the right start.
+const LINES: f32 = 668.;
+/// A page that is not as wide as this shows the groups or the lines.
+const NARROW: f32 = 1500.;
+const GROUP: f32 = 76.;
+/// The group on a TV that has this setting of the desktop, or `None` if the setting cannot do anything there.
+fn place(section: SettingsSection, title: Option<&str>, name: &str) -> Option<Group> {
+    Some(match (name, section) {
+        // They are for pages that look different on a TV, for more than one screen, and for Windows.
+        ("Movie and show layout" | "Cards per row" | "Latest shows" | "Episode layout" | "Quick play", _)
+        | ("Monitor for fullscreen" | "Match refresh rate in fullscreen", _) => return None,
+        ("Subtitles" | "Subtitle language" | "Remember subtitle track", _) => Group::Subtitles,
+        (_, SettingsSection::Playback) => match title {
+            Some("Subtitle style") => Group::Subtitles,
+            Some("Audio") => Group::Sound,
+            _ => Group::Playback,
+        },
+        (_, SettingsSection::Display) if title.is_none() => Group::Screensaver,
+        (_, SettingsSection::Home) => Group::Home,
+        _ => Group::Display,
+    })
+}
+
+/// The numbers that a plugin allows, with the one that is set. If there are too many, only the ones that people use.
+fn numbers(min: f64, max: f64, step: f64, current: f64) -> Vec<f64> {
+    const MOST: usize = 30;
+    const USUAL: [u32; 34] = [
+        1, 2, 3, 4, 5, 10, 15, 20, 25, 30, 40, 45, 50, 60, 75, 90, 100, 120, 150, 180, 200, 240, 300, 360, 400, 480,
+        500, 600, 750, 1000, 1500, 2000, 5000, 10000,
+    ];
+    let round = |n: f64| (n * 1e6).round() / 1e6;
+    let count = ((max - min) / step).floor() as usize;
+    let mut list: Vec<_> = if count <= MOST {
+        (0..=count).map(|n| round(min + step * n as f64)).collect()
+    } else {
+        USUAL.map(f64::from).into()
+    };
+    list.extend([min, max, current]);
+    list.retain(|n| (min..=max).contains(n) || *n == current);
+    list.sort_by(f64::total_cmp);
+    list.dedup();
+    list
+}
+
+/// The colors that a remote can choose without typing.
+const COLORS: [(&str, u32); 16] = [
+    ("White", 0xffffff),
+    ("Light gray", 0xc8c8c8),
+    ("Gray", 0x808080),
+    ("Dark gray", 0x202020),
+    ("Black", 0x000000),
+    ("Red", 0xe53935),
+    ("Orange", 0xfb8c00),
+    ("Yellow", 0xfdd835),
+    ("Green", 0x43a047),
+    ("Teal", 0x00897b),
+    ("Light blue", 0x00a4dc),
+    ("Blue", 0x1e60d5),
+    ("Dark blue", 0x101a30),
+    ("Purple", 0x8e24aa),
+    ("Pink", 0xd81b60),
+    ("Brown", 0x6d4c41),
+];
+
+fn color_name(color: Rgba) -> String {
+    let known = COLORS.iter().find(|(_, known)| rgb(*known) == color);
+    known.map_or_else(
+        || {
+            let channels = [color.r, color.g, color.b, color.a].map(|channel| (channel * 255.).round() as u8);
+            let [r, g, b, a] = channels;
+            let opacity = if a == 255 { String::new() } else { format!("{a:02X}") };
+            format!("#{r:02X}{g:02X}{b:02X}{opacity}")
+        },
+        |(name, _)| (*name).to_owned(),
+    )
+}
+
+/// A line that changes something and leaves the list open.
+fn change_line(name: &str, is_checked: bool, edit: &ProfileEdit) -> Line {
+    let edit = edit.clone();
+    Line {
+        is_checked,
+        ..Line::new(name, move |app, _, cx| app.sync_home(Some(edit.clone()), cx))
+    }
+}
+
+/// Both lines are always there. Otherwise a second press would do the opposite when the first one has reached the end.
+fn move_lines(before: &Option<ProfileEdit>, after: &Option<ProfileEdit>) -> [Line; 2] {
+    let line = |name, edit: &Option<ProfileEdit>, end: &'static str| match edit {
+        Some(edit) => change_line(name, false, edit),
+        None => Line {
+            value: end.into(),
+            ..Line::new(name, |_, _, _| {})
+        },
+    };
+    let up = line("Move up", before, "It is the first");
+    let up = Line { is_apart: true, ..up };
+    [up, line("Move down", after, "It is the last")]
+}
+
+fn color_choices(key: &'static str, current: Option<Rgba>) -> Vec<Line> {
+    let line = |name: &str, color: Option<Rgba>| {
+        Line::choice(name, color == current, move |app, _, _| {
+            app.styles.set_color(key, color)
+        })
+    };
+    let known = COLORS.iter().any(|(_, known)| Some(rgb(*known)) == current);
+    let own = current
+        .filter(|_| !known)
+        .map(|color| line(&color_name(color), Some(color)));
+    let mut lines = vec![line("Color of the theme", None)];
+    lines.extend(own);
+    lines.extend(COLORS.iter().map(|(name, color)| line(name, Some(rgb(*color)))));
+    lines.push(Line {
+        is_apart: true,
+        ..Line::new("Type a color", move |app, window, cx| {
+            app.tv.list = None;
+            app.tv_open_set(Opened::Color(key), window, cx);
+        })
+    });
+    lines
+}
+
+impl Desktop {
+    /// The group that a page starts with, and whether the user has asked for just this one.
+    fn tv_first_group(&self) -> (Group, bool) {
+        match (&self.page, self.section) {
+            (Page::Themes, _) => (Group::Themes, true),
+            (Page::Plugins, _) => (Group::Plugins, true),
+            (_, SettingsSection::Profile) => (Group::Profile, true),
+            (_, SettingsSection::Details) => (Group::Display, true),
+            _ => (Group::Playback, false),
+        }
+    }
+
+    pub(super) fn tv_start_settings(&mut self) {
+        let (group, is_named) = self.tv_first_group();
+        self.tv.place.group = group;
+        self.tv.place.spot = if is_named { Spot::Lines } else { Spot::Groups };
+        self.tv.place.line = 0;
+        self.tv.place.line_id.clear();
+    }
+
+    /// Makes the fields of the open group. A field belongs to a window, and the lines are made without one.
+    fn tv_make_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const FIELDS: [(&str, bool); 5] = [
+            ("code", false),
+            ("password", true),
+            ("new password", true),
+            ("same password", true),
+            ("color", false),
+        ];
+        if self.tv.fields.is_empty() {
+            let field = |(name, is_secret): (&'static str, bool)| {
+                (name, cx.new(|cx| InputState::new(window, cx).masked(is_secret)))
+            };
+            self.tv.fields = FIELDS.map(field).into();
+        }
+        if let Opened::Plugin(id) = self.tv.place.opened.clone() {
+            self.plugins.make_fields(&id, window, cx);
+        }
+    }
+
+    /// The lines at the right side.
+    pub(super) fn tv_settings_lines(&self, cx: &App) -> Vec<Entry> {
+        match &self.tv.place.opened {
+            Opened::Nothing => {}
+            Opened::Password => return self.tv_password_lines(),
+            Opened::Css => return self.tv_css_lines(),
+            Opened::Color(key) => return self.tv_color_lines(key),
+            Opened::Theme(id) => return self.tv_theme_lines(id),
+            Opened::Plugin(id) => return self.tv_plugin_lines(id),
+        }
+        let group = self.tv.place.group;
+        let mut lines = match group {
+            Group::Profile => self.tv_profile_lines(cx),
+            Group::Display => vec![
+                Entry::field("Device name", &self.device_name, |_, _, _| {})
+                    .value(jfc_core::api::COMPUTER_NAME.as_str())
+                    .about("The server and your other devices show this name."),
+            ],
+            Group::Home => self.tv_home_lines(),
+            Group::Themes => self.tv_themes_lines(),
+            Group::Plugins => self.tv_plugins_lines(),
+            Group::Keys => self.tv_keys_lines(),
+            Group::About => self.tv_facts_about_app(),
+            _ => Vec::new(),
+        };
+        lines.extend(self.tv_shared_lines(group));
+        lines
+    }
+
+    /// The settings that the desktop has, too.
+    fn tv_shared_lines(&self, group: Group) -> Vec<Entry> {
+        use SettingsSection::*;
+        let mut lines: Vec<Entry> = Vec::new();
+        let sections: &[_] = match group {
+            Group::Display => &[Details, Media, Display],
+            Group::Screensaver => &[Display],
+            Group::Playback | Group::Sound | Group::Subtitles => &[Playback],
+            Group::Home => &[SettingsSection::Home],
+            _ => &[],
+        };
+        for &section in sections {
+            for shared in self.settings_of(section, Vec::new()) {
+                let settings = shared.settings.into_iter().filter(|setting| {
+                    // Nobody can put this file on a TV, but it may have been turned on before.
+                    let is_useful = setting.name != "Use mpv.conf" || setting.value.as_deref() == Some("On");
+                    is_useful && place(section, shared.title, setting.name) == Some(group)
+                });
+                let mut settings = settings.peekable();
+                if settings.peek().is_some() && group != Group::Sound {
+                    lines.extend(shared.title.map(Entry::title));
+                }
+                lines.extend(settings.map(Entry::from));
+            }
+            if (section, group) == (Media, Group::Display) {
+                lines.extend(self.tv_episode_lines());
+            }
+        }
+        lines
+    }
+
+    fn tv_episode_lines(&self) -> Vec<Entry> {
+        let info = Entry::list("Episode metadata", |app| {
+            let hidden = app.store.get().ui.hidden_episode_info.clone();
+            // A TV has no page for the links.
+            let shown = ui::EPISODE_INFO.into_iter().filter(|name| *name != "Provider links");
+            let line = |name: &'static str| {
+                let is_shown = !hidden.iter().any(|hidden| hidden == name);
+                Line {
+                    is_checked: is_shown,
+                    ..Line::new(name, move |app, _, _| app.show_info(name, !is_shown))
+                }
+            };
+            shown.map(line).collect()
+        });
+        let format = self.store.get().ui.episode_format.clone();
+        let preset = browse::EPISODE_PRESETS.iter().position(|(_, lines)| match &format {
+            Some(own) => own == lines,
+            None => *lines == browse::EPISODE_PRESETS[0].1,
+        });
+        let presets = Entry::list("Episode format", move |_| {
+            let line = |(n, (name, _)): (usize, &(&str, _))| {
+                Line::choice(name, preset == Some(n), move |app, window, cx| {
+                    app.set_episode_lines(n, window, cx);
+                })
+            };
+            with_own(browse::EPISODE_PRESETS.iter().enumerate().map(line).collect(), CUSTOM)
+        });
+        let words = "You can use {series}, {title}, {season}, {episode}, {season:02} and {episode:02}.";
+        let field = |name, n: usize| Entry::field(name, &self.episode_lines[n], |_, _, _| {}).about(words);
+        let hidden = self.store.get().ui.hidden_episode_info.len();
+        vec![
+            info.about("What stands on the page of an episode.")
+                .value(if hidden == 0 { "All" } else { "Some" }),
+            presets
+                .about("The two lines below the card of an episode.")
+                .value(preset.map_or(CUSTOM, |n| browse::EPISODE_PRESETS[n].0)),
+            field("First line of an episode", 0),
+            field("Second line of an episode", 1),
+        ]
+    }
+
+    fn tv_profile_lines(&self, cx: &App) -> Vec<Entry> {
+        let mut lines = vec![Entry::new("", What::Face), Entry::title("Sign in another device")];
+        if let Some(code) = self.tv.fields.get("code") {
+            let approve = |app: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if let Some(code) = app.tv.fields.get("code").cloned() {
+                    app.approve_device(&code, window, cx);
+                }
+            };
+            let about = "Enter the code that Quick Connect shows on your own device, never one that you were sent.";
+            lines.push(Entry::field("Quick Connect code", code, approve).about(about));
+            if !code.read(cx).value().is_empty() {
+                lines.push(Entry::press("Approve device", approve));
+            }
+        }
+        lines.extend([
+            Entry::title("This account"),
+            Entry::press("Change password", |app, window, cx| {
+                app.tv_open_set(Opened::Password, window, cx);
+            }),
+        ]);
+        lines
+    }
+
+    fn tv_password_lines(&self) -> Vec<Entry> {
+        const FIELDS: [&str; 3] = ["password", "new password", "same password"];
+        let names = ["Current password", "New password", "New password again"];
+        let change = |app: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let fields = FIELDS.map(|name| app.tv.fields[name].clone());
+            app.change_password(&fields, window, cx);
+        };
+        let field = |n: usize| {
+            let next = names.get(n + 1).copied().unwrap_or("Update password");
+            let done = move |app: &mut Self, _: &mut Window, _: &mut Context<Self>| app.tv_select_set(next);
+            Entry::secret(names[n], &self.tv.fields[FIELDS[n]], done)
+        };
+        let button = if self.saving_profile { "Saving..." } else { "" };
+        let mut lines: Vec<_> = (0..names.len()).map(field).collect();
+        lines.push(Entry::press("Update password", change).value(button));
+        lines
+    }
+
+    fn tv_home_lines(&self) -> Vec<Entry> {
+        let sections = &self.store.get().ui.home_sections;
+        // The menu at the left has the libraries, so Home does not show them again.
+        let all = browse::HOME_SECTIONS.into_iter().filter(|(key, _)| *key != "views");
+        let place = |key: &str| sections.iter().position(|shown| shown == key);
+        let mut all: Vec<_> = all.collect();
+        all.sort_by_key(|(key, _)| place(key).unwrap_or(sections.len()));
+        let order: Vec<_> = all
+            .iter()
+            .map(|(key, _)| *key)
+            .filter(|key| place(key).is_some())
+            .collect();
+        let mut lines = vec![Entry::title("Rows on Home")];
+        lines.extend(all.into_iter().map(|(key, name)| {
+            let at = order.iter().position(|other| *other == key);
+            let swap =
+                |other: Option<&&'static str>| other.map(|other| ProfileEdit::Section(HomeEdit::Swap(key, other)));
+            let before = swap(at.and_then(|at| order.get(at.checked_sub(1)?)));
+            let after = swap(at.and_then(|at| order.get(at + 1)));
+            let shown = if at.is_some() { HomeEdit::Hide } else { HomeEdit::Show };
+            let shown = ProfileEdit::Section(shown(key));
+            let list = Entry::list(name, move |_| {
+                let mut lines = vec![change_line("Show on Home", at.is_some(), &shown)];
+                if at.is_some() {
+                    lines.extend(move_lines(&before, &after));
+                }
+                lines
+            });
+            list.about("Shows, hides or moves this row.")
+                .value(if at.is_some() { "On" } else { "Off" })
+        }));
+        if self.home.libraries.is_empty() {
+            return lines;
+        }
+        lines.push(Entry::title("Libraries"));
+        let libraries = &self.home.libraries;
+        lines.extend(libraries.iter().enumerate().map(|(n, library)| {
+            let swap = |other: Option<&browse::Library>| {
+                other.map(|other| ProfileEdit::SwapLibraries(library.id.clone(), other.id.clone()))
+            };
+            let before = swap(n.checked_sub(1).and_then(|n| libraries.get(n)));
+            let after = swap(libraries.get(n + 1));
+            let (is_shown, latest) = (library.my_media, library.latest);
+            let id = library.id.clone();
+            let list = Entry::list(&library.name, move |_| {
+                let mut lines = vec![change_line(
+                    "In the menu",
+                    is_shown,
+                    &ProfileEdit::MyMedia(id.clone(), !is_shown),
+                )];
+                if let Some(latest) = latest.filter(|_| is_shown) {
+                    let edit = ProfileEdit::Latest(id.clone(), !latest);
+                    lines.push(change_line("Recently added on Home", latest, &edit));
+                }
+                lines.extend(move_lines(&before, &after));
+                lines
+            });
+            Entry {
+                id: library.id.clone(),
+                ..list
+                    .about("Shows, hides or moves this library in the menu, and its new titles on Home.")
+                    .value(match (is_shown, latest) {
+                        (false, _) => "Hidden",
+                        (true, Some(true)) => "Menu and Home",
+                        _ => "Menu",
+                    })
+            }
+        }));
+        let hide = self.home.hide_watched;
+        let edit = move |app: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            app.sync_home(Some(ProfileEdit::HideWatched(!hide)), cx);
+        };
+        lines.push(Entry::switch("Hide watched items in Latest", hide, edit).about("For the rows with what is new."));
+        lines
+    }
+
+    fn tv_themes_lines(&self) -> Vec<Entry> {
+        let settings = self.store.get();
+        let mut lines = self.tv_theme_notes();
+        lines.push(Entry::title("Appearance"));
+        let scale = settings.ui.scale.clamp(75, 200);
+        let sizes = Entry::list("Interface scale", move |_| {
+            let sizes = [75, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200];
+            let own = Some(scale).filter(|own| !sizes.contains(own));
+            let mut sizes: Vec<_> = sizes.into_iter().chain(own).collect();
+            sizes.sort_unstable();
+            let line = |size: u16| {
+                Line::choice(&format!("{size}%"), size == scale, move |app, _, cx| {
+                    app.change_scale(size as i16 - scale as i16, cx);
+                })
+            };
+            sizes.into_iter().map(line).collect()
+        });
+        let about = "The size of everything in the app. 100% is made for a TV.";
+        lines.push(sizes.about(about).value(format!("{scale}%")));
+        // The header has a color of its own, but a TV shows no header.
+        for (key, name) in [("background", "Background"), ("accent", "Accent"), ("text", "Text")] {
+            let color = self.styles.custom_color(key);
+            let list = Entry::list(name, move |_| color_choices(key, color));
+            let about = format!("The colors belong to the theme {}.", self.styles.active_name());
+            lines.push(list.about(about).value(color.map_or("Theme".to_owned(), color_name)));
+        }
+        lines.push(
+            Entry::press("QuickCSS", |app, window, cx| app.tv_open_set(Opened::Css, window, cx))
+                .about("Your own rules, on top of the theme."),
+        );
+        lines.push(Entry::title("Catalog"));
+        let enabled = &settings.themes.enabled;
+        let themes = catalog::themes().iter();
+        let themes = themes.filter(|theme| !theme.variants.is_empty() || !theme.addons.is_empty());
+        lines.extend(themes.map(|theme| {
+            let on = enabled.iter().filter_map(|source| catalog::find(source));
+            let on = on
+                .filter(|(other, _)| other.id == theme.id)
+                .map(|(_, variant)| variant.name.as_str());
+            let on = on.collect::<Vec<_>>().join(", ");
+            let id = theme.id.clone();
+            let open = Entry::press(&theme.name, move |app, window, cx| {
+                app.tv_open_set(Opened::Theme(id.clone()), window, cx);
+            });
+            open.about(format!("By {}", theme.author)).value(on)
+        }));
+        if !self.styles.local().is_empty() {
+            lines.push(Entry::title("Local themes"));
+            lines.extend(self.styles.local().iter().map(|theme| {
+                let source = theme.source.clone();
+                let choose =
+                    move |app: &mut Self, _: &mut Window, _: &mut Context<Self>| app.styles.choose(None, &source);
+                Entry::switch(&theme.name, enabled.contains(&theme.source), choose)
+            }));
+        }
+        lines
+    }
+
+    fn tv_theme_notes(&self) -> Vec<Entry> {
+        let problems = self.styles.problems();
+        problems.iter().map(|problem| Entry::note(problem, true)).collect()
+    }
+
+    fn tv_theme_lines(&self, id: &str) -> Vec<Entry> {
+        let Some(theme) = catalog::themes().iter().find(|theme| theme.id == id) else {
+            return Vec::new();
+        };
+        let enabled = &self.store.get().themes.enabled;
+        let mut lines = Vec::new();
+        if !theme.previews.is_empty() {
+            lines.push(Entry::new("", What::Picture));
+        }
+        lines.push(Entry::note(&format!("By {}", theme.author), false));
+        lines.extend(self.tv_theme_notes());
+        for (title, choices) in [("Variants", &theme.variants), ("Add-ons", &theme.addons)] {
+            if choices.is_empty() {
+                continue;
+            }
+            lines.push(Entry::title(title));
+            let is_variant = title == "Variants";
+            lines.extend(choices.iter().map(|choice| {
+                let source = theme.source(choice);
+                let is_on = enabled.contains(&source);
+                let id = source.clone();
+                let choose = move |app: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                    app.styles.choose(is_variant.then_some(theme), &source);
+                };
+                Entry {
+                    id,
+                    ..Entry::switch(&choice.name, is_on, choose)
+                }
+            }));
+        }
+        lines.push(Entry::title("Files"));
+        let again = Entry::press("Load the themes again", |app, _, cx| app.styles.refresh(cx));
+        let state = if self.styles.is_loading() { "Loading..." } else { "" };
+        lines.push(again.about("Asks the Internet for new versions.").value(state));
+        lines
+    }
+
+    fn tv_css_lines(&self) -> Vec<Entry> {
+        let mut lines = vec![
+            Entry::new("QuickCSS", What::Editor),
+            Entry::press("Apply", |app, _, cx| app.styles.apply_css(cx)),
+        ];
+        lines.extend(self.tv_theme_notes());
+        lines
+    }
+
+    fn tv_color_lines(&self, key: &'static str) -> Vec<Entry> {
+        let set = move |app: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            let text = app.tv.fields["color"]
+                .read(cx)
+                .value()
+                .trim()
+                .trim_start_matches('#')
+                .to_owned();
+            match Rgba::try_from(format!("#{text}").as_str()) {
+                Ok(color) => {
+                    app.styles.set_color(key, Some(color));
+                    app.tv_close_set();
+                }
+                Err(_) => app.notice = format!("\"{text}\" is not a color. White is FFFFFF."),
+            }
+        };
+        let about = "Six letters and digits, two each for red, green and blue. Two more are the opacity.";
+        vec![
+            Entry::field("Color", &self.tv.fields["color"], set)
+                .value("00A4DC")
+                .about(about),
+            Entry::press("Use this color", set),
+        ]
+    }
+
+    fn tv_plugins_lines(&self) -> Vec<Entry> {
+        let mut lines: Vec<_> = self
+            .plugins
+            .errors()
+            .iter()
+            .map(|error| Entry::note(error, true))
+            .collect();
+        lines.extend(self.plugins.installed().iter().map(|plugin| {
+            let id = plugin.manifest.id.clone();
+            let open = Opened::Plugin(id.clone());
+            let line = Entry::press(&plugin.manifest.name, move |app, window, cx| {
+                app.tv_open_set(open.clone(), window, cx);
+            });
+            Entry {
+                id,
+                ..line
+                    .about(plugin.manifest.description.clone())
+                    .value(if plugin.enabled { "On" } else { "Off" })
+            }
+        }));
+        lines
+    }
+
+    fn tv_plugin_lines(&self, id: &str) -> Vec<Entry> {
+        let Some(plugin) = self.plugins.installed().iter().find(|plugin| plugin.manifest.id == id) else {
+            return Vec::new();
+        };
+        let (manifest, is_on) = (&plugin.manifest, plugin.enabled);
+        let enable = {
+            let id = id.to_owned();
+            move |app: &mut Self, _: &mut Window, _: &mut Context<Self>| app.enable_plugin(&id, !is_on)
+        };
+        let mut lines = vec![Entry::note(&manifest.description, false)];
+        let allowed = manifest.permissions.iter().cloned().map(String::from);
+        let allowed = allowed.collect::<Vec<_>>().join(", ");
+        if !allowed.is_empty() {
+            lines.push(Entry::fact("Uses", allowed));
+        }
+        lines.push(Entry::switch("Turned on", is_on, enable));
+        if !manifest.settings.is_empty() {
+            lines.push(Entry::title("Settings"));
+        }
+        let values = self.plugins.engine.settings(id).unwrap_or_default();
+        lines.extend(manifest.settings.iter().map(|setting| {
+            let value = values.get(&setting.key).unwrap_or(&setting.default);
+            let line = self.tv_plugin_line(id, setting, value);
+            Entry {
+                id: setting.key.clone(),
+                ..line.about(setting.description.clone())
+            }
+        }));
+        lines
+    }
+
+    fn tv_plugin_line(&self, id: &str, setting: &jfc_plugins::Setting, value: &serde_json::Value) -> Entry {
+        use jfc_plugins::SettingKind;
+        use serde_json::json;
+        let name = setting.label.trim_end_matches(" (stored locally in plain text)");
+        let text = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+        let place = (id.to_owned(), setting.key.clone());
+        let set = move |app: &mut Self, value: serde_json::Value| {
+            if let Err(e) = app.plugins.engine.set_setting(&place.0, &place.1, value) {
+                app.notice = e.to_string();
+            }
+        };
+        let list = |choices: Vec<(String, serde_json::Value)>, shown: String| {
+            let (set, now, own) = (set.clone(), value.clone(), shown.clone());
+            let lines = move |_: &Self| {
+                let line = |(name, value): &(String, serde_json::Value)| {
+                    let (set, chosen) = (set.clone(), value.clone());
+                    let is_set = *value == now || (value.is_number() && value.as_f64() == now.as_f64());
+                    Line::choice(name, is_set, move |app, _, _| set(app, chosen.clone()))
+                };
+                with_own(choices.iter().map(line).collect(), &own)
+            };
+            Entry::list(name, lines).value(shown)
+        };
+        match setting.kind {
+            SettingKind::Boolean => {
+                let is_on = value.as_bool().unwrap_or(false);
+                let set = set.clone();
+                Entry::switch(name, is_on, move |app, _, _| set(app, json!(!is_on)))
+            }
+            SettingKind::Select => {
+                let choices = setting.options.iter();
+                let choices: Vec<_> = choices
+                    .map(|choice| (choice.label.clone(), json!(choice.value)))
+                    .collect();
+                let shown = choices.iter().find(|(_, choice)| choice == value);
+                let shown = shown.map_or(text, |(name, _)| name.clone());
+                list(choices, shown)
+            }
+            SettingKind::Color => {
+                let choices = COLORS.map(|(name, color)| (name.to_owned(), json!(format!("#{color:06x}"))));
+                let shown = choices.iter().find(|(_, choice)| choice == value);
+                let shown = shown.map_or(text, |(name, _)| name.clone());
+                list(choices.into(), shown)
+            }
+            SettingKind::Number => {
+                let current = value.as_f64().unwrap_or_default();
+                let step = setting.step.filter(|step| *step > 0.).unwrap_or(1.);
+                let min = setting.min.unwrap_or(current - 10. * step);
+                let max = setting.max.unwrap_or(current + 10. * step);
+                let choices = numbers(min, max.max(min), step, current).into_iter();
+                list(
+                    choices.map(|n| (n.to_string(), json!(n))).collect(),
+                    current.to_string(),
+                )
+            }
+            SettingKind::Text | SettingKind::Secret => match self.plugins.input(id, &setting.key) {
+                Some(field) if setting.kind == SettingKind::Secret => Entry::secret(name, field, |_, _, _| {}),
+                Some(field) => Entry::field(name, field, |_, _, _| {}),
+                None => Entry::fact(name, String::new()),
+            },
+            SettingKind::List => {
+                let items = value.as_array().into_iter().flatten().filter_map(|item| item.as_str());
+                Entry::fact(name, items.collect::<Vec<_>>().join(", "))
+            }
+        }
+    }
+
+    fn tv_keys_lines(&self) -> Vec<Entry> {
+        let keys = &self.store.get().ui.keys;
+        let mut lines = vec![];
+        lines.extend(keys::ACTIONS.iter().map(|(name, _)| {
+            let shown = if self.binding == Some(*name) {
+                "Press a button to add or remove it".to_owned()
+            } else {
+                keys::shown(keys, name)
+            };
+            let bind = |app: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                app.binding = Some(*name);
+                app.tv.bound_at = Some(Instant::now());
+            };
+            let about = "Press OK and then the button of your remote or gamepad.";
+            Entry::press(name, bind).about(about).value(shown)
+        }));
+        if !keys.is_empty() {
+            let ask = |app: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                app.tv_open_list(Kind::Ask(list::Question::Keys), cx);
+            };
+            lines.push(Entry::press("Reset keys", ask).about("Every button does again what it did at first."));
+        }
+        lines
+    }
+
+    fn tv_facts_about_app(&self) -> Vec<Entry> {
+        let settings = self.store.get();
+        let mut lines = vec![Entry::fact("Kasafin", env!("CARGO_PKG_VERSION").into())];
+        if let Some(server) = settings.active() {
+            lines.push(Entry::fact("Server", server.name.clone()));
+            lines.push(Entry::fact("Address", server.address.clone()));
+            lines.push(Entry::fact("Account", server.user_name.clone()));
+        }
+        lines
+    }
+
+    /// Opens other lines instead of those of the group. What was typed there before is gone.
+    fn tv_open_set(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
+        for field in self.tv.fields.values() {
+            field.update(cx, |field, cx| field.set_value("", window, cx));
+        }
+        self.tv.place.opened = opened;
+        self.tv.place.line = 0;
+        self.tv.place.line_id.clear();
+    }
+
+    /// Goes back to the lines of the group, to the one that has opened these.
+    fn tv_close_set(&mut self) -> bool {
+        let opened = std::mem::take(&mut self.tv.place.opened);
+        let from = match opened {
+            Opened::Nothing => return false,
+            Opened::Password => "Change password".to_owned(),
+            Opened::Css => "QuickCSS".to_owned(),
+            Opened::Color("background") => "Background".to_owned(),
+            Opened::Color("accent") => "Accent".to_owned(),
+            Opened::Color(_) => "Text".to_owned(),
+            Opened::Theme(id) => {
+                let theme = catalog::themes().iter().find(|theme| theme.id == id);
+                theme.map(|theme| theme.name.clone()).unwrap_or_default()
+            }
+            Opened::Plugin(id) => id,
+        };
+        self.tv.place.line_id = from;
+        true
+    }
+
+    /// The lines of the selected entry, and its name.
+    pub(super) fn tv_choice(&self, cx: &App) -> Option<(String, Vec<Line>)> {
+        let lines = self.tv_settings_lines(cx);
+        let at = find(&lines, self.tv.place.line, |line| line.id == self.tv.place.line_id)?;
+        match &lines[at].what {
+            What::List(choices) => Some((lines[at].name.clone(), choices(self))),
+            _ => None,
+        }
+    }
+
+    pub(super) fn tv_settings_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tv.place.spot == Spot::Groups && matches!(key, "up" | "down" | "left") {
+            let group = Group::ALL.iter().position(|group| *group == self.tv.place.group);
+            return match (key, group.unwrap_or(0)) {
+                ("left", _) => self.tv_open_menu(),
+                ("up", 0) => self.tv_leave(false, window, cx),
+                ("up", group) => self.tv_select_group(group - 1, cx),
+                (_, group) if group + 1 == Group::ALL.len() => self.tv_leave(true, window, cx),
+                (_, group) => self.tv_select_group(group + 1, cx),
+            };
+        }
+        self.tv_make_fields(window, cx);
+        let lines = self.tv_settings_lines(cx);
+        self.tv_keep_set(&lines);
+        if self.tv.is_late(key) {
+            return;
+        }
+        let at = self.tv.place.line;
+        if self.tv.place.spot == Spot::Groups {
+            if lines.iter().any(Entry::can_select) {
+                self.tv.place.spot = Spot::Lines;
+            }
+            return;
+        }
+        let next = match key {
+            "up" => (0..at).rev().find(|n| lines[*n].can_select()),
+            "down" => (at + 1..lines.len()).find(|n| lines[*n].can_select()),
+            "left" => {
+                if !self.tv_close_set() {
+                    self.tv.place.spot = Spot::Groups;
+                }
+                return;
+            }
+            "enter" => return self.tv_press_set(&lines[at], window, cx),
+            _ => return,
+        };
+        match next {
+            Some(next) => {
+                self.tv.place.line = next;
+                self.tv.place.line_id.clone_from(&lines[next].id);
+            }
+            None => self.tv_leave(key == "down", window, cx),
+        }
+    }
+
+    /// Back leaves what is open in a group first.
+    pub(super) fn tv_leaves_set(&mut self) -> bool {
+        self.tv_form() == Some(Form::Settings) && self.tv_close_set()
+    }
+
+    fn tv_select_group(&mut self, group: usize, cx: &mut Context<Self>) {
+        let place = &mut self.tv.place;
+        place.group = Group::ALL[group];
+        place.opened = Opened::Nothing;
+        place.line = 0;
+        place.line_id.clear();
+        if place.group == Group::Sound && self.audio_devices.is_empty() {
+            self.load_audio_devices(cx);
+        }
+    }
+
+    pub(super) fn tv_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.tv_make_fields(window, cx);
+        let lines = self.tv_settings_lines(cx);
+        self.tv_keep_set(&lines);
+        let picture = match &self.tv.place.opened {
+            Opened::Theme(id) => catalog::themes().iter().find(|theme| theme.id == *id),
+            _ => None,
+        };
+        let picture = picture.and_then(|theme| self.styles.preview(theme, cx));
+        let end = self.tv_end(window, cx);
+        let (screen, bottom) = self.tv.screen;
+        let place = &self.tv.place;
+        let group = place.group;
+        let title = |text: String, left: f32, width: f32| {
+            let title = div()
+                .absolute()
+                .left(u(left))
+                .top(u(48.))
+                .w(u(width))
+                .truncate()
+                .text_size(u(48.))
+                .line_height(u(66.))
+                .font_weight(FontWeight::BOLD)
+                .child(text);
+            self.styles
+                .look(title, "skinHeader > headerTop > headerLeft > <h3 pageTitle")
+        };
+        let name = match &place.opened {
+            Opened::Nothing => group.look().0.to_owned(),
+            Opened::Password => "Change password".into(),
+            Opened::Css => "QuickCSS".into(),
+            Opened::Color("background") => "Color of the background".into(),
+            Opened::Color("accent") => "Accent color".into(),
+            Opened::Color(_) => "Color of the text".into(),
+            Opened::Theme(id) => {
+                let theme = catalog::themes().iter().find(|theme| theme.id == *id);
+                theme.map(|theme| theme.name.clone()).unwrap_or_default()
+            }
+            Opened::Plugin(id) => {
+                let plugin = self.plugins.installed().iter().find(|plugin| plugin.manifest.id == *id);
+                plugin.map(|plugin| plugin.manifest.name.clone()).unwrap_or_default()
+            }
+        };
+        let at = Group::ALL.iter().position(|other| *other == group).unwrap_or(0);
+        let height = bottom - TOP - 54.;
+        let groups = shown(&[GROUP; Group::ALL.len()], at, height);
+        let is_here = self.tv_selects(Spot::Groups);
+        let groups: Vec<_> = groups
+            .enumerate()
+            .map(|(slot, n)| {
+                let is_open = n == at;
+                let state = key((n, is_open, is_open && is_here));
+                self.tv_part(("group", slot), state, (460., GROUP), cx, || {
+                    move |app, _, cx| app.tv_draw_group(n, is_open, is_open && is_here, cx)
+                })
+            })
+            .collect();
+        // A large interface scale leaves no room for both sides.
+        let is_narrow = screen < NARROW;
+        let has_groups = !is_narrow || place.spot == Spot::Groups;
+        let groups = has_groups.then(|| {
+            let groups = div().absolute().left(u(LEFT - 16.)).top(u(TOP)).children(groups);
+            [title("Settings".into(), LEFT, LINES - LEFT - 32.), groups]
+        });
+        let left = if is_narrow { LEFT - 16. } else { LINES };
+        let area = (left, screen - left - RIGHT);
+        let selected = self.tv_selects(Spot::Lines).then_some(place.line);
+        let lines = (!is_narrow || !has_groups).then(|| {
+            let mut parts = self.tv_draw_entries(&lines, selected, (area, (TOP, end)), picture, window, cx);
+            let left = left + if is_narrow { 16. } else { INSET };
+            parts.push(title(name, left, screen - left - 330.).into_any_element());
+            parts
+        });
+        div()
+            .size_full()
+            .children(groups.into_iter().flatten())
+            .children(lines.into_iter().flatten())
+    }
+
+    fn tv_draw_group(&self, n: usize, is_open: bool, is_selected: bool, cx: &mut Context<Self>) -> AnyElement {
+        const LOOK: &str = "#myPreferencesMenuPage page libraryPage userPreferencesPage > readOnlyContent > verticalSection > <a listItem-border emby-button > listItem";
+        let paint = &self.tv.paint;
+        let (name, icon) = Group::ALL[n].look();
+        let line = div()
+            .size_full()
+            .px(u(INSET))
+            .gap(u(26.))
+            .flex()
+            .items_center()
+            .text_size(u(30.))
+            .line_height(u(41.))
+            .text_color(paint.dim(if is_open { 1. } else { 0.75 }));
+        let line = calm(self.styles.look(line, LOOK).rounded(u(16.)), paint);
+        let press = cx.listener(move |app, _, _, cx| {
+            app.tv_select_group(n, cx);
+            app.tv.place.spot = Spot::Groups;
+            cx.notify();
+        });
+        button(line.when(is_open, |d| d.bg(paint.dim(0.12))), paint, is_selected)
+            .font_weight(FontWeight::NORMAL)
+            .on_mouse_down(MouseButton::Left, press)
+            .child(Icon::new(icon).size(u(34.)))
+            .child(name)
+            .into_any_element()
+    }
+
+    /// A click of a mouse on a line.
+    pub(super) fn tv_click_entry(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.client.is_none() {
+            return self.tv_click_sign_in(n, window, cx);
+        }
+        let lines = self.tv_settings_lines(cx);
+        if let Some(line) = lines.get(n).filter(|line| line.can_select()) {
+            self.tv.place.spot = Spot::Lines;
+            self.tv.place.line = n;
+            self.tv.place.line_id.clone_from(&line.id);
+            self.tv_press_set(line, window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{COLORS, Group, color_name, numbers, place};
+    use crate::{
+        SettingsSection,
+        settings::{self, Known},
+    };
+    use gpui_kit::{rgb, rgba};
+    use jfc_core::store::{APP_SETTINGS, JELLYFIN_SETTINGS, LOCAL_SETTINGS, Settings};
+    use serde_json::Value;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// These have lines of their own on a TV: in the settings, on the page to sign in, in a library, the guide, a book
+    /// and the player.
+    const OWN: [&str; 17] = [
+        "device_name",
+        "home_sections",
+        "episode_format",
+        "hidden_episode_info",
+        "themes",
+        "theme_colors",
+        "scale",
+        "plugins",
+        "keys",
+        "servers",
+        "active_server",
+        "library_views",
+        "guide_categories",
+        "reader_theme",
+        "reader_font_size",
+        "volume",
+        "muted",
+    ];
+    /// Only the app for Android has them in its list.
+    const ANDROID: [&str; 2] = ["keep_tv_on", "video_output"];
+    /// A TV has no header, no window and one screen, and other forms of the pages that these belong to.
+    const NOT_ON_A_TV: [&str; 15] = [
+        "header",
+        "pinned_libraries",
+        "classic_details",
+        "hide_updated",
+        "episode_list",
+        "resume_quick_play",
+        "media_columns",
+        "window",
+        "always_on_top",
+        "close_to_tray",
+        "fullscreen_monitor",
+        "match_refresh_rate",
+        "discord_presence",
+        "device_id",
+        "use_mpv_config",
+    ];
+
+    /// The names in `settings.json` with their values.
+    fn stored(settings: &Settings) -> BTreeMap<String, Value> {
+        let mut all = BTreeMap::new();
+        for (name, value) in serde_json::to_value(settings).unwrap().as_object().unwrap() {
+            match (name.as_str(), value) {
+                ("playback" | "ui", Value::Object(part)) => all.extend(part.clone()),
+                _ => _ = all.insert(name.clone(), value.clone()),
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn every_setting_is_on_a_tv_or_has_a_reason() {
+        let mut settings = Settings::default();
+        settings.ui.theme_songs = true;
+        let known = Known {
+            settings: &settings,
+            audio_devices: &[],
+            monitors: ["", "One", "Two"].map(|name| (name.to_owned(), name.to_owned())).into(),
+            libraries: &[],
+        };
+        let before = stored(&settings);
+        let mut shown = BTreeSet::new();
+        for section in [
+            SettingsSection::Home,
+            SettingsSection::Details,
+            SettingsSection::Media,
+            SettingsSection::Display,
+            SettingsSection::Playback,
+        ] {
+            for group in settings::of(section, &known) {
+                for setting in group.settings {
+                    let is_shown = place(section, group.title, setting.name).is_some();
+                    for choice in (setting.choices)() {
+                        let mut settings = settings.clone();
+                        (choice.change)(&mut settings);
+                        let changed = stored(&settings).into_iter();
+                        let changed = changed.filter(|(name, value)| before.get(name) != Some(value));
+                        shown.extend(changed.map(|(name, _)| name).filter(|_| is_shown));
+                    }
+                    assert!(!is_shown || (setting.choices)().len() > 1 || setting.name == "Output device");
+                    assert!(
+                        !is_shown || !setting.about.is_empty(),
+                        "{} has no sentence",
+                        setting.name
+                    );
+                }
+            }
+        }
+        // It has only one value without a device, and a TV shows it while it is on.
+        shown.insert("audio_device".into());
+        shown.remove("use_mpv_config");
+        shown.extend(OWN.iter().chain(&ANDROID).map(|name| (*name).to_owned()));
+        let hidden: BTreeSet<_> = NOT_ON_A_TV.iter().map(|name| (*name).to_owned()).collect();
+        assert_eq!(shown.intersection(&hidden).next(), None);
+        let jellyfin = JELLYFIN_SETTINGS.iter().map(|(name, _)| *name);
+        let all = jellyfin.chain(APP_SETTINGS).chain(LOCAL_SETTINGS);
+        let all: BTreeSet<_> = all.map(str::to_owned).collect();
+        let known: BTreeSet<_> = shown.union(&hidden).cloned().collect();
+        assert_eq!(
+            all.symmetric_difference(&known).collect::<Vec<_>>(),
+            Vec::<&String>::new()
+        );
+    }
+
+    #[test]
+    fn a_setting_is_where_the_user_looks_for_it() {
+        use SettingsSection::*;
+        assert_eq!(place(Playback, None, "Seek forward"), Some(Group::Playback));
+        assert_eq!(place(Playback, None, "Subtitle language"), Some(Group::Subtitles));
+        assert_eq!(place(Playback, Some("Audio"), "Speakers"), Some(Group::Sound));
+        assert_eq!(place(Display, None, "Screensaver"), Some(Group::Screensaver));
+        assert_eq!(
+            place(Display, Some("Live TV"), "Order of channels"),
+            Some(Group::Display)
+        );
+        assert_eq!(place(Media, None, "Something new"), Some(Group::Display));
+        assert_eq!(place(Media, None, "Cards per row"), None);
+    }
+
+    #[test]
+    fn a_plugin_offers_a_short_list_of_numbers() {
+        assert_eq!(numbers(1., 5., 1., 3.), [1., 2., 3., 4., 5.]);
+        assert_eq!(numbers(0.25, 1., 0.25, 0.5), [0.25, 0.5, 0.75, 1.]);
+        assert_eq!(numbers(3., 3., 1., 3.), [3.]);
+        let minutes = numbers(1., 720., 1., 37.);
+        assert!(minutes.len() < 32 && minutes.ends_with(&[600., 720.]));
+        assert!([1., 15., 30., 37., 90.].iter().all(|n| minutes.contains(n)));
+    }
+
+    #[test]
+    fn colors_have_names() {
+        assert_eq!(color_name(rgb(0x00a4dc)), "Light blue");
+        assert_eq!(color_name(rgb(0x123456)), "#123456");
+        assert_eq!(color_name(rgba(0x12345680)), "#12345680");
+        let mut names: Vec<_> = COLORS.iter().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), COLORS.len());
+    }
+}

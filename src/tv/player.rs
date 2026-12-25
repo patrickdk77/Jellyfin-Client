@@ -1072,7 +1072,7 @@ impl Desktop {
                 .as_ref()
                 .is_some_and(|video| entry.is_some() && video.osd.entry != entry);
         // The next title can have no chapters.
-        let is_empty = is_other && self.tv_lines().is_empty();
+        let is_empty = is_other && self.tv_lines(cx).is_empty();
         let Some(video) = self.video.as_mut().filter(|video| !video.minimized) else {
             if has_list {
                 self.tv.list = None;
@@ -1163,7 +1163,10 @@ impl Desktop {
     /// Everything that lies over the video, and the whole page of a song.
     pub(crate) fn tv_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.tv_follow_look(self.tv_player_paint());
-        let lines = self.tv_keep_line();
+        let side = |side: Pixels| side / window.rem_size() * 32.;
+        let size = window.viewport_size();
+        self.tv.screen = (side(size.width), side(size.height));
+        let lines = self.tv_keep_line(cx);
         let Some(video) = &mut self.video else {
             return div().into_any_element();
         };
@@ -1173,9 +1176,7 @@ impl Desktop {
             return div().into_any_element();
         };
         let paint = self.tv.paint;
-        let side = |side: Pixels| side / window.rem_size() * 32.;
-        let size = window.viewport_size();
-        let screen = (side(size.width), side(size.height));
+        let screen = self.tv.screen;
         let is_open = video.controls_visible;
         let mut parts = Vec::new();
         if video.track.is_some() {

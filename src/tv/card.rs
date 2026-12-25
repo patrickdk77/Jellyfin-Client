@@ -97,6 +97,12 @@ pub(super) const ICONS: &[IconName] = &[
     IconName::ChartColumn,
     IconName::Puzzle,
     IconName::Close,
+    IconName::Users,
+    IconName::Palette,
+    IconName::Info,
+    IconName::Search,
+    IconName::ChevronDown,
+    IconName::Tv,
 ];
 
 /// "1 h 52 min"
@@ -196,6 +202,8 @@ pub(super) struct Row<'a> {
     pub(super) items: Vec<Option<&'a Item>>,
     pub(super) selected: Option<usize>,
     pub(super) cards: Cards,
+    /// Where the first card is on the screen.
+    pub(super) left: f32,
 }
 
 /// Where the first card of a row belongs.
@@ -242,10 +250,11 @@ impl Desktop {
             items,
             selected,
             cards,
+            left,
         } = row;
         let (is_home, scale) = (self.page == Page::Home, self.styles.scale.to_bits());
         let mut content = DefaultHasher::new();
-        (is_home, scale, selected).hash(&mut content);
+        (is_home, scale, selected, left.to_bits()).hash(&mut content);
         (cards.shape as u8, cards.width.to_bits(), items.len()).hash(&mut content);
         let format = self.settings.ui.episode_format.as_ref();
         let mut images = Vec::with_capacity(items.len());
@@ -274,7 +283,7 @@ impl Desktop {
         }
         let step = cards.width + cards.gap;
         let size = (step * items.len() as f32, cards.height());
-        let (left, is_card) = (self.tv_left(), !matches!(seat, Seat::Still));
+        let is_card = !matches!(seat, Seat::Still);
         self.tv_part(("cards", n), content.finish(), size, cx, || {
             let pictures = items.iter().zip(images.into_iter().zip(lines)).enumerate().map(
                 |(column, (item, ((has_url, image), lines)))| Picture {
@@ -548,7 +557,7 @@ impl Picture {
 }
 
 /// One line of text, with an ellipsis if it is wider than `width`.
-fn text_line(
+pub(super) fn text_line(
     text: &SharedString,
     style: &TextStyle,
     size: Pixels,

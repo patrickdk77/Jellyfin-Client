@@ -17,6 +17,20 @@ pub(super) enum Kind {
     About,
     /// The menus of the player.
     Player(player::Menu),
+    /// The values of the selected setting.
+    Choice,
+    Ask(Question),
+    /// The devices that can play instead of this one.
+    Devices,
+    /// The dialog of a plugin.
+    Dialog,
+}
+
+/// What the app asks before it does something that takes work to undo.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Question {
+    SignOut,
+    Keys,
 }
 
 /// A list at the right side, over the page.
@@ -25,6 +39,8 @@ pub(super) struct List {
     at: usize,
     /// The name of the selected line. The list can get more lines while it is open.
     name: SharedString,
+    /// The name of the setting whose values are here.
+    setting: String,
     scroll: UniformListScrollHandle,
     text: ScrollHandle,
 }
@@ -53,13 +69,92 @@ impl Line {
             run: Rc::new(run),
         }
     }
+
+    /// One of the values that a setting can have. Choosing the one that is set only closes the list.
+    pub(super) fn choice(
+        name: &str,
+        is_set: bool,
+        set: impl Fn(&mut Desktop, &mut Window, &mut Context<Desktop>) + 'static,
+    ) -> Self {
+        let run = move |app: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>| {
+            app.tv.list = None;
+            if !is_set {
+                set(app, window, cx);
+            }
+        };
+        Self {
+            is_checked: is_set,
+            ..Self::new(name, run)
+        }
+    }
+}
+
+/// Adds the value that is set, if the list of the app does not have it.
+pub(super) fn with_own(mut lines: Vec<Line>, name: &str) -> Vec<Line> {
+    if !lines.iter().any(|line| line.is_checked) {
+        lines.insert(0, Line::choice(name, true, |_, _, _| {}));
+    }
+    lines
 }
 
 const HEIGHT: f32 = 88.;
+/// The space above the first line, with the title, and below the last one.
+const ABOVE: f32 = 132.;
+const BELOW: f32 = 40.;
+/// How many letters of a text fit into one line, and how many lines it has at most.
+const LETTERS: usize = 36;
+const MOST_LINES: usize = 14;
 /// A longer name does not fit into two lines.
 const TWO_LINES: usize = 56;
+/// A name and a value with fewer letters always fit next to each other.
+const ONE_LINE: usize = 28;
 /// How far a key moves the text about a title.
 const STEP: f32 = 200.;
+
+/// A line that is not selected, with its name at the left and its value at the right.
+#[derive(Hash)]
+pub(super) struct Painted {
+    pub(super) name: SharedString,
+    pub(super) value: SharedString,
+    /// The value is only an example for an empty field.
+    pub(super) is_hint: bool,
+}
+
+/// Paints lines without an element for each of them, because a page has many and all of them move when it scrolls.
+/// Every line comes with its place from above and its height, and `frame` is what the theme draws around it.
+pub(super) fn painted(
+    lines: std::rc::Rc<[(f32, f32, Painted)]>,
+    inset: f32,
+    frame: Style,
+    paint: Paint,
+) -> impl IntoElement {
+    let draw = move |page: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+        let (base, rem) = (window.text_style(), window.rem_size());
+        let p = |pixels: f32| u(pixels).to_pixels(rem);
+        for (top, height, line) in &*lines {
+            let place = Bounds::new(page.origin + point(px(0.), p(*top)), size(page.size.width, p(*height)));
+            frame.paint(place, window, cx, |window, cx| {
+                let mut style = base.clone();
+                style.refine(&frame.text);
+                let (left, right) = (place.left() + p(inset), place.right() - p(inset));
+                let value = (!line.value.is_empty()).then(|| {
+                    let color = paint.dim(if line.is_hint { 0.4 } else { 0.62 });
+                    let style = TextStyle { color, ..style.clone() };
+                    card::text_line(&line.value, &style, p(28.), Some((right - left) * 0.55), window)
+                });
+                let taken = value.as_ref().map_or(px(0.), |value| value.width() + p(32.));
+                let name = card::text_line(&line.name, &style, p(30.), Some(right - left - taken), window);
+                let top = place.center().y - p(20.5);
+                let _ = name.paint(point(left, top), p(41.), TextAlign::Left, None, window, cx);
+                if let Some(value) = value {
+                    let left = right - value.width();
+                    let _ = value.paint(point(left, top), p(41.), TextAlign::Left, None, window, cx);
+                }
+            });
+        }
+    };
+    canvas(|_, _, _| (), draw).size_full()
+}
 
 impl Desktop {
     pub(super) fn tv_open_list(&mut self, kind: Kind, cx: &mut Context<Self>) {
@@ -71,15 +166,27 @@ impl Desktop {
             kind,
             at: 0,
             name: SharedString::default(),
+            setting: String::new(),
             scroll: UniformListScrollHandle::new(),
             text: ScrollHandle::new(),
         });
-        let lines = self.tv_lines();
+        let choice = (kind == Kind::Choice).then(|| self.tv_choice(cx)).flatten();
+        let lines = match (choice, &mut self.tv.list) {
+            (Some((name, lines)), Some(list)) => {
+                list.setting = name;
+                lines
+            }
+            _ => self.tv_lines(cx),
+        };
         let at = match kind {
-            Kind::Account | Kind::More | Kind::About => 0,
+            Kind::Account | Kind::More | Kind::About | Kind::Ask(_) => 0,
+            // The dialog can open while the user presses OK for something else.
+            Kind::Dialog => lines.len().saturating_sub(1),
             _ => lines.iter().position(|line| line.is_checked).unwrap_or(0),
         };
         self.tv_select_line(at, &lines);
+        let is_new = matches!(kind, Kind::Choice | Kind::Ask(_) | Kind::Devices | Kind::Dialog);
+        self.tv.moved_at = is_new.then(Instant::now);
         if let Some(list) = &self.tv.list {
             list.scroll.scroll_to_item(at, ScrollStrategy::Center);
         }
@@ -88,7 +195,7 @@ impl Desktop {
     /// Opens a list on the line with this name.
     pub(super) fn tv_open_list_on(&mut self, kind: Kind, name: &str, cx: &mut Context<Self>) {
         self.tv_open_list(kind, cx);
-        let lines = self.tv_lines();
+        let lines = self.tv_lines(cx);
         let at = lines.iter().position(|line| line.name == name);
         self.tv_select_line(at.unwrap_or(0), &lines);
     }
@@ -103,22 +210,26 @@ impl Desktop {
     }
 
     /// The lines of the list. The selection stays on its line when there are others now.
-    pub(super) fn tv_keep_line(&mut self) -> Vec<Line> {
-        let lines = self.tv_lines();
+    pub(super) fn tv_keep_line(&mut self, cx: &App) -> Vec<Line> {
+        let lines = self.tv_lines(cx);
         let Some(list) = &self.tv.list else { return lines };
         let at = list.at;
         let now = find(&lines, at, |line| line.name == list.name);
         if now != Some(at) && !lines.is_empty() {
-            // The next title has other tracks and chapters.
+            // The next title has other tracks and chapters, and a device for the sound gets its name late.
             let is_player = matches!(list.kind, Kind::Player(_));
-            let chosen = lines.iter().position(|line| line.is_checked).filter(|_| is_player);
+            let has_chosen = is_player || list.kind == Kind::Choice;
+            let chosen = lines.iter().position(|line| line.is_checked).filter(|_| has_chosen);
+            if now.is_none() && !is_player {
+                self.tv.moved_at = Some(Instant::now());
+            }
             let now = now.or(chosen).unwrap_or(at.min(lines.len() - 1));
             self.tv_select_line(now, &lines);
         }
         lines
     }
 
-    pub(super) fn tv_lines(&self) -> Vec<Line> {
+    pub(super) fn tv_lines(&self, cx: &App) -> Vec<Line> {
         let Some(kind) = self.tv.list.as_ref().map(|list| list.kind) else {
             return Vec::new();
         };
@@ -148,7 +259,10 @@ impl Desktop {
                     is_apart: name == "Select Server",
                     ..Line::new(name, move |app, window, cx| {
                         app.tv.list = None;
-                        app.shortcut(name, window, cx);
+                        match name {
+                            "Sign Out" => app.tv_open_list(Kind::Ask(Question::SignOut), cx),
+                            _ => app.shortcut(name, window, cx),
+                        }
                     })
                 })
                 .collect()
@@ -207,14 +321,119 @@ impl Desktop {
             Kind::More => self.tv_more_lines(),
             Kind::About => Vec::new(),
             Kind::Player(menu) => self.tv_player_lines(menu),
+            Kind::Choice => self.tv_choice(cx).map(|(_, lines)| lines).unwrap_or_default(),
+            Kind::Ask(question) => self.tv_answers(question),
+            Kind::Devices => self.tv_device_lines(),
+            Kind::Dialog => self.tv_dialog_lines(),
+        }
+    }
+
+    /// The first line changes nothing, because a second press can arrive before the user has read the question.
+    fn tv_answers(&self, question: Question) -> Vec<Line> {
+        let close = |app: &mut Self, _: &mut Window, _: &mut Context<Self>| app.tv.list = None;
+        let [no, yes] = match question {
+            Question::SignOut => ["Stay signed in", "Sign out"],
+            Question::Keys => ["Keep my keys", "Reset keys"],
+        };
+        let answer = Line::new(yes, move |app, window, cx| {
+            app.tv.list = None;
+            match question {
+                Question::SignOut => app.shortcut("Sign Out", window, cx),
+                Question::Keys => app.store.update(|s| s.ui.keys.clear()),
+            }
+        });
+        vec![Line::new(no, close), answer]
+    }
+
+    fn tv_device_lines(&self) -> Vec<Line> {
+        let current = self.target.as_ref().map(|target| target.id.clone());
+        let own = current.as_ref().map(|_| {
+            Line::new("This device", |app, _, _| {
+                app.tv.list = None;
+                app.target = None;
+            })
+        });
+        let devices = self.tv.devices.iter().flatten().map(|device| {
+            let text = |key: &str| device[key].as_str().unwrap_or_default().to_owned();
+            let session = device.clone();
+            Line {
+                value: text("UserName").into(),
+                is_checked: device["Id"].as_str() == current.as_deref(),
+                ..Line::new(
+                    &format!("{}, {}", text("DeviceName"), text("Client")),
+                    move |app, _, cx| {
+                        app.tv.list = None;
+                        app.play_on(&session, cx);
+                    },
+                )
+            }
+        });
+        own.into_iter().chain(devices).collect()
+    }
+
+    /// Asks for the other devices. The list is open at once, and an answer after it was closed changes nothing.
+    pub(crate) fn tv_show_devices(&mut self, cx: &mut Context<Self>) {
+        self.tv.devices = None;
+        self.tv_open_list(Kind::Devices, cx);
+        self.run_task(
+            cx,
+            |client| Ok(remote::devices(&client)),
+            |app, devices, _| {
+                let is_open = app.tv.list.as_ref().is_some_and(|list| list.kind == Kind::Devices);
+                match devices {
+                    Ok(devices) => app.tv.devices = Some(devices),
+                    Err(e) if is_open => {
+                        app.tv.list = None;
+                        app.notice = e.to_string();
+                    }
+                    Err(_) => {}
+                }
+            },
+        );
+    }
+
+    fn tv_dialog_lines(&self) -> Vec<Line> {
+        let parts = self.plugins.dialog_parts();
+        let pressed = parts.into_iter().flat_map(|parts| parts.pressed);
+        let lines =
+            pressed.map(|(name, pressed)| Line::new(&name, move |app, _, cx| app.press_in_dialog(&pressed, cx)));
+        lines
+            .chain([Line::new("Close", |app, _, _| app.plugins.close_dialog(None))])
+            .collect()
+    }
+
+    /// Opens the dialog of a plugin when nothing else is open at the side, and closes it when it is gone.
+    pub(super) fn tv_follow_dialog(&mut self, cx: &mut Context<Self>) {
+        let is_shown = self.tv.list.as_ref().is_some_and(|list| list.kind == Kind::Dialog);
+        if self.plugins.has_dialog() && !self.tv_is_covered() {
+            if self.tv.list.is_none() && self.tv.menu.is_none() {
+                self.tv_open_list(Kind::Dialog, cx);
+            }
+        } else if is_shown {
+            self.tv.list = None;
+        }
+    }
+
+    /// What a list says above its lines.
+    fn tv_list_text(&self) -> String {
+        match self.tv.list.as_ref().map(|list| list.kind) {
+            Some(Kind::Devices) if self.tv.devices.is_none() => "Looking for devices".into(),
+            Some(Kind::Devices) if self.tv.devices.as_ref().is_some_and(Vec::is_empty) => {
+                "No other device can play now".into()
+            }
+            Some(Kind::Dialog) => self.plugins.dialog_parts().map(|parts| parts.text).unwrap_or_default(),
+            _ => String::new(),
         }
     }
 
     pub(super) fn tv_list_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let lines = self.tv_keep_line();
+        let lines = self.tv_keep_line(cx);
         let Some((kind, at)) = self.tv.list.as_ref().map(|list| (list.kind, list.at)) else {
             return;
         };
+        if self.tv.is_late(key) {
+            return;
+        }
         if kind == Kind::About && matches!(key, "up" | "down") {
             if let Some(list) = &self.tv.list {
                 let step = u(STEP).to_pixels(window.rem_size());
@@ -239,6 +458,10 @@ impl Desktop {
                 Kind::Facet(facet) => self.tv_open_list_on(Kind::Filter, browse::FACETS[facet].0, cx),
                 Kind::About => self.tv_open_list_on(Kind::More, title::ABOUT, cx),
                 Kind::Player(menu) => self.tv_leave_player_list(menu, cx),
+                Kind::Dialog => {
+                    self.plugins.close_dialog(None);
+                    self.tv.list = None;
+                }
                 _ => self.tv.list = None,
             },
             _ => {}
@@ -265,11 +488,39 @@ impl Desktop {
             Kind::Subtitles => "Subtitles".into(),
             Kind::More | Kind::About => self.tv_opened().map(|item| item.name.clone()).unwrap_or_default(),
             Kind::Player(menu) => menu.title().into(),
+            Kind::Choice => list.setting.clone(),
+            Kind::Ask(Question::SignOut) => "Sign out?".into(),
+            Kind::Ask(Question::Keys) => "Reset keys?".into(),
+            Kind::Devices => "Play on".into(),
+            Kind::Dialog => self.plugins.dialog_parts().map(|parts| parts.title).unwrap_or_default(),
         };
         let paint = self.tv.paint;
         let is_text = list.kind == Kind::About;
         let is_player = matches!(list.kind, Kind::Player(_));
         let text = is_text.then(|| self.tv_about(&list.text));
+        let note = Some(self.tv_list_text()).filter(|text| !text.is_empty());
+        let note_lines = note.iter().flat_map(|text| text.lines());
+        let note_lines: usize = note_lines
+            .map(|line| line.chars().count().div_ceil(LETTERS).max(1))
+            .sum();
+        let note_lines = note_lines.min(MOST_LINES);
+        let note_height = if note_lines == 0 {
+            0.
+        } else {
+            note_lines as f32 * 42. + 40.
+        };
+        let note = note.map(|text| {
+            let block = div()
+                .h(u(note_height))
+                .px(u(32.))
+                .pb(u(40.))
+                .text_size(u(28.))
+                .line_height(u(42.));
+            let text = div().line_clamp(note_lines).text_ellipsis().child(text);
+            block.text_color(paint.dim(0.72)).child(text)
+        });
+        let rows = ((self.tv.screen.1 - ABOVE - BELOW - note_height) / HEIGHT).floor();
+        let is_more = lines.len() > rows as usize && list.at + 1 < lines.len();
         let lines = uniform_list(
             "tv-lines",
             lines.len(),
@@ -281,10 +532,11 @@ impl Desktop {
                     .collect::<Vec<_>>()
             }),
         )
-        .flex_1()
-        .min_h_0()
+        // The last line on the screen is a whole one.
+        .h(u(rows * HEIGHT))
+        .flex_none()
         .track_scroll(&list.scroll);
-        let panel = div().size_full().px(u(48.)).pt(u(54.)).pb(u(40.)).flex().flex_col();
+        let panel = div().size_full().px(u(48.)).pt(u(54.)).pb(u(BELOW)).flex().flex_col();
         let panel = self
             .styles
             .look(panel, "dialogContainer > focuscontainer dialog actionSheet");
@@ -315,9 +567,12 @@ impl Desktop {
                 color: black().opacity(0.8),
                 inset: false,
             }])
-            .child(over(panel, &paint).child(title).map(|d| match text {
+            .child(over(panel, &paint).child(title).children(note).map(|d| match text {
                 Some(text) => d.child(text),
-                None => d.child(lines),
+                None => d.child(lines).when(is_more, |d| {
+                    let more = Icon::new(IconName::ChevronDown).size(u(34.));
+                    d.child(div().flex().justify_center().text_color(paint.dim(0.45)).child(more))
+                }),
             }))
             .into_any_element()
     }
@@ -361,24 +616,52 @@ impl Desktop {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |app, _, window, cx| {
-                            app.tv_select_line(n, &app.tv_lines());
+                            app.tv_select_line(n, &app.tv_lines(cx));
                             run(app, window, cx);
                             cx.notify();
                         }),
                     )
                     .children(line.icon.map(|icon| Icon::new(icon).size(u(34.))))
-                    .child(
-                        div()
+                    .map(|d| {
+                        if !is_selected && line.name.len() + line.value.len() <= ONE_LINE {
+                            let text = Painted {
+                                name: line.name.clone(),
+                                value: line.value.clone(),
+                                is_hint: false,
+                            };
+                            let text = painted([(0., HEIGHT, text)].into(), 0., Style::default(), *paint);
+                            return d.child(div().flex_1().h_full().child(text));
+                        }
+                        let name = div()
                             .flex_1()
                             .min_w_0()
                             .line_clamp(2)
                             .text_ellipsis()
                             // The names of tracks often differ at the end only.
                             .when(line.name.len() > TWO_LINES, |d| d.text_ellipsis_middle())
-                            .child(line.name.clone()),
-                    )
-                    .when(!line.value.is_empty(), |d| d.child(value))
+                            .child(line.name.clone());
+                        d.child(name).when(!line.value.is_empty(), |d| d.child(value))
+                    })
                     .when(line.is_checked, |d| d.child(Icon::new(IconName::Check).size(u(34.)))),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Line, with_own};
+
+    #[test]
+    fn the_value_that_is_set_is_always_in_the_list() {
+        let lines = |set: &str| {
+            let lines = ["White", "Black"].map(|name| Line::choice(name, name == set, |_, _, _| {}));
+            let lines = with_own(lines.into(), "#123456");
+            let names = lines.iter().map(|line| (line.name.to_string(), line.is_checked));
+            names.collect::<Vec<_>>()
+        };
+        let line = |name: &str, is_checked: bool| (name.to_owned(), is_checked);
+        assert_eq!(lines("Black"), [line("White", false), line("Black", true)]);
+        let expected = [line("#123456", true), line("White", false), line("Black", false)];
+        assert_eq!(lines("#123456"), expected);
     }
 }
