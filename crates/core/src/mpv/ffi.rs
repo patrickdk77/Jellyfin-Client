@@ -6,7 +6,7 @@ use std::{env, ptr, slice};
 use libloading::Library;
 use serde_json::{Map, Number, Value};
 
-use super::Error;
+use super::{Error, SubtitlePicture};
 
 pub const FORMAT_NONE: c_int = 0;
 pub const FORMAT_STRING: c_int = 1;
@@ -16,6 +16,7 @@ pub const FORMAT_DOUBLE: c_int = 5;
 pub const FORMAT_NODE: c_int = 6;
 const FORMAT_NODE_ARRAY: c_int = 7;
 const FORMAT_NODE_MAP: c_int = 8;
+const FORMAT_BYTE_ARRAY: c_int = 9;
 
 pub const EVENT_SHUTDOWN: c_int = 1;
 pub const EVENT_LOG_MESSAGE: c_int = 2;
@@ -49,6 +50,13 @@ pub union NodeValue {
     int64: i64,
     double: f64,
     list: *mut NodeList,
+    bytes: *mut ByteArray,
+}
+
+#[repr(C)]
+struct ByteArray {
+    data: *const u8,
+    size: usize,
 }
 
 #[repr(C)]
@@ -181,6 +189,35 @@ pub unsafe fn read(format: c_int, data: *const c_void) -> Value {
             _ => Value::Null,
         }
     }
+}
+
+/// Reads what the command `sub-image` returns.
+pub unsafe fn pictures(node: &Node) -> Vec<SubtitlePicture> {
+    unsafe fn fields(node: &Node) -> &[Node] {
+        if !matches!(node.format, FORMAT_NODE_ARRAY | FORMAT_NODE_MAP) {
+            return &[];
+        }
+        let list = unsafe { node.value.list.as_ref() }.filter(|list| list.count > 0);
+        list.map_or(&[], |list| unsafe {
+            slice::from_raw_parts(list.values, list.count as usize)
+        })
+    }
+    let picture = |node: &Node| unsafe {
+        let numbers = read(FORMAT_NODE, ptr::from_ref(node).cast());
+        let number = |name: &str| numbers[name].as_i64().and_then(|n| i32::try_from(n).ok());
+        let bytes = fields(node).iter().find(|field| field.format == FORMAT_BYTE_ARRAY)?;
+        let bytes = bytes.value.bytes.as_ref()?;
+        Some(SubtitlePicture {
+            left: number("x")?,
+            top: number("y")?,
+            shown_width: number("dw")?,
+            shown_height: number("dh")?,
+            width: number("w")?.try_into().ok()?,
+            height: number("h")?.try_into().ok()?,
+            pixels: slice::from_raw_parts(bytes.data, bytes.size).to_vec(),
+        })
+    };
+    unsafe { fields(node) }.iter().filter_map(picture).collect()
 }
 
 #[derive(Default)]
@@ -352,5 +389,36 @@ mod tests {
         let mut arena = Arena::default();
         let node = arena.node(&value);
         assert_eq!(unsafe { read(FORMAT_NODE, ptr::from_ref(&node).cast()) }, value);
+    }
+
+    #[test]
+    fn subtitle_pictures_keep_their_place_and_pixels() {
+        let mut arena = Arena::default();
+        let mut bytes = ByteArray {
+            data: [1, 2, 3, 4, 5, 6, 7, 8].as_ptr(),
+            size: 8,
+        };
+        let place = json!({ "x": -4, "y": 900, "dw": 20, "dh": 10, "w": 2, "h": 1 });
+        let mut fields: Vec<_> = place.as_object().unwrap().values().map(|n| arena.node(n)).collect();
+        let mut keys: Vec<_> = place.as_object().unwrap().keys().map(|key| arena.string(key)).collect();
+        fields.push(Node {
+            value: NodeValue { bytes: &raw mut bytes },
+            format: FORMAT_BYTE_ARRAY,
+        });
+        keys.push(arena.string("data"));
+        let picture = arena.list(fields, keys, FORMAT_NODE_MAP);
+        let without_pixels = arena.node(&place);
+        let list = arena.list(vec![picture, without_pixels], Vec::new(), FORMAT_NODE_ARRAY);
+        let expected = SubtitlePicture {
+            left: -4,
+            top: 900,
+            shown_width: 20,
+            shown_height: 10,
+            width: 2,
+            height: 1,
+            pixels: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        };
+        assert_eq!(unsafe { pictures(&list) }, [expected]);
+        assert!(unsafe { pictures(&arena.node(&json!([]))) }.is_empty());
     }
 }

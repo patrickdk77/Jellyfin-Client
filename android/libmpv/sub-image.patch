@@ -1,0 +1,152 @@
+--- a/player/command.c
++++ b/player/command.c
+@@ -7605,6 +7605,54 @@
+     mp_notify_property(mpctx, cmd->args[0].v.s);
+ }
+ 
++// Returns the picture subtitle of this moment (PGS, VobSub, DVB). For clients
++// that draw above a video output which cannot show subtitles.
++static void cmd_sub_image(void *p)
++{
++    struct mp_cmd_ctx *cmd = p;
++    struct MPContext *mpctx = cmd->mpctx;
++    struct mp_osd_res dim = {
++        .w = cmd->args[1].v.i,
++        .h = cmd->args[2].v.i,
++        .ml = cmd->args[3].v.i,
++        .mr = cmd->args[3].v.i,
++        .mt = cmd->args[4].v.i,
++        .mb = cmd->args[4].v.i,
++        .display_par = 1,
++        .whole_frame = true,
++    };
++    struct track *track = mpctx->current_track[cmd->args[0].v.i][STREAM_SUB];
++    const AVCodecDescriptor *desc = !track || !track->stream ? NULL :
++        avcodec_descriptor_get(mp_codec_to_av_codec_id(track->stream->codec->codec));
++    bool is_picture = desc && (desc->props & AV_CODEC_PROP_BITMAP_SUB);
++    struct sub_bitmaps *imgs = NULL;
++
++    if (is_picture && track->d_sub && mpctx->playback_pts != MP_NOPTS_VALUE) {
++        imgs = sub_get_bitmaps(track->d_sub, dim, SUBBITMAP_BGRA,
++                               mpctx->playback_pts);
++    }
++
++    node_init(&cmd->result, MPV_FORMAT_NODE_ARRAY, NULL);
++    for (int n = 0; imgs && n < imgs->num_parts; n++) {
++        struct sub_bitmap *part = &imgs->parts[n];
++        struct mpv_node *entry =
++            node_array_add(&cmd->result, MPV_FORMAT_NODE_MAP);
++        node_map_add_int64(entry, "x", part->x);
++        node_map_add_int64(entry, "y", part->y);
++        node_map_add_int64(entry, "dw", part->dw);
++        node_map_add_int64(entry, "dh", part->dh);
++        node_map_add_int64(entry, "w", part->w);
++        node_map_add_int64(entry, "h", part->h);
++        struct mpv_byte_array *ba =
++            node_map_add(entry, "data", MPV_FORMAT_BYTE_ARRAY)->u.ba;
++        ba->size = part->w * 4 * part->h;
++        ba->data = talloc_size(ba, ba->size);
++        memcpy_pic(ba->data, part->bitmap, part->w * 4, part->h,
++                   part->w * 4, part->stride);
++    }
++    talloc_free(imgs);
++}
++
+ /* This array defines all known commands.
+  * The first field the command name used in libmpv and input.conf.
+  * The second field is the handler function (see mp_cmd_def.handler and
+@@ -7898,6 +7946,15 @@
+                 OPTDEF_INT(0)},
+         },
+     },
++    { "sub-image", cmd_sub_image,
++        {
++            {"track", OPT_CHOICE(v.i, {"primary", 0}, {"secondary", 1})},
++            {"width", OPT_INT(v.i)},
++            {"height", OPT_INT(v.i)},
++            {"margin-x", OPT_INT(v.i), OPTDEF_INT(0)},
++            {"margin-y", OPT_INT(v.i), OPTDEF_INT(0)},
++        },
++    },
+     { "loadfile", cmd_loadfile,
+         {
+             {"url", OPT_STRING(v.s)},
+--- a/sub/osd.h
++++ b/sub/osd.h
+@@ -119,6 +119,7 @@
+     int w, h; // screen dimensions, including black borders
+     int mt, mb, ml, mr; // borders (top, bottom, left, right)
+     double display_par;
++    bool whole_frame; // see use_whole_frame() in sd_lavc.c
+ };
+ 
+ bool osd_res_equals(struct mp_osd_res a, struct mp_osd_res b);
+--- a/sub/sd_lavc.c
++++ b/sub/sd_lavc.c
+@@ -480,6 +480,46 @@
+     return current;
+ }
+ 
++// Many copies of a film leave out its black bars, but its subtitles still have
++// their place in the whole frame of the disc. Moves the borders to where the
++// edges of that frame would be. The video is in the middle of it.
++static void use_whole_frame(struct mp_osd_res *d, int w, int h)
++{
++    double video_w = d->w - d->ml - d->mr;
++    double video_h = d->h - d->mt - d->mb;
++    if (w <= 0 || h <= 0 || video_w <= 0 || video_h <= 0)
++        return;
++
++    double video = video_w / video_h;
++    double frame = w / (double)h;
++    // The pixels of SD discs are not square, and the subtitles do not say it.
++    if (w <= 720)
++        frame = video > 1.5 ? 16.0 / 9 : 4.0 / 3;
++
++    if (frame < video) {
++        int bar = lrint((video_w / frame - video_h) / 2);
++        d->mt -= bar;
++        d->mb -= bar;
++    } else {
++        int bar = lrint((video_h * frame - video_w) / 2);
++        d->ml -= bar;
++        d->mr -= bar;
++    }
++}
++
++// The whole frame can be larger than the screen.
++static void keep_on_screen(struct sub_bitmaps *res, struct mp_osd_res d)
++{
++    int top = INT_MAX, bottom = INT_MIN;
++    for (int n = 0; n < res->num_parts; n++) {
++        top = MPMIN(top, res->parts[n].y);
++        bottom = MPMAX(bottom, res->parts[n].y + res->parts[n].dh);
++    }
++    int move = bottom > d.h ? d.h - bottom : top < 0 ? -top : 0;
++    for (int n = 0; n < res->num_parts; n++)
++        res->parts[n].y += move;
++}
++
+ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res d,
+                                        int format, double pts)
+ {
+@@ -568,6 +608,9 @@
+         }
+     }
+ 
++    if (d.whole_frame)
++        use_whole_frame(&d, w, h);
++
+     osd_rescale_bitmaps(res, w, h, d, video_par);
+ 
+     if (shared_opts->sub_scale[sd->order] != 1.0 && shared_opts->ass_style_override[sd->order]) {
+@@ -585,6 +628,9 @@
+         }
+     }
+ 
++    if (d.whole_frame)
++        keep_on_screen(res, d);
++
+     if (priv->prevret_num != res->num_parts)
+         res->change_id++;
+ 
