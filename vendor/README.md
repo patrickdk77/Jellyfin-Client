@@ -11,6 +11,7 @@ Modified for this project:
 - `set_logical_width` in `gpui-mobile`, which gives the window the same width in logical pixels in every mode of a TV.
 - 10-bit video output in the wgpu renderer.
 - In the wgpu renderer, OpenGL ES outside of a browser: RGBA pictures, and drawing data in a texture if the driver wants blocks of 16 bytes. On Android it asks for Vulkan or OpenGL ES, never for both.
+- In the wgpu renderer, every weight that a variable font names, from [zed-industries/gpui#313](https://github.com/zed-industries/gpui/pull/313). Before, bold text in such a font was not bold.
 - `surface` on Linux, which draws an RGBA image from a DMA-BUF. The wgpu renderer imports the buffer through Vulkan. `gpu_specs` returns the render node and the format modifiers to allocate it with.
 - `Window::monitors` and `Window::set_fullscreen_monitor`, on X11 and Wayland.
 - `Window::click_targets`, which lists what can be clicked and how to scroll to it, for remotes and gamepads.
