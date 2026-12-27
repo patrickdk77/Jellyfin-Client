@@ -25,6 +25,8 @@ mod reader;
 mod remote;
 mod screensaver;
 mod settings;
+#[cfg(any(mobile, test))]
+mod sound;
 mod styles;
 mod subtitles;
 mod syncplay;
@@ -497,7 +499,8 @@ impl Desktop {
                             app.focus.focus(window, cx);
                         }
                         watching = app.watching();
-                        delay = if watching {
+                        let is_still = app.video.as_ref().is_some_and(Video::is_still);
+                        delay = if watching && !is_still {
                             if cfg!(windows) { 33 } else { 16 }
                         } else if app.theme.as_ref().is_some_and(|theme| theme.picture.is_some()) {
                             33
@@ -693,7 +696,11 @@ impl Desktop {
         {
             let pressed = gamepad::listen();
             cx.spawn_in(window, async move |this, cx| {
-                while let Ok(key) = pressed.recv_async().await {
+                while let Ok((key, is_down)) = pressed.recv_async().await {
+                    if !is_down {
+                        let _ = this.update(cx, |app, _| app.tv_release(key));
+                        continue;
+                    }
                     let shown = cx.update(|window, cx| {
                         let input = screensaver::Input::Key(key.to_owned());
                         if window.is_window_active() && !screensaver::input(&this, input, window, cx) {
@@ -1701,11 +1708,11 @@ impl Desktop {
         self.video.as_ref().is_some_and(|v| !v.minimized)
     }
 
-    /// Moves in the video, farther the longer the key is down. A gamepad on the desktop does not say when it is let go.
-    fn seek_by_key(&mut self, key: &str, is_back: bool, has_release: bool) {
+    /// Moves in the video, farther the longer the key is down.
+    fn seek_by_key(&mut self, key: &str, is_back: bool) {
         if let Some(video) = &mut self.video {
             video.touch();
-            video.hold(key, is_back, has_release);
+            video.hold(key, is_back);
         }
         self.tv_show_position();
     }

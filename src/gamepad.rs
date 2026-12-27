@@ -1,4 +1,3 @@
-use super::player::REPEAT_EVERY;
 use gilrs::{
     Axis, Button, EventType, Gilrs,
     ev::filter::{Filter, axis_dpad_to_button},
@@ -6,6 +5,7 @@ use gilrs::{
 use std::time::{Duration, Instant};
 
 const REPEAT_AFTER: Duration = Duration::from_millis(400);
+const REPEAT_EVERY: Duration = Duration::from_millis(120);
 
 /// The names that Android gives the same buttons.
 fn name(button: Button) -> Option<&'static str> {
@@ -48,14 +48,27 @@ fn stick(x: f32, y: f32, before: Option<&'static str>) -> Option<&'static str> {
     })
 }
 
-/// The buttons of all gamepads as names of keys. An arrow repeats while it is held.
-pub(super) fn listen() -> flume::Receiver<&'static str> {
+/// What an arrow and a button change. An arrow is let go before the next key.
+fn changes(
+    before: Option<&'static str>,
+    held: Option<&'static str>,
+    pressed: Option<&'static str>,
+) -> impl Iterator<Item = (&'static str, bool)> {
+    let let_go = before.filter(|key| held != Some(*key));
+    let pressed = pressed.map(|key| (key, true));
+    let_go.map(|key| (key, false)).into_iter().chain(pressed)
+}
+
+/// The buttons of all gamepads as names of keys, and whether each one goes down. An arrow repeats while it is held, and
+/// only an arrow says when it is let go.
+pub(super) fn listen() -> flume::Receiver<(&'static str, bool)> {
     let (keys, pressed) = flume::unbounded();
     let _ = std::thread::Builder::new().name("gamepad".into()).spawn(move || {
         let Ok(mut pads) = Gilrs::new() else { return };
-        let mut held: Option<(&str, Instant)> = None;
+        let mut held: Option<(&'static str, Instant)> = None;
         let mut tilted = None;
         loop {
+            let before = held.map(|(key, _)| key);
             let wait = held.map(|(_, at)| at.saturating_duration_since(Instant::now()));
             let event = pads.next_event_blocking(wait);
             let event = event.filter_ev(&axis_dpad_to_button, &mut pads);
@@ -91,10 +104,10 @@ pub(super) fn listen() -> flume::Receiver<&'static str> {
                 }
                 Some(_) => None,
             };
-            if let Some(key) = key
-                && keys.send(key).is_err()
-            {
-                return;
+            for change in changes(before, held.map(|(key, _)| key), key) {
+                if keys.send(change).is_err() {
+                    return;
+                }
             }
         }
     });
@@ -103,7 +116,7 @@ pub(super) fn listen() -> flume::Receiver<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Button, name, stick};
+    use super::{Button, changes, name, stick};
 
     #[test]
     fn a_stick_is_an_arrow_until_it_is_back() {
@@ -114,6 +127,22 @@ mod tests {
         assert_eq!(stick(-0.2, -1., Some("left")), Some("down"));
         assert_eq!(stick(-0.2, 0.9, None), Some("up"));
         assert_eq!(stick(-1., 0., None), Some("left"));
+    }
+
+    #[test]
+    fn an_arrow_says_when_it_is_let_go() {
+        let sent = |before, held, pressed| changes(before, held, pressed).collect::<Vec<_>>();
+        assert_eq!(sent(None, Some("right"), Some("right")), [("right", true)]);
+        assert_eq!(sent(Some("right"), Some("right"), Some("right")), [("right", true)]);
+        assert_eq!(sent(Some("right"), None, None), [("right", false)]);
+        // The stick goes over to another arrow, or another button is pressed.
+        let other = [("right", false), ("left", true)];
+        assert_eq!(sent(Some("right"), Some("left"), Some("left")), other);
+        assert_eq!(
+            sent(Some("right"), None, Some("gamepad a")),
+            [("right", false), ("gamepad a", true)]
+        );
+        assert_eq!(sent(None, None, None), []);
     }
 
     #[test]

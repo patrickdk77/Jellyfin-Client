@@ -145,6 +145,7 @@ model! {
         is_external_url: bool,
         is_hearing_impaired: bool,
         is_text_subtitle_stream: bool,
+        is_interlaced: bool,
         supports_external_stream: bool,
         delivery_method: Option<String>,
         delivery_url: Option<String>,

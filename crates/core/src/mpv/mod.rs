@@ -895,6 +895,10 @@ impl Player {
         self.inner.core.set("hwdec", &json!(mode));
     }
 
+    pub fn set_deinterlace(&self, mode: &str) {
+        self.inner.core.set("deinterlace", &json!(mode));
+    }
+
     pub fn seek(&self, seconds: f64) {
         self.inner
             .core

@@ -170,12 +170,12 @@ pub(super) const SUBTITLE_SIZES: [(f64, &str); 8] = [
 
 const ANSWER_LIFETIME: Duration = Duration::from_secs(5);
 const NOTICE_LIFETIME: Duration = Duration::from_secs(8);
+/// How long after the last key or movement of the mouse a paused video counts as still.
+const STILL: Duration = Duration::from_secs(1);
 /// How long the app waits for the next press of a key before it moves the video, while the key is down and after it.
 const WAIT: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(250)];
 /// A key that is down for longer than this moves the position on by itself.
 const TAP: Duration = Duration::from_millis(300);
-/// How often a gamepad on the desktop sends an arrow that is held. Nothing says when it is let go.
-pub(super) const REPEAT_EVERY: Duration = Duration::from_millis(120);
 /// How much later a repeat can come.
 const LATE: Duration = Duration::from_millis(80);
 /// The video does not have to be exactly where the user wanted it to be.
@@ -311,6 +311,12 @@ pub struct Video {
     /// The title that the decoder could not write straight to the screen.
     #[cfg(target_os = "android")]
     refused: Option<String>,
+    /// The decoder copies its frames into memory, where mpv removes their lines.
+    #[cfg(target_os = "android")]
+    is_copied: bool,
+    /// What mpv does about the lines of this video.
+    #[cfg(target_os = "android")]
+    deinterlace: Option<&'static str>,
     /// The subtitles that the app draws itself.
     #[cfg(target_os = "android")]
     subtitles: [String; 2],
@@ -395,6 +401,8 @@ pub struct Video {
     awake: Option<(bool, Awake)>,
     #[cfg(mobile)]
     awake: Option<Awake>,
+    #[cfg(mobile)]
+    sound: super::sound::Sound,
     controls: Option<MediaControls>,
     control_events: flume::Receiver<MediaControlEvent>,
     reported: Option<(Instant, bool)>,
@@ -541,6 +549,10 @@ impl Video {
             #[cfg(target_os = "android")]
             refused: None,
             #[cfg(target_os = "android")]
+            is_copied: false,
+            #[cfg(target_os = "android")]
+            deinterlace: None,
+            #[cfg(target_os = "android")]
             subtitles: Default::default(),
             #[cfg(target_os = "android")]
             subtitle_pictures: Default::default(),
@@ -604,6 +616,8 @@ impl Video {
             seeked: false,
             paused: false,
             awake: None,
+            #[cfg(mobile)]
+            sound: Default::default(),
             controls,
             control_events,
             reported: None,
@@ -624,6 +638,11 @@ impl Video {
         self.events = Some(session.events());
         let playback = &self.store.get().playback;
         self.player.apply_settings(playback);
+        #[cfg(target_os = "android")]
+        {
+            // mpv has the one of the settings again.
+            self.deinterlace = None;
+        }
         self.subtitle_places[0] = playback.subtitle_style.position;
         session.play(items, index, options);
     }
@@ -651,7 +670,7 @@ impl Video {
             Stop => self.closing = true,
             Next => s.next(),
             Previous => s.previous(),
-            Pause => self.player.set_paused(true),
+            Pause => self.pause(),
             Resume => self.player.set_paused(false),
             Toggle => self.player.set_paused(!self.player.state().paused),
             Seek { ms } => {
@@ -759,6 +778,31 @@ impl Video {
 
     pub fn showing_video(&self) -> bool {
         self.track.is_none() && !self.player.state().paused
+    }
+
+    /// Whether the video is paused and nobody does anything. The app looks at it less often then.
+    pub(super) fn is_still(&self) -> bool {
+        let state = self.player.state();
+        let is_paused = state.loaded && state.paused && !state.seeking && !state.buffering;
+        let is_used = self.target.is_some() || self.seek_hover.is_some() || self.active.elapsed() < STILL;
+        // A group can go on at any time. On Windows the video has a window of its own, which follows this one.
+        is_paused && !is_used && self.sync.is_none() && !cfg!(windows)
+    }
+
+    /// Pauses for good. The end of a call does not undo it.
+    pub(super) fn pause(&mut self) {
+        self.player.set_paused(true);
+        #[cfg(mobile)]
+        self.sound.stay_paused();
+    }
+
+    /// Whether a call or another player has the sound that the video wants.
+    pub(super) fn is_silenced(&self) -> bool {
+        #[cfg(mobile)]
+        let is_lent = self.sound.is_lent();
+        #[cfg(not(mobile))]
+        let is_lent = false;
+        is_lent
     }
 
     pub fn hide(&self) {
@@ -900,11 +944,19 @@ impl Video {
             && at <= Instant::now()
         {
             self.sleep = None;
-            self.player.set_paused(true);
+            self.pause();
             self.notice = Some((Instant::now(), "Paused by the sleep timer".into()));
         }
         #[cfg(target_os = "android")]
-        self.choose_output(layer_failed && self.track.is_none(), cx);
+        {
+            self.follow_lines();
+            self.choose_output(layer_failed && self.track.is_none(), cx);
+        }
+        // A call has come while the server was asked for this title.
+        #[cfg(mobile)]
+        if started && self.sound.start() {
+            self.player.set_paused(true);
+        }
         // The user left the app while the video was loading.
         if cfg!(mobile) && started && self.track.is_none() && !window.is_visible() {
             self.player.set_paused(true);
@@ -912,7 +964,7 @@ impl Video {
         let limit = self.store.get().playback.ask_after_episodes;
         if started && limit > 0 && self.unattended >= limit && self.sync.is_none() {
             self.asking = true;
-            self.player.set_paused(true);
+            self.pause();
         }
         for event in self.control_events.try_iter().collect::<Vec<_>>() {
             let state = self.player.state();
@@ -1023,6 +1075,23 @@ impl Video {
         #[cfg(mobile)]
         if self.awake.is_some() != (awake == Some(true)) {
             self.awake = (awake == Some(true)).then(|| stay_awake(true));
+        }
+        #[cfg(mobile)]
+        {
+            use super::{mobile, sound::Step};
+            let plays = self
+                .sound
+                .plays(state.loaded && !state.ended, state.paused, state.muted);
+            let may_play = self.track.is_some() || window.is_visible();
+            match self.sound.step(mobile::sound_news(), plays, may_play) {
+                Some(Step::Take) => mobile::take_sound(true),
+                Some(Step::GiveBack) => mobile::take_sound(false),
+                Some(Step::Pause) => self.player.set_paused(true),
+                // The group has gone on without this video. "Play" gets its place from the server.
+                Some(Step::GoOn) if self.sync.is_some() => self.sound.stay_paused(),
+                Some(Step::GoOn) => self.player.set_paused(false),
+                None => {}
+            }
         }
         #[cfg(windows)]
         {
@@ -1474,6 +1543,23 @@ impl Video {
         self.attach_software();
     }
 
+    /// The decoders of Android do not say that a frame is interlaced, so mpv gets to know it from the server.
+    #[cfg(target_os = "android")]
+    fn follow_lines(&mut self) {
+        let Some(now) = self.session.as_ref().and_then(PlaybackSession::now_playing) else {
+            return;
+        };
+        let playback = &self.store.get().playback;
+        let mode = deinterlace(&now, &playback.deinterlace);
+        if self.deinterlace != Some(mode) {
+            self.deinterlace = Some(mode);
+            // The file of the user for mpv decides alone.
+            if !playback.use_mpv_config {
+                self.player.set_deinterlace(mode);
+            }
+        }
+    }
+
     /// Picks how the video reaches the screen, and another way if the last one `failed`.
     #[cfg(target_os = "android")]
     fn choose_output(&mut self, failed: bool, cx: &mut App) {
@@ -1496,6 +1582,7 @@ impl Video {
             self.refused = Some(now.item.id.clone());
         }
         let playback = &self.store.get().playback;
+        let has_lines = self.deinterlace == Some("yes");
         let is_direct = playback.hwdec == "auto-safe"
             && self.refused.as_ref() != Some(&now.item.id)
             // Some TVs show nothing if the layer is larger than the screen.
@@ -1503,8 +1590,15 @@ impl Video {
             && match playback.video_output.as_str() {
                 "direct" => true,
                 "gpu" => false,
-                _ => fits_direct(&now),
+                _ => !has_lines && fits_direct(&now),
             };
+        // The graphics chip shows the frames of "mediacodec", and mpv cannot change them.
+        let is_copied = !is_direct && playback.hwdec == "auto-safe" && has_lines;
+        if self.is_copied != is_copied {
+            self.is_copied = is_copied;
+            self.player
+                .set_hwdec(if is_copied { "mediacodec-copy" } else { "mediacodec" });
+        }
         layer.set_output(if is_direct { DIRECT } else { DRAWN });
         if failed {
             session.restart();
@@ -1747,8 +1841,8 @@ impl Video {
     }
 
     /// A key that goes back or forward is down. The first press moves its own distance, and `follow_key` goes on.
-    pub(super) fn hold(&mut self, key: &str, is_back: bool, has_release: bool) {
-        if self.is_new_press(key, if has_release { LET_GO } else { REPEAT_EVERY }) {
+    pub(super) fn hold(&mut self, key: &str, is_back: bool) {
+        if self.is_new_press(key, LET_GO) {
             self.osd_seek(is_back, true);
             let from = self.target.as_ref().map(|target| (target.position, is_back));
             if let Some(held) = &mut self.held {
@@ -1854,6 +1948,7 @@ impl Video {
                 #[cfg(target_os = "android")]
                 {
                     self.refused = None;
+                    self.is_copied = false;
                 }
                 self.player.set_hwdec(match (gpu, copies) {
                     (false, _) => "no",
@@ -2110,14 +2205,31 @@ pub(super) fn chapter_near(
 /// Only mpv has the look of styled text, but HDR and 4K are worth more than that look.
 #[cfg(any(test, target_os = "android"))]
 fn fits_direct(now: &NowPlaying) -> bool {
-    let is_better = now.source.video().is_some_and(|video| {
-        let (width, height) = (video.width.unwrap_or_default(), video.height.unwrap_or_default());
-        quality::range(video).is_some() || width > 1920 || height > 1080
-    });
     let shown = [now.subtitle_stream_index, now.second_subtitle_index];
     let streams = now.source.media_streams.iter();
     let mut subtitles = streams.filter(|s| s.kind == "Subtitle" && shown.contains(&s.index));
-    is_better || !subtitles.any(|s| matches!(s.codec.as_str(), "ass" | "ssa"))
+    is_better(now) || !subtitles.any(|s| matches!(s.codec.as_str(), "ass" | "ssa"))
+}
+
+/// Whether the video is HDR or larger than 1080p.
+#[cfg(any(test, target_os = "android"))]
+fn is_better(now: &NowPlaying) -> bool {
+    now.source.video().is_some_and(|video| {
+        let (width, height) = (video.width.unwrap_or_default(), video.height.unwrap_or_default());
+        quality::range(video).is_some() || width > 1920 || height > 1080
+    })
+}
+
+/// What mpv has to do about the lines of an interlaced picture when the user has set this `mode`. No such video is
+/// `is_better`. "auto" leaves it to the frames.
+#[cfg(any(test, target_os = "android"))]
+fn deinterlace(now: &NowPlaying, mode: &str) -> &'static str {
+    match mode {
+        "yes" if !is_better(now) => "yes",
+        "auto" if now.source.video().is_some_and(|video| video.is_interlaced) => "yes",
+        "yes" | "auto" => "auto",
+        _ => "no",
+    }
 }
 
 /// The width of the disc divided by its height, if picture subtitles are on and the `video` has another shape.
@@ -4177,7 +4289,8 @@ impl Video {
 mod tests {
     use super::{
         ANSWER_LIFETIME, Arc, Instant, MediaStream, NO_SUBTITLE, NowPlaying, ServerStats, Value, chapter_label,
-        disc_area, disc_shape, fits_direct, json, playback_stats, size, track_lines, track_name, without_opacity,
+        deinterlace, disc_area, disc_shape, fits_direct, json, playback_stats, size, track_lines, track_name,
+        without_opacity,
     };
 
     #[test]
@@ -4215,6 +4328,34 @@ mod tests {
         assert!(!is_direct(small, "ass", true));
         assert!(is_direct(large, "ass", true));
         assert!(is_direct(hdr, "ass", true));
+    }
+
+    #[test]
+    fn mpv_removes_the_lines_of_interlaced_videos() {
+        let modes = |video: Value| {
+            let now = NowPlaying {
+                entry_id: 1,
+                sync_entry: None,
+                quality: None,
+                item: Default::default(),
+                source: serde_json::from_value(json!({"MediaStreams": [video]})).unwrap(),
+                method: jfc_core::api::PlayMethod::DirectPlay,
+                play_session_id: String::new(),
+                audio_stream_index: None,
+                subtitle_stream_index: NO_SUBTITLE,
+                second_subtitle_index: NO_SUBTITLE,
+                external_subtitles: Vec::new(),
+                fell_back: false,
+            };
+            ["no", "auto", "yes"].map(|mode| deinterlace(&now, mode))
+        };
+        let channel = json!({"Type": "Video", "Width": 1920, "Height": 1080, "IsInterlaced": true});
+        assert_eq!(modes(channel), ["no", "yes", "yes"]);
+        // Not every recording says that it is interlaced.
+        let film = json!({"Type": "Video", "Width": 720, "Height": 576, "IsInterlaced": false});
+        assert_eq!(modes(film), ["no", "auto", "yes"]);
+        let large = json!({"Type": "Video", "Width": 3840, "Height": 2160, "VideoRangeType": "HDR10"});
+        assert_eq!(modes(large), ["no", "auto", "auto"]);
     }
 
     #[test]
@@ -4712,7 +4853,8 @@ mod tests {
         };
         let film = 7200.;
         for (held_for, expected) in [(200, 0.), (1000, 54.), (2000, 195.), (5000, 1755.)] {
-            for (wait, every) in [(250, 30), (500, 30), (400, 50), (500, 100), (660, 100)] {
+            // The last one is an arrow of a gamepad on the desktop.
+            for (wait, every) in [(250, 30), (500, 30), (400, 50), (500, 100), (660, 100), (400, 120)] {
                 let way = way(wait, every, held_for, film);
                 assert!(
                     (way - expected).abs() < 1.,
@@ -4730,23 +4872,6 @@ mod tests {
             assert!(steps.iter().all(|step| *step <= total / 100. + 1e-6), "{total}");
             assert!(steps[4..].is_sorted_by(|a, b| *a <= b + 1e-6), "{total}");
         }
-    }
-
-    #[test]
-    fn an_arrow_of_a_gamepad_stops_by_itself() {
-        let start = Instant::now();
-        let after = |ms: u64| start + super::Duration::from_millis(ms);
-        let mut held = super::Held::new("right", start, super::REPEAT_EVERY);
-        // Two single presses, or the first repeat.
-        assert!(!held.comes_again("right", after(400)));
-        let mut held = super::Held::new("right", start, super::REPEAT_EVERY);
-        for ms in (125..=2000).step_by(125) {
-            assert!(held.comes_again("right", after(ms)));
-        }
-        let end = held.way(after(2120), 7200.);
-        assert!((195. ..230.).contains(&end), "{end}");
-        assert_eq!(held.way(after(5000), 7200.), end);
-        assert!(!held.comes_again("right", after(2250)));
     }
 
     #[test]
