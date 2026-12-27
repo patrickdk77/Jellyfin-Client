@@ -463,28 +463,31 @@ impl Plugins {
                 div()
                     .flex()
                     .gap_3()
-                    .child(
-                        button("Open folder", "plugins-folder").on_click(cx.listener(|app, _, _, cx| {
-                            cx.open_with_system(&app.plugins.dir);
-                        })),
-                    )
-                    .child(
-                        button("New plugin", "plugins-new").on_click(cx.listener(|app, _, _, cx| {
-                            let dir = &app.plugins.dir;
-                            let id = (1..)
-                                .map(|n| format!("my-plugin-{n}"))
-                                .find(|id| !dir.join(id).exists())
-                                .unwrap();
-                            match jfc_plugins::create_plugin(dir, &id, &id) {
-                                Ok(path) => {
-                                    cx.open_with_system(&path);
-                                    app.plugins.scan();
-                                }
-                                Err(e) => app.notice = e.to_string(),
-                            }
-                            cx.notify();
-                        })),
-                    )
+                    .when(!cfg!(mobile), |buttons| {
+                        buttons
+                            .child(
+                                button("Open folder", "plugins-folder").on_click(cx.listener(|app, _, _, cx| {
+                                    cx.open_with_system(&app.plugins.dir);
+                                })),
+                            )
+                            .child(
+                                button("New plugin", "plugins-new").on_click(cx.listener(|app, _, _, cx| {
+                                    let dir = &app.plugins.dir;
+                                    let id = (1..)
+                                        .map(|n| format!("my-plugin-{n}"))
+                                        .find(|id| !dir.join(id).exists())
+                                        .unwrap();
+                                    match jfc_plugins::create_plugin(dir, &id, &id) {
+                                        Ok(path) => {
+                                            cx.open_with_system(&path);
+                                            app.plugins.scan();
+                                        }
+                                        Err(e) => app.notice = e.to_string(),
+                                    }
+                                    cx.notify();
+                                })),
+                            )
+                    })
                     .child(button("Rescan", "plugins-scan").on_click(cx.listener(|app, _, _, cx| {
                         let plugins = &mut app.plugins;
                         for p in &plugins.installed {

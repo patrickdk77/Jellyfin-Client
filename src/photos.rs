@@ -432,7 +432,9 @@ impl Desktop {
                             )
                             .when(favorite, |d| d.text_color(rgb(0xffcf57))),
                         )
-                        .child(control("download", IconName::Download, "Download"))
+                        .when(can_download(), |d| {
+                            d.child(control("download", IconName::Download, "Download"))
+                        })
                         .child(control("info", IconName::Info, "Details"))
                         .when(!cfg!(mobile), |d| {
                             d.child(if window.is_fullscreen() {

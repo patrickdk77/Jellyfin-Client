@@ -82,6 +82,7 @@ pub static NATIVE_INITIALIZED: AtomicBool = AtomicBool::new(false);
 /// processes them AFTER `poll_events` returns.
 static PAUSE_PENDING: AtomicBool = AtomicBool::new(false);
 static RESUME_PENDING: AtomicBool = AtomicBool::new(false);
+static ACTIVITY_STOPPED: AtomicBool = AtomicBool::new(false);
 static TERM_WINDOW_PENDING: AtomicBool = AtomicBool::new(false);
 static INIT_WINDOW_PENDING: AtomicBool = AtomicBool::new(false);
 static WINDOW_RESIZED_PENDING: AtomicBool = AtomicBool::new(false);
@@ -690,7 +691,7 @@ pub fn run_event_loop(app: &AndroidApp) {
     super::frame_source::install();
     let mut iteration: u64 = 0;
     let mut last_heartbeat = std::time::Instant::now();
-    let mut app_is_active = false;
+    let mut app_is_visible = false;
 
     loop {
         iteration += 1;
@@ -699,10 +700,10 @@ pub fn run_event_loop(app: &AndroidApp) {
         let now = std::time::Instant::now();
         if now.duration_since(last_heartbeat) >= Duration::from_secs(5) {
             log::info!(
-                "run_event_loop: heartbeat — iteration={}, init_done={}, active={}",
+                "run_event_loop: heartbeat — iteration={}, init_done={}, visible={}",
                 iteration,
                 INIT_WINDOW_DONE.load(Ordering::Relaxed),
-                app_is_active,
+                app_is_visible,
             );
             last_heartbeat = now;
         }
@@ -728,7 +729,7 @@ pub fn run_event_loop(app: &AndroidApp) {
             PLATFORM
                 .get()
                 .and_then(|platform| platform.next_delayed_due()),
-            INIT_WINDOW_DONE.load(Ordering::Relaxed) && app_is_active,
+            INIT_WINDOW_DONE.load(Ordering::Relaxed) && app_is_visible,
         );
         app.poll_events(Some(timeout), |event| match event {
             PollEvent::Main(main_event) => {
@@ -897,18 +898,23 @@ pub fn run_event_loop(app: &AndroidApp) {
             rearm_deferred_system_chrome();
         }
 
-        // Track active/focused state.
+        // Track whether the user can see the window. Beside another app it draws without the focus.
         if let Some(platform) = PLATFORM.get() {
             if let Some(win) = platform.primary_window() {
-                let is_active = win.is_active();
-                if is_active != app_is_active {
+                let is_visible = if super::window::is_hidden_without_focus() {
+                    win.is_active()
+                } else {
+                    !ACTIVITY_STOPPED.load(Ordering::Relaxed)
+                };
+                win.set_visible(is_visible);
+                if is_visible != app_is_visible {
                     log::info!(
-                        "run_event_loop: active {} -> {} (iter={})",
-                        app_is_active,
-                        is_active,
+                        "run_event_loop: visible {} -> {} (iter={})",
+                        app_is_visible,
+                        is_visible,
                         iteration,
                     );
-                    app_is_active = is_active;
+                    app_is_visible = is_visible;
                 }
             }
         }
@@ -946,7 +952,7 @@ pub fn run_event_loop(app: &AndroidApp) {
 
         // ── Render ──
         if let Some(platform) = PLATFORM.get() {
-            if INIT_WINDOW_DONE.load(Ordering::Relaxed) && app_is_active {
+            if INIT_WINDOW_DONE.load(Ordering::Relaxed) && app_is_visible {
                 platform.flush_main_thread_tasks();
                 // Software-keyboard text bypasses GPUI's invalidator; the
                 // frame callback turns it into a forced render.
@@ -1278,10 +1284,12 @@ fn handle_main_event(_app: &AndroidApp, event: MainEvent<'_>) {
 
         MainEvent::Start => {
             log::info!("MainEvent::Start");
+            ACTIVITY_STOPPED.store(false, Ordering::Relaxed);
         }
 
         MainEvent::Stop => {
             log::info!("MainEvent::Stop");
+            ACTIVITY_STOPPED.store(true, Ordering::Relaxed);
         }
 
         MainEvent::SaveState { .. } => {
@@ -1837,7 +1845,12 @@ pub(crate) fn set_keyboard_input(
     secure: bool,
     action: gpui::TextInputAction,
 ) {
-    *KEYBOARD_INPUT.lock().expect("poisoned") = (keyboard_type, secure, action);
+    let input = (keyboard_type, secure, action);
+    let old = std::mem::replace(&mut *KEYBOARD_INPUT.lock().expect("poisoned"), input);
+    // The keyboard can be open for the field that had the focus before.
+    if old != input && SHOWN_KEYBOARD.lock().expect("poisoned").is_some() {
+        show_keyboard_for(input);
+    }
 }
 
 pub(crate) fn show_configured_keyboard() {

@@ -275,11 +275,8 @@ impl Desktop {
         };
         for &section in sections {
             for shared in self.settings_of(section, Vec::new()) {
-                let settings = shared.settings.into_iter().filter(|setting| {
-                    // Nobody can put this file on a TV, but it may have been turned on before.
-                    let is_useful = setting.name != "Use mpv.conf" || setting.value.as_deref() == Some("On");
-                    is_useful && place(section, shared.title, setting.name) == Some(group)
-                });
+                let settings = shared.settings.into_iter();
+                let settings = settings.filter(|setting| place(section, shared.title, setting.name) == Some(group));
                 let mut settings = settings.peekable();
                 if settings.peek().is_some() && group != Group::Sound {
                     lines.extend(shared.title.map(Entry::title));
@@ -1007,7 +1004,7 @@ mod tests {
     /// Only the app for Android has them in its list.
     const ANDROID: [&str; 2] = ["keep_tv_on", "video_output"];
     /// A TV has no header, no window and one screen, and other forms of the pages that these belong to.
-    const NOT_ON_A_TV: [&str; 15] = [
+    const NOT_ON_A_TV: [&str; 17] = [
         "header",
         "pinned_libraries",
         "classic_details",
@@ -1023,6 +1020,8 @@ mod tests {
         "discord_presence",
         "device_id",
         "use_mpv_config",
+        "audio_exclusive",
+        "audio_passthrough",
     ];
 
     /// The names in `settings.json` with their values.
@@ -1075,9 +1074,12 @@ mod tests {
                 }
             }
         }
-        // It has only one value without a device, and a TV shows it while it is on.
+        // It has only one value without a device.
         shown.insert("audio_device".into());
+        // Only the lists of the desktop have these.
         shown.remove("use_mpv_config");
+        shown.remove("audio_exclusive");
+        shown.remove("audio_passthrough");
         shown.extend(OWN.iter().chain(&ANDROID).map(|name| (*name).to_owned()));
         let hidden: BTreeSet<_> = NOT_ON_A_TV.iter().map(|name| (*name).to_owned()).collect();
         assert_eq!(shown.intersection(&hidden).next(), None);

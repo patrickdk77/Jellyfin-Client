@@ -697,7 +697,7 @@ impl Styles {
                     .h((window.viewport_size().height - px(200.) * self.scale).max(px(160.) * self.scale)),
             );
         } else {
-            if theme.is_none() {
+            if theme.is_none() && !cfg!(mobile) {
                 heading = heading.child(
                     super::ui::button("folder", "Open folder")
                         .on_click(cx.listener(|app, _, _, cx| cx.open_with_system(&app.styles.themes.themes_dir()))),

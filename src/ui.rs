@@ -79,6 +79,28 @@ fn more_style(cx: &App) -> ButtonCustomVariant {
         .active(highlight)
 }
 
+/// The menu scrolls if the window is too low for it, like a phone on its side.
+fn fitted(menu: PopupMenu, window: &Window) -> PopupMenu {
+    menu.scrollable(true).max_h(window.viewport_size().height - px(16.))
+}
+
+/// The card at the top of the page, by its row and its place there, and how much of it is hidden.
+#[derive(Default)]
+pub(super) struct TopCard {
+    at: Option<(usize, usize)>,
+    hidden: f32,
+    /// The window and the page had this width and were scrolled this far.
+    width: Pixels,
+    offset: Pixels,
+}
+
+/// None if something else is at the top.
+fn top_card(cards: &[Bounds<Pixels>], top: Pixels) -> Option<(usize, f32)> {
+    let n = cards.iter().position(|card| card.bottom() > top)?;
+    let hidden = (top - cards[n].top()) / cards[n].size.height;
+    (hidden > -0.5).then_some((n, hidden))
+}
+
 fn icon(id: &'static str, glyph: &'static str) -> Stateful<Div> {
     let symbol = if cfg!(windows) {
         glyph
@@ -1398,9 +1420,9 @@ impl Desktop {
                             },
                             |b| b.label("More"),
                         )
-                        .dropdown_menu(move |menu, _, _| {
+                        .dropdown_menu(move |menu, window, _| {
                             let target = app.clone();
-                            let menu = Self::media_menu(menu, app.clone(), None, &offered);
+                            let menu = Self::media_menu(fitted(menu, window), app.clone(), None, &offered);
                             let menu = Self::manage_menu(menu, app.clone(), None, &manage);
                             menu.separator()
                                 .item(PopupMenuItem::new("Settings").icon(IconName::Settings).on_click(
@@ -1599,7 +1621,7 @@ impl Desktop {
                 })
             })
             .child(self.plugins.slot("details", Some(&item), cx));
-        if show("Provider links") {
+        if show("Provider links") && has_browser() {
             let mut links = div()
                 .mt_2()
                 .flex()
@@ -1618,7 +1640,7 @@ impl Desktop {
                             .opacity(0.8)
                             .hover(|d| d.opacity(1.))
                             .child(link.name.clone())
-                            .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                            .on_click(cx.listener(move |app, _, _, cx| app.open_link(url.as_str(), cx))),
                     );
                 }
             }
@@ -1647,6 +1669,17 @@ impl Desktop {
             None => page,
         }
     }
+    /// Opens a link in the browser of the device.
+    pub(super) fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        #[cfg(not(mobile))]
+        cx.open_url(url);
+        #[cfg(mobile)]
+        if !mobile::open_url(url) {
+            self.notice = "No app on this device opens the link".into();
+            cx.notify();
+        }
+    }
+
     /// Opens what is behind a card.
     pub(super) fn open_card(&mut self, row: usize, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((name, items)) = self.content.rows.get(row) else {
@@ -1686,7 +1719,8 @@ impl Desktop {
         } else if item.kind == "RemoteTrailer"
             && let Some(link) = item.external_urls.first()
         {
-            cx.open_url(&link.url)
+            let url = link.url.clone();
+            self.open_link(&url, cx)
         } else if item.kind == "Extras"
             && let Page::Details(parent) = &self.page
         {
@@ -1721,6 +1755,28 @@ impl Desktop {
             });
         })
         .detach();
+    }
+
+    /// With another width the page has other cards in a row. The one at the top stays there.
+    fn keep_place(&mut self, row: usize, cards: &[Bounds<Pixels>], window: &mut Window) {
+        let (top, offset) = (self.scroll.bounds().top(), self.scroll.offset());
+        let (width, kept) = (window.viewport_size().width, &mut self.top_card);
+        if kept.width != width {
+            let at = kept.at.filter(|at| at.0 < self.content.rows.len());
+            if at.is_some_and(|at| at.0 != row) {
+                return;
+            }
+            (kept.width, kept.offset) = (width, offset.y);
+            if let Some(card) = at.and_then(|at| cards.get(at.1)) {
+                kept.offset -= card.top() + card.size.height * kept.hidden - top;
+                self.scroll.set_offset(point(offset.x, kept.offset));
+                window.request_animation_frame();
+            }
+        } else if kept.offset != offset.y && cards.last().is_some_and(|card| card.bottom() > top) {
+            let found = top_card(cards, top).filter(|_| offset.y != px(0.));
+            kept.at = found.map(|(n, _)| (row, n));
+            (kept.hidden, kept.offset) = (found.map_or(0., |(_, hidden)| hidden), offset.y);
+        }
     }
 
     fn library(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2174,7 +2230,14 @@ impl Desktop {
                 let lines = window.viewport_size().height / px(image_height(first, image_width));
                 self.fits = (lines.ceil() as usize * if list { 1 } else { cols as usize }, wide);
             }
-            let mut row = div().id(("row", index)).flex().gap(rems(0.875)).py_2().when_else(
+            let (app, shelf_cards) = (cx.weak_entity(), shelf.then(|| self.shelves[index].clone()));
+            let row = div().on_children_prepainted(move |cards, window, cx| {
+                // A row that scrolls keeps the places of its cards itself.
+                let first = shelf_cards.as_ref().and_then(|shelf| shelf.bounds_for_item(0));
+                let cards = first.map_or(cards, |first| vec![first]);
+                let _ = app.update(cx, |app, _| app.keep_place(index, &cards, window));
+            });
+            let mut row = row.id(("row", index)).flex().gap(rems(0.875)).py_2().when_else(
                 shelf,
                 |d| {
                     d.overflow_x_scroll()
@@ -2909,8 +2972,9 @@ impl Render for Desktop {
                         } else {
                             code.clone()
                         }))
-                        .children(self.quick_url.clone().map(|url| {
-                            button("quick-browser", "Open Browser").on_click(move |_, _, cx| cx.open_url(&url))
+                        .children(self.quick_url.clone().filter(|_| has_browser()).map(|url| {
+                            button("quick-browser", "Open Browser")
+                                .on_click(cx.listener(move |app, _, _, cx| app.open_link(&url, cx)))
                         }))
                         .child(button("cancel-quick", "Cancel").on_click(cx.listener(|app, _, _, cx| {
                             app.request = None;
@@ -2967,12 +3031,14 @@ impl Render for Desktop {
                                 app.login(None, true, window, cx)
                             })),
                         )
-                        .child(
-                            button("browser", "Sign In with Browser").on_click(cx.listener(|app, _, window, cx| {
-                                app.quick_browser = true;
-                                app.login(None, true, window, cx)
-                            })),
-                        )
+                        .when(has_browser(), |form| {
+                            form.child(button("browser", "Sign In with Browser").on_click(cx.listener(
+                                |app, _, window, cx| {
+                                    app.quick_browser = true;
+                                    app.login(None, true, window, cx)
+                                },
+                            )))
+                        })
                         .child(
                             button("forgot", "Forgot Password")
                                 .on_click(cx.listener(|app, _, window, cx| app.forgot_password(window, cx))),
@@ -3247,7 +3313,7 @@ impl Render for Desktop {
                             }
                             Playback => {
                                 Self::settings_panel(panel.child(div().text_2xl().mb_3().child("Playback")), groups, cx)
-                                    .when(settings.playback.use_mpv_config, |d| {
+                                    .when(settings.playback.use_mpv_config && !cfg!(mobile), |d| {
                                         d.child(div().flex().justify_end().child(
                                             button("mpv-folder", "Open mpv folder").on_click(cx.listener(
                                                 |app, _, _, cx| {
@@ -3499,13 +3565,29 @@ impl Render for Desktop {
             // On a page of a TV it is a list at the side.
             .children(self.plugins.dialog(cx).filter(|_| !is_tv() || self.tv_is_covered()));
         let root = root.child(self.ring(cx));
+        // The keyboard opens after this frame, and here the field is known.
+        #[cfg(target_os = "android")]
+        let root = {
+            let app = cx.weak_entity();
+            root.child(canvas(
+                |_, _, _| (),
+                move |_, _, window, cx| {
+                    let typing = app.update(cx, |app, cx| app.typing(window, cx));
+                    if let Ok(Some(typing)) = typing {
+                        mobile::set_keyboard(typing);
+                    }
+                },
+            ))
+        };
         root.children(self.screensaver_view(window))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AssetSource, Bounds, ClientAssets, Placement, SHORTCUTS, distance, placement, point, px, size};
+    use super::{
+        AssetSource, Bounds, ClientAssets, Placement, SHORTCUTS, distance, placement, point, px, size, top_card,
+    };
 
     #[test]
     fn the_next_screen_is_below_and_to_the_right() {
@@ -3523,6 +3605,23 @@ mod tests {
         assert_eq!(place(0., -150.), Some(0.1));
         assert_eq!(place(0., -190.), None);
         assert_eq!(place(-190., 0.), None);
+    }
+
+    #[test]
+    fn the_page_keeps_the_card_at_its_top() {
+        // Two in a row, 200 high, with 20 between the rows. The page starts at 80 and is scrolled by `y`.
+        let card = |n: i32, y: f32| {
+            let place = point(px((n % 2) as f32 * 110.), px(80. + (n / 2) as f32 * 220. - y));
+            Bounds::new(place, size(px(100.), px(200.)))
+        };
+        let top = |y| top_card(&[0, 1, 2, 3].map(|n| card(n, y)), px(80.));
+        assert_eq!(top(50.), Some((0, 0.25)));
+        assert_eq!(top(320.), Some((2, 0.5)));
+        // Between two rows it is the next one.
+        assert_eq!(top(210.), Some((2, -0.05)));
+        assert_eq!(top(500.), None);
+        // The picture and the text of a title are at the top.
+        assert_eq!(top(-300.), None);
     }
 
     #[test]

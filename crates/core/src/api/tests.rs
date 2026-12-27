@@ -504,6 +504,29 @@ fn header_names_the_device() {
 }
 
 #[test]
+fn a_download_gives_the_token_only_to_the_own_server() {
+    let item = serde_json::from_value(json!({"Id": "film"})).unwrap();
+    let (other, other_log) = fake_server(|_, _| reply("200 OK", "x"));
+    let (base, _) = fake_server(move |line, _| match line {
+        "GET /stable/Items/film/Download HTTP/1.1" => redirect("/stable/moved"),
+        "GET /stable/moved HTTP/1.1" => reply("200 OK", "x"),
+        _ => redirect(&format!("{other}/bucket")),
+    });
+    let client = signed_in(&base);
+    let (url, ..) = client.download(&item).unwrap();
+    assert_eq!(url.as_str(), format!("{base}/moved"));
+    let header = client.header_for(&url).unwrap();
+    assert!(header.ends_with(&format!("Token=\"{TOKEN}\"")));
+
+    let item = serde_json::from_value(json!({"Id": "elsewhere"})).unwrap();
+    let (url, ..) = client.download(&item).unwrap();
+    assert!(url.path().ends_with("/bucket") && !url.as_str().contains(TOKEN));
+    assert_eq!(client.header_for(&url), None);
+    let asked = other_log.lock().unwrap();
+    assert!(asked.len() == 1 && !asked[0].contains(TOKEN));
+}
+
+#[test]
 fn errors_are_told_apart() {
     let (base, _) = fake_server(|line, _| {
         let status = ["401 Unauthorized", "403 Forbidden", "404 Not Found", "500 Broken"]

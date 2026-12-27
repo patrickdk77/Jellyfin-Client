@@ -1,8 +1,12 @@
 package io.github.thororen1234.jellyfin;
 
+import android.app.DownloadManager;
+import android.database.Cursor;
 import android.graphics.PixelFormat;
 import android.graphics.Region;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.view.Gravity;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -11,6 +15,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import dev.gpui.mobile.GpuiInputActivity;
+import java.io.File;
 
 public class MainActivity extends GpuiInputActivity {
     private SurfaceView video;
@@ -43,7 +48,9 @@ public class MainActivity extends GpuiInputActivity {
                 }
 
                 @Override
-                public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
+                public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                    videoSize(width, height);
+                }
 
                 @Override
                 public void surfaceDestroyed(SurfaceHolder holder) {
@@ -62,6 +69,36 @@ public class MainActivity extends GpuiInputActivity {
     }
 
     private static native void videoSurface(Surface surface);
+
+    private static native void videoSize(int width, int height);
+
+    /** Saves a file in the public folder Downloads. Returns false if it is there already or on its way. */
+    public boolean download(String address, String authorization, String name) {
+        File folder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File file = new File(folder, name);
+        DownloadManager downloads = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+        if (file.exists() || isOnItsWay(downloads, name)) return false;
+        DownloadManager.Request request = new DownloadManager.Request(Uri.parse(address))
+                .setTitle(name)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationUri(Uri.fromFile(file));
+        if (!authorization.isEmpty()) request.addRequestHeader("Authorization", authorization);
+        downloads.enqueue(request);
+        return true;
+    }
+
+    /** A file that waits for its turn does not exist yet. */
+    private static boolean isOnItsWay(DownloadManager downloads, String name) {
+        DownloadManager.Query query = new DownloadManager.Query().setFilterByStatus(DownloadManager.STATUS_PENDING
+                | DownloadManager.STATUS_RUNNING | DownloadManager.STATUS_PAUSED);
+        try (Cursor files = downloads.query(query)) {
+            while (files != null && files.moveToNext()) {
+                int title = files.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE);
+                if (name.equals(files.getString(title))) return true;
+            }
+        }
+        return false;
+    }
 
     @Override
     public void onWindowFocusChanged(boolean focused) {

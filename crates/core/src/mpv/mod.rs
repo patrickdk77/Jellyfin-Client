@@ -260,9 +260,10 @@ impl PlayerOptions {
 const NIGHT_MODE: &str = "@night:lavfi=[acompressor=threshold=-30dB:ratio=4:attack=10:release=300:makeup=12dB,\
      alimiter=limit=0.9:level=disabled]";
 
-/// The formats that go to the receiver as they are. It would play them without night mode.
+/// The formats that go to the receiver as they are. It would play them without night mode. The FFmpeg of the app for
+/// Android cannot pack them, and a film would stop at its first picture.
 fn passthrough(playback: &Playback) -> String {
-    if playback.audio_night_mode {
+    if playback.audio_night_mode || cfg!(target_os = "android") {
         String::new()
     } else {
         playback.audio_passthrough.clone()
@@ -767,6 +768,12 @@ impl Player {
             shared.in_window.store(true, Ordering::SeqCst);
             self.inner.core.check_video();
         }
+    }
+
+    /// Android has changed the size of the window that mpv draws into. mpv does not see it.
+    pub fn set_window_size(&self, width: i32, height: i32) {
+        let size = json!(format!("{width}x{height}"));
+        self.inner.core.set("android-surface-size", &size);
     }
 
     pub fn events(&self) -> Receiver<Event> {

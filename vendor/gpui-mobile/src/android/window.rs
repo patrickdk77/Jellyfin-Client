@@ -392,6 +392,7 @@ pub struct AndroidWindow {
     /// lifecycle handlers can set it without acquiring the state lock
     /// (which may be held by a background render thread).
     active: Arc<std::sync::atomic::AtomicBool>,
+    visible: Arc<std::sync::atomic::AtomicBool>,
     /// Set when the window gets a *new* surface, cleared by the next frame.
     ///
     /// A replaced swapchain starts out empty, but GPUI only repaints what it
@@ -412,6 +413,17 @@ static LOGICAL_WIDTH: OnceLock<f32> = OnceLock::new();
 /// the surface, and it changes with the mode of the TV. Call it before the window opens.
 pub fn set_logical_width(width: f32) {
     let _ = LOGICAL_WIDTH.set(width);
+}
+
+static HIDDEN_WITHOUT_FOCUS: AtomicBool = AtomicBool::new(false);
+
+/// From now on a window without the focus counts as hidden, for a device that shows one app at a time.
+pub fn set_hidden_without_focus() {
+    HIDDEN_WITHOUT_FOCUS.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn is_hidden_without_focus() -> bool {
+    HIDDEN_WITHOUT_FOCUS.load(Ordering::Relaxed)
 }
 
 fn scale_for(width: i32, density: f32) -> f32 {
@@ -495,6 +507,7 @@ impl AndroidWindow {
             state,
             id,
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            visible: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             force_render_once: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }))
     }
@@ -530,6 +543,7 @@ impl AndroidWindow {
             state,
             id: ((width as u64) << 32) | (height as u64),
             active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            visible: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             force_render_once: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         })
     }
@@ -978,11 +992,9 @@ impl AndroidWindow {
             // closure that acquires its own Mutex (and may call back into
             // GPUI), so calling it under the state lock deadlocks.
             let mut taken_cb: Option<Box<dyn FnMut(bool) + Send>> = None;
-            let mut visibility_cb: Option<Box<dyn FnMut(bool) + Send>> = None;
             if let Some(mut state) = self.state.try_lock() {
                 state.is_active = active;
                 taken_cb = state.active_status_callback.take();
-                visibility_cb = state.visibility_callback.take();
             } else {
                 log::info!(
                     "AndroidWindow::set_active({}) — lock busy, skipping",
@@ -997,18 +1009,27 @@ impl AndroidWindow {
                     state.active_status_callback = Some(cb);
                 }
             }
-            if let Some(mut cb) = visibility_cb {
-                cb(active);
-                if let Some(mut state) = self.state.try_lock() {
-                    state.visibility_callback = Some(cb);
-                }
-            }
             log::info!("AndroidWindow::set_active({}) — done", active);
         }
         if active {
             // A vsync callback posted before the app left the foreground may
             // never fire; post afresh so demand raised meanwhile is served.
             super::frame_source::resume();
+        }
+    }
+
+    /// Whether the user can see the activity. It stops when the user leaves the app or the screen goes off, but not
+    /// under the notifications or beside another app.
+    pub fn set_visible(&self, visible: bool) {
+        use std::sync::atomic::Ordering;
+        if self.visible.swap(visible, Ordering::Relaxed) == visible {
+            return;
+        }
+        // The callback takes the state lock itself.
+        let callback = self.state.lock().visibility_callback.take();
+        if let Some(mut callback) = callback {
+            callback(visible);
+            self.state.lock().visibility_callback.get_or_insert(callback);
         }
     }
 
@@ -1467,7 +1488,7 @@ impl PlatformWindow for AndroidPlatformWindow {
     }
 
     fn visibility(&self) -> WindowVisibility {
-        if self.window.is_active() {
+        if self.window.visible.load(std::sync::atomic::Ordering::Relaxed) {
             WindowVisibility::Visible
         } else {
             WindowVisibility::Hidden

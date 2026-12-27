@@ -1,4 +1,4 @@
-use crate::android::jni::{self as jni_helpers, JniExt};
+use crate::android::jni::{self as jni_helpers, get_string, JniExt};
 use jni::objects::JValue;
 
 pub fn launch_url(url: &str) -> Result<bool, String> {
@@ -56,13 +56,32 @@ pub fn can_launch_url(url: &str) -> Result<bool, String> {
             )
             .and_then(|v| v.l());
 
-        match resolved {
-            Ok(r) => Ok(!r.is_null()),
+        let found = match resolved {
+            Ok(r) if !r.is_null() => r,
+            Ok(_) => return Ok(false),
             Err(_) => {
                 env.exception_clear();
-                Ok(false)
+                return Ok(false);
             }
-        }
+        };
+        let activity = env
+            .get_field(
+                &found,
+                jni::jni_str!("activityInfo"),
+                jni::jni_sig!("Landroid/content/pm/ActivityInfo;"),
+            )
+            .and_then(|v| v.l())
+            .e()?;
+        let package = env
+            .get_field(
+                &activity,
+                jni::jni_str!("packageName"),
+                jni::jni_sig!("Ljava/lang/String;"),
+            )
+            .and_then(|v| v.l())
+            .e()?;
+        // Google TV has a stub in place of a browser, which only says that it cannot open the link.
+        Ok(!get_string(env, &package).ends_with(".frameworkpackagestubs"))
     })
 }
 

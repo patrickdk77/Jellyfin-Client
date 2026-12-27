@@ -124,8 +124,9 @@ public class GpuiInputActivity extends NativeActivity {
             }
             // The keyboard shows no suggestions then, and does not learn the text.
             if (secure) type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+            int learning = secure ? EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING : 0;
             input.setInputType(type);
-            input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | action);
+            input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | learning | action);
             input.setFocusableInTouchMode(true);
             input.requestFocus();
             InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
@@ -302,7 +303,9 @@ public class GpuiInputActivity extends NativeActivity {
                 }
                 @Override public boolean performEditorAction(int action) {
                     if (connectionSession != session) return false;
-                    if (action == EditorInfo.IME_ACTION_DONE) {
+                    // Android's own choice for a field without an action.
+                    if (action == EditorInfo.IME_ACTION_DONE
+                            && (getImeOptions() & EditorInfo.IME_MASK_ACTION) != action) {
                         finishComposingText();
                         nativeIme(session, 4, "", 0, 0);
                         return true;

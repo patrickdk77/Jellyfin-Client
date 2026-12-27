@@ -292,7 +292,7 @@ pub fn show_keyboard_with_type(keyboard_type: KeyboardType) {
 ///
 /// On iOS this configures the text input view; call it before the field takes
 /// focus (GPUI then opens the keyboard itself), or while the keyboard is up to
-/// change it in place. On Android it is for the keyboards that open after it.
+/// change it in place. On Android it is the same.
 /// On other platforms this is a no-op.
 pub fn set_keyboard_input(
     keyboard_type: KeyboardType,

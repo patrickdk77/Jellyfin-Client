@@ -1176,9 +1176,12 @@ impl Platform for AndroidPlatform {
     }
 
     fn open_url(&self, url: &str) {
-        // A full implementation would call startActivity with an ACTION_VIEW
-        // Intent via JNI.  For now, log the request.
-        log::info!("AndroidPlatform::open_url({url}) — Intent launch not yet implemented");
+        #[cfg(feature = "url_launcher")]
+        if !crate::packages::url_launcher::launch_url(url).unwrap_or(false) {
+            log::warn!("AndroidPlatform::open_url: no app opens this link");
+        }
+        #[cfg(not(feature = "url_launcher"))]
+        let _ = url;
     }
 
     fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {

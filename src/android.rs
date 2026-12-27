@@ -1,4 +1,4 @@
-use super::tv;
+use super::keys::Typing;
 use ::jni::{
     jni_sig, jni_str,
     objects::{Global, JObject, JValue},
@@ -8,13 +8,18 @@ use ::jni::{
 use android_activity::ndk::configuration::UiModeType;
 use android_activity::{AndroidApp, WindowManagerFlags};
 use gpui_kit::{
-    App, Application, Pixels, Size, TextInputAction, Window, component::Theme, component::theme::ThemeToken,
-    transparent_black,
+    App, Application, Pixels, Size, Window, component::Theme, component::theme::ThemeToken, transparent_black,
 };
-use gpui_mobile::android::{jni, window::set_logical_width};
+use gpui_mobile::{
+    android::{
+        jni,
+        window::{set_hidden_without_focus, set_logical_width},
+    },
+    packages::url_launcher,
+};
 use jfc_core::mpv::Player;
 use std::ffi::{c_int, c_void};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 #[unsafe(no_mangle)]
@@ -29,6 +34,8 @@ fn android_main(app: AndroidApp) {
     if is_tv() {
         // More than the 960 that Android gives a TV, because its viewers want to see more at once.
         set_logical_width(1130.);
+        // A TV shows one app at a time, so what takes the focus is in front of the video.
+        set_hidden_without_focus();
     }
     if let Some(dir) = app.internal_data_path() {
         unsafe { std::env::set_var("JELLYFIN_CLIENT_DIR", dir) };
@@ -64,21 +71,63 @@ pub(super) fn is_tv() -> bool {
     *IS_TV
 }
 
-/// What the user types with the keyboard of a TV. Its button that goes on arrives as the key "enter".
-pub(super) fn open_keyboard(typing: tv::Typing) {
+/// The button of the keyboard that goes on arrives as the key "enter".
+pub(super) fn set_keyboard(typing: Typing) {
     use gpui_mobile::KeyboardType;
-    let (keyboard, action) = match typing {
-        tv::Typing::Address => (KeyboardType::URL, TextInputAction::Go),
-        tv::Typing::Lines => (KeyboardType::Default, TextInputAction::Enter),
-        tv::Typing::Text | tv::Typing::Secret => (KeyboardType::Default, TextInputAction::Go),
+    let keyboard = if typing.is_address {
+        KeyboardType::URL
+    } else {
+        KeyboardType::Default
     };
-    gpui_mobile::set_keyboard_input(keyboard, typing == tv::Typing::Secret, action);
-    gpui_mobile::show_keyboard_as_configured();
+    gpui_mobile::set_keyboard_input(keyboard, typing.is_secret, typing.action);
 }
 
-/// The next field gets the usual keyboard, unless it asks for another one.
-pub(super) fn forget_keyboard() {
-    gpui_mobile::set_keyboard_input(gpui_mobile::KeyboardType::Default, false, TextInputAction::Unspecified);
+/// Whether the link is open now.
+pub(super) fn open_url(url: &str) -> bool {
+    url_launcher::launch_url(url).unwrap_or(false)
+}
+
+static HAS_BROWSER: AtomicBool = AtomicBool::new(false);
+
+/// Asks for what the user can change while the app is away.
+pub(super) fn ask_system() {
+    let has_browser = url_launcher::can_launch_url("https://example.com").unwrap_or(false);
+    HAS_BROWSER.store(has_browser, Ordering::Relaxed);
+}
+
+/// Most TVs have no browser.
+pub(super) fn has_browser() -> bool {
+    HAS_BROWSER.load(Ordering::Relaxed)
+}
+
+/// Gives a file to the download manager of Android, which saves it in the public folder Downloads and shows how far
+/// it is. False if it has the file already. `authorization` is empty for another host than the server.
+pub(super) fn download(address: &str, authorization: &str, name: &str) -> Result<bool, String> {
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let started = [address, authorization, name]
+            .into_iter()
+            .map(|text| env.new_string(text))
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|texts| {
+                let texts: Vec<_> = texts.iter().map(|text| JValue::Object(text)).collect();
+                env.call_method(
+                    &activity,
+                    jni_str!("download"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z"),
+                    &texts,
+                )
+            });
+        started.and_then(|started| started.z()).map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })
+    })
+}
+
+/// Before Android 10 an app needs a permission to save a file in the public folder.
+pub(super) fn can_download() -> bool {
+    !is_tv() && AndroidApp::sdk_version() >= 29
 }
 
 /// Whether the clock of the device shows 20:42 and not 8:42 PM.
@@ -262,4 +311,17 @@ unsafe extern "C" fn Java_io_github_thororen1234_jellyfin_MainActivity_videoSurf
     let window = (!surface.is_null()).then(|| (surface.as_raw() as isize, layer.output));
     layer.player.set_window(window);
     layer.surface = surface;
+}
+
+/// The phone was turned, or the TV has another mode.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Java_io_github_thororen1234_jellyfin_MainActivity_videoSize(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    width: c_int,
+    height: c_int,
+) {
+    if let Some(layer) = layer().as_ref() {
+        layer.player.set_window_size(width, height);
+    }
 }

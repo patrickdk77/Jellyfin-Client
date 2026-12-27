@@ -58,7 +58,7 @@ use jfc_core::{
 };
 use jfc_plugins::Event;
 #[cfg(mobile)]
-use mobile::{has_24_hours, is_tv};
+use mobile::{can_download, has_24_hours, has_browser, is_tv};
 use player::Video;
 use plugins::Plugins;
 use std::{
@@ -92,6 +92,7 @@ struct View {
     content: Content,
     shelves: Vec<ScrollHandle>,
     scroll: ScrollHandle,
+    top_card: ui::TopCard,
     aimed: Point<Pixels>,
     place: tv::Place,
     known: Option<Item>,
@@ -206,6 +207,7 @@ struct Desktop {
     history: Vec<Visited>,
     /// How far the page is scrolled.
     scroll: ScrollHandle,
+    top_card: ui::TopCard,
     /// Where the selection goes on a page that the user comes back to.
     aim_at: Option<Point<Pixels>>,
     /// Where the selection was when a video started.
@@ -261,12 +263,42 @@ impl Desktop {
         apply_scale(&settings.ui, window, cx);
         cx.observe_window_bounds(window, |app, window, cx| {
             apply_scale(&app.store.get().ui, window, cx);
+            #[cfg(mobile)]
+            Self::close_menu(window, cx);
         })
         .detach();
         follow_monitor(window, &settings);
         let active = settings.active().cloned();
-        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search movies, shows, music"));
+        let address = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("https://jellyfin.example.com")
+                .default_value(active.as_ref().map(|s| s.address.clone()).unwrap_or_default())
+                .input_action(TextInputAction::Next)
+        });
+        let username = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(active.as_ref().map(|s| s.user_name.clone()).unwrap_or_default())
+                .input_action(TextInputAction::Next)
+        });
+        let password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .input_action(TextInputAction::Go)
+        });
+        for (field, next) in [(&address, &username), (&username, &password)] {
+            let next = next.clone();
+            cx.subscribe_in(field, window, move |_, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    next.read(cx).focus_handle(cx).focus(window, cx);
+                }
+            })
+            .detach();
+        }
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search movies, shows, music")
+                .input_action(TextInputAction::Search)
+        });
         let episode_lines = std::array::from_fn(|i| {
             let value = settings
                 .ui
@@ -520,15 +552,8 @@ impl Desktop {
             home_saved: Default::default(),
             settings: settings.clone(),
             settings_changed: None,
-            address: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("https://jellyfin.example.com")
-                    .default_value(active.as_ref().map(|s| s.address.clone()).unwrap_or_default())
-            }),
-            username: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .default_value(active.as_ref().map(|s| s.user_name.clone()).unwrap_or_default())
-            }),
+            address,
+            username,
             password,
             search,
             episode_lines,
@@ -553,6 +578,7 @@ impl Desktop {
             page: Page::Home,
             history: vec![],
             scroll: ScrollHandle::new(),
+            top_card: Default::default(),
             aim_at: None,
             left_at: Default::default(),
             tv: Default::default(),
@@ -608,11 +634,15 @@ impl Desktop {
         }
         #[cfg(mobile)]
         {
+            mobile::ask_system();
             let this = cx.weak_entity();
             let leave = move |visibility: WindowVisibility, _: &mut Window, cx: &mut App| {
                 let _ = this.update(cx, |app, cx| {
                     app.live_leave(!visibility.is_visible(), cx);
-                    if let Some(video) = app.video.as_ref().filter(|_| is_tv() && !visibility.is_visible())
+                    if visibility.is_visible() {
+                        mobile::ask_system();
+                        cx.notify();
+                    } else if let Some(video) = &app.video
                         && video.showing_video()
                     {
                         video.hide();
@@ -828,8 +858,13 @@ impl Desktop {
                     if codes.is_disconnected() || start.elapsed() >= Duration::from_secs(300) {
                         return Err(Error::Refused("Quick Connect expired".into()));
                     }
-                    if client.quick_connect_poll(&pending.secret)?.authenticated && !codes.is_disconnected() {
-                        break client.quick_connect_login(&pending.secret)?;
+                    match client.quick_connect_poll(&pending.secret) {
+                        Ok(answer) if answer.authenticated && !codes.is_disconnected() => {
+                            break client.quick_connect_login(&pending.secret)?;
+                        }
+                        // Android takes the network away while the user is in the browser.
+                        Ok(_) | Err(Error::Unreachable { .. }) => {}
+                        Err(e) => return Err(e),
                     }
                 }
             } else {
@@ -851,7 +886,7 @@ impl Desktop {
             if let Ok((url, code)) = receiver.recv_async().await {
                 let _ = this.update(cx, |app, cx| {
                     if app.quick_browser {
-                        cx.open_url(&url);
+                        app.open_link(&url, cx);
                     }
                     app.quick_url = Some(url);
                     app.quick_code = Some(code);
@@ -1046,6 +1081,7 @@ impl Desktop {
                 content: std::mem::take(&mut self.content),
                 shelves: std::mem::take(&mut self.shelves),
                 scroll: std::mem::take(&mut self.scroll),
+                top_card: std::mem::take(&mut self.top_card),
                 aimed: self.aimed,
                 place: std::mem::take(&mut self.tv.place),
                 known: self.tv.known.take(),
@@ -1179,6 +1215,7 @@ impl Desktop {
             content: self.content,
             shelves: self.shelves,
             scroll: self.scroll,
+            top_card: self.top_card,
             place: self.tv.place,
             known: self.tv.known,
             is_complete: self.tv.is_complete,
@@ -1544,8 +1581,11 @@ impl Desktop {
 
     fn theme_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(theme) = &mut self.theme else { return };
-        let Some(picture) = &mut theme.picture else { return };
         let state = theme.player.state();
+        if cfg!(mobile) && state.paused == window.is_visible() {
+            theme.player.set_paused(!window.is_visible());
+        }
+        let Some(picture) = &mut theme.picture else { return };
         if state.ended {
             self.stop_theme(cx);
             cx.notify();
@@ -1775,6 +1815,16 @@ fn is_tv() -> bool {
 
 #[cfg(not(mobile))]
 fn has_24_hours() -> bool {
+    true
+}
+
+#[cfg(not(mobile))]
+fn has_browser() -> bool {
+    true
+}
+
+#[cfg(not(mobile))]
+fn can_download() -> bool {
     true
 }
 
