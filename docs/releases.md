@@ -56,7 +56,7 @@ cargo build --locked --release
 bash installer/package.sh
 ```
 
-The package script writes a Debian package or an ad hoc signed macOS application ZIP for the host architecture to `target/dist`. Packaging needs network access. Linux extracts libmpv from the apt package and carries over its dependencies. macOS verifies a pinned IINA disk image, extracts the playback libraries and signs them for the target architecture. The workflow tests Linux on x64 and arm64 and Intel macOS natively and cross-compiles the Apple silicon package on Intel macOS. Pushes to `ci/desktop-*` branches produce test artifacts only. Tagged releases wait for every platform.
+The package script writes a Debian package or an ad hoc signed macOS application ZIP for the host architecture to `target/dist`. Packaging needs network access. Linux extracts libmpv from the apt package and carries over its dependencies. macOS verifies a pinned IINA disk image, extracts the playback libraries and signs them for the target architecture. The workflow tests Linux on x64 and arm64 natively. Both Mac packages come from Apple silicon machines, where Rosetta runs the tests of the Intel version. Pushes to `ci/desktop-*` branches produce test artifacts only. Tagged releases wait for every platform.
 
 ## Fedora and Enterprise Linux
 

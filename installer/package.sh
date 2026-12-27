@@ -40,8 +40,10 @@ EOF
     ;;
 Darwin)
     arch=${1:-$(uname -m)}
-    if [[ "$arch" == arm64 && "$(uname -m)" != arm64 ]]; then
-        binary=target/aarch64-apple-darwin/release/jellyfin-client
+    target=
+    if [[ "$arch" != "$(uname -m)" ]]; then
+        target=${arch/arm64/aarch64}-apple-darwin
+        binary=target/$target/release/jellyfin-client
     fi
     lipo "$binary" -verify_arch "$arch"
     app="$stage/Kasafin.app"
@@ -65,8 +67,9 @@ Darwin)
         mv "$lib.thin" "$lib"
         codesign --verify --strict "$lib"
     done
-    if [[ "$arch" == "$(uname -m)" ]]; then
-        DYLD_LIBRARY_PATH="$frameworks" JELLYFIN_CLIENT_MPV="$frameworks/libmpv.2.dylib" cargo test --locked --release -p jfc-core software_frames -- --ignored
+    # Rosetta runs the Intel tests on Apple silicon. An Intel Mac cannot run the others.
+    if [[ "$target" != aarch64-* ]]; then
+        DYLD_LIBRARY_PATH="$frameworks" JELLYFIN_CLIENT_MPV="$frameworks/libmpv.2.dylib" cargo test --locked --release ${target:+--target "$target"} -p jfc-core software_frames -- --ignored
     fi
     cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
