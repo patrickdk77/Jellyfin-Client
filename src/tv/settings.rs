@@ -455,21 +455,27 @@ impl Desktop {
         let settings = self.store.get();
         let mut lines = self.tv_theme_notes();
         lines.push(Entry::title("Appearance"));
-        let scale = settings.ui.scale.clamp(75, 200);
+        let scale = Some(settings.ui.scale.clamp(75, 200)).filter(|_| !settings.ui.auto_scale);
         let sizes = Entry::list("Interface scale", move |_| {
             let sizes = [75, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200];
-            let own = Some(scale).filter(|own| !sizes.contains(own));
+            let own = scale.filter(|own| !sizes.contains(own));
             let mut sizes: Vec<_> = sizes.into_iter().chain(own).collect();
             sizes.sort_unstable();
+            let auto = Line::choice("Auto", scale.is_none(), |app, window, cx| {
+                app.store.update(|s| s.ui.auto_scale = true);
+                apply_scale(&app.store.get().ui, window, cx);
+            });
             let line = |size: u16| {
-                Line::choice(&format!("{size}%"), size == scale, move |app, _, cx| {
-                    app.change_scale(size as i16 - scale as i16, cx);
+                Line::choice(&format!("{size}%"), scale == Some(size), move |app, window, cx| {
+                    app.store.update(|s| (s.ui.scale, s.ui.auto_scale) = (size, false));
+                    apply_scale(&app.store.get().ui, window, cx);
                 })
             };
-            sizes.into_iter().map(line).collect()
+            [auto].into_iter().chain(sizes.into_iter().map(line)).collect()
         });
-        let about = "The size of everything in the app. 100% is made for a TV.";
-        lines.push(sizes.about(about).value(format!("{scale}%")));
+        let about = "The size of everything in the app. Auto fits it to the screen, 100% is made for a TV.";
+        let value = scale.map_or("Auto".to_owned(), |scale| format!("{scale}%"));
+        lines.push(sizes.about(about).value(value));
         // The header has a color of its own, but a TV shows no header.
         for (key, name) in [("background", "Background"), ("accent", "Accent"), ("text", "Text")] {
             let color = self.styles.custom_color(key);
@@ -978,7 +984,7 @@ mod tests {
 
     /// These have lines of their own on a TV: in the settings, on the page to sign in, in a library, the guide, a book
     /// and the player.
-    const OWN: [&str; 17] = [
+    const OWN: [&str; 18] = [
         "device_name",
         "home_sections",
         "episode_format",
@@ -986,6 +992,7 @@ mod tests {
         "themes",
         "theme_colors",
         "scale",
+        "auto_scale",
         "plugins",
         "keys",
         "servers",
