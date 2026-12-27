@@ -1,13 +1,8 @@
 //! The player: the bar over the video with its lists, what the video offers by itself, and the page of a song.
-use super::{
-    card::{episode_number, text_line},
-    list::Line,
-    title::{Piece, track_lines},
-    *,
-};
-use crate::{
-    browse::end_time_as,
-    player::{Choice, Hidden, Offer, QUICK, SUBTITLE_SIZES, Video, menu_face, step_icon, step_label, timestamp},
+use super::{card::text_line, list::Line, title::Piece, *};
+use crate::player::{
+    Choice, Entry, Hidden, Offer, QUICK, SUBTITLE_SIZES, Video, chapter_label, chapter_name, episode_title, menu_face,
+    size_label, step_icon, step_label, timestamp,
 };
 use jfc_core::{api::LyricLine, mpv::State, quality::format_label, session::NowPlaying};
 
@@ -74,8 +69,6 @@ pub(super) enum Menu {
 /// The controls over a video or a song on a TV.
 #[derive(Default)]
 pub(crate) struct Osd {
-    /// What is opened or played.
-    pub(crate) item: Option<Item>,
     area: Area,
     button: Press,
     offer: Option<Offer>,
@@ -204,26 +197,6 @@ fn fit_names(pieces: &mut [(Press, Piece)], width: f32, measure: impl Fn(&str) -
     if row(pieces) <= width { 16. } else { 8. }
 }
 
-/// The name of the chapter as the video has it.
-fn chapter_name(chapters: &[(f64, String)], position: f64) -> Option<String> {
-    let (_, name) = chapters.iter().rfind(|(start, _)| *start <= position)?;
-    Some(name.replace('\n', " "))
-}
-
-/// "Chapter 7, The Second Lamp", or only the name if it has the number already.
-fn chapter_label(chapters: &[(f64, String)], position: f64) -> Option<String> {
-    let at = chapters.iter().rposition(|(start, _)| *start <= position)?;
-    let name = chapters[at].1.replace('\n', " ");
-    let number = (at + 1).to_string();
-    let mut words = name.split(|letter: char| !letter.is_alphanumeric());
-    let has_number = words.any(|word| word == number);
-    Some(if has_number {
-        name
-    } else {
-        format!("Chapter {number}, {name}")
-    })
-}
-
 /// "0.0 s", "-0.15 s"
 fn delay_label(seconds: f64) -> String {
     // Without the sum a tiny negative number gives "-0.0".
@@ -280,11 +253,6 @@ impl Video {
         }
     }
 
-    /// A channel goes on after the part that is here.
-    fn osd_is_live(&self) -> bool {
-        self.osd.item.as_ref().is_some_and(|item| item.kind == "TvChannel")
-    }
-
     fn osd_presses(&self, state: &State) -> Vec<Press> {
         let now = self.osd_now();
         let menus: &[Menu] = if self.track.is_some() {
@@ -317,21 +285,6 @@ impl Video {
         let is_selected = !self.controls_visible || self.osd.area == Area::Offers;
         let chosen = self.osd.offer.filter(|offer| offers.contains(offer));
         chosen.or(offers.first().copied()).filter(|_| is_selected)
-    }
-
-    /// The two lines at the top.
-    fn osd_words(&self) -> [String; 2] {
-        let Some(item) = &self.osd.item else {
-            return [self.title.clone(), String::new()];
-        };
-        let program = item.current_program.as_ref().map(|program| program.name.clone());
-        if item.kind != "Episode" {
-            return [item.name.clone(), program.unwrap_or_default()];
-        }
-        let number = episode_number(item);
-        let episode = [number, Some(item.name.clone())].into_iter().flatten();
-        let episode = episode.collect::<Vec<_>>().join(", ");
-        [item.series_name.clone().unwrap_or_else(|| item.name.clone()), episode]
     }
 }
 
@@ -419,7 +372,7 @@ impl Desktop {
                     None => {}
                 },
                 "left" | "right" if has_card => self.tv_step_offer(key),
-                "left" | "right" => self.tv_seek(key, repeats),
+                "left" | "right" => self.seek_by_key(key, key == "left", true),
                 "escape" if has_card => self.tv_take_offer(Offer::Hide, window),
                 // This was meant for the bar.
                 "escape" if video.osd.hidden.is_some_and(|at| at.elapsed() < QUICK) => video.osd_stay_closed(),
@@ -472,7 +425,7 @@ impl Desktop {
                 let at = self.tv_button_at();
                 self.tv_select_button(if key == "left" { at.saturating_sub(1) } else { at + 1 });
             }
-            (Area::Seek, "left" | "right") => self.tv_seek(key, repeats),
+            (Area::Seek, "left" | "right") => self.seek_by_key(key, key == "left", true),
             (Area::Offers, "left" | "right") => self.tv_step_offer(key),
             (Area::Offers, _) => {
                 if let Some(offer) = self.video.as_ref().and_then(Video::osd_offer) {
@@ -557,10 +510,12 @@ impl Desktop {
         video.osd_stay_closed();
     }
 
-    /// Moves the position on the seek bar. The video follows when the key is let go.
-    fn tv_seek(&mut self, key: &str, repeats: usize) {
-        let Some(video) = &mut self.video else { return };
-        video.osd_seek(key, Some(repeats));
+    /// Shows the position that a key moves, with its preview picture.
+    pub(crate) fn tv_show_position(&mut self) {
+        let is_free = is_tv() && self.tv.list.is_none();
+        let Some(video) = self.video.as_mut().filter(|video| is_free && !video.minimized) else {
+            return;
+        };
         if video.osd_total(&video.player.state()).is_some() {
             video.controls_visible = true;
             video.osd.select(Area::Seek);
@@ -623,25 +578,22 @@ impl Desktop {
         let Some(now) = video.osd_now() else { return Vec::new() };
         let state = video.player.state();
         let playback = &video.store.get().playback;
-        let choices = |menu: Menu| video.choices(menu.kind(), &now, &state);
-        let choose = |(choice, name, is_checked): (Choice, String, bool)| Line {
-            name: name.into(),
-            is_checked,
-            ..Line::new("", move |app, _, _| {
-                if let Some(video) = &mut app.video {
-                    video.choose(&choice);
-                }
-                app.tv.list = None;
-            })
-        };
-        // These stay open.
-        let toggle = |choice: Choice, name: &str, value: String| Line {
-            value: value.into(),
-            ..Line::new(name, move |app, _, _| {
-                if let Some(video) = &mut app.video {
-                    video.choose(&choice);
-                }
-            })
+        let choices = |menu: Menu| video.choices(menu.kind(), &now, &state).into_iter();
+        let line = |entry: Entry| {
+            let is_switch = entry.choice.is_switch();
+            Line {
+                name: entry.name,
+                value: entry.value,
+                is_checked: entry.is_on && !is_switch,
+                ..Line::new("", move |app, _, _| {
+                    if let Some(video) = &mut app.video {
+                        video.choose(&entry.choice);
+                    }
+                    if !is_switch {
+                        app.tv.list = None;
+                    }
+                })
+            }
         };
         let open = |to: Menu, value: String| Line {
             value: value.into(),
@@ -652,58 +604,27 @@ impl Desktop {
                 app.tv_open_list(Kind::Player(to), cx);
             })
         };
-        let on = |is_on: bool| if is_on { "On" } else { "Off" }.to_owned();
-        let tracks = |kind: &str| {
-            let names = track_lines(&now.source.media_streams, kind).into_iter();
-            names
-                .filter_map(|(index, name, value)| Some((index?, (name, value))))
-                .collect::<HashMap<_, _>>()
-        };
-        let named = |line: Line, name: Option<&(String, &str)>| match name {
-            Some((name, value)) => Line {
-                name: name.clone().into(),
-                value: (*value).into(),
-                ..line
-            },
-            None => line,
-        };
-        let is_subtitle = |stream: &&jfc_core::api::MediaStream| stream.kind == "Subtitle";
         match menu {
             Menu::Audio => {
-                let names = tracks("Audio");
-                let mut lines: Vec<_> = choices(menu)
-                    .into_iter()
-                    .filter_map(|choice| match choice.0 {
-                        Choice::Audio(index) => Some(named(choose(choice), names.get(&index))),
-                        _ => None,
-                    })
-                    .collect();
-                lines.push(Line {
-                    is_apart: !lines.is_empty(),
-                    ..toggle(Choice::NightMode, "Night mode", on(playback.audio_night_mode))
-                });
+                let (night, tracks): (Vec<_>, Vec<_>) = choices(menu).partition(|entry| entry.choice.is_switch());
+                let mut lines: Vec<_> = tracks.into_iter().map(line).collect();
+                let is_apart = !lines.is_empty();
+                lines.extend(night.into_iter().map(|night| Line {
+                    is_apart,
+                    ..line(night)
+                }));
                 lines.push(open(Menu::AudioDelay, delay_label(state.audio_delay)));
                 lines
             }
             Menu::Subtitles => {
-                let names = tracks("Subtitle");
-                let mut lines: Vec<_> = choices(menu)
-                    .into_iter()
-                    .filter_map(|choice| match choice.0 {
-                        Choice::Subtitle(index) => Some(named(choose(choice), names.get(&index))),
-                        _ => None,
-                    })
-                    .collect();
+                let is_first = |entry: &Entry| matches!(entry.choice, Choice::Subtitle(_));
+                let (tracks, second): (Vec<_>, Vec<_>) = choices(menu).partition(is_first);
+                let mut lines: Vec<_> = tracks.into_iter().map(line).collect();
                 let first = lines.len();
-                if now.second_subtitles().next().is_some() {
-                    let second = names.get(&now.second_subtitle_index);
-                    let second = second.map_or_else(|| "Off".into(), |(name, _)| name.clone());
-                    lines.push(open(Menu::SecondSubtitle, second));
+                if let Some(second) = second.into_iter().find(|entry| entry.is_on) {
+                    lines.push(open(Menu::SecondSubtitle, second.name.to_string()));
                 }
-                let mut subtitles = now.source.media_streams.iter().filter(is_subtitle);
-                // Styled text and pictures have their own size, and so does everything if a file of mpv decides.
-                let is_plain = |codec: &str| playback.subtitle_style.override_styled || !matches!(codec, "ass" | "ssa");
-                if !playback.use_mpv_config && subtitles.any(|s| s.is_text_subtitle_stream && is_plain(&s.codec)) {
+                if video.has_subtitle_size(&now) {
                     lines.push(open(Menu::SubtitleSize, size_label(playback.subtitle_style.size)));
                 }
                 if first > 1 {
@@ -715,13 +636,8 @@ impl Desktop {
                 lines
             }
             Menu::SecondSubtitle => {
-                let names = tracks("Subtitle");
-                let choices = choices(menu).into_iter();
-                let line = |choice: (Choice, String, bool)| match choice.0 {
-                    Choice::SecondSubtitle(index) => Some(named(choose(choice), names.get(&index))),
-                    _ => None,
-                };
-                choices.filter_map(line).collect()
+                let second = choices(menu).filter(|entry| matches!(entry.choice, Choice::SecondSubtitle(_)));
+                second.map(line).collect()
             }
             Menu::SubtitleSize => {
                 let now = playback.subtitle_style.size;
@@ -729,8 +645,7 @@ impl Desktop {
                     is_checked: size == now,
                     ..Line::new(&size_label(size), move |app, _, _| {
                         if let Some(video) = &app.video {
-                            video.store.update(|s| s.playback.subtitle_style.size = size);
-                            video.player.set_subtitle_size(size);
+                            video.set_subtitle_size(size);
                         }
                     })
                 };
@@ -764,55 +679,17 @@ impl Desktop {
                 };
                 delays(now).into_iter().map(line).collect()
             }
-            Menu::Chapters => {
-                let lines = choices(menu).into_iter().map(choose).zip(video.chapters());
-                let line = |(line, (time, name)): (Line, (f64, String))| Line {
-                    name: name.replace('\n', " ").into(),
-                    value: timestamp(time).into(),
-                    ..line
-                };
-                lines.map(line).collect()
-            }
-            Menu::Version => {
-                let lines = choices(menu).into_iter().map(choose).zip(&now.item.media_sources);
-                let line = |(line, source): (Line, &jfc_core::api::MediaSource)| Line {
-                    value: source.name.clone().into(),
-                    ..line
-                };
-                lines.map(line).collect()
-            }
             Menu::Queue => {
-                // It can have hundreds of entries.
-                let queue = video.listed();
-                let mut lines = vec![
-                    toggle(Choice::Shuffle, "Shuffle", on(queue.is_shuffled)),
-                    toggle(Choice::Repeat, "Repeat", format!("{:?}", queue.repeat)),
-                ];
-                let entries = queue.entries.iter().enumerate();
-                lines.extend(entries.map(|(n, (id, name, number))| Line {
-                    value: number.clone().unwrap_or_default(),
-                    is_apart: n == 0,
-                    name: name.clone(),
-                    ..choose((Choice::Queue(*id), String::new(), *id == now.entry_id))
-                }));
-                lines
-            }
-            Menu::Sleep => {
-                let mut lines: Vec<_> = choices(menu).into_iter().map(choose).collect();
-                // No line stands for a timer that runs, so there is one more. It changes nothing.
-                if let Some(left) = video
-                    .sleep_label()
-                    .filter(|_| !lines.iter().any(|line| line.is_checked))
-                {
-                    let left = Line {
-                        is_checked: true,
-                        ..Line::new(&left, |app, _, _| app.tv.list = None)
-                    };
-                    lines.insert(0, left);
+                let mut lines: Vec<_> = choices(menu).map(line).collect();
+                // The first title comes after shuffle and repeat.
+                if let Some(line) = lines.get_mut(2) {
+                    line.is_apart = true;
                 }
                 lines
             }
-            Menu::Quality | Menu::Speed | Menu::Aspect => choices(menu).into_iter().map(choose).collect(),
+            Menu::Chapters | Menu::Version | Menu::Sleep | Menu::Quality | Menu::Speed | Menu::Aspect => {
+                choices(menu).map(line).collect()
+            }
             Menu::More => {
                 let presses = video.osd_presses(&state).into_iter();
                 let row = presses.filter_map(|press| match press {
@@ -861,12 +738,6 @@ impl Desktop {
             }
         }
     }
-}
-
-/// "Normal", or the number of a size that is not in the list.
-fn size_label(size: f64) -> String {
-    let known = SUBTITLE_SIZES.iter().find(|(other, _)| *other == size);
-    known.map_or_else(|| size.to_string(), |(_, name)| (*name).to_owned())
 }
 
 impl Video {
@@ -1105,14 +976,7 @@ impl Desktop {
     fn tv_player_top(&self, video: &Video, state: &State, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let is_song = video.track.is_some();
         let words = if is_song { Default::default() } else { video.osd_words() };
-        let now = jiff::Zoned::now();
-        let time = now.strftime(clock_format()).to_string();
-        let left = video.osd_total(state).filter(|_| !is_song && !video.osd_is_live());
-        let end = left.and_then(|total| {
-            let left = (total - video.osd_position(state)) / state.rate.max(0.1);
-            end_time_as(clock_format(), &now, left, 0.)
-        });
-        let end = end.unwrap_or_default();
+        let [time, end] = video.osd_clock(state);
         let key = key((&words, &time, &end));
         self.tv_part(("player-top", 0), key, (width, 160.), cx, move || {
             move |app, _, _| {
@@ -1426,8 +1290,6 @@ impl Desktop {
         let skip = video.skip_label().map(|label| button(Offer::Skip, label, SKIP));
         let next = video.next.as_ref().map(|next| {
             let left = (state.duration.unwrap_or_default() - state.position).max(0.).ceil();
-            let name = [episode_number(next), Some(next.name.clone())].into_iter().flatten();
-            let name = name.collect::<Vec<_>>().join(", ");
             let card = div().w(u(640.)).p(u(32.)).rounded(u(16.)).flex().flex_col();
             let card = self.styles.look(card.bg(paint.panel()), CARD);
             let small = div().text_size(u(26.)).line_height(u(36.)).text_color(paint.dim(0.72));
@@ -1443,7 +1305,7 @@ impl Desktop {
                 .rounded(u(16.))
                 .bg(paint.panel().opacity(0.96))
                 .child(small.child(format!("Next episode in {left} s")))
-                .child(title.mt(u(4.)).truncate().child(name))
+                .child(title.mt(u(4.)).truncate().child(episode_title(next)))
                 .child(buttons)
         });
         let bottom = if video.controls_visible { COVERED[1] } else { 96. };
@@ -1651,7 +1513,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{BUTTON, LyricLine, Menu, Piece, Press, ROW, chapter_label, delay_label, delays, fit_names, sung};
+    use super::{BUTTON, LyricLine, Menu, Piece, Press, ROW, delay_label, delays, fit_names, sung};
     use crate::player::{MENUS, steps};
 
     #[test]
@@ -1684,31 +1546,6 @@ mod tests {
         let all = 8. * round + 4. * 222.;
         assert_eq!((names(all), names(all - 1.)), ((4, 16.), (3, 16.)));
         assert_eq!((names(12. * round), names(11. * round)), ((0, 16.), (0, 8.)));
-    }
-
-    #[test]
-    fn chapters_have_a_number_and_a_name() {
-        let chapters = [
-            (0., "The Coast"),
-            (60., "Chapter 2"),
-            (120., "2\nLamps"),
-            (180., "Part 4: Fog"),
-        ];
-        let chapters = chapters.map(|(start, name)| (start, name.to_owned()));
-        let label = |position| chapter_label(&chapters, position);
-        assert_eq!(label(59.).unwrap(), "Chapter 1, The Coast");
-        assert_eq!(label(60.).unwrap(), "Chapter 2");
-        assert_eq!(label(179.).unwrap(), "Chapter 3, 2 Lamps");
-        assert_eq!(label(500.).unwrap(), "Part 4: Fog");
-        assert_eq!(chapter_label(&chapters[1..], 10.), None);
-        // Above the seek bar.
-        let name = |position| super::chapter_name(&chapters, position);
-        assert_eq!(name(59.).unwrap(), "The Coast");
-        assert_eq!(name(179.).unwrap(), "2 Lamps");
-        assert_eq!(super::chapter_name(&chapters[1..], 10.), None);
-        // Right after a jump to a chapter the video is not always past its start.
-        let real = [(0., "One".to_owned()), (300.3003, "Two".to_owned())];
-        assert_eq!(super::chapter_name(&real, 300.3 + 0.05).unwrap(), "Two");
     }
 
     #[test]

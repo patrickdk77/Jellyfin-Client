@@ -48,7 +48,7 @@ On Linux, mpv draws video on the graphics card at the size of the window. This n
 | --- | --- |
 | Space, Enter | Skip an intro or play the next episode while the player offers it, otherwise pause or resume |
 | K | Pause or resume |
-| Left, Right or J, L | Seek |
+| Left, Right or J, L | Seek, faster while the key is held |
 | 0 to 9 | Jump to 0% to 90% |
 | Home, End | Jump to the start or end |
 | Page Up, Page Down | Next or previous chapter |

@@ -59,6 +59,14 @@ fn only_equal_labels_get_the_name() {
         "720p H264, 8.0 Mbps",
     ];
     assert_eq!(version_labels(&sources), labels);
+    let copy = |name: &str| version(name, (1920, 1080), "h264", "SDR", 8_000_000);
+    let labels = [
+        "1080p H264, 8.0 Mbps, version 1",
+        "1080p H264, 8.0 Mbps, version 2",
+        "1080p H264, 8.0 Mbps, Copy, version 3",
+        "1080p H264, 8.0 Mbps, Copy, version 4",
+    ];
+    assert_eq!(version_labels(&["", "", "Copy", "Copy"].map(copy)), labels);
 }
 
 #[test]

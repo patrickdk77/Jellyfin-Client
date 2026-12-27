@@ -52,20 +52,26 @@ pub fn original_label(source: &MediaSource, limit: Option<u64>) -> String {
     }
 }
 
+/// Equal versions get their name as well, and a number if they have the same name.
 pub fn version_labels(sources: &[MediaSource]) -> Vec<String> {
+    let is_unique = |labels: &[String], label| labels.iter().filter(|other| *other == label).count() == 1;
     let labels: Vec<_> = sources.iter().map(version_label).collect();
-    let is_unique = |label| labels.iter().filter(|other| *other == label).count() == 1;
-    labels
-        .iter()
-        .zip(sources)
-        .map(|(label, source)| {
-            if is_unique(label) {
-                label.clone()
-            } else {
-                format!("{label}, {}", source.name)
-            }
-        })
-        .collect()
+    let named = labels.iter().zip(sources).map(|(label, source)| {
+        if is_unique(&labels, label) || source.name.is_empty() {
+            label.clone()
+        } else {
+            format!("{label}, {}", source.name)
+        }
+    });
+    let named: Vec<_> = named.collect();
+    let numbered = named.iter().enumerate().map(|(n, label)| {
+        if is_unique(&named, label) {
+            label.clone()
+        } else {
+            format!("{label}, version {}", n + 1)
+        }
+    });
+    numbered.collect()
 }
 
 fn version_label(source: &MediaSource) -> String {

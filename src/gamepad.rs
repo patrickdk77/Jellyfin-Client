@@ -1,3 +1,4 @@
+use super::player::REPEAT_EVERY;
 use gilrs::{
     Axis, Button, EventType, Gilrs,
     ev::filter::{Filter, axis_dpad_to_button},
@@ -5,7 +6,6 @@ use gilrs::{
 use std::time::{Duration, Instant};
 
 const REPEAT_AFTER: Duration = Duration::from_millis(400);
-const REPEAT_EVERY: Duration = Duration::from_millis(120);
 
 /// The names that Android gives the same buttons.
 fn name(button: Button) -> Option<&'static str> {
