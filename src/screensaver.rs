@@ -30,6 +30,8 @@ pub(super) enum Input {
     Button,
     Scroll,
     Move(Point<Pixels>),
+    /// A finger that something can follow. Its tap or its scroll comes after that.
+    Finger,
 }
 
 struct Swallowed {
@@ -48,6 +50,9 @@ impl Gesture {
     /// Whether the input must not reach the app, or `None` if it is not one. The rest of the gesture that closed the
     /// screensaver is held back too: a held key, more scrolling, or the click right after a mouse movement.
     fn input(&mut self, input: Input, shown: bool, now: Instant) -> Option<bool> {
+        if input == Input::Finger {
+            return (!shown).then_some(false);
+        }
         if let Input::Move(position) = input
             && self.mouse.replace(position) == Some(position)
         {
@@ -698,6 +703,7 @@ pub(super) fn mouse(cx: &Context<Desktop>) -> impl IntoElement {
             on::<MouseUpEvent>(&app, window, |_| Input::Button);
             on::<ScrollEvent>(&app, window, |_| Input::Scroll);
             on::<PinchEvent>(&app, window, |_| Input::Scroll);
+            on::<TouchDragEvent>(&app, window, |_| Input::Finger);
         },
     )
     .absolute()
@@ -1766,5 +1772,12 @@ mod tests {
         }
         assert_eq!(gesture.input(key("enter"), false, at(10_100)), Some(false));
         assert_eq!(gesture.input(key("enter"), false, at(10_200)), Some(false));
+
+        // A finger in the player is somebody who is there. On the screensaver its tap closes it, and not the finger.
+        assert_eq!(gesture.input(Input::Finger, false, at(20_000)), Some(false));
+        assert_eq!(gesture.input(Input::Finger, true, at(30_000)), None);
+        assert_eq!(gesture.input(Input::Button, true, at(30_050)), Some(true));
+        assert_eq!(gesture.input(Input::Finger, false, at(30_060)), Some(false));
+        assert_eq!(gesture.input(Input::Button, false, at(30_070)), Some(true));
     }
 }

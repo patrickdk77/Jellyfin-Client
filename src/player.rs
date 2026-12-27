@@ -2,6 +2,9 @@
 use super::android::{DIRECT, DRAWN, VideoLayer};
 #[cfg(mobile)]
 pub(super) use super::mobile::{Awake, stay_awake};
+use super::phone::{Screen, is_phone};
+#[cfg(target_os = "android")]
+use super::words::Words;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 #[cfg(not(windows))]
@@ -183,11 +186,6 @@ pub(super) const QUICK: Duration = Duration::from_millis(700);
 /// A key that has not come again for so long was let go while the app could not see it.
 pub(super) const LET_GO: Duration = Duration::from_millis(1200);
 
-/// A phone or a tablet, and not a TV.
-fn is_phone() -> bool {
-    cfg!(mobile) && !super::is_tv()
-}
-
 struct ServerStats {
     answers: flume::Receiver<jfc_core::api::Result<Vec<SessionInfo>>>,
     latest: Option<(Instant, Vec<SessionInfo>)>,
@@ -322,6 +320,9 @@ pub struct Video {
     surface: Option<SoftwareVideo>,
     #[cfg(not(windows))]
     frame: Option<Arc<RenderImage>>,
+    /// Which of the two subtitles mpv draws, and how large.
+    #[cfg(target_os = "android")]
+    words_drawn: ([bool; 2], [f64; 2]),
     pub(super) store: Store,
     volume: Entity<SliderState>,
     adjusting_volume: bool,
@@ -367,11 +368,11 @@ pub struct Video {
     pub(super) next_dismissed: bool,
     pub(super) target: Option<Target>,
     held: Option<Held>,
-    unattended: u32,
+    pub(super) unattended: u32,
     pub(super) asking: bool,
     pub(super) menu: Option<&'static str>,
-    menu_scroll: ScrollHandle,
-    fit: &'static str,
+    pub(super) menu_scroll: ScrollHandle,
+    pub(super) fit: &'static str,
     /// The size that mpv draws in, in pixels, while picture subtitles need the shape of the disc.
     output: Option<Size<i32>>,
     /// Whether the app let picture subtitles onto the black bars.
@@ -381,6 +382,8 @@ pub struct Video {
     listed: OnceCell<Listed>,
     /// What only a TV needs.
     pub(super) osd: super::tv::Osd,
+    /// What only a phone needs.
+    pub(super) phone: super::phone::Controls,
     started: Option<Arc<NowPlaying>>,
     change: Option<Event>,
     progress: Option<Instant>,
@@ -541,6 +544,8 @@ impl Video {
             subtitles: Default::default(),
             #[cfg(target_os = "android")]
             subtitle_pictures: Default::default(),
+            #[cfg(target_os = "android")]
+            words_drawn: ([true; 2], [1.; 2]),
             #[cfg(not(windows))]
             frame: None,
             store,
@@ -590,6 +595,7 @@ impl Video {
             sleep: None,
             listed: Default::default(),
             osd: super::tv::Osd::new(),
+            phone: Default::default(),
             started: None,
             change: None,
             progress: None,
@@ -986,7 +992,10 @@ impl Video {
         if window.mouse_position() != self.mouse {
             self.mouse = window.mouse_position();
             self.has_pointer = !cfg!(mobile);
-            self.active = Instant::now();
+            // A tap decides on a phone, and not where the last one was.
+            if !self.is_on_phone() {
+                self.active = Instant::now();
+            }
             self.unattended = 0;
         }
         let state = self.player.state();
@@ -1151,17 +1160,15 @@ impl Video {
             cx.notify();
         }
         #[cfg(target_os = "android")]
+        self.place_words(window, cx);
+        #[cfg(target_os = "android")]
+        let ([width, height], stage) = (self.shape(), self.stage(window));
+        #[cfg(target_os = "android")]
         if let Some(layer) = &mut self.layer {
             if self.track.is_some() {
                 layer.hide(cx);
             } else {
                 let state = self.player.state();
-                let demuxed = state.tracks.iter().find(|t| t.kind == "video" && t.demux_w > 0);
-                let (width, height) = match demuxed {
-                    _ if state.width > 0 => (state.width, state.height),
-                    Some(track) => (track.demux_w, track.demux_h),
-                    None => (16, 9),
-                };
                 let view = Bounds::new(Point::default(), window.viewport_size());
                 let fit = if self.fit == "Fill" {
                     ObjectFit::Fill
@@ -1171,14 +1178,6 @@ impl Video {
                 let shown = fit.get_bounds(view, size((width as i32).into(), (height as i32).into()));
                 // mpv draws the bars itself, or cuts the edges off. Subtitles may stand on the bars.
                 let is_drawn = layer.output() == DRAWN;
-                let subtitles = match is_drawn {
-                    true => Default::default(),
-                    false => [state.subtitle.clone(), state.second_subtitle.clone()],
-                };
-                if self.subtitles != subtitles {
-                    self.subtitles = subtitles;
-                    cx.notify();
-                }
                 let pixels = |length: Pixels| (f32::from(length) * window.scale_factor()).round() as i32;
                 let area = (!is_drawn).then(|| SubtitleArea {
                     width: pixels(view.size.width),
@@ -1186,7 +1185,9 @@ impl Video {
                     side_bars: pixels(shown.left()),
                     upper_bar: pixels(shown.top()),
                 });
-                layer.show(if is_drawn { view.size } else { shown.size }, window, cx);
+                let shift = stage.map_or(px(0.), |stage| stage.center().y - view.center().y);
+                let own = stage.map_or(view.size, |stage| stage.size);
+                layer.show(if is_drawn { own } else { shown.size }, shift, window, cx);
                 self.show_subtitle_pictures(area, &state.subtitle_pictures, window, cx);
             }
         }
@@ -1245,17 +1246,21 @@ impl Video {
         let interval = Duration::from_millis(if self.minimized { 1000 } else { 100 });
         let is_on_bar =
             self.controls_visible && self.has_pointer && window.is_window_hovered() && self.is_on_bar(self.mouse);
-        let visible = self.track.is_some()
-            || is_on_bar
-            || self.adjusting_volume
-            || self.menu.is_some()
-            || self.notice.is_some()
-            || self.active.elapsed() < Duration::from_secs(3)
-            || self.target.is_some()
-            || state.paused
-            || state.buffering
-            || !state.loaded
-            || self.skip.is_some();
+        let visible = if self.is_on_phone() {
+            self.phone_is_open(&state)
+        } else {
+            self.track.is_some()
+                || is_on_bar
+                || self.adjusting_volume
+                || self.menu.is_some()
+                || self.notice.is_some()
+                || self.active.elapsed() < Duration::from_secs(3)
+                || self.target.is_some()
+                || state.paused
+                || state.buffering
+                || !state.loaded
+                || self.skip.is_some()
+        };
         if visible != self.controls_visible
             || ((visible || self.stats || self.next.is_some())
                 && self.last_controls.as_ref().is_none_or(|(at, previous)| {
@@ -1277,6 +1282,10 @@ impl Video {
         if self.is_aiming || aimed.is_some() {
             self.seek_hover = aimed;
             self.is_aiming = aimed.is_some();
+        }
+        if self.is_on_phone() {
+            let screen = Screen::of(window);
+            return self.cover(self.phone_covers(&screen), window, cx);
         }
         let height = window.viewport_size().height;
         let [above, below, hint] = self.bars.get();
@@ -1301,11 +1310,14 @@ impl Video {
             return;
         }
         let height = f32::from(window.viewport_size().height) * window.scale_factor();
-        let covered = self.output.map_or(covered, |output| {
-            // It can be lower than the window. Then a part of the controls lies next to it.
-            let output = output.height as f32;
-            covered.map(|part| (part * height - (height - output) / 2.) / output)
-        });
+        let output = self.output.map(|output| output.height as f32);
+        let output = output.map(|output| [(height - output) / 2., output]);
+        let stage = self.stage(window);
+        let stage =
+            stage.map(|stage| [stage.top(), stage.size.height].map(|side| f32::from(side) * window.scale_factor()));
+        let covered = output
+            .or(stage)
+            .map_or(covered, |drawn| covered_there(covered, height, drawn));
         let places = subtitle_places(playback.subtitle_style.position, covered);
         if self.subtitle_places != places {
             self.subtitle_places = places;
@@ -1339,7 +1351,7 @@ impl Video {
     }
 
     /// Goes back or forward by as much as the settings say.
-    fn osd_seek(&mut self, is_back: bool, is_down: bool) {
+    pub(super) fn osd_seek(&mut self, is_back: bool, is_down: bool) {
         let state = self.player.state();
         let playback = &self.store.get().playback;
         let by = if is_back {
@@ -1356,7 +1368,7 @@ impl Video {
     }
 
     /// Shows the position at once. The video follows when no other press comes.
-    fn osd_go(&mut self, position: f64, is_down: bool) {
+    pub(super) fn osd_go(&mut self, position: f64, is_down: bool) {
         let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
         self.target = now.map(|now| Target {
             entry: now.entry_id,
@@ -1524,6 +1536,9 @@ impl Video {
     /// its black bars, and then only an output with the shape of the disc puts them where they belong.
     fn output_size(&mut self, window: &Window, cx: &mut Context<super::Desktop>) -> Size<i32> {
         let scale = window.scale_factor();
+        if let Some(stage) = self.stage(window) {
+            return stage.size.map(|side| (f32::from(side) * scale).round() as i32);
+        }
         let view = window
             .viewport_size()
             .map(|side| (f32::from(side) * scale).round() as i32);
@@ -1557,6 +1572,92 @@ impl Video {
         output.unwrap_or(view)
     }
 
+    /// The width and the height of the video, or of a usual one as long as nobody knows.
+    pub(super) fn shape(&self) -> [i64; 2] {
+        let state = self.player.state();
+        let demuxed = state.tracks.iter().find(|t| t.kind == "video" && t.demux_w > 0);
+        match demuxed {
+            _ if state.width > 0 => [state.width, state.height],
+            Some(track) => [track.demux_w, track.demux_h],
+            None => [16, 9],
+        }
+    }
+
+    /// The part of the window that mpv draws, if it is not the whole one. On an upright phone the video needs less than
+    /// a third of it, and the app moves it up to make room for a list.
+    fn stage(&self, window: &Window) -> Option<Bounds<Pixels>> {
+        let screen = Screen::of(window);
+        if !self.is_on_phone() || !screen.is_upright() || self.fit != "Auto" {
+            return None;
+        }
+        let picture = self.phone_picture(&screen);
+        let video = picture.size.width / picture.size.height;
+        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        let disc = now.and_then(|now| disc_shape(&now, video));
+        let scale = window.scale_factor();
+        let whole = |side: Pixels| (f32::from(side) * scale).round();
+        let view = window.viewport_size().map(|side| whole(side) as i32);
+        let height = disc.map_or(whole(picture.size.height), |disc| {
+            disc_area(view, video, disc).height as f32
+        });
+        // Between two pixels the picture would not be sharp.
+        let top = (whole(picture.center().y) - height / 2.).round();
+        Some(Bounds::new(
+            point(px(0.), px(top / scale)),
+            size(window.viewport_size().width, px(height / scale)),
+        ))
+    }
+
+    /// mpv only draws on the picture, which is small on an upright phone, and it cannot draw over the controls. So the
+    /// app draws the words of an upright video, and the ones that stand above the controls. Styled text belongs to its
+    /// place on the picture, and so do pictures. All of them go away while a finger moves the position.
+    #[cfg(target_os = "android")]
+    fn place_words(&mut self, window: &Window, cx: &mut Context<super::Desktop>) {
+        let state = self.player.state();
+        let screen = Screen::of(window);
+        let is_drawn = self.draws_subtitles();
+        let playback = &self.store.get().playback;
+        let is_ours = self.is_on_phone() && !playback.use_mpv_config;
+        let is_seeking = is_ours && self.phone_is_seeking();
+        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        let is_own = is_ours && (screen.is_upright() || self.controls_visible);
+        let streams = now.as_ref().map_or([None; 2], |now| {
+            [now.subtitle_stream_index, now.second_subtitle_index].map(|index| {
+                let mut streams = now.source.media_streams.iter();
+                streams.find(|stream| stream.kind == "Subtitle" && stream.index == index)
+            })
+        });
+        let has_words = |stream| has_plain_words(stream, playback.subtitle_style.override_styled);
+        let own = streams.map(|stream| is_own && stream.is_some_and(has_words));
+        let scale = if is_ours && !screen.is_upright() {
+            f64::from(screen.words() / window.viewport_size().height) * LIKE_OURS
+        } else {
+            1.
+        };
+        let sizes = streams.map(|stream| size_in_mpv(stream, scale));
+        let drawn = own.map(|own| !own && !is_seeking);
+        if self.words_drawn != (drawn, sizes) {
+            self.words_drawn = (drawn, sizes);
+            self.player.set_subtitles_drawn(drawn, sizes);
+            cx.notify();
+        }
+        let words = [&state.subtitle, &state.second_subtitle];
+        let mut subtitles = [0, 1].map(|n| {
+            if !is_drawn || own[n] {
+                words[n].clone()
+            } else {
+                String::new()
+            }
+        });
+        if self.track.is_some() || is_seeking {
+            subtitles = Default::default();
+        }
+        if self.subtitles != subtitles {
+            self.subtitles = subtitles;
+            cx.notify();
+        }
+    }
+
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn attach_software(&mut self) {
         match SoftwareVideo::attach((*self.player).clone()) {
@@ -1582,11 +1683,7 @@ impl Video {
         let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
         let Some((kind, now)) = self.menu.zip(now) else { return };
         let mut choices = self.choices(kind, &now, state).into_iter();
-        let above = self
-            .steppers(kind, &now)
-            .into_iter()
-            .filter(|is_there| *is_there)
-            .count();
+        let above = self.steppers(kind, &now, state).len();
         let at = choices.position(|entry| entry.is_on && !entry.choice.is_switch());
         // The first lines can be seen without that.
         if let Some(at) = at.map(|at| at + above).filter(|at| *at > 4) {
@@ -1595,11 +1692,41 @@ impl Video {
         }
     }
 
-    /// Whether a menu begins with a line for the delay, and with one for the size.
-    fn steppers(&self, kind: &str, now: &NowPlaying) -> [bool; 2] {
+    /// The lines of a menu for the delay and the size.
+    pub(super) fn steppers(&self, kind: &str, now: &NowPlaying, state: &jfc_core::mpv::State) -> Vec<Stepper> {
         let is_shown = kind == "Subtitle" && now.subtitle_stream_index != NO_SUBTITLE;
         let has_size = kind == "Subtitle" && self.has_subtitle_size(now);
-        [kind == "Audio" || is_shown, has_size]
+        let delay = |delay: f64, set: fn(&Self, f64)| Stepper {
+            label: "Delay",
+            value: format!("{} ms", (delay * 1000.).round() as i64),
+            steps: [Some(delay - 0.05), Some(0.), Some(delay + 0.05)],
+            set,
+        };
+        let mut steppers = Vec::new();
+        if kind == "Audio" {
+            steppers.push(delay(state.audio_delay, |video, delay| {
+                video.player.set_audio_delay(delay);
+            }));
+        } else if is_shown {
+            steppers.push(delay(state.subtitle_delay, |video, delay| {
+                video.player.set_subtitle_delay(delay);
+            }));
+        }
+        if has_size {
+            let size = self.store.get().playback.subtitle_style.size;
+            let mut sizes = SUBTITLE_SIZES.iter().map(|(size, _)| *size);
+            steppers.push(Stepper {
+                label: "Size",
+                value: size_label(size),
+                steps: [
+                    sizes.clone().rfind(|other| *other < size),
+                    None,
+                    sizes.find(|other| *other > size),
+                ],
+                set: Self::set_subtitle_size,
+            });
+        }
+        steppers
     }
 
     /// Remembers that somebody is there.
@@ -1675,6 +1802,7 @@ impl Video {
         let percent = key.parse::<u8>().ok().filter(|n| *n < 10);
         match key {
             "escape" if self.menu.is_some() => self.menu = None,
+            "escape" if self.stats && self.is_on_phone() => self.stats = false,
             "escape" if self.next.is_some() => self.next_dismissed = true,
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
             "escape" | "back" if self.track.is_some() && self.sync.is_none() => self.minimized = true,
@@ -1744,7 +1872,11 @@ impl Video {
             | MORE => {
                 let mut menus = MENUS.into_iter().chain([MORE]);
                 self.menu = menus.find(|v| *v == key && self.menu != Some(*v));
-                self.show_choice(&state);
+                if self.is_on_phone() {
+                    self.phone_show_choice(&Screen::of(window));
+                } else {
+                    self.show_choice(&state);
+                }
             }
             "skip" => {
                 self.target = None;
@@ -1770,7 +1902,7 @@ pub(super) const MENUS: [&str; 9] = [
     "Quality", "Speed", "Queue", "Aspect", "Sleep", "Version", "Audio", "Subtitle", "Chapters",
 ];
 /// The three dots.
-const MORE: &str = "More";
+pub(super) const MORE: &str = "More";
 
 /// The name of a menu and its icon.
 pub(super) fn menu_face(kind: &str) -> (&'static str, IconName) {
@@ -1793,7 +1925,7 @@ const BUTTON: f32 = 2.5;
 const VOLUME: f32 = 9.;
 
 /// The buttons at the right side of the bar, in their order. "m" also has the volume.
-const BUTTONS: [&str; 12] = [
+pub(super) const BUTTONS: [&str; 12] = [
     "m",
     "Speed",
     "backspace",
@@ -1809,7 +1941,7 @@ const BUTTONS: [&str; 12] = [
 ];
 
 /// What a phone does not have. It has its own keys for the volume, and nobody falls asleep in front of it.
-const NOT_ON_PHONES: [&str; 2] = ["m", "Sleep"];
+pub(super) const NOT_ON_PHONES: [&str; 2] = ["m", "Sleep"];
 
 /// Whether there is such a button or menu at all.
 fn is_known(key: &str, is_phone: bool) -> bool {
@@ -1847,6 +1979,13 @@ fn reach(held: f64, total: f64) -> f64 {
 fn moved(from: f64, by: f64, total: f64) -> f64 {
     let end = total - (total * 0.01).clamp(0.5, 5.);
     (from + by).clamp(0., end.max(from))
+}
+
+/// How much of the part that mpv draws is covered, when `covered` counts for the whole `window`. This part has its upper
+/// edge and its height. Some of the controls can lie next to it.
+fn covered_there([above, below]: [f32; 2], window: f32, [top, height]: [f32; 2]) -> [f32; 2] {
+    let under = window - top - height;
+    [(above * window - top) / height, (below * window - under) / height]
 }
 
 /// Where mpv puts the two subtitles when the controls have `covered` these parts of its output.
@@ -2057,23 +2196,36 @@ fn without_opacity(pixels: &[u8]) -> Vec<u8> {
     pixels.as_chunks().0.iter().flat_map(divide).collect()
 }
 
-/// Draws a subtitle as mpv does: sizes are for a window 720 units high, `position` 100 is the bottom and 0 the top.
-/// It keeps away from what the controls have `covered` at the top and at the bottom.
+/// Where the app puts the words of a subtitle.
+#[cfg(any(test, target_os = "android"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum WordsAt {
+    /// Over the video as mpv does it: 100 is the bottom and 0 the top. They keep away from what the controls have
+    /// covered at the top and at the bottom.
+    #[cfg(target_os = "android")]
+    Video(i64, [Pixels; 2]),
+    /// Below this line, or above the other one.
+    Below(Pixels),
+    Above(Pixels),
+}
+
+/// Draws the lines of a subtitle as mpv does. The sizes are for a window with 720 of these `unit`s.
 #[cfg(target_os = "android")]
-fn subtitle(
-    text: &str,
-    style: &jfc_core::store::SubtitleStyle,
-    position: i64,
-    height: Pixels,
-    covered: [Pixels; 2],
-) -> Div {
+fn subtitle(lines: Vec<Words>, style: &jfc_core::store::SubtitleStyle, unit: Pixels) -> Option<Div> {
+    let words = Words::joined(lines);
+    if words.text.is_empty() {
+        return None;
+    }
     let color = |name: &str| {
         let argb = u32::from_str_radix(name.trim_start_matches('#'), 16).unwrap_or(0xffffffff);
         rgba(argb.rotate_left(8))
     };
-    let unit = height / 720.;
-    let text = SharedString::from(text.trim_end().to_owned());
-    let line = |color: Rgba| div().w_full().text_center().text_color(color).child(text.clone());
+    let text = SharedString::from(words.text.clone());
+    let line = |color: Rgba, is_outline: bool| {
+        let styles = words.styles(unit * style.size as f32 / 20., is_outline);
+        let text = StyledText::new(text.clone()).with_highlights(styles);
+        div().w_full().text_center().text_color(color).child(text)
+    };
     let reach = unit * style.outline_size as f32;
     let outline = [
         (-1., 0.),
@@ -2099,21 +2251,46 @@ fn subtitle(
                 d.px(unit * 8.).bg(background)
             } else {
                 let outline = outline.map(|(x, y)| {
-                    let copy = line(color(&style.outline_color));
+                    let copy = line(color(&style.outline_color), true);
                     copy.absolute().left(reach * x).top(reach * y)
                 });
                 d.children(outline)
             }
         })
-        .child(line(color(&style.color)).relative());
+        .child(line(color(&style.color), false).relative());
+    Some(block)
+}
+
+#[cfg(target_os = "android")]
+fn subtitle_area(blocks: impl IntoIterator<Item = Div>, place: WordsAt, unit: Pixels, height: Pixels) -> Div {
     let area = div().absolute().inset_0().flex().flex_col().items_center();
-    let area = if position == 0 {
-        area.justify_start().pt((unit * 34.).max(covered[0]))
-    } else {
-        let below = unit * 34. + height * ((100 - position).clamp(0, 100) as f32 / 100.);
-        area.justify_end().pb(below.max(covered[1]))
+    let area = match place {
+        WordsAt::Video(0, covered) => area.justify_start().pt((unit * 34.).max(covered[0])),
+        WordsAt::Video(position, covered) => {
+            let below = unit * 34. + height * ((100 - position).clamp(0, 100) as f32 / 100.);
+            area.justify_end().pb(below.max(covered[1]))
+        }
+        WordsAt::Below(top) => area.justify_start().pt(top),
+        WordsAt::Above(bottom) => area.justify_end().pb(height - bottom),
     };
-    area.when(!text.is_empty(), |d| d.child(block))
+    area.children(blocks)
+}
+
+/// libass takes a font of Android a little smaller than the app does, and the words would jump when the controls go.
+#[cfg(target_os = "android")]
+const LIKE_OURS: f64 = 1.13;
+
+/// Whether the app can draw these subtitles as well as mpv.
+#[cfg(any(test, target_os = "android"))]
+fn has_plain_words(stream: &MediaStream, loses_style: bool) -> bool {
+    stream.is_text_subtitle_stream && (loses_style || !matches!(stream.codec.as_str(), "ass" | "ssa"))
+}
+
+/// How large mpv draws a subtitle, when this is the size of `words`. A picture has the size that the disc gives it.
+#[cfg(any(test, target_os = "android"))]
+fn size_in_mpv(stream: Option<&MediaStream>, words: f64) -> f64 {
+    let stream = stream.filter(|stream| stream.is_text_subtitle_stream);
+    stream.map_or(1., |_| words)
 }
 
 type Previews = BTreeMap<String, BTreeMap<String, TrickplayInfo>>;
@@ -2477,6 +2654,37 @@ fn track_name(stream: &MediaStream) -> String {
     }
 }
 
+/// "English 5.1" and "Dolby Digital", or the whole name if this does not tell the tracks apart. The server puts the
+/// format in front of the channels.
+pub(super) fn audio_lines(streams: &[MediaStream]) -> Vec<(i32, String, String)> {
+    let line = |stream: &MediaStream| {
+        let title = stream.display_title.as_deref()?;
+        let parts: Vec<_> = title.split(" - ").collect();
+        let layout = stream.channel_layout.as_deref()?.split('(').next()?;
+        let at = parts.iter().position(|part| part.eq_ignore_ascii_case(layout))?;
+        let (format, name) = parts[..at].split_last().filter(|(_, name)| !name.is_empty())?;
+        let (name, layout) = (name.join(", "), layout.to_lowercase());
+        let is_number = layout.starts_with(|letter: char| letter.is_ascii_digit());
+        let name = if is_number {
+            format!("{name} {layout}")
+        } else {
+            format!("{name}, {layout}")
+        };
+        Some((name, (*format).to_owned()))
+    };
+    let streams: Vec<_> = streams.iter().filter(|stream| stream.kind == "Audio").collect();
+    let short: Vec<_> = streams.iter().map(|stream| line(stream)).collect();
+    let lines = streams.iter().zip(&short).map(|(stream, own)| {
+        let is_clear = short.iter().filter(|other| *other == own).count() == 1;
+        let (name, format) = own.clone().filter(|_| is_clear).unwrap_or_else(|| {
+            let title = stream.display_title.clone();
+            (title.unwrap_or_else(|| track_name(stream)), String::new())
+        });
+        (stream.index, name, format)
+    });
+    lines.collect()
+}
+
 /// What a button says about the track that is chosen. For a subtitle it is the name from the list, because the forced ones
 /// have the same language.
 pub(super) fn chosen_track(streams: &[MediaStream], kind: &str, index: Option<i32>) -> Option<String> {
@@ -2511,10 +2719,21 @@ pub(super) enum Choice {
 pub(super) struct Listed {
     /// The id, the name and the number of the episode.
     pub(super) entries: Vec<(u64, SharedString, Option<SharedString>)>,
+    /// The titles themselves. Only a phone shows their pictures.
+    pub(super) items: Vec<Item>,
     pub(super) is_shuffled: bool,
     pub(super) repeat: Repeat,
     pub(super) has_previous: bool,
     pub(super) has_next: bool,
+}
+
+/// A line of a menu with a value that goes up and down.
+pub(super) struct Stepper {
+    pub(super) label: &'static str,
+    pub(super) value: String,
+    /// The value before, the one that a click on the number sets, and the one after it.
+    pub(super) steps: [Option<f64>; 3],
+    pub(super) set: fn(&Video, f64),
 }
 
 /// An entry of a menu. The `value` stands at its right side.
@@ -2583,12 +2802,15 @@ impl Video {
         self.listed.get_or_init(|| {
             let queue = self.session.as_ref().map(PlaybackSession::queue).unwrap_or_default();
             let entries = queue.entries().into_iter();
+            let items = entries.clone().filter(|_| is_phone()).map(|entry| entry.item.clone());
+            let items = items.collect();
             let entries = entries.map(|entry| {
                 let number = super::tv::episode_number(&entry.item).map(SharedString::from);
                 (entry.id, entry.item.name.clone().into(), number)
             });
             Listed {
                 entries: entries.collect(),
+                items,
                 is_shuffled: queue.is_shuffled(),
                 repeat: queue.repeat,
                 has_previous: queue.has_previous(),
@@ -3066,15 +3288,13 @@ impl Video {
         [div().w_24().child(slider), div().w_12().text_center().child(number)]
     }
 
-    /// A line of a menu with a value that goes up and down. The three `steps` are the value before, the one that a click
-    /// on the number sets, and the one after it.
-    fn stepper(
-        label: &'static str,
-        value: String,
-        steps: [Option<f64>; 3],
-        cx: &mut Context<super::Desktop>,
-        set: impl Fn(&Self, f64) + Copy + 'static,
-    ) -> Div {
+    fn stepper(stepper: Stepper, cx: &mut Context<super::Desktop>) -> Div {
+        let Stepper {
+            label,
+            value,
+            steps,
+            set,
+        } = stepper;
         let value = div().w_16().text_center().child(value).into_any_element();
         let icon = |icon| Icon::new(icon).size_4().into_any_element();
         let pieces = [icon(IconName::Minus), value, icon(IconName::Plus)];
@@ -3426,14 +3646,18 @@ impl Video {
     /// The subtitles that the app draws. They keep away from the controls.
     #[cfg(target_os = "android")]
     pub(super) fn subtitles(&self, window: &Window) -> Vec<AnyElement> {
-        if self.layer.is_none() {
+        let is_on_phone = self.is_on_phone();
+        if (self.layer.is_none() && !is_on_phone) || self.phone_is_seeking() {
             return Vec::new();
         }
         let style = &self.store.get().playback.subtitle_style;
         let height = window.viewport_size().height;
         let covered = self.covered.map(|part| height * part);
-        let [first, second] = &self.subtitles;
         let scale = window.scale_factor();
+        // mpv puts the pictures where the disc has them when the video is in the middle of the window.
+        let moved = self
+            .stage(window)
+            .map_or(px(0.), |stage| stage.center().y - height / 2.);
         let pictures = self.subtitle_pictures.iter().flat_map(|pictures| &pictures.images);
         let pictures: Vec<_> = pictures
             .map(|(place, image)| (place.map(|pixels| px(pixels as f32 / scale)), image))
@@ -3449,20 +3673,45 @@ impl Video {
             img(image.clone())
                 .absolute()
                 .left(place.left())
-                .top(place.top() - if is_low { shift } else { px(0.) })
+                .top(place.top() + moved - if is_low { shift } else { px(0.) })
                 .w(place.size.width)
                 .h(place.size.height)
                 .object_fit(ObjectFit::Fill)
                 .into_any_element()
         });
-        let texts = [
-            subtitle(first, style, style.position, height, covered),
-            subtitle(second, style, 0, height, covered),
-        ];
-        pictures.chain(texts.map(Div::into_any_element)).collect()
+        let screen = Screen::of(window);
+        let unit = if is_on_phone { screen.words() } else { height } / 720.;
+        let [first, second] = self.subtitles.each_ref().map(|text| Words::read(text));
+        let block = |lines, unit| subtitle(lines, style, unit);
+        let chosen = unit * self.player.chosen_subtitle_scale() as f32;
+        let texts = if is_on_phone && self.phone_has_words_below(&screen) {
+            let [below, above] = screen.words_next_to(self.phone_picture(&screen));
+            [
+                ([block(first, chosen), None], below),
+                ([block(second, unit), None], above),
+            ]
+        } else {
+            let (high, low) = first.into_iter().partition(|words| words.is_high);
+            let above = [block(second, unit), block(high, chosen)];
+            let below = WordsAt::Video(style.position, covered);
+            [([block(low, chosen), None], below), (above, WordsAt::Video(0, covered))]
+        };
+        // Next to a list at the right side.
+        let covered = if is_on_phone {
+            self.phone_covers_right(&screen)
+        } else {
+            px(0.)
+        };
+        let texts = texts.map(|(blocks, place)| {
+            let area = div().absolute().top_0().bottom_0().left_0().right(covered);
+            let blocks = blocks.into_iter().flatten();
+            area.child(subtitle_area(blocks, place, unit, height))
+                .into_any_element()
+        });
+        pictures.chain(texts).collect()
     }
 
-    /// On a TV `slot` is everything that lies over the video.
+    /// On a TV and on a phone `slot` is everything that lies over the video.
     pub fn view(
         &self,
         window: &mut Window,
@@ -3482,13 +3731,15 @@ impl Video {
         #[cfg(not(windows))]
         {
             view = view.relative().bg(black()).when_some(self.frame.clone(), |d, frame| {
-                d.child(
-                    img(frame)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                )
+                let frame = img(frame).absolute().object_fit(ObjectFit::Contain);
+                d.child(match self.stage(window) {
+                    Some(stage) => frame
+                        .left(stage.left())
+                        .top(stage.top())
+                        .w(stage.size.width)
+                        .h(stage.size.height),
+                    None => frame.inset_0().size_full(),
+                })
             });
         }
         #[cfg(windows)]
@@ -3509,15 +3760,12 @@ impl Video {
         #[cfg(target_os = "android")]
         if self.layer.is_some() {
             view = view.bg(rgba(0x00000001));
-            if !super::is_tv() {
-                view = view.children(self.subtitles(window));
-            }
         }
         #[cfg(target_os = "linux")]
         if let Some(frame) = self.gpu.as_ref().and_then(|gpu| gpu.frame.clone()) {
             view = view.child(surface(frame).absolute().inset_0().size_full());
         }
-        if super::is_tv() {
+        if super::is_tv() || self.is_on_phone() {
             return view.child(slot).into_any_element();
         }
         let mut areas = self.bars.get();
@@ -3828,35 +4076,8 @@ impl Video {
                 list = list.children(self.dots(&row.buttons, now, &state, cx));
             }
             // These are in the part that scrolls, because a gamepad only gets to the lines there.
-            let [has_delay, has_size] = self.steppers(kind, now);
-            if has_delay {
-                let is_audio = kind == "Audio";
-                let delay = if is_audio {
-                    state.audio_delay
-                } else {
-                    state.subtitle_delay
-                };
-                let value = format!("{} ms", (delay * 1000.).round() as i64);
-                let steps = [Some(delay - 0.05), Some(0.), Some(delay + 0.05)];
-                list = list.child(Self::stepper("Delay", value, steps, cx, move |video, delay| {
-                    if is_audio {
-                        video.player.set_audio_delay(delay)
-                    } else {
-                        video.player.set_subtitle_delay(delay)
-                    }
-                }));
-            }
-            if has_size {
-                let size = self.store.get().playback.subtitle_style.size;
-                let mut sizes = SUBTITLE_SIZES.iter().map(|(size, _)| *size);
-                let steps = [
-                    sizes.clone().rfind(|other| *other < size),
-                    None,
-                    sizes.find(|other| *other > size),
-                ];
-                list = list.child(Self::stepper("Size", size_label(size), steps, cx, |video, size| {
-                    video.set_subtitle_size(size);
-                }));
+            for stepper in self.steppers(kind, now, &state) {
+                list = list.child(Self::stepper(stepper, cx));
             }
             let choices = self.choices(kind, now, &state);
             if choices.is_empty() && kind != MORE {
@@ -3994,6 +4215,37 @@ mod tests {
         assert!(!is_direct(small, "ass", true));
         assert!(is_direct(large, "ass", true));
         assert!(is_direct(hdr, "ass", true));
+    }
+
+    #[test]
+    fn the_app_draws_plain_words_only() {
+        let stream = |codec: &str, is_text: bool| MediaStream {
+            codec: codec.into(),
+            is_text_subtitle_stream: is_text,
+            ..Default::default()
+        };
+        assert!(super::has_plain_words(&stream("subrip", true), false));
+        assert!(!super::has_plain_words(&stream("ass", true), false));
+        assert!(super::has_plain_words(&stream("ass", true), true));
+        assert!(!super::has_plain_words(&stream("PGSSUB", false), true));
+        // The screen has another height for words when it lies on its side, but not for pictures.
+        let size = |stream: &MediaStream| super::size_in_mpv(Some(stream), 0.7);
+        assert_eq!([size(&stream("subrip", true)), size(&stream("ass", true))], [0.7; 2]);
+        assert_eq!([size(&stream("PGSSUB", false)), super::size_in_mpv(None, 0.7)], [1.; 2]);
+    }
+
+    #[test]
+    fn subtitles_keep_away_from_what_covers_the_part_with_the_video() {
+        // The controls of the desktop, when the picture has the shape of the disc.
+        let covered = super::covered_there([0.1, 0.25], 1000., [100., 800.]);
+        assert_eq!(covered, [0., 0.1875]);
+        // Half a screen. The seek bar begins just above the lower edge of the picture.
+        let [above, below] = super::covered_there([48. / 384., 100. / 384.], 384., [91., 202.]);
+        assert!(above < 0. && (0.04..0.05).contains(&below), "{above} {below}");
+        assert_eq!(super::subtitle_places(100, [above, below]), [99, 0]);
+        // A list has moved the picture up.
+        let [_, below] = super::covered_there([0., 0.25], 800., [40., 200.]);
+        assert_eq!(super::subtitle_places(100, [0., below]), [100, 0]);
     }
 
     #[test]
@@ -4373,6 +4625,41 @@ mod tests {
         assert_eq!(name(plain), "aac stereo");
         let text = json!({"Type": "Subtitle", "DisplayTitle": "German - SUBRIP"});
         assert_eq!(name(text), "German");
+    }
+
+    #[test]
+    fn an_audio_track_says_its_format_at_the_end() {
+        let track = |index: i32, title: &str, layout: Option<&str>| MediaStream {
+            index,
+            kind: "Audio".into(),
+            display_title: Some(title.into()),
+            channel_layout: layout.map(str::to_owned),
+            ..Default::default()
+        };
+        let lines = |tracks: &[MediaStream]| {
+            let lines = super::audio_lines(tracks).into_iter();
+            lines
+                .map(|(_, name, format)| format!("{name} | {format}"))
+                .collect::<Vec<_>>()
+        };
+        let film = [
+            track(1, "English - Dolby Digital Plus - 5.1 - Default", Some("5.1(side)")),
+            track(2, "French - AAC - Stereo", Some("stereo")),
+            track(3, "Commentary - English - AAC - Mono", Some("mono")),
+        ];
+        assert_eq!(
+            lines(&film),
+            [
+                "English 5.1 | Dolby Digital Plus",
+                "French, stereo | AAC",
+                "Commentary, English, mono | AAC"
+            ]
+        );
+        // Only the end tells these apart, and here nobody knows the channels.
+        let titles = ["English - AAC - Stereo", "English - AAC - Stereo - Default"];
+        let same = titles.map(|title| track(1, title, Some("stereo")));
+        assert_eq!(lines(&same), titles.map(|title| format!("{title} | ")));
+        assert_eq!(lines(&[track(1, "Radio", None)]), ["Radio | "]);
     }
 
     #[test]

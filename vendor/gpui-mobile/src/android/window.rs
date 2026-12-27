@@ -1853,7 +1853,7 @@ impl PlatformWindow for AndroidPlatformWindow {
                 let event = if key_event.action == AKEY_EVENT_ACTION_DOWN {
                     gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
                         keystroke,
-                        is_held: false,
+                        is_held: key_event.is_repeat,
                         prefer_character_input: key_event.unicode_char != 0,
                     })
                 } else if key_event.action == AKEY_EVENT_ACTION_UP {
@@ -2434,6 +2434,7 @@ mod tests {
             action: 0,
             meta_state: 0,
             unicode_char: b'a' as u32,
+            is_repeat: false,
         });
 
         let events = received.lock();

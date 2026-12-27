@@ -280,12 +280,14 @@ impl Desktop {
         let view = window.viewport_size();
         let mut stops = stops(window.click_targets(None), view);
         let in_menu = self.watching() && self.video.as_ref().is_some_and(|v| v.menu.is_some());
+        // Some buttons of a list on a phone do not scroll with its lines.
+        let is_menu = |t: &ClickTarget| t.scroller.is_some() || self.phone_has_in_list(t);
         if in_menu {
-            stops.retain(|t| t.scroller.is_some());
+            stops.retain(is_menu);
         }
         let current = self
             .current(window)
-            .filter(|t| self.steering() && (!in_menu || t.scroller.is_some()));
+            .filter(|t| self.steering() && (!in_menu || is_menu(t)));
         let target = match current {
             Some(current) => next(&stops, &current, key),
             None => {
@@ -344,6 +346,11 @@ impl Desktop {
                 })
             })
             .unwrap_or(area.center());
+        Self::click_at(position, window, cx);
+    }
+
+    /// Does what a click of a mouse does there.
+    pub(super) fn click_at(position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         window.defer(cx, move |window, cx| {
             let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::default(), 1);
             window.dispatch_event(

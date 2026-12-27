@@ -11,13 +11,14 @@ Modified for this project:
 - `set_logical_width` in `gpui-mobile`, which gives the window the same width in logical pixels in every mode of a TV.
 - 10-bit video output in the wgpu renderer.
 - In the wgpu renderer, OpenGL ES outside of a browser: RGBA pictures, and drawing data in a texture if the driver wants blocks of 16 bytes. On Android it asks for Vulkan or OpenGL ES, never for both.
-- In the wgpu renderer, every weight that a variable font names, from [zed-industries/gpui#313](https://github.com/zed-industries/gpui/pull/313). Before, bold text in such a font was not bold.
+- In the wgpu renderer, every weight that a variable font names, from [zed-industries/gpui#313](https://github.com/zed-industries/gpui/pull/313). Before, bold text in such a font was not bold. The same for the italics of a font that has them in the same file, like Roboto from Android 12 on.
 - `surface` on Linux, which draws an RGBA image from a DMA-BUF. The wgpu renderer imports the buffer through Vulkan. `gpu_specs` returns the render node and the format modifiers to allocate it with.
 - On X11 a held key sends no releases before its repeats, only one when it is let go.
 - `Window::monitors` and `Window::set_fullscreen_monitor`, on X11 and Wayland.
 - `Window::click_targets`, which lists what can be clicked and how to scroll to it, for remotes and gamepads.
 - `set_keyboard_input` in `gpui-mobile` works on Android, too. The activity asks for a keyboard without suggestions for a password, and the return key of a field with an action arrives as the key `enter`. A new setting also reaches a keyboard that is open already. The app builds its own copy of the activity, `android/src/main/java/dev/gpui/mobile/GpuiInputActivity.java`. A change belongs into both files.
 - In `gpui-mobile`, a window is visible from onStart to onStop of the activity, and draws as long as it is. Before, it was hidden as soon as it lost the focus, and `set_hidden_without_focus` keeps it that way for a TV. This is for `run_event_loop`. With the loop in `host.rs` a window is always visible.
+- In `gpui-mobile`, the space bar is the key `space` as on every other system, and still types a space. `is_held` says that a key only comes again because it is down.
 - `open_url` in `gpui-mobile` opens links on Android, with its own package `url_launcher`. `can_launch_url` does not count the stub that Google TV has in place of a browser.
 - In `gpui-mobile`, names for gamepad, media and color keys, triggers as keys, and volume keys left to Android. `set_high_frame_rate` lets a video on another layer decide about the refresh rate. Android gets grayscale text, because subpixel text has no opacity of its own.
 

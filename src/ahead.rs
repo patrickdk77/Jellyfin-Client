@@ -87,7 +87,7 @@ impl Desktop {
 
     /// Loads the pictures on the screen, then the next part of the list, and then the pictures that are nearest.
     pub(super) fn load_ahead(&mut self, cx: &mut Context<Self>) {
-        if self.is_covered() {
+        if self.is_covered() && !self.phone_wants_pictures() {
             return;
         }
         let Some(client) = self.loader() else { return };
@@ -113,7 +113,7 @@ impl Desktop {
         }
         let is_waiting = shown.next().is_some();
         drop(requests);
-        if !is_waiting && self.tv.is_complete {
+        if !is_waiting && self.tv.is_complete && !self.is_covered() {
             self.load_part(cx);
         }
     }

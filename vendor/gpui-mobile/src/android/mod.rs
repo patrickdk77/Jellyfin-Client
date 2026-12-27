@@ -226,6 +226,8 @@ pub struct AndroidKeyEvent {
     pub meta_state: i32,
     /// Unicode character produced (0 if none).
     pub unicode_char: u32,
+    /// Whether the key only comes again because it is held.
+    pub is_repeat: bool,
 }
 
 /// A single touch point from `AInputEvent`.

@@ -374,7 +374,7 @@ impl Desktop {
         None
     }
 
-    fn image_frame(&self, frame: Div, url: String, round: bool) -> Div {
+    pub(super) fn image_frame(&self, frame: Div, url: String, round: bool) -> Div {
         match self.images.get(&url) {
             Some(Some(image)) => frame.bg(transparent_black()).child(
                 img(image.clone())
@@ -2543,7 +2543,7 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.styles.frame(window, cx);
-        if self.is_covered() {
+        if self.is_covered() && !self.phone_wants_pictures() {
             self.stop_loading();
         }
         {
@@ -2588,7 +2588,10 @@ impl Render for Desktop {
                     cx.notify()
                 } else if app.photos.is_some() {
                     cx.stop_propagation();
-                    app.photo_key(&event.keystroke.key, window, cx);
+                    // It would start and stop the slideshow all the time.
+                    if !(event.is_held && event.keystroke.key == "space") {
+                        app.photo_key(&event.keystroke.key, window, cx);
+                    }
                 } else if app.reader.is_some() {
                     cx.stop_propagation();
                     app.reader_key(&event.keystroke.key, window, cx);
@@ -2603,6 +2606,7 @@ impl Render for Desktop {
             .on_key_up(cx.listener(|app, event: &KeyUpEvent, _, _| app.tv_release(&event.keystroke.key)))
             .child(screensaver::mouse(cx));
         let controls = (is_tv() && self.watching()).then(|| self.tv_player(window, cx));
+        let controls = controls.or_else(|| self.phone_player(window, cx));
         if let Some(video) = self.video.as_ref().filter(|v| !v.minimized) {
             let slot = controls.unwrap_or_else(|| {
                 let now = video.session.as_ref().and_then(|session| session.now_playing());

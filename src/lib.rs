@@ -17,6 +17,7 @@ mod lyrics;
 mod manage;
 mod media;
 mod metadata;
+mod phone;
 mod photos;
 mod player;
 mod plugins;
@@ -37,6 +38,8 @@ mod ui;
 mod update;
 #[cfg(not(mobile))]
 mod window;
+#[cfg(any(test, target_os = "android"))]
+mod words;
 
 use ahead::{Artwork, NextPart, Requests, THREADS};
 #[cfg(target_os = "android")]
@@ -461,6 +464,7 @@ impl Desktop {
                             }
                         }
                         app.tv_player_tick(window, cx);
+                        app.phone_tick(cx);
                         app.sync_events(window, cx);
                         app.remember_window(window);
                         #[cfg(not(mobile))]
@@ -1765,7 +1769,9 @@ gpui_kit::assets::icon_assets!(
         AArrowDown,
         AArrowUp,
         Film,
-        Ellipsis
+        Ellipsis,
+        Repeat,
+        Repeat1
     ]
 );
 

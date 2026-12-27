@@ -232,7 +232,7 @@ pub fn android_keycode_to_key(key_code: i32) -> Option<String> {
         // Punctuation / symbols
         AKEYCODE_COMMA => ",",
         AKEYCODE_PERIOD => ".",
-        AKEYCODE_SPACE => " ",
+        AKEYCODE_SPACE => "space",
         AKEYCODE_GRAVE => "`",
         AKEYCODE_MINUS => "-",
         AKEYCODE_EQUALS => "=",
@@ -372,7 +372,7 @@ pub fn android_key_to_keystroke(
             Some(key.clone())
         }
     } else {
-        None
+        (key == "space").then(|| " ".to_string())
     };
 
     Some(Keystroke {
@@ -505,8 +505,17 @@ mod tests {
         );
         assert_eq!(
             android_keycode_to_key(AKEYCODE_SPACE),
-            Some(" ".to_string())
+            Some("space".to_string())
         );
+    }
+
+    #[test]
+    fn the_space_bar_is_a_key_and_a_letter() {
+        for unicode_char in [0, u32::from(' ')] {
+            let space = android_key_to_keystroke(AKEYCODE_SPACE, 0, unicode_char).unwrap();
+            assert_eq!(space.key, "space");
+            assert_eq!(space.key_char.as_deref(), Some(" "));
+        }
     }
 
     #[test]

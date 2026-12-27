@@ -1,14 +1,14 @@
 use super::keys::Typing;
 use ::jni::{
     jni_sig, jni_str,
-    objects::{Global, JObject, JValue},
+    objects::{Global, JObject, JValue, JValueOwned},
     signature::MethodSignature,
     strings::JNIStr,
 };
 use android_activity::ndk::configuration::UiModeType;
 use android_activity::{AndroidApp, WindowManagerFlags};
 use gpui_kit::{
-    App, Application, Pixels, Size, Window, component::Theme, component::theme::ThemeToken, transparent_black,
+    App, Application, Pixels, Size, Window, component::Theme, component::theme::ThemeToken, px, transparent_black,
 };
 use gpui_mobile::{
     android::{
@@ -174,6 +174,11 @@ pub(super) fn stay_awake(_: bool) -> Awake {
     Awake
 }
 
+/// The names that Android has for `ActivityInfo.screenOrientation`.
+const ORIENTATION_UNSPECIFIED: c_int = -1;
+const ORIENTATION_PORTRAIT: c_int = 1;
+const ORIENTATION_SENSOR_LANDSCAPE: c_int = 6;
+
 /// What the surface behind the window belongs to.
 struct Layer {
     player: Player,
@@ -193,9 +198,16 @@ pub(super) const DIRECT: &str = "mediacodec_embed";
 /// mpv draws on the surface with OpenGL ES.
 pub(super) const DRAWN: &str = "gpu";
 
+/// The size of the surface and how far its middle is below the one of the window, in pixels.
+#[derive(Clone, Copy, PartialEq)]
+struct Place {
+    size: Size<i32>,
+    shift: i32,
+}
+
 /// A surface behind the window that shows the video.
 pub(super) struct VideoLayer {
-    shown: Option<(Size<i32>, ThemeToken)>,
+    shown: Option<(Place, ThemeToken)>,
 }
 
 impl VideoLayer {
@@ -208,7 +220,7 @@ impl VideoLayer {
         });
         set_high_frame_rate(false);
         let mut layer = Self { shown: None };
-        layer.show(window.viewport_size(), window, cx);
+        layer.show(window.viewport_size(), px(0.), window, cx);
         layer
     }
 
@@ -224,24 +236,28 @@ impl VideoLayer {
         if let Some(layer) = layer().as_mut() {
             layer.output = output;
         }
-        if let Some((size, _)) = &self.shown {
+        if let Some((place, _)) = &self.shown {
             call(jni_str!("hideVideo"), jni_sig!("()V"), &[]);
-            show_video(*size);
+            show_video(*place);
         }
     }
 
-    pub(super) fn show(&mut self, size: Size<Pixels>, window: &Window, cx: &mut App) {
-        let size = size.map(|side| (f32::from(side) * window.scale_factor()).round() as i32);
+    pub(super) fn show(&mut self, size: Size<Pixels>, shift: Pixels, window: &Window, cx: &mut App) {
+        let pixels = |side: Pixels| (f32::from(side) * window.scale_factor()).round() as i32;
+        let place = Place {
+            size: size.map(pixels),
+            shift: pixels(shift),
+        };
         let background = match &self.shown {
-            Some((shown, _)) if *shown == size => return,
+            Some((shown, _)) if *shown == place => return,
             Some((_, background)) => *background,
             None => {
                 let window = &mut Theme::global_mut(cx).tokens.background;
                 std::mem::replace(window, transparent_black().into())
             }
         };
-        self.shown = Some((size, background));
-        show_video(size);
+        self.shown = Some((place, background));
+        show_video(place);
     }
 
     pub(super) fn hide(&mut self, cx: &mut App) {
@@ -272,23 +288,68 @@ fn set_high_frame_rate(wanted: bool) {
     }
 }
 
-fn show_video(size: Size<i32>) {
-    let size = [JValue::Int(size.width), JValue::Int(size.height)];
-    call(jni_str!("showVideo"), jni_sig!("(II)V"), &size);
+fn show_video(place: Place) {
+    let place = [place.size.width, place.size.height, place.shift].map(JValue::Int);
+    call(jni_str!("showVideo"), jni_sig!("(III)V"), &place);
 }
 
-fn call(name: &JNIStr, signature: MethodSignature, arguments: &[JValue]) {
+/// Calls a method of the activity.
+fn ask<T>(
+    name: &JNIStr,
+    signature: MethodSignature,
+    arguments: &[JValue],
+    answer: impl FnOnce(JValueOwned) -> ::jni::errors::Result<T>,
+) -> Option<T> {
     let done = jni::with_env(|env| {
         let activity = jni::activity(env)?;
-        let done = env.call_method(&activity, name, signature, arguments).map(drop);
+        let done = env.call_method(&activity, name, signature, arguments).and_then(answer);
         done.map_err(|error| {
             env.exception_clear();
             error.to_string()
         })
     });
-    if let Err(error) = done {
-        log::error!("The video layer is unavailable: {error}");
-    }
+    done.inspect_err(|error| log::error!("{name:?} does not work: {error}"))
+        .ok()
+}
+
+fn call(name: &JNIStr, signature: MethodSignature, arguments: &[JValue]) {
+    let _ = ask(name, signature, arguments, |_| Ok(()));
+}
+
+/// The brightness that the screen has without `set_brightness`, from 0 to 1.
+pub(super) fn brightness() -> Option<f32> {
+    ask(jni_str!("brightness"), jni_sig!("()F"), &[], |answer| answer.f())
+}
+
+/// Changes the brightness as long as the app is in front. `None` gives it back to the system.
+pub(super) fn set_brightness(level: Option<f32>) {
+    let level = [JValue::Float(level.unwrap_or(-1.))];
+    call(jni_str!("setBrightness"), jni_sig!("(F)V"), &level);
+}
+
+/// The volume of the phone for videos and music, from 0 to 1.
+pub(super) fn volume() -> Option<f32> {
+    ask(jni_str!("volume"), jni_sig!("()F"), &[], |answer| answer.f())
+}
+
+pub(super) fn set_volume(level: f32) {
+    call(jni_str!("setVolume"), jni_sig!("(F)V"), &[JValue::Float(level)]);
+}
+
+/// Whether the screen stays as it is when the user turns the phone, and `turn` can change that.
+pub(super) fn is_rotation_locked() -> bool {
+    ask(jni_str!("isRotationLocked"), jni_sig!("()Z"), &[], |answer| answer.z()).unwrap_or(false)
+}
+
+/// Turns the screen, whatever the phone says. `None` gives the rotation back to the system.
+pub(super) fn turn(is_upright: Option<bool>) {
+    let orientation = match is_upright {
+        Some(true) => ORIENTATION_PORTRAIT,
+        Some(false) => ORIENTATION_SENSOR_LANDSCAPE,
+        None => ORIENTATION_UNSPECIFIED,
+    };
+    let orientation = [JValue::Int(orientation)];
+    call(jni_str!("turn"), jni_sig!("(I)V"), &orientation);
 }
 
 /// Android made the surface of the video layer, or takes it away when this returns.
