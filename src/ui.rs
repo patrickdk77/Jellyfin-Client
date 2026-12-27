@@ -420,21 +420,13 @@ impl Desktop {
                 }
                 match result {
                     Ok(data) => {
-                        let content = &mut app.content;
-                        app.tv.marked = is_tv().then(|| (id.clone(), data.clone()));
-                        for item in content
-                            .item
-                            .iter_mut()
-                            .chain(&mut app.tv.known)
-                            .chain(content.rows.iter_mut().flat_map(|(_, items)| items))
-                            .chain(app.photos.iter_mut().flat_map(|photos| &mut photos.items))
-                        {
-                            if item.id == id {
-                                item.user_data = data.clone();
-                            }
-                        }
+                        app.set_marks(vec![UserData {
+                            item_id: id.clone(),
+                            ..data
+                        }]);
                         if !favorite
-                            && content
+                            && app
+                                .content
                                 .item
                                 .as_ref()
                                 .is_some_and(|i| i.id == id && matches!(i.kind.as_str(), "Season" | "Series"))
@@ -2059,6 +2051,8 @@ impl Desktop {
         }
         let rows = std::mem::take(&mut self.content.rows);
         let settings = self.store.get();
+        let first = self.scroll.children_count().saturating_sub(self.live.drawn.len());
+        let mut drawn = Vec::new();
         let previous_rows = self.shelves.len();
         self.shelves.resize_with(rows.len(), ScrollHandle::new);
         let mut order: Vec<_> = rows.iter().enumerate().collect();
@@ -2079,6 +2073,7 @@ impl Desktop {
             let recommendations =
                 matches!(name.as_str(), "More Like This" | "Collections") && self.content.item.is_some();
             if recommendations {
+                drawn.extend(cast_section.is_some().then_some(None));
                 view = view.children(cast_section.take());
             }
             let home = self.page == Page::Home;
@@ -2342,11 +2337,24 @@ impl Desktop {
                     })));
                 }
             }
+            let nth = rows[..index].iter().filter(|(other, _)| other == name).count();
+            let label = (name.clone(), nth);
+            let anchor = self.live.anchor.take_if(|(row, _)| *row == label);
+            drawn.push(Some(label));
+            let anchor = anchor.map(|(_, end)| {
+                self.scroll.scroll_to_top_of_item(first + drawn.len());
+                drawn.push(None);
+                div().relative().top(-end)
+            });
+            drawn.push(None);
             view = view
                 .child(heading)
+                .children(anchor)
                 .child(self.styles.apply(row, "verticalSection > itemsContainer"));
         }
+        drawn.extend(cast_section.is_some().then_some(None));
         view = view.children(cast_section);
+        self.live.anchor = None;
         self.content.rows = rows;
         if !matches!(self.page, Page::Library(..)) && (self.offset > 0 || self.content.more) {
             let mut pager = div().flex().gap_3().mt_4();
@@ -2357,11 +2365,14 @@ impl Desktop {
                     })));
                 }
             }
+            drawn.push(None);
             view = view.child(pager);
         }
         if self.loading {
+            drawn.push(None);
             view = view.child(div().py_4().text_color(rgb(0xaaaaaa)).child("Loading..."))
         }
+        self.live.drawn = drawn;
         div()
             .size_full()
             .flex()

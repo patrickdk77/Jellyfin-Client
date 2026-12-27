@@ -29,6 +29,18 @@ plugins/<id>/index.ts
 plugins/<id>/data.json
 ```
 
+## Live connection
+
+Every user who is signed in has one WebSocket to the server. The server announces titles that come or go (`LibraryChanged`), and what was watched or marked on another device (`UserDataChanged`). `src/remote.rs` owns the connection, and `src/live.rs` decides what the open page does with a message.
+
+- Marks change at once, also on the pages in the history and in the next part of a list. If the lists of the page depend on them, or if titles have come or gone, the app asks the server for the page again. It waits until 2 seconds after the last message, but at most 10 seconds after the first one, and 10 seconds after the refresh before.
+- This refresh is not `load`. The user can be in the middle of something, so it leaves the selection, the scroll position, dialogs and chosen tracks alone, and plugins get no event. While a video, a photo, a book or a menu is open, the refresh waits. An answer that comes when a menu has just opened is thrown away, because the menu belongs to a place on the page.
+- After an error the page or the row stays as it is, and nobody sees a message. The app tries again after 10, 30 and 60 seconds, and then waits for the next message.
+- The refresh uses `client`, not `loader`, so that opening something does not cut it off. It waits for a part that is on its way and drops the one that "Next" would show, because its titles are as old as the page.
+- After a lost connection or after sleep nobody knows which messages are missing, so the app asks for the page again. `live_tick` sees sleep as a gap between two ticks. On Android the connection is closed while another app is in front, unless remote control is on, and coming back counts like sleep. All connections can be dead then without a sign of it, so the app takes new ones for everything.
+- The server sends a message to only one connection of a device. During SyncPlay that is the one of the group, so the app closes its own, and the group hands the messages on.
+- "Allow remote playback control" decides whether the server offers this device to others. When it is off, commands do nothing, and the app takes back what it has told the server about the device before.
+
 ## Settings
 
 A setting belongs to the user, so it lives in the Jellyfin profile on the server. The user signs in on another computer and finds the app as they left it. Jellyfin Web and the Android TV app keep home sections and skip lengths in the same place, so a change in one of them shows up in the others.
@@ -104,7 +116,7 @@ On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere
 - Loading, `Page`, `Content` and the actions are the same as on the desktop. The files in `src/tv` draw a page and decide where a key leads.
 - `Desktop::tv_form` names the pages that have a TV form. The others show their usual form inside the TV frame, which is the menu at the left and the clock. Albums, artists, books, photos, Live TV and the administration of the server are among them.
 - On a page with a TV form the selection is an index in `Place`, and the history keeps it with the page. On the others it is still the position of the pointer, see `src/keys.rs`.
-- An answer of the server must not move the selection. `tv_keep_rows` finds the selected title in the new rows by its id, and the menu and the lists at the side keep the name of the selected line. The first selection is never a button that marks or deletes a title, because a second OK can arrive before the user has seen the page.
+- An answer of the server must not move the selection. `tv_keep_rows` finds the selected title in the new rows by its id, and the menu and the lists at the side keep the name of the selected line. Only at the start of the page it goes to a new row above, which would be out of sight otherwise. The first selection is never a button that marks or deletes a title, because a second OK can arrive before the user has seen the page.
 - Sometimes the selection has to move without a key: the selected line is gone, or a list or other lines have opened. `Tv::moved_at` notes when that was, and for 0.7 seconds `Tv::is_late` ignores an OK, because the user meant it for the line before. Any other key ends that.
 - Sizes are pixels of a 1920x1080 screen. `u` turns them into rem.
 - Themes reach these pages through `Styles::look`. It takes colors, fonts, corners, borders and shadows, and leaves out everything that would move or resize an element. The root element has the class `layout-tv`.

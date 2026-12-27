@@ -2,7 +2,7 @@
 //! an index and not a position of the pointer. Pages that have no form for a TV yet show their usual one in the frame.
 use super::*;
 use gpui_kit::{assets::IconName, component::Icon};
-use jfc_core::api::{ImageKind, ImageOptions, UserData};
+use jfc_core::api::{ImageKind, ImageOptions};
 use std::ops::Range;
 
 mod card;
@@ -75,6 +75,8 @@ pub(super) struct Place {
     /// The row on a page with rows, and for every row the selected card and the first one on the screen.
     row: usize,
     cards: Vec<(usize, usize)>,
+    /// A key has moved the selection in the rows.
+    has_moved: bool,
     /// The title in a grid.
     at: usize,
     chip: Option<usize>,
@@ -139,8 +141,6 @@ pub(super) struct Tv {
     first: std::rc::Rc<std::cell::Cell<Option<Point<Pixels>>>>,
     /// What a list knew about the title that is being opened.
     pub(super) known: Option<Item>,
-    /// A title that was marked, and its marks. The answer that is on its way can have the old ones.
-    pub(super) marked: Option<(String, UserData)>,
     season: Option<title::Season>,
     /// The rows of buttons on the page of a title.
     lines: [ScrollHandle; 2],
@@ -195,20 +195,24 @@ impl Tv {
     }
 
     pub(super) fn load(&mut self) {
-        self.has_failed = false;
         self.part = None;
-        self.marked = None;
         self.season = None;
         self.first.set(None);
         self.near = 0..0;
-        self.whole.clear();
         self.decoded.clear();
         self.ahead.clear();
+        self.refresh();
+    }
+
+    /// Another answer of the server for the same page is here or on its way.
+    pub(super) fn refresh(&mut self) {
+        self.has_failed = false;
+        self.whole.clear();
         self.art.get_mut().clear();
     }
 
     /// Whether an OK was meant for what was selected before. Any other key shows that the user knows the new selection.
-    fn is_late(&mut self, key: &str) -> bool {
+    pub(super) fn is_late(&mut self, key: &str) -> bool {
         self.moved_at = self.moved_at.filter(|at| key == "enter" && at.elapsed() < SECOND_PRESS);
         self.moved_at.is_some()
     }
@@ -547,6 +551,9 @@ impl Desktop {
             }
             return is_at_edge;
         };
+        if self.tv.place.spot == Spot::Cards && self.tv.is_late(key) {
+            return true;
+        }
         match self.tv.place.spot {
             Spot::Outside { .. } if key == "enter" => self.click(window, cx),
             Spot::Outside { .. } if self.has_next(key, window) => self.step(key, window, cx),

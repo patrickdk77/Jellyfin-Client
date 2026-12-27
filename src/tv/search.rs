@@ -28,6 +28,14 @@ fn stand_beside(shelves: &mut [Shelf], width: f32) {
     }
 }
 
+/// The titles that came after this first part of a row. Others can have come or gone since then.
+fn after(old: &[Item], part: &[Item]) -> Vec<Item> {
+    let place = |new: &Item| old.iter().position(|item| item.id == new.id);
+    let from = part.iter().rev().find_map(place).map_or(old.len(), |last| last + 1);
+    let is_new = |item: &&Item| !part.iter().any(|other| other.id == item.id);
+    old[from..].iter().filter(is_new).cloned().collect()
+}
+
 impl Desktop {
     pub(super) fn tv_result_shelves(&self) -> Vec<Shelf> {
         let rows = self.content.rows.iter().enumerate();
@@ -71,7 +79,8 @@ impl Desktop {
         for (name, titles) in &mut content.rows {
             let old = self.content.rows.iter().find(|(other, _)| other == name);
             if let Some((_, old)) = old.filter(|_| titles.len() == browse::SHORT_PAGE) {
-                titles.extend(old.iter().skip(browse::SHORT_PAGE).cloned());
+                let after = after(old, titles);
+                titles.extend(after);
             }
         }
     }
@@ -87,8 +96,7 @@ impl Desktop {
         // A small interface has more titles on a screen.
         let ahead = AHEAD.max(2 * shelf.fitting(self.tv_left(), self.tv.screen.0));
         let is_near = self.tv_card(&shelves, row).0 + ahead >= shelf.len;
-        let is_part =
-            shelf.len.is_multiple_of(browse::SHORT_PAGE) && shelf.len < MOST && !self.tv.whole.contains(&name);
+        let is_part = shelf.len >= browse::SHORT_PAGE && shelf.len < MOST && !self.tv.whole.contains(&name);
         let is_done = self.tv.is_complete || self.tv.has_failed;
         // An open photo or book lies over the page.
         let is_free = self.tv.part.is_none() && !self.is_covered();
@@ -97,6 +105,7 @@ impl Desktop {
         let Some(client) = self.loader().filter(|_| is_near && is_part && is_wanted) else {
             return;
         };
+        let asked = Instant::now();
         let task = cx.background_spawn(async move { (browse::results(&client, &term, &name, start), name) });
         self.tv.part = Some(cx.spawn(async move |this, cx| {
             let (titles, name) = task.await;
@@ -104,7 +113,15 @@ impl Desktop {
                 app.tv.part = None;
                 let row = app.content.rows.iter_mut().find(|(other, _)| *other == name);
                 match (titles, row) {
-                    (Ok(titles), Some((_, row))) if !titles.is_empty() => row.extend(titles),
+                    (Ok(mut titles), Some((_, row))) => {
+                        let is_last = titles.len() < browse::SHORT_PAGE;
+                        titles.retain(|title| !row.iter().any(|other| other.id == title.id));
+                        if is_last || titles.is_empty() {
+                            app.tv.whole.push(name);
+                        }
+                        app.live.keep_marks(&mut titles, asked);
+                        row.extend(titles);
+                    }
                     (titles, _) => {
                         app.tv.whole.push(name);
                         if let Err(e) = titles {
@@ -252,7 +269,8 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Shape, Shelf, stand_beside};
+    use super::{Item, Shape, Shelf, after, stand_beside};
+    use serde_json::json;
 
     #[test]
     fn short_rows_stand_next_to_each_other() {
@@ -277,5 +295,27 @@ mod tests {
             [None, None, Some(296.)]
         );
         assert_eq!(shelves(&[(500, poster), (1, poster)]), [None, None]);
+    }
+
+    #[test]
+    fn a_row_of_results_goes_on_after_its_new_first_part() {
+        let item = |n: usize| -> Item { serde_json::from_value(json!({"Id": n.to_string()})).unwrap() };
+        let old: Vec<_> = (0..120).map(item).collect();
+        let joined = |part: &mut dyn Iterator<Item = usize>| -> Vec<usize> {
+            let part: Vec<_> = part.map(item).collect();
+            let rest = after(&old, &part);
+            part.iter().chain(&rest).map(|item| item.id.parse().unwrap()).collect()
+        };
+        let all: Vec<_> = (0..120).collect();
+        assert_eq!(joined(&mut (0..60)), all);
+        // One has come, or two are gone, or the last one of the first part is new.
+        assert_eq!(joined(&mut [900].into_iter().chain(0..59)), [&[900], &all[..]].concat());
+        assert_eq!(joined(&mut (1..30).chain(31..62)), [&all[1..30], &all[31..]].concat());
+        assert_eq!(
+            joined(&mut (0..59).chain([900])),
+            [&all[..59], &[900], &all[59..]].concat()
+        );
+        // Nothing of the old row is there any more.
+        assert_eq!(joined(&mut (200..260)), (200..260).collect::<Vec<_>>());
     }
 }

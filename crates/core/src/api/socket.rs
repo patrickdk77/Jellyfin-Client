@@ -25,6 +25,10 @@ pub struct LibraryChange {
     #[serde(deserialize_with = "lenient")]
     pub items_removed: Vec<String>,
     #[serde(deserialize_with = "lenient")]
+    pub folders_added_to: Vec<String>,
+    #[serde(deserialize_with = "lenient")]
+    pub folders_removed_from: Vec<String>,
+    #[serde(deserialize_with = "lenient")]
     pub collection_folders: Vec<String>,
 }
 
@@ -104,12 +108,13 @@ impl Client {
                 let opened = Instant::now();
                 match client.run_socket(&sender, &stopped, remote_control) {
                     Closed::Stopped => return,
-                    Closed::SignedOut => {
+                    // A proxy that takes no such connections can refuse them with the same code.
+                    Closed::SignedOut if matches!(client.me(), Err(Error::Unauthorized)) => {
                         let _ = sender.send(SocketEvent::SignedOut);
                         return;
                     }
                     Closed::Lost if opened.elapsed() > Duration::from_secs(60) => attempt = 0,
-                    Closed::Lost => attempt += 1,
+                    Closed::Lost | Closed::SignedOut => attempt += 1,
                 }
                 if stopped.recv_timeout(reconnect_delay(attempt)) != Err(RecvTimeoutError::Timeout) {
                     return;
@@ -189,6 +194,10 @@ impl Client {
             Ok(socket) => socket,
             Err(closed) => return closed,
         };
+        // Another connection can have told the server already that this device is not controlled any more.
+        if stopped.is_disconnected() {
+            return Closed::Stopped;
+        }
         if remote_control {
             let _ = self.post_capabilities();
         }
@@ -276,6 +285,29 @@ mod tests {
     fn delay_grows_and_is_capped() {
         let delays: Vec<_> = (0..9).map(|n| reconnect_delay(n).as_secs()).collect();
         assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    }
+
+    #[test]
+    fn a_connection_that_nobody_wants_any_more_offers_nothing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(&format!("http://{}", listener.local_addr().unwrap()), "test").unwrap();
+        let connect = |is_wanted: bool| {
+            let socket = client.event_socket(true);
+            let (stream, _) = listener.accept().unwrap();
+            let kept = is_wanted.then_some(socket);
+            let mut stream = tungstenite::accept(stream).unwrap();
+            let time = Some(Duration::from_millis(1500));
+            stream.get_ref().set_read_timeout(time).unwrap();
+            // The end of the connection, or nothing while the app waits for an answer to the next request.
+            let _ = stream.read();
+            listener.set_nonblocking(true).unwrap();
+            let has_asked = listener.accept().is_ok();
+            listener.set_nonblocking(false).unwrap();
+            drop(kept);
+            has_asked
+        };
+        assert!(!connect(false));
+        assert!(connect(true));
     }
 
     #[test]

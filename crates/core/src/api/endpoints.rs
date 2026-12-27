@@ -1074,6 +1074,12 @@ impl Client {
             .map(drop)
     }
 
+    /// The server keeps what a device has sent before, also for the next user.
+    pub fn clear_capabilities(&self) -> Result<()> {
+        self.call(Method::POST, "Sessions/Capabilities/Full", &[], Some(&json!({})))
+            .map(drop)
+    }
+
     fn admin_path(section: &str) -> Result<&'static str> {
         Ok(match section {
             "General" | "Display" | "Metadata" | "Resume" | "Streaming" | "Trickplay" => "System/Configuration",

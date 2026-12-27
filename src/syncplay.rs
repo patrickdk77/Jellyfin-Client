@@ -25,6 +25,7 @@ enum Update {
     Clock(i64),
     Queue(Box<Item>, String, f64),
     Command(Value),
+    Live(SocketEvent),
     Left(String),
 }
 
@@ -113,7 +114,11 @@ impl Group {
                         Ok(SocketEvent::Disconnected | SocketEvent::SignedOut)
                         | Err(flume::RecvTimeoutError::Disconnected) => return Err("SyncPlay disconnected".into()),
                         Ok(SocketEvent::Other { kind, data }) => Some((kind, data)),
-                        _ => None,
+                        Ok(event) => {
+                            let _ = send.send(Update::Live(event));
+                            None
+                        }
+                        Err(_) => None,
                     };
                     if let Some((kind, data)) = event {
                         if joined && data["GroupId"].as_str().is_some_and(|id| id != group_id) {
@@ -342,6 +347,7 @@ impl Desktop {
                     group.latest = emitted;
                     group.pending = Some(cmd);
                 }
+                Update::Live(event) => self.live_event(event),
                 Update::Left(reason) => {
                     if let Some(video) = &mut self.video {
                         video.sync = None;

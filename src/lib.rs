@@ -12,6 +12,7 @@ mod gamepad;
 mod guide;
 mod images;
 mod keys;
+mod live;
 mod lyrics;
 mod manage;
 mod media;
@@ -50,7 +51,7 @@ use gpui_kit::{
     *,
 };
 use jfc_core::{
-    api::{Client, FoundServer, Item, Relay, Session},
+    api::{Client, FoundServer, Item, Relay, Session, UserData},
     mpv::{AudioDevice, Load, Player, PlayerOptions, SoftwareVideo},
     session::{LastPlayed, PlayOptions},
     store::{Secret, Server, Settings, Store, Ui},
@@ -160,6 +161,7 @@ struct Desktop {
     client: Option<Client>,
     loader: Option<Client>,
     remote: Option<remote::Remote>,
+    live: live::Live,
     target: Option<remote::Target>,
     group: Option<syncplay::Group>,
     avatar: Option<String>,
@@ -300,13 +302,9 @@ impl Desktop {
                 app.store.update(|s| s.device_name = name);
                 // The server shows a new name only after the old connection is gone.
                 if app.video.is_none() && app.group.is_none() {
-                    app.remote = None;
                     app.rename = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(RENAME_WAIT).await;
-                        let _ = this.update(cx, |app, _| {
-                            let remote = app.store.get().playback.remote_control;
-                            app.remote = app.client.clone().filter(|_| remote).map(remote::Remote::new);
-                        });
+                        let _ = this.update(cx, |app, _| app.rename = None);
                     }));
                 }
             }
@@ -396,6 +394,7 @@ impl Desktop {
                             .as_mut()
                             .is_some_and(|v| !v.tick(app.client.as_ref(), &app.cache_dir, window, cx));
                         Plugins::tick(app, window, cx);
+                        app.live_tick(window, cx);
                         app.remote_events(window, cx);
                         app.target_events(window, cx);
                         let current = jiff::Timestamp::now().as_second() / 60;
@@ -416,6 +415,7 @@ impl Desktop {
                                 cx.notify();
                             } else {
                                 app.aimed = app.left_at;
+                                app.live.watched(video.osd.item.as_ref().map(|item| item.id.clone()));
                                 app.refresh(cx);
                                 if let Page::Details(id) = &app.page {
                                     app.selected_source = video.versions.remove(id);
@@ -494,6 +494,7 @@ impl Desktop {
             client: None,
             loader: None,
             remote: None,
+            live: Default::default(),
             target: None,
             group: None,
             avatar: None,
@@ -604,11 +605,12 @@ impl Desktop {
             });
         }
         #[cfg(mobile)]
-        if is_tv() {
+        {
             let this = cx.weak_entity();
             let leave = move |visibility: WindowVisibility, _: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, |app, _| {
-                    if let Some(video) = app.video.as_ref().filter(|_| !visibility.is_visible())
+                let _ = this.update(cx, |app, cx| {
+                    app.live_leave(!visibility.is_visible(), cx);
+                    if let Some(video) = app.video.as_ref().filter(|_| is_tv() && !visibility.is_visible())
                         && video.showing_video()
                     {
                         video.hide();
@@ -881,9 +883,8 @@ impl Desktop {
                             s.servers.push(server);
                         });
                         app.plugins.session(Some(&client));
-                        if app.store.get().playback.remote_control {
-                            app.remote = Some(remote::Remote::new(client.clone()));
-                        }
+                        app.remote = None;
+                        app.live.sign_in();
                         app.client = Some(client);
                         app.go(Page::Home, cx);
                     }
@@ -1222,6 +1223,8 @@ impl Desktop {
         let limits = browse::next_up_limits(&settings.ui);
         let reported = self.reported.clone();
         let serial = self.home_sync.is_none().then_some(self.home_serial);
+        let asked = Instant::now();
+        self.live.load();
         self.loading = !is_shown;
         let (tx, rx) = flume::unbounded();
         std::thread::spawn(move || {
@@ -1268,42 +1271,7 @@ impl Desktop {
                                     // The program whose details are open.
                                     content.item = app.content.item.clone();
                                 }
-                                if serial == Some(app.home_serial)
-                                    && let Some(sections) = &content.sections
-                                {
-                                    let mut profile = app.home.clone();
-                                    profile.update(browse::Profile {
-                                        sections: sections.clone(),
-                                        settings: content.settings.clone(),
-                                        ..app.home.clone()
-                                    });
-                                    app.keep_home(profile);
-                                    app.share_missing(&content, cx);
-                                }
-                                if matches!(app.page, Page::Home | Page::Settings)
-                                    && let Some((_, views)) = content.rows.first()
-                                {
-                                    app.libraries = views
-                                        .iter()
-                                        .map(|v| {
-                                            let kind = v.collection_type.clone().unwrap_or_default();
-                                            (v.id.clone(), v.name.clone(), kind)
-                                        })
-                                        .collect();
-                                }
-                                if app.content.item.is_none()
-                                    && let Some(item) = &content.item
-                                {
-                                    app.opened(item, cx);
-                                }
-                                app.content = app.tv_take(content, offset, done);
-                                app.requests.borrow_mut().done.clear();
-                                app.tv_load_season(cx);
-                                if app.selected_source.is_none()
-                                    && let Some(item) = &app.content.item
-                                {
-                                    app.selected_source = app.last_played.version(item);
-                                }
+                                app.take(content, serial, (offset, asked), done, cx);
                                 // The profile had other limits than this computer.
                                 if done
                                     && app.page == Page::Home
@@ -1335,6 +1303,53 @@ impl Desktop {
         }));
     }
 
+    /// Shows an answer of the server. `from` says where it starts in a long list, and when the server was asked for it.
+    fn take(
+        &mut self,
+        content: Content,
+        serial: Option<usize>,
+        from: (usize, Instant),
+        is_complete: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if serial == Some(self.home_serial)
+            && let Some(sections) = &content.sections
+        {
+            let mut profile = self.home.clone();
+            profile.update(browse::Profile {
+                sections: sections.clone(),
+                settings: content.settings.clone(),
+                ..self.home.clone()
+            });
+            self.keep_home(profile);
+            self.share_missing(&content, cx);
+        }
+        if matches!(self.page, Page::Home | Page::Settings)
+            && let Some((_, views)) = content.rows.first()
+        {
+            self.libraries = views
+                .iter()
+                .map(|v| {
+                    let kind = v.collection_type.clone().unwrap_or_default();
+                    (v.id.clone(), v.name.clone(), kind)
+                })
+                .collect();
+        }
+        if self.content.item.is_none()
+            && let Some(item) = &content.item
+        {
+            self.opened(item, cx);
+        }
+        self.content = self.tv_take(content, from, is_complete);
+        self.requests.borrow_mut().done.clear();
+        self.tv_load_season(cx);
+        if self.selected_source.is_none()
+            && let Some(item) = &self.content.item
+        {
+            self.selected_source = self.last_played.version(item);
+        }
+    }
+
     fn opened(&mut self, item: &Item, cx: &mut Context<Self>) {
         self.plugins.engine.post(Event::ItemView {
             item: (*item.raw).clone(),
@@ -1349,10 +1364,6 @@ impl Desktop {
         if settings != *before {
             if settings.ui.theme_colors != before.ui.theme_colors {
                 self.styles.pickers.clear();
-            }
-            let remote = settings.playback.remote_control;
-            if remote != self.remote.is_some() {
-                self.remote = self.client.clone().filter(|_| remote).map(remote::Remote::new);
             }
             self.store.update(|s| *s = settings);
         }
