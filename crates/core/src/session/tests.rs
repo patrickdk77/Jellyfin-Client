@@ -477,7 +477,11 @@ fn a_second_subtitle_stays_for_the_next_episode() {
     };
     load(1, None);
     s.session.select_subtitle(2);
-    until("one", || s.session.now_playing().unwrap().subtitle_stream_index == 2);
+    until("one", || {
+        s.session
+            .now_playing()
+            .is_some_and(|now| now.subtitle_stream_index == 2)
+    });
     let offered: Vec<_> = s
         .session
         .now_playing()
