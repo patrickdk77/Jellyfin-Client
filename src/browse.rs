@@ -330,6 +330,8 @@ impl LibraryOptions {
             query.recursive = true;
         }
         match self.tab() {
+            // The server does not say how many there are, so a part would look like the whole list.
+            "Upcoming" => query.limit = None,
             "Episodes" if self.sort == 0 => query.sort_by.insert(0, "SeriesSortName".into()),
             "Songs" if self.sort == 0 => query.sort_by = vec!["Name".into()],
             _ => {}
@@ -446,6 +448,27 @@ impl Content {
             nth: rows + lost.count(),
             is_part,
         });
+    }
+
+    /// Puts an entry of a playlist somewhere else, or takes it away.
+    pub fn move_entry(&mut self, row: usize, entry: &str, to: Option<usize>) {
+        let Some((_, titles)) = self.rows.get_mut(row) else {
+            return;
+        };
+        let is_it = |title: &Item| title.playlist_item_id.as_deref() == Some(entry);
+        if let Some(from) = titles.iter().position(is_it) {
+            let title = titles.remove(from);
+            if let Some(to) = to {
+                titles.insert(to.min(titles.len()), title);
+            }
+        }
+    }
+
+    /// Takes titles out of all rows.
+    pub fn remove(&mut self, ids: &[String]) {
+        for (_, titles) in &mut self.rows {
+            titles.retain(|title| !ids.contains(&title.id));
+        }
     }
 
     /// The names of the rows, and how many rows with the same name come before.
@@ -2844,6 +2867,61 @@ pub(crate) mod tests {
         songs.tab = 2;
         assert_eq!(songs.path(), "Artists/AlbumArtists");
         assert!(songs.query("music", 0).types.is_empty());
+    }
+
+    #[test]
+    fn a_row_changes_without_the_server() {
+        let title = |(id, entry): (&str, &str)| json!({"Id": id, "PlaylistItemId": entry});
+        let titles = [("a", "1"), ("b", "2"), ("a", "3")].map(title);
+        let titles = titles.map(|title| serde_json::from_value(title).unwrap());
+        let mut content = Content {
+            rows: vec![("Playlist".into(), titles.into())],
+            ..Default::default()
+        };
+        let entries = |content: &Content| {
+            let entries = content.rows[0]
+                .1
+                .iter()
+                .filter_map(|title| title.playlist_item_id.clone());
+            entries.collect::<String>()
+        };
+        for (entry, to, expected) in [
+            ("3", Some(1), "132"),
+            ("3", Some(9), "123"),
+            ("gone", Some(0), "123"),
+            ("1", None, "23"),
+        ] {
+            content.move_entry(0, entry, to);
+            assert_eq!(entries(&content), expected);
+        }
+        content.remove(&["b".into()]);
+        assert_eq!(entries(&content), "3");
+    }
+
+    #[test]
+    fn upcoming_episodes_come_all_at_once() {
+        // The total of the server is only the number of the episodes that it sends.
+        let client = serve(|request, _| {
+            let sent = if request.contains("limit=") { 100 } else { 250 };
+            let episode = |n| json!({"Id": format!("{n}"), "Type": "Episode", "PremiereDate": format!("2030-01-{:02}T00:00:00Z", 1 + n / 10)});
+            let episodes: Vec<_> = (0..sent).map(episode).collect();
+            (
+                "200 OK",
+                json!({"Items": episodes, "TotalRecordCount": sent}).to_string(),
+            )
+        });
+        let mut options = LibraryOptions {
+            kind: "tvshows".into(),
+            ..Default::default()
+        };
+        options.tab = options.tabs().iter().position(|tab| *tab == "Upcoming").unwrap();
+        let page = Page::Library("shows".into(), "Shows".into(), options);
+        let content = page.load(&client, 0, &Ui::default(), |_| true).unwrap();
+        assert_eq!(content.rows.len(), 25);
+        assert_eq!(
+            content.rows.iter().map(|(_, episodes)| episodes.len()).sum::<usize>(),
+            250
+        );
     }
 
     #[test]

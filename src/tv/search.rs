@@ -184,7 +184,7 @@ impl Desktop {
         let is_same = self.tv.place.results.as_deref() == Some(self.search.read(cx).value().trim());
         let is_done = self.tv.is_complete || self.tv.has_failed;
         if self.tv.has_failed {
-            self.renew(cx);
+            self.refresh(cx);
         }
         if is_same && is_done && !self.tv_shelves().is_empty() {
             self.tv.place.spot = Spot::Cards;

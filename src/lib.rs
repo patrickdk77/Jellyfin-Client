@@ -102,6 +102,8 @@ struct View {
     place: tv::Place,
     known: Option<Item>,
     is_complete: bool,
+    /// The open section of the settings.
+    section: SettingsSection,
 }
 
 fn follow_monitor(window: &Window, settings: &Settings) {
@@ -137,9 +139,10 @@ fn art_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(format, bytes)))
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum SettingsSection {
     Profile,
+    #[default]
     Playback,
     Header,
     Details,
@@ -366,7 +369,7 @@ impl Desktop {
                 InputEvent::PressEnter { .. } => {
                     *term = value;
                     this.offset = 0;
-                    this.renew(cx);
+                    this.refresh(cx);
                 }
                 _ => {}
             }
@@ -701,6 +704,8 @@ impl Desktop {
             })
             .detach();
         }
+        // Without it the keys would do nothing before the first click.
+        app.focus.focus(window, cx);
         if active.is_some() {
             app.login(active, false, window, cx)
         } else {
@@ -962,7 +967,7 @@ impl Desktop {
         }
         self.request = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(180)).await;
-            let _ = this.update(cx, |app, cx| app.renew(cx));
+            let _ = this.update(cx, |app, cx| app.refresh(cx));
         }));
     }
 
@@ -1097,12 +1102,13 @@ impl Desktop {
                 | Page::Extras(..)
                 | Page::Search(_)
         );
-        let is_list = is_list || (is_tv() && matches!(self.page, Page::Settings | Page::Themes | Page::Plugins));
+        // They are not in the content.
+        let is_settings = matches!(self.page, Page::Settings | Page::Themes | Page::Plugins);
         let is_empty = self.content.rows.is_empty() && self.content.item.is_none();
         // The results of a search come one kind after the other.
         let is_loading = self.loading && !matches!(self.page, Page::Search(_));
         let is_ready = (!is_empty && !is_loading) || self.tv_is_usable();
-        (is_list && is_ready).then(|| {
+        (is_settings || (is_list && is_ready)).then(|| {
             self.tv_come_back();
             View {
                 content: std::mem::take(&mut self.content),
@@ -1113,6 +1119,7 @@ impl Desktop {
                 place: std::mem::take(&mut self.tv.place),
                 known: self.tv.known.take(),
                 is_complete: self.tv.is_complete,
+                section: self.section,
             }
         })
     }
@@ -1185,16 +1192,6 @@ impl Desktop {
         self.load(None, cx);
     }
 
-    /// Loads the page again without a request of the user. On a TV the selection stays where it is, and the results of
-    /// a search stay until there are new ones.
-    fn renew(&mut self, cx: &mut Context<Self>) {
-        if is_tv() || matches!(self.page, Page::Search(_)) {
-            self.refresh(cx);
-        } else {
-            self.reload(cx);
-        }
-    }
-
     fn load(&mut self, view: Option<View>, cx: &mut Context<Self>) {
         self.selected_items.clear();
         self.media_dialog = None;
@@ -1238,6 +1235,7 @@ impl Desktop {
         let has_content = |view: &View| view.content.item.is_some() || !view.content.rows.is_empty();
         let is_shown = view.as_ref().is_some_and(has_content);
         self.aim_at = view.as_ref().map(|view| view.aimed).filter(|_| self.steer);
+        self.section = view.as_ref().map_or(self.section, |view| view.section);
         self.tv.load();
         View {
             content: self.content,
@@ -1340,7 +1338,7 @@ impl Desktop {
                                     // The program whose details are open.
                                     content.item = app.content.item.clone();
                                 }
-                                if matches!(app.page, Page::Search(_)) && !app.tv_has_old_results() {
+                                if !app.tv_has_old_results() {
                                     app.keep_shelves(&content);
                                 }
                                 app.take(content, serial, (offset, asked), done, cx);
@@ -1349,7 +1347,7 @@ impl Desktop {
                                     && app.page == Page::Home
                                     && browse::next_up_limits(&app.store.get().ui) != limits
                                 {
-                                    app.renew(cx);
+                                    app.refresh(cx);
                                     return;
                                 }
                                 if done && app.page == Page::Admin("Libraries") {
@@ -1536,7 +1534,7 @@ impl Desktop {
                     app.keep_home(app.home_saved.clone());
                     app.home_sync = None;
                     if std::mem::take(&mut app.home_edited) && app.page == Page::Home {
-                        app.renew(cx);
+                        app.refresh(cx);
                     }
                 }
                 if let Some(error) = error {

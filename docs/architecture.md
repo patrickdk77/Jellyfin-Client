@@ -101,6 +101,14 @@ A desktop, a phone and a TV search the same way. The code is in `src/tv/search.r
 - If a request fails, the other rows stay, and a message says that some are missing.
 - Going back to a search puts its word into the field again.
 
+## Places and dialogs
+
+- `refresh` asks the server for the page again and shows what is there until the answer comes. `reload` starts at the top with an empty page. It is for another list, another part of one, or another filter.
+- `View` has what a page needs to come back as the user has left it. That is its content, how far the page and its rows are scrolled, and the open section of the settings.
+- When rows come or go, `keep_shelves` finds each one again by its name. The first rows of a page have no places yet, so the row of a season can start at the open episode.
+- `change_rows` shows at once that a title was moved, removed or deleted, and the answer of the server follows.
+- Escape, Back and the B button close the dialog that is on top, with `close_dialog`, and do nothing else. The dialog of a plugin lies over the others.
+
 ## Playback never waits for JavaScript
 
 - mpv decodes on its own threads. On Windows it renders into its own window, with the gpui window transparent above it to draw the controls. On Linux, macOS and Android it renders frames that gpui draws.

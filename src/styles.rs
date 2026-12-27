@@ -30,6 +30,8 @@ pub struct Styles {
     error: Option<String>,
     local: Vec<themes::ThemeInfo>,
     selected: String,
+    /// How far the list of the themes is scrolled.
+    list: ScrollHandle,
     preview: Option<(String, Option<Arc<Image>>)>,
     pub(super) pickers: std::collections::HashMap<&'static str, Entity<ColorPickerState>>,
     active: String,
@@ -66,6 +68,7 @@ impl Styles {
                 .iter()
                 .find_map(|s| catalog::find(s))
                 .map_or_else(|| "abyss".into(), |(t, _)| t.id.clone()),
+            list: Default::default(),
             preview: None,
             active: String::new(),
             pickers: Default::default(),
@@ -499,7 +502,7 @@ impl Styles {
         self.themes.styles().loading
     }
 
-    pub fn view(&mut self, window: &mut Window, cx: &mut Context<Desktop>) -> AnyElement {
+    pub fn view(&mut self, scroll: &ScrollHandle, window: &mut Window, cx: &mut Context<Desktop>) -> AnyElement {
         let loaded = self.themes.styles();
         let settings = self.store.get();
         let enabled = &settings.themes.enabled;
@@ -507,6 +510,7 @@ impl Styles {
         let stacked = self.env.width < 580.;
         let mut menu = div()
             .id("catalog")
+            .track_scroll(&self.list)
             .h_full()
             .when(!stacked, |m| m.overflow_y_scroll())
             .w(px(if compact { 166. } else { 234. }) * self.scale)
@@ -557,6 +561,7 @@ impl Styles {
                     .when(active, |d| d.child(div().size_2().rounded_full().bg(rgb(0x36c9ff))))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.styles.selected = id.into();
+                        app.scroll = Default::default();
                         cx.notify();
                     })),
             );
@@ -568,6 +573,7 @@ impl Styles {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(scroll)
             .p_5();
         let mut heading =
             div()

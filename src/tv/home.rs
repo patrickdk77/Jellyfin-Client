@@ -389,6 +389,13 @@ impl Desktop {
         }
     }
 
+    /// Changes the rows without waiting for the server. The selection of a TV goes along with its title.
+    pub(crate) fn change_rows(&mut self, change: impl FnOnce(&mut Content)) {
+        let (old, before) = (self.tv_shelves(), self.content.clone());
+        change(&mut self.content);
+        self.tv_keep_rows(&old, &before);
+    }
+
     /// Looks up the selected title again when the page has another width, because a long list has other rows then.
     pub(super) fn tv_fit_rows(&mut self) {
         let width = self.tv.screen.0;

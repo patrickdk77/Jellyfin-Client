@@ -469,7 +469,11 @@ impl Desktop {
                     match cmd.name.as_str() {
                         "ToggleFullscreen" => window.toggle_fullscreen(),
                         "DisplayMessage" => self.notice = arg("Text").to_string(),
-                        "Back" if !self.watching() => self.back(cx),
+                        "Back" if !self.watching() => {
+                            if !self.close_dialog() {
+                                self.back(cx);
+                            }
+                        }
                         "GoHome" | "GoToSettings" | "GoToSearch" if !self.watching() => self.shortcut(
                             match cmd.name.as_str() {
                                 "GoHome" => "Home",

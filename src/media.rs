@@ -749,6 +749,17 @@ impl Desktop {
         Some(bar)
     }
 
+    /// Closes the dialog that is on top, if there is one.
+    pub(super) fn close_dialog(&mut self) -> bool {
+        // On a page of a TV the one of a plugin is a list at the side, which has keys of its own.
+        let is_list = is_tv() && !self.tv_is_covered();
+        if self.plugins.has_dialog() && !is_list {
+            self.plugins.close_dialog(None);
+            return true;
+        }
+        self.media_dialog.take().is_some()
+    }
+
     pub(super) fn media_overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let mut panel = div()
             .id("media-dialog")
@@ -941,10 +952,13 @@ impl Desktop {
                                 move |app, (), cx| {
                                     let gone = |page: &Page| matches!(page, Page::Details(id) if deleted.contains(id));
                                     app.history.retain(|visited| !gone(&visited.page));
+                                    let views = app.history.iter_mut().filter_map(|visited| visited.view.as_mut());
+                                    views.for_each(|view| view.content.remove(&deleted));
+                                    app.change_rows(|content| content.remove(&deleted));
                                     if gone(&app.page) {
                                         app.back(cx);
                                     } else if app.page == page {
-                                        app.reload(cx);
+                                        app.refresh(cx);
                                     }
                                     app.notice = "Deleted".into();
                                 },

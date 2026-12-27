@@ -66,7 +66,7 @@ impl Live {
     }
 
     /// A message has come. The next ones can move the refresh, but not forever.
-    fn message(&mut self, now: Instant) {
+    pub(super) fn message(&mut self, now: Instant) {
         let first = *self.first.get_or_insert(now);
         self.due = Some((now + WAIT).min(first + APART));
         self.failed = 0;
@@ -128,6 +128,16 @@ impl Live {
     fn leave(&mut self, is_away: bool) {
         (self.is_away, self.tick) = (is_away, None);
     }
+}
+
+/// Finds the place of every row again by its name. The first rows of a page have none yet, and the page knows by that
+/// where they start.
+fn follow<T: Default>(old: Vec<(String, usize)>, places: Vec<T>, new: &[(String, usize)]) -> Vec<T> {
+    if old.is_empty() {
+        return places;
+    }
+    let mut places: HashMap<_, _> = old.into_iter().zip(places).collect();
+    new.iter().map(|name| places.remove(name).unwrap_or_default()).collect()
 }
 
 /// Whether titles that come or go can be on the page.
@@ -375,9 +385,7 @@ impl Desktop {
             return;
         }
         self.live.anchor = self.top_row();
-        let mut shelves: HashMap<_, _> = old.into_iter().zip(self.shelves.drain(..)).collect();
-        let kept = new.iter().map(|name| shelves.remove(name).unwrap_or_default());
-        self.shelves = kept.collect();
+        self.shelves = follow(old, std::mem::take(&mut self.shelves), &new);
     }
 
     fn top_row(&self) -> Option<((String, usize), Pixels)> {
@@ -443,7 +451,7 @@ fn has_menu(window: &Window) -> bool {
 mod tests {
     use super::{
         AGAIN, APART, Content, Duration, Instant, Item, LATE, LibraryChange, Live, Page, REPORT_WAIT, SystemTime, Ui,
-        UserData, View, Visited, WAIT, browse, kept_titles, lists_by_marks, load, shows_titles,
+        UserData, View, Visited, WAIT, browse, follow, kept_titles, lists_by_marks, load, shows_titles,
     };
     use browse::LibraryOptions;
     use serde_json::json;
@@ -464,6 +472,17 @@ mod tests {
 
     fn mark(id: &str, played: bool) -> UserData {
         serde_json::from_value(json!({"ItemId": id, "Played": played})).unwrap()
+    }
+
+    #[test]
+    fn a_row_keeps_its_place_and_the_first_ones_have_none() {
+        let rows = |names: &[&str]| names.iter().map(|name| ((*name).to_owned(), 0)).collect::<Vec<_>>();
+        let new = rows(&["Next Up", "Seasons", "Extras"]);
+        assert_eq!(
+            follow(rows(&["Seasons", "Cast", "Extras"]), vec![7, 8, 9], &new),
+            [0, 7, 9]
+        );
+        assert!(follow(Vec::new(), Vec::<i32>::new(), &rows(&["More from Season 2"])).is_empty());
     }
 
     #[test]

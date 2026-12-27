@@ -507,9 +507,6 @@ impl Desktop {
             let is_known = matches!(key, "up" | "down" | "left" | "right" | "enter" | "escape");
             return is_known && self.tv_sign_in_key(key, window, cx);
         }
-        if key == "escape" && self.client.is_some() && !self.watching() && self.media_dialog.take().is_some() {
-            return true;
-        }
         if key == "enter" && self.tv_is_deleting() && self.tv.is_new {
             // Nothing is selected yet, and the pointer can be on the button that deletes.
             return true;

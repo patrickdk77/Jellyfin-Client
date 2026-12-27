@@ -488,7 +488,7 @@ impl Desktop {
                     window.toggle_fullscreen();
                 }
                 self.close_reader(cx);
-                self.reload(cx);
+                self.refresh(cx);
             }
             (State::Pages(book), _) => {
                 let view = window.viewport_size();
