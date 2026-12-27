@@ -551,6 +551,103 @@ mod tests {
         }
     }
 
+    /// Four fields of grey for one second, once for each light curve.
+    fn grey_videos(dir: &std::path::Path) -> [(&'static str, String); 3] {
+        let light = [300u16, 509, 723, 855];
+        let mut data = b"YUV4MPEG2 W64 H32 F24:1 Ip A1:1 C420p10 XYSCSS=420P10\n".to_vec();
+        for _ in 0..24 {
+            data.extend(b"FRAME\n");
+            data.extend((0..64 * 32).flat_map(|at| light[at % 64 / 16].to_le_bytes()));
+            data.extend([512u16; 1024].into_iter().flat_map(u16::to_le_bytes));
+        }
+        std::fs::write(dir.join("grey.y4m"), data).unwrap();
+        let curves = [
+            ("bt.1886", "bt709", "bt709", "bt709"),
+            ("pq", "smpte2084", "bt2020", "bt2020nc"),
+            ("hlg", "arib-std-b67", "bt2020", "bt2020nc"),
+        ];
+        curves.map(|(name, curve, primaries, matrix)| {
+            let path = dir.join(format!("{name}.mkv"));
+            let colors =
+                format!("setparams=color_trc={curve}:color_primaries={primaries}:colorspace={matrix}:range=tv");
+            let done = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(dir.join("grey.y4m"))
+                .args([
+                    "-vf",
+                    &colors,
+                    "-c:v",
+                    "libx265",
+                    "-x265-params",
+                    "lossless=1:log-level=none",
+                ])
+                .arg(&path)
+                .status();
+            assert!(done.unwrap().success());
+            (name, path.to_string_lossy().into_owned())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires libmpv, ffmpeg and a graphics card"]
+    fn a_video_has_its_own_colors_after_another_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let [sdr, pq, hlg] = grey_videos(dir.path());
+        let (gpu, gl) = Gpu::open(&render_node()).unwrap();
+        // The red of the four fields for each video, one after the other in the same player.
+        let play = |videos: &[&(&str, String)]| -> Vec<[u32; 4]> {
+            let (mut video, player, frames) =
+                GpuVideo::new(options(), render_node(), vec![0], vec![0], |buffer| buffer).unwrap();
+            video.resize(64, 32);
+            let mut seen = Vec::new();
+            for (at, (curve, url)) in videos.iter().enumerate() {
+                let id = player.load(Load {
+                    url: url.clone(),
+                    has_other_colors: at > 0 && videos[at - 1].0 != *curve,
+                    ..Default::default()
+                });
+                let start = Instant::now();
+                let mut fields = [0; 4];
+                let mut shown = 0;
+                while shown < 12 {
+                    assert!(start.elapsed() < Duration::from_secs(10), "{curve}");
+                    let frame = frames.recv_timeout(Duration::from_secs(8)).unwrap().unwrap();
+                    let state = player.state();
+                    if state.id != id || state.transfer.as_deref() != Some(*curve) || state.position < 0.1 {
+                        continue;
+                    }
+                    let (texture, framebuffer) = gpu.attach(&gl, &frame).unwrap();
+                    let mut row = [0; 256];
+                    unsafe {
+                        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+                        let into = glow::PixelPackData::Slice(Some(&mut row));
+                        gl.read_pixels(0, 16, 64, 1, glow::RGBA, glow::UNSIGNED_INT_2_10_10_10_REV, into);
+                        gl.delete_framebuffer(framebuffer);
+                        gl.delete_texture(texture);
+                    }
+                    fields = [8, 24, 40, 56usize]
+                        .map(|at| u32::from_le_bytes(row[at * 4..][..4].try_into().unwrap()) & 1023);
+                    shown += 1;
+                }
+                seen.push(fields);
+            }
+            drop((video, frames));
+            assert!(player.shutdown(Duration::from_secs(5)));
+            seen
+        };
+        let alone = |video| play(&[video])[0];
+        let [sdr_alone, pq_alone, hlg_alone] = [alone(&sdr), alone(&pq), alone(&hlg)];
+        assert!(sdr_alone[3].abs_diff(pq_alone[3]) > 20 || sdr_alone[1].abs_diff(pq_alone[1]) > 20);
+        let queue = [&sdr, &pq, &sdr, &hlg, &pq, &pq, &hlg, &sdr];
+        let expected = [
+            sdr_alone, pq_alone, sdr_alone, hlg_alone, pq_alone, pq_alone, hlg_alone, sdr_alone,
+        ];
+        for (at, (got, wanted)) in play(&queue).into_iter().zip(expected).enumerate() {
+            let is_same = got.iter().zip(wanted).all(|(got, wanted)| got.abs_diff(wanted) <= 4);
+            assert!(is_same, "video {at}, {}: {got:?} instead of {wanted:?}", queue[at].0);
+        }
+    }
+
     #[test]
     fn a_missing_render_node_is_an_error() {
         let node = PathBuf::from("/dev/example-b");

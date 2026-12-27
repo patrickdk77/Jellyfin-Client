@@ -118,6 +118,15 @@ pub fn range(video: &MediaStream) -> Option<&str> {
     }
 }
 
+/// How mpv calls the light curve of an HDR video, `None` for a video without HDR.
+pub(crate) fn transfer(video: &MediaStream) -> Option<&'static str> {
+    match video.video_range_type.as_deref()? {
+        "SDR" | "DOVIWithSDR" | "Unknown" => None,
+        "HLG" | "DOVIWithHLG" => Some("hlg"),
+        _ => Some("pq"),
+    }
+}
+
 fn stream_class(stream: &MediaStream) -> Option<usize> {
     class(stream.width?, stream.height?)
 }

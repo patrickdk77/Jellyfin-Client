@@ -352,6 +352,8 @@ pub struct Load {
     pub subtitle: TrackChoice,
     pub subtitle_files: Vec<SubtitleFile>,
     pub segments: Vec<Segment>,
+    /// Whether the video that mpv shows now has other colors, or can have them.
+    pub has_other_colors: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -809,6 +811,10 @@ impl Player {
     }
 
     pub fn load(&self, load: Load) -> u64 {
+        #[cfg(target_os = "linux")]
+        if load.has_other_colors {
+            self.end_output();
+        }
         let (core, shared) = (self.inner.core, &self.inner.shared);
         let _guard = lock(&self.inner.load);
         let mut next = lock(&shared.next);
@@ -842,6 +848,21 @@ impl Player {
         core.set("pause", &json!(load.paused));
         core.command_node(id, &load.command("replace"));
         id
+    }
+
+    /// Before 0.38, mpv shows a video in the colors of the one before if both have the same size. A new output has its own.
+    /// `loadfile` takes the place of a `stop` that mpv has not come to yet, so this waits until the output is gone.
+    #[cfg(target_os = "linux")]
+    fn end_output(&self) {
+        let core = self.inner.core;
+        if unsafe { (core.api.mpv_client_api_version)() } >= (2 << 16 | 3) {
+            return;
+        }
+        core.command(0, &["stop"]);
+        let end = Instant::now() + Duration::from_secs(1);
+        while self.get("current-vo").is_ok() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(2));
+        }
     }
 
     /// mpv plays this after the file of now, without a gap between two songs. The next `load` or `stop` forgets it.
