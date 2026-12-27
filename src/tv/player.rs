@@ -523,9 +523,10 @@ impl Desktop {
     }
 
     /// A key was let go.
-    pub(crate) fn tv_release(&mut self, key: &str) {
+    pub(crate) fn tv_release(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         // The next press is a new one, however soon it comes.
         self.tv.held = None;
+        self.tv_let_go(key, window, cx);
         if let Some(video) = &mut self.video {
             video.release(key);
         }

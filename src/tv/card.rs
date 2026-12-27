@@ -141,6 +141,7 @@ pub(super) fn caption(item: &Item, episode_format: Option<&[String; 2]>, is_seas
             "Audio" | "MusicAlbum" => item.album_artist.clone(),
             "Series" => browse::series_caption(item, false),
             "Person" => item.taglines.first().cloned(),
+            "Season" => item.series_name.clone(),
             _ => item.production_year.map(|year| year.to_string()),
         });
         return [item.name.clone(), detail.unwrap_or_default()];
@@ -169,6 +170,22 @@ pub(super) fn caption(item: &Item, episode_format: Option<&[String; 2]>, is_seas
         return [item.name.clone(), join([episode_number(item), time_left(item)])];
     }
     [series, join([episode_number(item), Some(detail)])]
+}
+
+/// Most seasons have no picture of their own, so they get the one of the show.
+pub(super) fn poster_of_season(item: &Item) -> Option<Item> {
+    let has_own = item.image_tags.contains_key("Primary");
+    let series = item.series_id.as_ref().zip(item.series_primary_image_tag.as_ref());
+    let (id, tag) = series.filter(|_| item.kind == "Season" && !has_own)?;
+    Some(Item {
+        data: jfc_core::api::ItemData {
+            id: id.clone(),
+            kind: "Series".into(),
+            image_tags: [("Primary".into(), tag.clone())].into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
 }
 
 /// What every card of a row or a grid has in common.
@@ -232,6 +249,8 @@ impl Desktop {
             let own = Some(self.settings.ui.episode_artwork);
             let own = own.filter(|mode| *mode != EpisodeArtwork::Still && item.kind == "Episode");
             let modes = own.into_iter().chain([EpisodeArtwork::Still]);
+            let series = poster_of_season(item);
+            let item = series.as_ref().unwrap_or(item);
             modes
                 .filter_map(|mode| browse::sized_artwork(client, item, is_wide, mode, width))
                 .map(Arc::from)
@@ -385,8 +404,8 @@ pub(super) enum Mark {
 #[derive(Default)]
 pub(super) struct Finish {
     frame: Style,
-    title: TextStyleRefinement,
-    detail: TextStyleRefinement,
+    pub(super) title: TextStyleRefinement,
+    pub(super) detail: TextStyleRefinement,
     played: Style,
     count: Style,
     bar: Style,
@@ -575,7 +594,7 @@ pub(super) fn text_line(
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, Shape, caption, length};
+    use super::{Item, Shape, caption, length, poster_of_season};
     use serde_json::json;
 
     fn item(value: serde_json::Value) -> Item {
@@ -618,6 +637,9 @@ mod tests {
         );
         let person = json!({"Type": "Person", "Name": "Ada Example", "Taglines": ["The Keeper"]});
         assert_eq!(caption(&item(person), None, false), ["Ada Example", "The Keeper"]);
+        let season =
+            json!({"Type": "Season", "Name": "Season 2", "SeriesName": "Harbor Street", "ProductionYear": 2022});
+        assert_eq!(caption(&item(season), None, false), ["Season 2", "Harbor Street"]);
         let own = ["{title}".to_owned(), "{series} {season}x{episode}".to_owned()];
         assert_eq!(
             caption(&item(episode), Some(&own), false),
@@ -625,6 +647,17 @@ mod tests {
         );
         let nameless = json!({"Type": "Episode", "Name": "Pilot", "IndexNumber": 1});
         assert_eq!(caption(&item(nameless), None, false), ["Pilot", "E1"]);
+    }
+
+    #[test]
+    fn a_season_without_a_picture_has_the_one_of_the_show() {
+        let mut season = json!({"Type": "Season", "Id": "two", "SeriesId": "show", "SeriesPrimaryImageTag": "tag"});
+        let show = poster_of_season(&item(season.clone())).unwrap();
+        assert_eq!((show.id.as_str(), show.image_tags["Primary"].as_str()), ("show", "tag"));
+        season["ImageTags"] = json!({"Primary": "own"});
+        assert!(poster_of_season(&item(season)).is_none());
+        let episode = json!({"Type": "Episode", "SeriesId": "show", "SeriesPrimaryImageTag": "tag"});
+        assert!(poster_of_season(&item(episode)).is_none());
     }
 
     #[test]

@@ -15,6 +15,8 @@ pub(super) enum Kind {
     More,
     /// The whole text about a title.
     About,
+    /// The menu of the selected card.
+    Card,
     /// The menus of the player.
     Player(player::Menu),
     /// The values of the selected setting.
@@ -104,6 +106,16 @@ impl Line {
             ..Self::new(name, run)
         }
     }
+}
+
+/// Puts a line above the first of these.
+pub(super) fn apart(lines: impl IntoIterator<Item = Line>) -> Vec<Line> {
+    let lines = lines.into_iter().enumerate();
+    let line = |(n, line)| Line {
+        is_apart: n == 0,
+        ..line
+    };
+    lines.map(line).collect()
 }
 
 /// Adds the value that is set, if the list of the app does not have it.
@@ -196,13 +208,16 @@ impl Desktop {
             _ => self.tv_lines(cx),
         };
         let at = match kind {
-            Kind::Account | Kind::More | Kind::About | Kind::Ask(_) => 0,
+            Kind::Account | Kind::More | Kind::About | Kind::Card | Kind::Ask(_) => 0,
             // The dialog can open while the user presses OK for something else.
             Kind::Dialog => lines.len().saturating_sub(1),
             _ => lines.iter().position(|line| line.is_checked).unwrap_or(0),
         };
         self.tv_select_line(at, &lines);
-        let is_new = matches!(kind, Kind::Choice | Kind::Ask(_) | Kind::Devices | Kind::Dialog);
+        let is_new = matches!(
+            kind,
+            Kind::Choice | Kind::Card | Kind::Ask(_) | Kind::Devices | Kind::Dialog
+        );
         self.tv.moved_at = is_new.then(Instant::now);
         if let Some(list) = &self.tv.list {
             list.scroll.scroll_to_item(at, ScrollStrategy::Center);
@@ -300,11 +315,29 @@ impl Desktop {
                         app.tv_change(cx, |options| options.descending = descending);
                     })
                 });
-                sorts.chain(directions).collect()
+                let views = [("Show as a grid", false), ("Show as a list with descriptions", true)];
+                let views = views.map(|(name, list)| Line {
+                    is_checked: options.list == list,
+                    is_apart: !list,
+                    ..Line::new(name, move |app, _, cx| {
+                        app.tv.list = None;
+                        app.tv_change(cx, |options| options.list = list);
+                    })
+                });
+                // Suggestions and the like have rows of their own.
+                let views = views.into_iter().filter(|_| self.tv_form() == Some(Form::Grid));
+                sorts.chain(directions).chain(views).collect()
             }
             Kind::Filter => {
+                let clear = library::is_filtered(&options).then(|| {
+                    Line::new("Clear filters", |app, _, cx| {
+                        app.tv.list = None;
+                        app.tv_change(cx, library::clear_filters);
+                    })
+                });
                 let filters = browse::FILTERS.iter().enumerate().map(|(n, (name, _))| Line {
                     is_checked: options.filter == n,
+                    is_apart: n == 0 && clear.is_some(),
                     ..Line::new(name, move |app, _, cx| app.tv_change(cx, |options| options.filter = n))
                 });
                 let facets = browse::FACETS.iter().enumerate().filter_map(|(n, (name, _))| {
@@ -319,7 +352,8 @@ impl Desktop {
                     is_apart: n == 0,
                     ..line
                 });
-                filters.chain(facets).collect()
+                let filters: Vec<_> = filters.chain(facets).collect();
+                clear.into_iter().chain(filters).collect()
             }
             Kind::Facet(facet) => {
                 let choices = self.tv.facets.as_deref();
@@ -337,6 +371,7 @@ impl Desktop {
             Kind::Version | Kind::Audio | Kind::Subtitles => self.tv_track_lines(kind),
             Kind::More => self.tv_more_lines(),
             Kind::About => Vec::new(),
+            Kind::Card => self.tv_card_lines(),
             Kind::Player(menu) => self.tv_player_lines(menu),
             Kind::Choice => self.tv_choice(cx).map(|(_, lines)| lines).unwrap_or_default(),
             Kind::Ask(question) => self.tv_answers(question),
@@ -498,6 +533,7 @@ impl Desktop {
             Kind::Audio => "Audio".into(),
             Kind::Subtitles => "Subtitles".into(),
             Kind::More | Kind::About => self.tv_opened().map(|item| item.name.clone()).unwrap_or_default(),
+            Kind::Card => self.tv_card_name(),
             Kind::Player(menu) => menu.title().into(),
             Kind::Choice => list.setting.clone(),
             Kind::Ask(question) => question.words()[0].into(),

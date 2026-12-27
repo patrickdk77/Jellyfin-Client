@@ -528,7 +528,7 @@ impl Desktop {
         (count, played)
     }
 
-    fn has_card_menu(item: &Item) -> bool {
+    pub(super) fn has_card_menu(item: &Item) -> bool {
         item.playlist_item_id.is_some()
             || matches!(
                 item.kind.as_str(),
@@ -605,7 +605,7 @@ impl Desktop {
     }
 
     /// Moves an entry of the open playlist up or down, or removes it with 0.
-    fn change_playlist(
+    pub(super) fn change_playlist(
         &mut self,
         playlist: &str,
         entry: &str,
@@ -2636,7 +2636,9 @@ impl Render for Desktop {
                     app.back(cx)
                 }
             }))
-            .on_key_up(cx.listener(|app, event: &KeyUpEvent, _, _| app.tv_release(&event.keystroke.key)))
+            .on_key_up(cx.listener(|app, event: &KeyUpEvent, window, cx| {
+                app.tv_release(&event.keystroke.key, window, cx);
+            }))
             .child(screensaver::mouse(cx));
         let controls = (is_tv() && self.watching()).then(|| self.tv_player(window, cx));
         let controls = controls.or_else(|| self.phone_player(window, cx));

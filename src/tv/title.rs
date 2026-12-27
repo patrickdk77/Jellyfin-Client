@@ -1,9 +1,11 @@
 //! The page of a title: a film, a show with the episodes of a season, a person, a collection or a playlist.
 use super::{
-    card::{Cards, Mark, Row, Seat, Shape, episode_number, is_played, is_watchable, length, progress},
+    card::{
+        Cards, Mark, Row, Seat, Shape, episode_number, is_played, is_watchable, length, poster_of_season, progress,
+    },
     home::{Fact, LOGO, Logo, PLOT_LINE, SEASON, Shelf, Space, TITLE, Words, plot, quality},
     library::{OPEN_TAB, TAB},
-    list::Line,
+    list::{Line, apart},
     *,
 };
 use crate::player::{chosen_track, jump_icon, track_lines};
@@ -725,15 +727,6 @@ impl Desktop {
                 ..Line::new(&format!("Go to {name}"), move |app, _, cx| app.open(id.clone(), cx))
             }
         };
-        let apart = |lines: Vec<Line>| {
-            let lines = lines.into_iter().enumerate();
-            lines
-                .map(|(n, line)| Line {
-                    is_apart: n == 0,
-                    ..line
-                })
-                .collect::<Vec<_>>()
-        };
         let is_chosen = self.selected_items.iter().any(|chosen| chosen.id == item.id);
         let actions = Self::media_actions(item, is_chosen, true);
         let has_next = self.tv_next().is_some();
@@ -764,9 +757,9 @@ impl Desktop {
                 ..Line::new(ABOUT, |app, _, cx| app.tv_open_list(Kind::About, cx))
             });
         }
-        lines.extend(apart(others.into_iter().map(action).collect()));
+        lines.extend(apart(others.into_iter().map(action)));
         let manage = self.manage_actions(std::slice::from_ref(item), false);
-        lines.extend(apart(manage.into_iter().map(action).collect()));
+        lines.extend(apart(manage.into_iter().map(action)));
         let plugins = self.plugins.buttons("details", item).map(|(id, name)| Line {
             icon: Some(IconName::Puzzle),
             ..Line::new(name, move |app, _, _| {
@@ -776,7 +769,7 @@ impl Desktop {
                 }
             })
         });
-        lines.extend(apart(plugins.collect()));
+        lines.extend(apart(plugins));
         lines.push(Line {
             icon: Some(IconName::Settings),
             is_apart: true,
@@ -1056,18 +1049,8 @@ impl Desktop {
         if self.tv.hero.has_backdrop || screen < 1700. {
             return None;
         }
-        // Most seasons have no picture of their own.
-        let series = item.series_id.as_ref().zip(item.series_primary_image_tag.as_ref());
-        let series = series.filter(|_| item.kind == "Season").map(|(id, tag)| Item {
-            data: jfc_core::api::ItemData {
-                id: id.clone(),
-                kind: "Series".into(),
-                image_tags: [("Primary".into(), tag.clone())].into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
         let own = Some(item).filter(|item| item.image_tags.contains_key("Primary"));
+        let series = poster_of_season(item);
         let item = own.or(series.as_ref())?;
         let shape = match item.primary_image_aspect_ratio {
             Some(ratio) if ratio > 1.2 => Shape::Wide,

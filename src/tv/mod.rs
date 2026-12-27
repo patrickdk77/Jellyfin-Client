@@ -5,7 +5,9 @@ use gpui_kit::{assets::IconName, component::Icon};
 use jfc_core::api::{ImageKind, ImageOptions};
 use std::ops::Range;
 
+mod actions;
 mod card;
+mod detail;
 mod entry;
 mod home;
 mod library;
@@ -164,6 +166,9 @@ pub(super) struct Tv {
     /// When something was selected that the user has not gone to, because the line before is gone or a page or list has
     /// opened. An OK that comes soon after that is not for it.
     moved_at: Option<Instant>,
+    /// OK is down on a card, and the card whose menu is open.
+    hold: Option<actions::Hold>,
+    chosen: Option<actions::Chosen>,
     /// The other devices that can play, once the server has sent them.
     devices: Option<Vec<serde_json::Value>>,
     sign_in: sign_in::SignIn,
@@ -740,6 +745,7 @@ impl Desktop {
             parts.push(self.tv_menu(window, cx));
         }
         self.tv_follow_dialog(cx);
+        self.tv_follow_card();
         if self.tv.list.is_some() {
             let lines = self.tv_keep_line(cx);
             parts.push(

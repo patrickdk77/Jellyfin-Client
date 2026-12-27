@@ -198,6 +198,8 @@ On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere
 - The logo of a film, show or season stands in place of its name. It ends where the name would end, so nothing moves when it arrives. Up from the buttons selects the description. OK opens all of it, with the directors, studios, genres and tags.
 - `has_mark` says for every version which titles can be marked as watched. The server ignores that for albums and for playlists with songs.
 - A button that cannot do anything for a title is not there. A TV offers no downloads, and links only if it has a browser.
+- `actions.rs` has the menu of a card, with the actions that `media_actions`, `manage_actions` and `change_playlist` give the desktop. It opens when OK is down for half a second, so a card with a menu opens when the user lets go of the key, and any other one at once. Time in which the app stands still does not count, because it reads only afterwards that the key is up. The menu knows its title by the id and closes when the title is gone. After "Move up" and "Move down" it stays open.
+- A library can also be a list with descriptions. That is the same grid with one column, and `detail.rs` draws the text next to the picture.
 - The settings, the themes and the plugins are one page in `settings.rs`: groups at the left, lines at the right. An `Entry` from `entry.rs` is a line and says what OK does with it. The page to sign in uses the same entries.
 - `Line::choice` is one value of a setting. OK on the value that is set only closes the list. `with_own` adds that value if the list does not have it.
 - Only whole lines are on the screen. `shown` picks them and keeps the selected one in the middle.

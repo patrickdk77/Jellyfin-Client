@@ -130,6 +130,11 @@ pub(super) fn find<T>(list: &[T], at: usize, is_it: impl Fn(&T) -> bool) -> Opti
     same.or_else(|| list.iter().position(is_it))
 }
 
+/// Whether it is the same title. A playlist can have a title twice, and its entry says which one it is.
+fn is_title(item: &Item, other: &Item) -> bool {
+    item.id == other.id && item.playlist_item_id == other.playlist_item_id
+}
+
 /// The rows that stand next to each other with this one.
 fn line_of(shelves: &[Shelf], row: usize) -> Range<usize> {
     let start = (0..=row).rev().find(|n| shelves[*n].beside.is_none()).unwrap_or(0);
@@ -346,9 +351,12 @@ impl Desktop {
         let (names, known_names) = (content.names(), before.names());
         let is_same = |shelf: &Shelf, old: &Shelf| names[shelf.index] == known_names[old.index];
 
-        let id = |old: &Shelf, at: usize| old.items(before).get(at).map(|item| &item.id);
-        let find =
-            |shelf: &Shelf, at: usize, id: Option<&String>| find(shelf.items(content), at, |item| Some(&item.id) == id);
+        let title = |old: &Shelf, at: usize| old.items(before).get(at);
+        let find = |shelf: &Shelf, at: usize, title: Option<&Item>| {
+            find(shelf.items(content), at, |item| {
+                title.is_some_and(|title| is_title(item, title))
+            })
+        };
         let mut cards = Vec::new();
         for shelf in &shelves {
             let same = |old: &Shelf| is_same(shelf, old) && old.start == shelf.start && old.len > 0;
@@ -358,7 +366,7 @@ impl Desktop {
             let card = card.filter(|_| !shelf.is_season || is_in_rows);
             cards.push(match card {
                 Some((old, (at, first))) => {
-                    let moved = find(shelf, at, id(old, at)).unwrap_or(at);
+                    let moved = find(shelf, at, title(old, at)).unwrap_or(at);
                     let moved = moved.min(shelf.len.saturating_sub(1));
                     // New cards at the start of the row are on the screen if the start was there.
                     let shift = if first == 0 {
@@ -375,7 +383,7 @@ impl Desktop {
         let mut next = None;
         if let Some(old) = old.get(row).filter(|_| is_in_rows) {
             let at = known.get(row).map_or(0, |(at, _)| *at);
-            let (selected, place) = (id(old, at), old.start + at);
+            let (selected, place) = (title(old, at), old.start + at);
             let rows: Vec<_> = (0..shelves.len()).filter(|n| is_same(&shelves[*n], old)).collect();
             let near = row_at(&rows, &shelves, place);
             // A long list has several rows, and the title can be in another one now.
@@ -1053,7 +1061,7 @@ impl Cards {
 
 #[cfg(test)]
 mod tests {
-    use super::{AT_SIDE, Shape, Shelf, faded, find, opacity, plot, quality, row_at, slide};
+    use super::{AT_SIDE, Shape, Shelf, faded, find, is_title, opacity, plot, quality, row_at, slide};
     use jfc_core::api::Item;
     use serde_json::json;
 
@@ -1094,6 +1102,20 @@ mod tests {
         assert_eq!([0, 6, 7, 13, 15].map(|place| row(16, place).unwrap()), [0, 0, 1, 1, 2]);
         assert_eq!(row(14, 14), Some(1));
         assert_eq!(row(0, 3), None);
+    }
+
+    #[test]
+    fn two_entries_of_a_playlist_with_the_same_title_are_not_mixed_up() {
+        let item = |(id, entry): (&str, &str)| json!({"Id": id, "PlaylistItemId": entry});
+        let item = |entry| serde_json::from_value::<Item>(item(entry)).unwrap();
+        let last = item(("a", "5"));
+        let go = |items: &[Item]| find(items, 4, |other| is_title(other, &last));
+        assert_eq!(
+            go(&[("a", "1"), ("b", "2"), ("c", "3"), ("a", "5"), ("d", "4")].map(item)),
+            Some(3)
+        );
+        // It was removed, so the selection keeps its place.
+        assert_eq!(go(&[("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")].map(item)), None);
     }
 
     #[test]

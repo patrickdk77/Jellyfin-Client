@@ -27,6 +27,9 @@ struct Grid {
     /// How many rows are complete on the screen.
     rows: usize,
     total: usize,
+    width: f32,
+    /// One title in a row, with its description.
+    is_list: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -49,6 +52,30 @@ fn letter_of(item: &Item) -> char {
     let name = item.sort_name.as_ref().unwrap_or(&item.name);
     let first = name.chars().next().unwrap_or('#').to_ascii_uppercase();
     if first.is_ascii_uppercase() { first } else { '#' }
+}
+
+/// The filter that comes from the card that has opened the list is part of its name, and not one of the user.
+pub(super) fn is_filtered(options: &browse::LibraryOptions) -> bool {
+    let mut facets = options.facets.iter().enumerate();
+    options.filter > 0 || facets.any(|(n, value)| !value.is_empty() && options.opened != Some(n))
+}
+
+pub(super) fn clear_filters(options: &mut browse::LibraryOptions) {
+    options.filter = 0;
+    for (n, value) in options.facets.iter_mut().enumerate() {
+        if options.opened != Some(n) {
+            value.clear();
+        }
+    }
+}
+
+/// How many titles a list has, and the place of the selected one once the first ones have left the screen.
+fn count(at: usize, total: usize, has_moved: bool) -> String {
+    if has_moved {
+        format!("{} of {total}", at + 1)
+    } else {
+        total.to_string()
+    }
 }
 
 /// Where a key leads in a grid.
@@ -282,18 +309,23 @@ impl Desktop {
             (true, "Genres" | "Albums" | "Album artists" | "Artists" | "Songs") => Shape::Square,
             _ => Shape::of(items, matches!(tab, "Studios" | "Episodes")),
         };
+        let is_list = matches!(&self.page, Page::Library(_, _, options) if options.list);
         let (best, gap) = if shape == Shape::Wide { (380., 28.) } else { (212., 26.) };
         let area = screen - LEFT - 104.;
         let columns = ((area + gap) / (best + gap)).round().max(1.);
-        let width = ((area + gap) / columns - gap).floor();
-        let step = shape.height(width) + 107.;
+        let (columns, width, below) = if is_list {
+            (1., detail::picture(shape), detail::BELOW)
+        } else {
+            (columns, ((area + gap) / columns - gap).floor(), 107.)
+        };
+        let step = shape.height(width) + below;
         let top = if self.tv_chips().is_empty() { HIGH_TOP } else { TOP };
         Grid {
             cards: Cards {
                 shape,
                 width,
                 gap,
-                text: 24.,
+                text: if is_list { 0. } else { 24. },
                 shift: 0.,
                 is_season: false,
             },
@@ -302,6 +334,8 @@ impl Desktop {
             top,
             rows: ((bottom - top) / step + 0.05).max(1.) as usize,
             total: self.tv_total(),
+            width: if is_list { area } else { columns * (width + gap) - gap },
+            is_list,
         }
     }
 
@@ -315,7 +349,7 @@ impl Desktop {
             && self.tv_total() > 0
     }
 
-    fn tv_item(&self, at: usize) -> Option<&Item> {
+    pub(super) fn tv_item(&self, at: usize) -> Option<&Item> {
         self.content.rows.first()?.1.get(at.checked_sub(self.offset)?)
     }
 
@@ -736,6 +770,8 @@ impl Desktop {
             _ => ("Favorites".into(), self.tv_total()),
         };
         let has_count = form == Form::Grid && (count > 0 || self.tv.is_complete);
+        let has_moved = has_count && self.tv_first_row(&self.tv_grid(window)) > 0;
+        let count = self::count(self.tv.place.at, count, has_moved);
         let title = div()
             .absolute()
             .left(u(LEFT))
@@ -766,7 +802,7 @@ impl Desktop {
                             // On one line with the name.
                             .mb(u(6.))
                             .text_color(paint.dim(0.5))
-                            .child(count.to_string()),
+                            .child(count),
                         "libraryPage > listPaging > <span listTotalRecordCount",
                     ),
                 )
@@ -784,8 +820,7 @@ impl Desktop {
         let chips = div().absolute().left(u(LEFT - RING)).top(u(134. - RING)).child(chips);
         let page = div().size_full().child(title).child(chips);
         if is_empty {
-            let is_filtered = matches!(&self.page, Page::Library(_, _, options)
-                if options.filter > 0 || options.facets.iter().any(|value| !value.is_empty()));
+            let is_filtered = matches!(&self.page, Page::Library(_, _, options) if is_filtered(options));
             let text = if self.tv.has_failed {
                 NOT_LOADED
             } else if is_filtered {
@@ -814,8 +849,7 @@ impl Desktop {
         let shown = self.tv_first_row(&grid)..self.tv_first_row(&grid) + grid.rows + 1;
         let total = if grid.total == 0 { grid.columns * 2 } else { grid.total };
         let rows = total.div_ceil(grid.columns);
-        let width = grid.columns as f32 * (grid.cards.width + grid.cards.gap) - grid.cards.gap;
-        let top = grid.top;
+        let (width, top) = (grid.width, grid.top);
         let list = uniform_list(
             "tv-grid",
             rows,
@@ -889,7 +923,24 @@ impl Desktop {
             cards: grid.cards,
             left: LEFT,
         };
-        line.child(self.tv_cards(cards, window, cx))
+        if !grid.is_list {
+            return line.child(self.tv_cards(cards, window, cx));
+        }
+        let left = grid.cards.width + detail::GAP;
+        let width = f32::min(grid.width - left, detail::WIDTH);
+        let size = (width, grid.cards.shape.height(grid.cards.width));
+        // A slot of its own for every row on the screen, so that a step of the list draws only the new one.
+        let text = self.tv_detail(
+            row % (grid.rows + 2),
+            row,
+            selected.is_some(),
+            grid.cards.shape,
+            size,
+            cx,
+        );
+        let text = text.map(|text| div().absolute().left(u(left)).top_0().child(text));
+        let line = line.relative().w(u(grid.width));
+        line.child(self.tv_cards(cards, window, cx)).children(text)
     }
 
     /// Loads the pictures and titles of the next screen, decodes the pictures of the next two rows, and drops the
@@ -1087,7 +1138,10 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Content, Item, KEPT, Page, Range, Rest, Step, Titles, Ui, join, letter_of, next_start, step, trim};
+    use super::{
+        Content, Item, KEPT, Page, Range, Rest, Step, Titles, Ui, clear_filters, count, is_filtered, join, letter_of,
+        next_start, step, trim,
+    };
     use serde_json::json;
 
     fn items(range: impl Iterator<Item = usize>) -> Vec<Item> {
@@ -1117,6 +1171,32 @@ mod tests {
         assert_eq!(go("left", 0), Step::Menu);
         assert_eq!(step("down", 0, 7, 0, 0), Step::Below);
         assert_eq!(step("up", 0, 7, 0, 0), Step::Above);
+    }
+
+    #[test]
+    fn all_filters_go_at_once() {
+        let mut options = crate::browse::LibraryOptions {
+            filter: 1,
+            // The genre comes from the card that the user has opened.
+            opened: Some(0),
+            sort: 2,
+            ..Default::default()
+        };
+        options.facets[0] = "Drama".into();
+        options.facets[1] = "2019".into();
+        assert!(is_filtered(&options));
+        clear_filters(&mut options);
+        assert!(!is_filtered(&options));
+        assert_eq!((options.facets[0].as_str(), options.facets[1].as_str()), ("Drama", ""));
+        assert_eq!((options.filter, options.sort), (0, 2));
+        options.opened = None;
+        assert!(is_filtered(&options));
+    }
+
+    #[test]
+    fn a_list_says_where_the_selection_is() {
+        assert_eq!(count(3, 2880, false), "2880");
+        assert_eq!(count(1248, 2880, true), "1249 of 2880");
     }
 
     #[test]
