@@ -2,7 +2,7 @@ use super::{card::Shape, home::Shelf, *};
 use gpui_kit::component::input::Input;
 
 /// These have wide pictures.
-const WIDE: [&str; 4] = ["Episodes", "Videos", "Channels", "Programs"];
+pub(crate) const WIDE: [&str; 4] = ["Episodes", "Videos", "Channels", "Programs"];
 /// From the top of the screen to the title of the first row.
 const TOP: f32 = 196.;
 /// Between two short rows that stand next to each other.
@@ -36,6 +36,13 @@ fn after(old: &[Item], part: &[Item]) -> Vec<Item> {
     old[from..].iter().filter(is_new).cloned().collect()
 }
 
+/// Whether a row that the user has scrolled has less than two more screens. A row that fits on the screen cannot be
+/// scrolled. `end` is how far a row can be scrolled, and `at` how far it is.
+fn ends_soon(width: Pixels, end: Pixels, at: Pixels) -> bool {
+    let is_scrolled = at > px(0.) || end <= px(0.);
+    width > px(0.) && is_scrolled && end - at < width * 2.
+}
+
 impl Desktop {
     pub(super) fn tv_result_shelves(&self) -> Vec<Shelf> {
         let rows = self.content.rows.iter().enumerate();
@@ -52,13 +59,13 @@ impl Desktop {
 
     /// Whether the rows belong to another word. They stay until the first answer for this one.
     pub(crate) fn tv_has_old_results(&self) -> bool {
-        matches!(&self.page, Page::Search(term) if is_tv() && self.tv.place.results.as_ref() != Some(term))
+        matches!(&self.page, Page::Search(term) if self.tv.place.results.as_ref() != Some(term))
     }
 
     /// Whether only some of the rows for the word are here.
     pub(crate) fn tv_lacks_results(&self) -> bool {
-        let is_part = self.tv_form() == Some(Form::Search) && !self.tv.is_complete && !self.tv_has_old_results();
-        is_part && !self.tv_shelves().is_empty()
+        let is_part = matches!(self.page, Page::Search(_)) && !self.tv.is_complete && !self.tv_has_old_results();
+        is_part && self.content.rows.iter().any(|(_, titles)| !titles.is_empty())
     }
 
     /// The first answer for another word replaces all rows. The selection leaves them, because nobody has seen the new
@@ -70,6 +77,8 @@ impl Desktop {
             place.results = Some(term.clone());
             place.cards.clear();
             place.row = 0;
+            self.shelves.clear();
+            self.scroll = Default::default();
             if place.spot == Spot::Cards {
                 place.spot = Spot::Field;
                 self.tv.moved_at = Some(Instant::now());
@@ -78,31 +87,45 @@ impl Desktop {
         }
         for (name, titles) in &mut content.rows {
             let old = self.content.rows.iter().find(|(other, _)| other == name);
-            if let Some((_, old)) = old.filter(|_| titles.len() == browse::SHORT_PAGE) {
+            if let Some((_, old)) = old.filter(|_| titles.len() == browse::results_size()) {
                 let after = after(old, titles);
                 titles.extend(after);
             }
         }
     }
 
-    /// Loads the next titles of the selected row. The server sends them in parts.
-    pub(super) fn tv_more_results(&mut self, cx: &mut Context<Self>) {
+    /// The row whose selected title is close to its end.
+    fn tv_ending_row(&self) -> Option<usize> {
         let shelves = self.tv_shelves();
         let row = self.tv.place.row;
-        let (Some(shelf), Page::Search(term)) = (shelves.get(row), &self.page) else {
-            return;
-        };
-        let name = self.content.rows[shelf.index].0.clone();
+        let shelf = shelves.get(row).filter(|_| self.tv.place.spot == Spot::Cards)?;
         // A small interface has more titles on a screen.
         let ahead = AHEAD.max(2 * shelf.fitting(self.tv_left(), self.tv.screen.0));
-        let is_near = self.tv_card(&shelves, row).0 + ahead >= shelf.len;
-        let is_part = shelf.len >= browse::SHORT_PAGE && shelf.len < MOST && !self.tv.whole.contains(&name);
-        let is_done = self.tv.is_complete || self.tv.has_failed;
+        (self.tv_card(&shelves, row).0 + ahead >= shelf.len).then_some(shelf.index)
+    }
+
+    /// Loads the next titles of a row when the user comes close to its end. The server sends them in parts.
+    pub(crate) fn tv_more_results(&mut self, cx: &mut Context<Self>) {
+        let is_done = (self.tv.is_complete && !self.tv_has_old_results()) || self.tv.has_failed;
         // An open photo or book lies over the page.
         let is_free = self.tv.part.is_none() && !self.is_covered();
-        let is_wanted = self.tv.place.spot == Spot::Cards && is_done && is_free;
-        let (term, start) = (term.clone(), shelf.len);
-        let Some(client) = self.loader().filter(|_| is_near && is_part && is_wanted) else {
+        let is_part = |row: &usize| {
+            let (name, titles) = &self.content.rows[*row];
+            (browse::results_size()..MOST).contains(&titles.len()) && !self.tv.whole.contains(name)
+        };
+        let row = if is_tv() {
+            self.tv_ending_row().filter(is_part)
+        } else {
+            let mut parts = (0..self.content.rows.len()).filter(is_part);
+            let ends = |row: &ScrollHandle| ends_soon(row.bounds().size.width, row.max_offset().x, -row.offset().x);
+            parts.find(|row| self.shelves.get(*row).is_some_and(ends))
+        };
+        let (Some(row), Page::Search(term)) = (row, &self.page) else {
+            return;
+        };
+        let (name, titles) = &self.content.rows[row];
+        let (term, name, start) = (term.clone(), name.clone(), titles.len());
+        let Some(client) = self.loader().filter(|_| is_done && is_free) else {
             return;
         };
         let asked = Instant::now();
@@ -114,7 +137,7 @@ impl Desktop {
                 let row = app.content.rows.iter_mut().find(|(other, _)| *other == name);
                 match (titles, row) {
                     (Ok(mut titles), Some((_, row))) => {
-                        let is_last = titles.len() < browse::SHORT_PAGE;
+                        let is_last = titles.len() < browse::results_size();
                         titles.retain(|title| !row.iter().any(|other| other.id == title.id));
                         if is_last || titles.is_empty() {
                             app.tv.whole.push(name);
@@ -174,13 +197,7 @@ impl Desktop {
         let Page::Search(term) = &self.page else { return div() };
         let term = term.clone();
         let is_typing = Focusable::focus_handle(self.search.read(cx), cx).is_focused(window);
-        if !is_typing && self.search.read(cx).value().trim() != term {
-            // Back has led to an older search.
-            self.search
-                .update(cx, |field, cx| field.set_value(term.clone(), window, cx));
-        }
         if self.tv.has_failed && self.tv_has_old_results() {
-            self.content.rows.clear();
             self.tv.place.spot = Spot::Field;
         }
         self.tv_more_results(cx);
@@ -269,7 +286,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, Shape, Shelf, after, stand_beside};
+    use super::{Item, Shape, Shelf, after, ends_soon, px, stand_beside};
     use serde_json::json;
 
     #[test]
@@ -295,6 +312,17 @@ mod tests {
             [None, None, Some(296.)]
         );
         assert_eq!(shelves(&[(500, poster), (1, poster)]), [None, None]);
+    }
+
+    #[test]
+    fn a_row_loads_more_before_its_end_is_on_the_screen() {
+        let ends = |width, end, at| ends_soon(px(width), px(end), px(at));
+        assert!(ends(1000., 2100., 101.) && ends(1000., 2100., 2100.));
+        assert!(!ends(1000., 2100., 100.));
+        // Nobody has scrolled it, so the first titles are enough. They are not if all of them fit on the screen.
+        assert!(!ends(1000., 900., 0.) && ends(1000., 0., 0.));
+        // The row was not on the screen yet.
+        assert!(!ends(0., 0., 0.));
     }
 
     #[test]

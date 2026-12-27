@@ -90,6 +90,17 @@ The server scales a picture when somebody asks for it the first time, and that c
 - While a video, a photo or a book covers the page, the app loads no pictures and no parts for it.
 - A picture that is not on the screen does not draw the page again.
 
+## Search
+
+A desktop, a phone and a TV search the same way. The code is in `src/tv/search.rs`, and `library` in `src/ui.rs` draws the rows for a desktop and a phone.
+
+- `RESULTS` has the rows and their kinds of titles, and every row is a request of its own. In a single list, hundreds of episodes would come before the first movie.
+- The rows of the word before stay until something is found for the new word, or until all answers are here and there is nothing.
+- A row starts with 60 titles on a TV and with 20 elsewhere, because only a TV leaves the cards out that are not on the screen. `tv_more_results` loads as many again when the user comes close to the end of the row.
+- The results have connections of their own, `finder`. They close when the user types on or leaves the page before all of the results are here.
+- If a request fails, the other rows stay, and a message says that some are missing.
+- Going back to a search puts its word into the field again.
+
 ## Playback never waits for JavaScript
 
 - mpv decodes on its own threads. On Windows it renders into its own window, with the gpui window transparent above it to draw the controls. On Linux, macOS and Android it renders frames that gpui draws.
@@ -177,7 +188,7 @@ On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere
 - `Line::choice` is one value of a setting. OK on the value that is set only closes the list. `with_own` adds that value if the list does not have it.
 - Only whole lines are on the screen. `shown` picks them and keeps the selected one in the middle.
 - The keyboard of a TV lies over the lower half of the page and the window keeps its size, so `tv_end` ends the lines above it. The button of the keyboard that goes on arrives as the key `enter`, and `tv_typed` runs what belongs to the field.
-- A search on a TV sends one request for each row of results. In a single list, hundreds of episodes would come before the first movie. The rows of the word before stay until the first answer for the new word. Then the selection goes back to the field, because nobody has seen the new titles yet. If a request fails, the other rows stay.
+- The first results for a new word move the selection back to the field, because nobody has seen the new titles yet.
 - On the page to sign in, the name, the password and the PIN belong to one server. They are gone when the user selects another server or opens the keyboard for the address.
 - A question like "Sign out?" is a list at the side that starts on the line that changes nothing.
 - `Osd` holds what only the player of a TV needs, such as the selected button.

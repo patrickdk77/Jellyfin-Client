@@ -614,6 +614,11 @@ impl Desktop {
         self.tv.is_complete |= is_complete;
         self.tv.near = 0..0;
         self.live.keep_marks(content.titles(), asked);
+        if !self.tv.is_complete && self.tv_has_old_results() && content.titles().next().is_none() {
+            // The next kind can have something.
+            return std::mem::take(&mut self.content);
+        }
+        self.tv_take_results(&mut content);
         if self.content.item.is_none() && is_tv() {
             // From here on the form of the page is certain.
             self.tv.known = content.item.clone().or(self.tv.known.take());
@@ -629,8 +634,6 @@ impl Desktop {
             Some(form @ (Form::Rows | Form::Title | Form::Search)) => {
                 if form == Form::Title {
                     self.tv_fill_title(&mut content);
-                } else if form == Form::Search {
-                    self.tv_take_results(&mut content);
                 }
                 let old = self.tv_shelves();
                 let before = std::mem::replace(&mut self.content, content);

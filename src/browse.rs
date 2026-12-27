@@ -109,8 +109,14 @@ pub const HOME_SECTIONS: [(&str, &str); 8] = [
     ("latest", "Latest"),
     ("active_recordings", "Active Recordings"),
 ];
-/// The rows with the results of a search on a TV, and the kinds of titles in them.
-pub const RESULTS: [(&str, &[&str]); 13] = [
+/// How many titles of a row of results the server sends at once. Only a TV leaves the cards out that are not on the
+/// screen.
+pub fn results_size() -> usize {
+    if is_tv() { SHORT_PAGE } else { 20 }
+}
+
+/// The rows with the results of a search, and the kinds of titles in them.
+pub const RESULTS: [(&str, &[&str]); 15] = [
     ("Movies", &["Movie"]),
     ("Shows", &["Series"]),
     ("Episodes", &["Episode"]),
@@ -124,6 +130,8 @@ pub const RESULTS: [(&str, &[&str]); 13] = [
     ("Books", &["Book", "AudioBook"]),
     ("Photos", &["Photo", "PhotoAlbum"]),
     ("Playlists", &["Playlist"]),
+    ("Seasons", &["Season"]),
+    ("Folders", &["Folder"]),
 ];
 
 const PROFILE_SECTIONS: [&str; 8] = [
@@ -1467,8 +1475,8 @@ impl Page {
                     content.rows.push(("Suggestions".into(), Vec::new()));
                 }
             }
-            Self::Search(term) if is_tv() && !term.is_empty() => search(client, term, &mut content, publish)?,
-            Self::Library(..) | Self::Favorites | Self::Search(_) => {
+            Self::Search(term) if !term.is_empty() => search(client, term, &mut content, publish)?,
+            Self::Library(..) | Self::Favorites => {
                 let mut query = ItemsQuery {
                     start,
                     limit: Some(SHORT_PAGE),
@@ -1486,15 +1494,6 @@ impl Page {
                             .filter(|part| !part.is_empty())
                             .collect::<Vec<_>>()
                             .join(" · ")
-                    }
-                    Self::Search(term) => {
-                        if term.is_empty() {
-                            return Ok(content);
-                        }
-                        query.recursive = true;
-                        query.search = Some(term.clone());
-                        query.sort_by.clear();
-                        "Search Results".into()
                     }
                     _ => {
                         query.recursive = true;
@@ -1534,29 +1533,31 @@ pub fn titles(client: &Client, id: &str) -> Result<Vec<Item>> {
     Ok(client.items(&query)?.items)
 }
 
-/// Asks for each of `RESULTS` on its own. What has come is published also when others fail.
+/// Asks for each of `RESULTS` on its own. What has come is published also when others fail. Nothing more is asked for
+/// when `publish` says that nobody waits for it.
 fn search(client: &Client, term: &str, content: &mut Content, mut publish: impl FnMut(&Content) -> bool) -> Result<()> {
+    let (ask, asked) = flume::unbounded::<&str>();
     let (done, found) = flume::unbounded();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            let (done, next) = (done.clone(), &next);
+    let mut rest = RESULTS.iter().map(|(name, _)| *name);
+    std::thread::scope(move |scope| {
+        let mut running = 0;
+        for name in rest.by_ref().take(4) {
+            let (asked, done) = (asked.clone(), done.clone());
             scope.spawn(move || {
-                let next = || next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                while let Some((name, _)) = RESULTS.get(next()) {
-                    let titles = results(client, term, name, 0);
-                    // With a server that is away all four end here, and nobody waits for the rest.
-                    let is_last = titles.is_err();
-                    if done.send((*name, titles)).is_err() || is_last {
-                        break;
-                    }
+                for name in asked {
+                    let _ = done.send((name, results(client, term, name, 0)));
                 }
             });
+            let _ = ask.send(name);
+            running += 1;
         }
         drop(done);
         let place = |name: &str| RESULTS.iter().position(|(other, _)| *other == name);
         let mut answer = Ok(());
-        for (name, titles) in found {
+        while running > 0
+            && let Ok((name, titles)) = found.recv()
+        {
+            running -= 1;
             match titles {
                 Ok(titles) => {
                     let at = content.rows.partition_point(|(other, _)| place(other) < place(name));
@@ -1564,7 +1565,12 @@ fn search(client: &Client, term: &str, content: &mut Content, mut publish: impl 
                     if !publish(content) {
                         break;
                     }
+                    if let Some(next) = rest.next() {
+                        let _ = ask.send(next);
+                        running += 1;
+                    }
                 }
+                // With a server that is away nobody asks for the rest.
                 Err(e) => answer = Err(e),
             }
         }
@@ -1583,7 +1589,7 @@ pub fn results(client: &Client, term: &str, row: &str, start: usize) -> Result<V
         search: Some(term.to_owned()),
         recursive: true,
         start,
-        limit: Some(SHORT_PAGE),
+        limit: Some(results_size()),
         ..Default::default()
     };
     Ok(client.items(&query)?.items)
@@ -1767,7 +1773,7 @@ pub(crate) mod tests {
                 "includeItemTypes=Book%2CAudioBook",
                 "searchTerm=sea",
                 "recursive=true",
-                "limit=60",
+                "limit=20",
             ];
             if is_right.iter().all(|part| request.contains(part)) {
                 ("200 OK", format!(r#"{{"Items":[{titles}]}}"#))
@@ -1789,9 +1795,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_search_finds_every_kind_on_its_own() {
+        let client = serve(|request, _| {
+            let title = |kind: &str| request.contains(&format!("includeItemTypes={kind}&"));
+            let found = if title("Movie") {
+                15
+            } else {
+                20 * usize::from(title("Episode") && request.contains("limit=20&"))
+            };
+            let titles: Vec<_> = (0..found).map(|n| json!({"Id": n.to_string()})).collect();
+            ("200 OK", json!({"Items": titles, "TotalRecordCount": 230}).to_string())
+        });
+        let content = Page::Search("har".into())
+            .load(&client, 0, &Ui::default(), |_| true)
+            .unwrap();
+        let rows = content.rows.iter().map(|(name, titles)| (name.as_str(), titles.len()));
+        let found: Vec<_> = rows.filter(|(_, count)| *count > 0).collect();
+        assert_eq!(found, [("Movies", 15), ("Episodes", 20)]);
+        assert!(!content.more);
+    }
+
+    #[test]
     fn the_rows_that_came_stay_when_another_one_fails() {
         use std::sync::{Arc, Mutex};
-        let ask = |failing: &'static [&'static str]| {
+        let ask = |failing: &'static [&'static str], wanted: usize| {
             let asked = Arc::new(Mutex::new(0));
             let count = asked.clone();
             let client = serve(move |request, _| {
@@ -1805,17 +1832,19 @@ pub(crate) mod tests {
             let mut shown = Vec::new();
             let result = super::search(&client, "sea", &mut Content::default(), |content| {
                 shown = content.rows.iter().map(|(name, _)| name.clone()).collect();
-                true
+                shown.len() < wanted
             });
             let asked = *asked.lock().unwrap();
             (result.is_ok(), shown, asked)
         };
         let names: Vec<_> = super::RESULTS.iter().map(|(name, _)| (*name).to_owned()).collect();
-        assert_eq!(ask(&[]), (true, names.clone(), 13));
+        assert_eq!(ask(&[], 99), (true, names.clone(), 15));
         let others = [&names[..1], &names[2..]].concat();
-        assert_eq!(ask(&["includeItemTypes=Series"]), (false, others, 13));
+        assert_eq!(ask(&["includeItemTypes=Series"], 99), (false, others, 15));
         // Nobody waits for the other requests if the server is away.
-        assert_eq!(ask(&["includeItemTypes"]), (false, Vec::new(), 4));
+        assert_eq!(ask(&["includeItemTypes"], 99), (false, Vec::new(), 4));
+        // The user has typed on, so the first answer is for nobody.
+        assert_eq!(ask(&[], 1).2, 4);
     }
 
     pub(crate) fn serve(mut answer: impl FnMut(&str, &str) -> (&'static str, String) + Send + 'static) -> Client {

@@ -23,6 +23,7 @@ use home::find;
 use list::Kind;
 use part::key;
 pub(super) use player::Osd;
+pub(super) use search::WIDE;
 pub(super) use title::next_episode;
 
 /// Where the usual form of a page starts, in rem. It keeps `TV_SIDE` to the edges itself.
