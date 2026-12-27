@@ -214,6 +214,7 @@ pub struct Playback {
     pub transcode: BTreeSet<String>,
     pub hwdec: String,
     /// How Android shows video: "direct", "gpu" or "copy". Empty picks the best one for the video.
+    /// On Linux "gpu" means no HDR.
     pub video_output: String,
     pub audio_device: String,
     pub audio_channels: String,

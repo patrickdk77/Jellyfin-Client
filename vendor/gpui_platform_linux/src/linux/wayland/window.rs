@@ -2511,9 +2511,10 @@ mod rounded_rect_tests {
 
 fn update_window(mut state: RefMut<WaylandWindowState>) {
     let opaque = !state.is_transparent();
+    let shows_what_is_below = state.background_appearance != WindowBackgroundAppearance::Opaque;
 
     if let Some(renderer) = &mut state.renderer {
-        renderer.update_transparency(!opaque);
+        renderer.update_background(!opaque, shows_what_is_below);
     }
 
     let area = inset_by_tiling(

@@ -467,6 +467,16 @@ fn playback(known: &Known) -> Vec<Group> {
             |s, output| s.playback.video_output = output,
         ));
     }
+    #[cfg(target_os = "linux")]
+    if super::hdr::is_offered() {
+        first.push(Setting::new(
+            "Video output",
+            "Automatic shows HDR videos in HDR while the screen is in HDR mode.",
+            [("", "Automatic"), ("gpu", "Graphics chip (no HDR)")].map(|(output, name)| (output.to_owned(), name)),
+            playback.video_output.clone(),
+            |s, output| s.playback.video_output = output,
+        ));
+    }
     let rates = [1, 2, 4, 8, 10, 15, 20, 40, 60, 80, 120];
     let rates = rates
         .into_iter()

@@ -10,7 +10,7 @@ use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 #[cfg(not(windows))]
 use jfc_core::mpv::SoftwareVideo;
 #[cfg(target_os = "linux")]
-use jfc_core::mpv::{DmaBuf, Error, GpuVideo};
+use jfc_core::mpv::{DmaBuf, Error, GpuVideo, Light};
 #[cfg(target_os = "android")]
 use jfc_core::mpv::{SubtitleArea, SubtitlePicture};
 use jfc_core::{
@@ -89,6 +89,10 @@ static SOFTWARE_ONLY: AtomicBool = AtomicBool::new(false);
 struct GpuSurface {
     video: GpuVideo,
     frame: Option<Arc<DmaBufFrame>>,
+    /// The last frame, if it is in HDR. The window does not draw these.
+    hdr_frame: Option<Arc<DmaBufFrame>>,
+    /// The light of the video if it is HDR.
+    light: Option<Light>,
     error: Option<String>,
     _frames: Task<()>,
 }
@@ -122,7 +126,18 @@ impl GpuSurface {
                 let shown = this.update(cx, |app, cx| {
                     if let Some(gpu) = app.video.as_mut().and_then(|video| video.gpu.as_mut()) {
                         match frame {
-                            Ok(frame) => gpu.frame = Some(frame),
+                            Ok(frame) if frame.is_hdr => {
+                                let layer = cx.global_mut::<super::hdr::Layer>();
+                                if !layer.takes(&frame.image) {
+                                    return;
+                                }
+                                let is_shown = layer.show(&frame.image);
+                                gpu.hdr_frame = Some(frame.image);
+                                if is_shown {
+                                    return;
+                                }
+                            }
+                            Ok(frame) => (gpu.frame, gpu.hdr_frame) = (Some(frame.image), None),
                             Err(Error::Setup(reason)) => gpu.error = Some(reason),
                             Err(e) => gpu.error = Some(e.to_string()),
                         }
@@ -137,6 +152,8 @@ impl GpuSurface {
         let surface = Self {
             video,
             frame: None,
+            hdr_frame: None,
+            light: None,
             error: None,
             _frames: task,
         };
@@ -148,11 +165,30 @@ impl GpuSurface {
     }
 }
 
+/// A hole in the window for the video below it, with black bars around it.
+#[cfg(target_os = "linux")]
+fn hdr_video(frame: Arc<DmaBufFrame>) -> impl IntoElement {
+    let paint = move |area: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+        let video = ObjectFit::Contain.get_bounds(area, frame.size);
+        for bar in [
+            Bounds::from_corners(area.origin, point(area.right(), video.top())),
+            Bounds::from_corners(point(area.left(), video.bottom()), area.bottom_right()),
+            Bounds::from_corners(area.origin, point(video.left(), area.bottom())),
+            Bounds::from_corners(point(video.right(), area.top()), area.bottom_right()),
+        ] {
+            window.paint_quad(fill(bar, black()));
+        }
+        cx.global_mut::<super::hdr::Layer>().place(&frame, video);
+    };
+    canvas(|_, _, _| (), paint).absolute().inset_0().size_full()
+}
+
 #[cfg(target_os = "linux")]
 fn use_software(reason: &str, from_now_on: bool) {
     eprintln!("Video is drawn in software: {reason}");
     if from_now_on {
         SOFTWARE_ONLY.store(true, Ordering::Relaxed);
+        super::hdr::withdraw();
     }
 }
 
@@ -306,6 +342,9 @@ pub struct Video {
     surface: Surface,
     #[cfg(target_os = "linux")]
     gpu: Option<GpuSurface>,
+    /// The background of the window from before, while the video is below it in HDR.
+    #[cfg(target_os = "linux")]
+    hdr: Option<component::theme::ThemeToken>,
     #[cfg(target_os = "android")]
     layer: Option<VideoLayer>,
     /// The title that the decoder could not write straight to the screen.
@@ -544,6 +583,8 @@ impl Video {
             surface,
             #[cfg(target_os = "linux")]
             gpu,
+            #[cfg(target_os = "linux")]
+            hdr: None,
             #[cfg(target_os = "android")]
             layer,
             #[cfg(target_os = "android")]
@@ -1010,6 +1051,8 @@ impl Video {
             {
                 component::Theme::global_mut(cx).tokens.background = self.surface.background;
             }
+            #[cfg(target_os = "linux")]
+            self.show_hdr(false, window, cx);
             #[cfg(target_os = "android")]
             {
                 if let Some(layer) = &mut self.layer {
@@ -1217,6 +1260,7 @@ impl Video {
             } else {
                 gpu.video.resize(output.width as u32, output.height as u32);
             }
+            self.choose_colors(window, cx);
         }
         #[cfg(not(windows))]
         if let Some(surface) = &mut self.surface
@@ -1533,10 +1577,53 @@ impl Video {
         chapters
     }
 
+    /// HDR if the video has it and the screen shows it, whatever the user moves or switches in the meantime.
+    #[cfg(target_os = "linux")]
+    fn choose_colors(&mut self, window: &Window, cx: &mut Context<super::Desktop>) {
+        if !cx.has_global::<super::hdr::Layer>() {
+            return;
+        }
+        let is_wanted = self.track.is_none() && self.store.get().playback.video_output != "gpu";
+        let state = self.player.state();
+        if let Some(gpu) = &mut self.gpu {
+            // While the next video loads, nothing is known. Then it stays as it was, or two HDR videos would have SDR between them.
+            if state.transfer.is_some() {
+                gpu.light = state.light;
+            }
+            let light = gpu.light.filter(|_| is_wanted);
+            gpu.video.set_hdr(cx.global_mut::<super::hdr::Layer>().modifiers(light));
+        }
+        let has_frame = self.gpu.as_ref().is_some_and(|gpu| gpu.hdr_frame.is_some());
+        self.show_hdr(has_frame && !self.minimized, window, cx);
+        cx.global_mut::<super::hdr::Layer>()
+            .raise(window.is_fullscreen() && window.is_blank());
+    }
+
+    /// Makes the window transparent, with the video below it, or draws the video in the window again.
+    #[cfg(target_os = "linux")]
+    fn show_hdr(&mut self, is_on: bool, window: &Window, cx: &mut Context<super::Desktop>) {
+        if is_on == self.hdr.is_some() {
+            return;
+        }
+        let background = &mut component::Theme::global_mut(cx).tokens.background;
+        if let Some(before) = self.hdr.take() {
+            *background = before;
+            cx.global_mut::<super::hdr::Layer>().hide();
+            window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+        } else {
+            self.hdr = Some(std::mem::replace(background, transparent_black().into()));
+            if let Some(gpu) = &mut self.gpu {
+                gpu.frame = None;
+            }
+            window.set_background_appearance(WindowBackgroundAppearance::Transparent);
+        }
+        cx.notify();
+    }
+
     #[cfg(target_os = "linux")]
     fn continue_in_software(&mut self) {
         let Some(gpu) = self.gpu.take() else { return };
-        let is_unsupported = gpu.error.is_none() || gpu.frame.is_none();
+        let is_unsupported = gpu.error.is_none() || (gpu.frame.is_none() && gpu.hdr_frame.is_none());
         use_software(gpu.error().map_or("", String::as_str), is_unsupported);
         self.player.stop();
         drop(gpu);
@@ -3248,7 +3335,17 @@ impl Video {
             .server_stats
             .as_ref()
             .and_then(|stats| stats.transcoding(now.as_ref()?));
-        playback_stats(state, now.as_deref(), transcoding)
+        #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
+        let mut lines = playback_stats(state, now.as_deref(), transcoding);
+        #[cfg(target_os = "linux")]
+        if let Some((_, output)) = lines.iter_mut().find(|(name, _)| *name == "Video output") {
+            output.push_str(if self.hdr.is_some() {
+                ", HDR (PQ, BT.2020)"
+            } else {
+                ", SDR"
+            });
+        }
+        lines
     }
 
     /// The sheet with the preview picture and its size, as soon as it is here and decoded.
@@ -3877,8 +3974,13 @@ impl Video {
             view = view.bg(rgba(0x00000001));
         }
         #[cfg(target_os = "linux")]
-        if let Some(frame) = self.gpu.as_ref().and_then(|gpu| gpu.frame.clone()) {
-            view = view.child(surface(frame).absolute().inset_0().size_full());
+        if let Some(gpu) = &self.gpu {
+            let hdr_frame = gpu.hdr_frame.clone().filter(|_| self.hdr.is_some());
+            if let Some(frame) = hdr_frame {
+                view = view.bg(transparent_black()).child(hdr_video(frame));
+            } else if let Some(frame) = gpu.frame.clone() {
+                view = view.child(surface(frame).absolute().inset_0().size_full());
+            }
         }
         if super::is_tv() || self.is_on_phone() {
             return view.child(slot).into_any_element();

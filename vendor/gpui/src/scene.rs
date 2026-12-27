@@ -128,6 +128,21 @@ impl Scene {
         }
     }
 
+    /// Whether nothing in it can be seen.
+    pub fn is_clear(&self) -> bool {
+        self.quads
+            .iter()
+            .all(|quad| quad.background.is_transparent() && quad.border_color.is_transparent())
+            && self.shadows.is_empty()
+            && self.paths.is_empty()
+            && self.underlines.is_empty()
+            && self.monochrome_sprites.is_empty()
+            && self.subpixel_sprites.is_empty()
+            && self.polychrome_sprites.is_empty()
+            && self.surfaces.is_empty()
+            && self.native_views.is_empty()
+    }
+
     pub fn len(&self) -> usize {
         self.paint_operations.len()
     }

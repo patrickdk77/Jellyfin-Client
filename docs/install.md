@@ -122,6 +122,17 @@ For a Chromebook with an ARM processor take `Kasafin-release.apk`.
 - **Update.** The last command again with the new file.
 - **Remove.** Right-click the app and uninstall it.
 
+## HDR films on Linux
+
+HDR needs a session with Wayland, a desktop that can show it, and a monitor in HDR mode. Everywhere else the app shows the film in normal colors. In the app you have to set nothing.
+
+- **Fedora with GNOME.** The session is always Wayland. Open Settings, Displays, pick the monitor and turn on HDR. A film that already plays changes over by itself.
+- **Fedora with KDE Plasma.** This session is Wayland, too. Open System Settings, Display & Monitor and turn on HDR for the monitor.
+- **Ubuntu 26.04 and Debian 13.** Same as Fedora. Ubuntu 24.04 cannot do it, because it needs GNOME 48 or KDE Plasma 6.3.
+- **Linux Mint.** Cinnamon has no HDR yet, up to Linux Mint 27. An [open change](https://github.com/linuxmint/muffin/pull/921) adds it, and the app is ready for that. When your Cinnamon has it, choose the Wayland session at the sign-in and turn on HDR in the display settings. Cinnamon shows HDR in full screen only, and while the controls are on the picture it falls back to normal colors.
+
+"Stats for Nerds" in the player says whether HDR or SDR goes to the desktop.
+
 ## Fire TV (alpha)
 
 Nobody has tried the app on a Fire TV yet. Please open an issue with what you see. It should work on devices with Fire OS 7 or later, which are based on Android 9 or newer.
@@ -141,7 +152,7 @@ adb install -r Kasafin-release.apk
 - Fire TV sticks with Vega OS run no Android apps: Stick 4K Select (2025), Stick HD (2026) and Stick 4K (2026). The Jellyfin team is writing [Jellyfin for Vega](https://github.com/jellyfin/jellyfin-vega) for them, which has no release yet. Until then you have to build it yourself.
 - Roku runs no Android apps either. The Jellyfin team has [Jellyfin for Roku](https://github.com/jellyfin/jellyfin-roku) in the Roku Channel Store.
 - Fire OS 6 and older and Android 7 and older are too old for the app.
-- HDR films are shown in normal colors on Linux.
+- On Linux, HDR films show normal colors on X11, on Cinnamon and on a monitor in SDR mode. See [HDR films on Linux](#hdr-films-on-linux).
 
 ## What was tested
 

@@ -40,7 +40,7 @@ libmpv is included. [The install guide](docs/install.md) has every step for each
 - [Themes](docs/themes.md) written in CSS, including existing Jellyfin themes
 - [Plugins](docs/plugins.md) written in TypeScript or JavaScript
 
-On Linux, mpv draws video on the graphics card at the size of the window. This needs a Vulkan driver that can import DMA-BUFs. Without one, the client prints the reason and draws video as on macOS. On macOS, video is limited to 1920 by 1080 and scaled on the CPU. On Android TV, the hardware decoder writes straight to the screen, up to 4K and with HDR. On phones and tablets that is a setting, "Video output" under Playback. Without it they show video as on macOS.
+On Linux, mpv draws video on the graphics card at the size of the window. This needs a Vulkan driver that can import DMA-BUFs. Without one, the client prints the reason and draws video as on macOS. On Wayland, HDR videos stay HDR while the monitor is in HDR mode. This needs GNOME 48, KDE Plasma 6.3, or a newer version of them. On X11 and in SDR mode, mpv turns them into SDR. On macOS, video is limited to 1920 by 1080 and scaled on the CPU. On Android TV, the hardware decoder writes straight to the screen, up to 4K and with HDR. On phones and tablets that is a setting, "Video output" under Playback. Without it they show video as on macOS.
 
 ## Player shortcuts
 

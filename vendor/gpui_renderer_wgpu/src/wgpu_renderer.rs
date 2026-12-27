@@ -267,6 +267,8 @@ pub struct WgpuRenderer {
     atlas: Arc<WgpuAtlas>,
     transparent_alpha_mode: wgpu::CompositeAlphaMode,
     opaque_alpha_mode: wgpu::CompositeAlphaMode,
+    /// The format from the start, and one with 8 bits of opacity.
+    formats: [wgpu::TextureFormat; 2],
     max_texture_size: u32,
     is_bgr: bool,
     failed_frame_count: u32,
@@ -511,6 +513,13 @@ impl WgpuRenderer {
 
         let surface_format = surface_config.format;
         let alpha_mode = surface_config.alpha_mode;
+        let supported = surface.get_capabilities(&context.adapter).formats;
+        let with_opacity = [
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ]
+        .into_iter()
+        .find(|format| supported.contains(format));
         let max_texture_size = context.device.limits().max_texture_dimension_2d;
         let core = WgpuRendererCore::new(context, atlas.clone(), surface_format, alpha_mode);
 
@@ -522,6 +531,7 @@ impl WgpuRenderer {
             atlas,
             transparent_alpha_mode,
             opaque_alpha_mode,
+            formats: [surface_format, with_opacity.unwrap_or(surface_format)],
             max_texture_size,
             is_bgr: false,
             failed_frame_count: 0,
@@ -1041,16 +1051,26 @@ impl WgpuRenderer {
     }
 
     pub fn update_transparency(&mut self, transparent: bool) {
+        self.update_surface(transparent, self.surface_config.format);
+    }
+
+    /// Like `update_transparency`. With `shows_what_is_below` the window gets 256 steps of
+    /// opacity, because a format with 10 bits per color has only four.
+    pub fn update_background(&mut self, transparent: bool, shows_what_is_below: bool) {
+        self.update_surface(transparent, self.formats[usize::from(shows_what_is_below)]);
+    }
+
+    fn update_surface(&mut self, transparent: bool, format: wgpu::TextureFormat) {
         let new_alpha_mode = if transparent {
             self.transparent_alpha_mode
         } else {
             self.opaque_alpha_mode
         };
-        if new_alpha_mode == self.surface_config.alpha_mode {
+        if new_alpha_mode == self.surface_config.alpha_mode && format == self.surface_config.format {
             return;
         }
         self.surface_config.alpha_mode = new_alpha_mode;
-        let format = self.surface_config.format;
+        self.surface_config.format = format;
 
         let Some(core) = self.core_mut() else {
             return;
@@ -2282,6 +2302,8 @@ impl WgpuRenderer {
         self.atlas.handle_device_lost(context);
 
         let is_bgr = self.is_bgr;
+        let transparent = config.transparent;
+        let shows_what_is_below = self.surface_config.format != self.formats[0];
         *self = Self::new_internal(
             Some(gpu_context.clone()),
             context,
@@ -2292,6 +2314,7 @@ impl WgpuRenderer {
             self.atlas.clone(),
         )?;
         self.set_subpixel_layout(is_bgr);
+        self.update_background(transparent, shows_what_is_below);
 
         log::info!("GPU recovery complete");
         Ok(())
