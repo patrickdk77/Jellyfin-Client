@@ -231,6 +231,10 @@ struct Desktop {
     libraries: Vec<(String, String, String)>,
     content: Content,
     loading: bool,
+    /// The server where the app signs in with what it has saved. A TV has its own page for that.
+    signing_in: Option<String>,
+    /// The address to which the app has sent the name and the password, or the request for a code.
+    asked: Option<String>,
     quick_code: Option<String>,
     quick_url: Option<String>,
     quick_browser: bool,
@@ -299,6 +303,16 @@ impl Desktop {
             cx.subscribe_in(field, window, move |_, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     next.read(cx).focus_handle(cx).focus(window, cx);
+                }
+            })
+            .detach();
+        }
+        if !is_tv() {
+            // Some keyboards on the screen report no change until a word is closed.
+            cx.observe_in(&address, window, |app, field, window, cx| {
+                let address = field.read(cx).value();
+                if app.asked.as_ref().is_some_and(|asked| asked != address.trim()) {
+                    app.leave_server(window, cx);
                 }
             })
             .detach();
@@ -602,6 +616,8 @@ impl Desktop {
             libraries: Vec::new(),
             content: Content::default(),
             loading: false,
+            signing_in: None,
+            asked: None,
             quick_code: None,
             quick_url: None,
             quick_browser: false,
@@ -830,11 +846,11 @@ impl Desktop {
         let address = self.address.read(cx).value().trim().to_owned();
         let user = self.username.read(cx).value().to_string();
         let password = self.password.read(cx).value().to_string();
-        // Typing with a remote is slow, so on a TV the password stays until the server has taken it.
-        if !is_tv() {
-            self.password.update(cx, |input, cx| input.set_value("", window, cx));
-        }
         let is_typed = saved.is_none() && !quick;
+        if saved.is_none() {
+            self.asked = Some(address.clone());
+        }
+        self.signing_in = saved.as_ref().map(|server| server.name.clone()).filter(|_| !is_tv());
         let settings = self.store.get();
         self.loading = true;
         self.notice.clear();
@@ -911,6 +927,7 @@ impl Desktop {
             drop(receiver);
             let _ = this.update_in(cx, |app, window, cx| {
                 app.quick_code = None;
+                app.signing_in = None;
                 app.loading = false;
                 match result {
                     Ok((client, server, avatar, policy)) => {
@@ -939,7 +956,7 @@ impl Desktop {
                         app.client = Some(client);
                         app.go(Page::Home, cx);
                     }
-                    Err(jfc_core::api::Error::Unauthorized) if is_tv() && is_typed => {
+                    Err(jfc_core::api::Error::Unauthorized) if is_typed => {
                         app.notice = "The name or the password is wrong.".into();
                         app.find_servers(cx);
                     }
@@ -951,6 +968,26 @@ impl Desktop {
                 cx.notify();
             });
         }));
+    }
+
+    /// The user goes to another server. The password was typed for the one before, and what still runs is for that one.
+    fn leave_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.asked = None;
+        self.tv_stop_sign_in(cx);
+        self.password.update(cx, |input, cx| input.set_value("", window, cx));
+        self.notice.clear();
+    }
+
+    /// Stops signing in to a server where the user has signed in before, if the app is doing that.
+    fn stop_sign_in(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.signing_in.take().is_none() {
+            return false;
+        }
+        self.request = None;
+        self.loading = false;
+        self.find_servers(cx);
+        cx.notify();
+        true
     }
 
     /// Searches when the user has stopped typing for a moment.

@@ -452,7 +452,7 @@ impl Desktop {
                 _ => return forward(window, cx),
             }
         }
-        if key == "escape" && self.close_dialog() {
+        if key == "escape" && (self.close_dialog() || self.stop_sign_in(cx)) {
             cx.stop_propagation();
             return cx.notify();
         }
@@ -710,7 +710,7 @@ impl Desktop {
                     .bg(rgba(0xffffff10))
                     .hover(|s| s.bg(rgba(0xffffff20)))
                     .on_click(cx.listener(|app, _, _, cx| {
-                        app.store.update(|s| s.ui.keys.clear());
+                        app.ask(tv::Question::Keys);
                         cx.notify();
                     }))
                     .child("Reset keys"),

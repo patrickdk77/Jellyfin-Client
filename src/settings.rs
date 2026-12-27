@@ -307,9 +307,8 @@ fn display(known: &Known) -> Vec<Group> {
         let sources: Vec<_> = sources.into_iter().chain(libraries).collect();
         let source = sources.iter().find(|(id, _)| *id == ui.screensaver_library);
         let source = source.map(|(id, _)| id.clone());
-        // A TV shows that another library is set, also when the server does not have it any more.
-        let own = || is_tv().then(|| ui.screensaver_library.clone());
-        let source = source.or_else(own).unwrap_or_default();
+        // The server may not have the library any more that is set.
+        let source = source.unwrap_or_else(|| ui.screensaver_library.clone());
         screensaver.extend([
             Setting::new(
                 "Artwork from",
@@ -830,5 +829,37 @@ impl Desktop {
 
     pub(super) fn change_setting(&mut self, change: &Change) {
         self.store.update(change);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Known, Settings, SettingsSection, browse, of};
+
+    #[test]
+    fn a_library_that_is_gone_is_not_the_same_library() {
+        let mut settings = Settings::default();
+        let films = browse::Library {
+            id: "films".into(),
+            name: "Films".into(),
+            kind: "movies".into(),
+            my_media: true,
+            latest: None,
+        };
+        let mut shown = |library: &str| {
+            settings.ui.screensaver_library = library.into();
+            let known = Known {
+                settings: &settings,
+                audio_devices: &[],
+                monitors: Vec::new(),
+                libraries: std::slice::from_ref(&films),
+            };
+            let groups = of(SettingsSection::Display, &known);
+            let mut all = groups.into_iter().flat_map(|group| group.settings);
+            all.find(|setting| setting.name == "Artwork from").unwrap().value
+        };
+        assert_eq!(shown("").as_deref(), Some("Same library"));
+        assert_eq!(shown("films").as_deref(), Some("Films"));
+        assert_eq!(shown("gone"), None);
     }
 }

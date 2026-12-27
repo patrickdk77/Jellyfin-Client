@@ -204,7 +204,7 @@ impl Desktop {
     }
 
     /// Stops what waits for the server.
-    fn tv_stop_sign_in(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn tv_stop_sign_in(&mut self, cx: &mut Context<Self>) {
         self.tv.sign_in.rest = None;
         self.request = None;
         self.quick_code = None;

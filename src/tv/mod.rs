@@ -19,8 +19,10 @@ mod sign_in;
 mod title;
 
 pub(super) use card::episode_number;
+pub(super) use entry::CUSTOM;
 use home::find;
 use list::Kind;
+pub(super) use list::Question;
 use part::key;
 pub(super) use player::Osd;
 pub(super) use search::WIDE;
@@ -122,8 +124,8 @@ pub(super) struct Tv {
     entries: ScrollHandle,
     /// Width and height of the page in the pixels of `u`.
     screen: (f32, f32),
-    /// Where the button is that plays, on the page of a title without a form for a TV, or the one that leaves the dialog
-    /// that deletes.
+    /// Where the button is that plays, on the page of a title without a form for a TV, or the one that changes nothing
+    /// in a dialog that asks.
     first: std::rc::Rc<std::cell::Cell<Option<Point<Pixels>>>>,
     /// What a list knew about the title that is being opened.
     pub(super) known: Option<Item>,
@@ -403,14 +405,22 @@ impl Desktop {
         self.tv.bound_at.is_some_and(|at| at.elapsed() < SECOND_PRESS)
     }
 
-    fn tv_is_deleting(&self) -> bool {
-        matches!(self.media_dialog, Some(media::Dialog::Delete(_)))
+    /// Whether a dialog asks before something is gone.
+    fn tv_is_asked(&self) -> bool {
+        matches!(
+            self.media_dialog,
+            Some(media::Dialog::Delete(_) | media::Dialog::Ask(_))
+        )
     }
 
     /// Runs while no key is pressed, and says whether the pointer has to select something.
     pub(super) fn tv_aims_at_old(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         if !is_tv() {
-            return true;
+            if self.tv.is_new && self.tv_is_asked() {
+                self.aim_at = self.tv.first.get();
+                self.tv.is_new = self.aim_at.is_none();
+            }
+            return !(self.tv.is_new && self.tv_is_asked());
         }
         let is_covered = self.tv_is_covered();
         if !is_covered && (self.tv.menu.is_some() || self.tv.list.is_some()) {
@@ -422,7 +432,7 @@ impl Desktop {
                 let is_title = matches!(self.page, Page::Details(_)) && self.content.item.is_some();
                 let is_title = is_title && self.tv_form().is_none();
                 let above = point(u(LEFT), u(0.)).map(|side| side.to_pixels(window.rem_size()));
-                self.aim_at = if is_title || self.tv_is_deleting() {
+                self.aim_at = if is_title || self.tv_is_asked() {
                     self.tv.first.get()
                 } else {
                     Some(above)
@@ -507,7 +517,7 @@ impl Desktop {
             let is_known = matches!(key, "up" | "down" | "left" | "right" | "enter" | "escape");
             return is_known && self.tv_sign_in_key(key, window, cx);
         }
-        if key == "enter" && self.tv_is_deleting() && self.tv.is_new {
+        if key == "enter" && self.tv_is_asked() && self.tv.is_new {
             // Nothing is selected yet, and the pointer can be on the button that deletes.
             return true;
         }
