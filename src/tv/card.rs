@@ -329,7 +329,7 @@ impl Desktop {
     }
 
     /// The mark in the corner: watched, or how many episodes are left.
-    fn tv_mark(&self, item: &Item) -> Option<Mark> {
+    pub(super) fn tv_mark(&self, item: &Item) -> Option<Mark> {
         let data = &item.user_data;
         match data.unplayed_item_count.filter(|count| *count > 0) {
             _ if !is_watchable(item) => None,
@@ -375,8 +375,8 @@ fn icon(item: &Item) -> IconName {
     }
 }
 
-#[derive(Clone)]
-enum Mark {
+#[derive(Clone, Hash)]
+pub(super) enum Mark {
     Played,
     Count(SharedString),
 }
