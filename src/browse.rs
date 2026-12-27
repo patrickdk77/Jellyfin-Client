@@ -158,11 +158,7 @@ pub fn release_date(item: &Item, format: &str) -> Option<String> {
         .or_else(|| item.production_year.map(|year| year.to_string()))
 }
 
-pub fn end_time(now: &jiff::Zoned, duration: f64, position: f64) -> Option<String> {
-    end_time_as("%-I:%M %p", now, duration, position)
-}
-
-pub fn end_time_as(format: &str, now: &jiff::Zoned, duration: f64, position: f64) -> Option<String> {
+pub fn end_time(format: &str, now: &jiff::Zoned, duration: f64, position: f64) -> Option<String> {
     let seconds = (duration - position).ceil() as i64;
     if seconds <= 0 {
         return None;
@@ -400,6 +396,12 @@ pub struct Lost {
 }
 
 impl Content {
+    /// Whether there is still a card in the place of every card when `next` is shown instead.
+    pub fn keeps_places(&self, next: &Content) -> bool {
+        let mut rows = self.rows.iter().zip(&next.rows);
+        self.rows.len() <= next.rows.len() && rows.all(|(old, new)| old.0 == new.0 && old.1.len() == new.1.len())
+    }
+
     /// Adds a row and says whether there is something in it.
     fn add(&mut self, name: &str, answer: Result<Vec<Item>>) -> bool {
         match answer {
@@ -2680,6 +2682,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_menu_stays_open_while_its_card_has_a_place() {
+        let content = |rows: &[&str]| Content {
+            rows: rows
+                .iter()
+                .map(|ids| {
+                    let item = |id: char| serde_json::from_value(json!({"Id": id})).unwrap();
+                    (String::new(), ids.chars().map(item).collect())
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let old = content(&["ab", "c"]);
+        assert!(old.keeps_places(&content(&["ba", "c", "d"])));
+        for changed in [&["a", "c"][..], &["ab"], &["d", "ab", "c"]] {
+            assert!(!old.keeps_places(&content(changed)), "{changed:?}");
+        }
+        let mut other = content(&["ab", "c"]);
+        other.rows[0].0 = "Next Up".into();
+        assert!(!old.keeps_places(&other));
+    }
+
+    #[test]
     fn metadata_uses_calendar_date_and_remaining_runtime() {
         let mut item: Item = serde_json::from_str(r#"{"PremiereDate":"2026-04-17T00:00:00Z"}"#).unwrap();
         for (format, expected) in DATE_FORMATS.iter().zip([
@@ -2702,8 +2726,12 @@ pub(crate) mod tests {
         item.premiere_date = Some("0999-01-01T05:00:00.0000000Z".into());
         assert_eq!(release_date(&item, "%Y-%m-%d").as_deref(), Some("0999-01-01"));
         let now: jiff::Zoned = "2026-04-17T23:55:00Z[UTC]".parse().unwrap();
-        assert_eq!(end_time(&now, 1440., 600.).as_deref(), Some("Ends at 12:09 AM"));
-        assert_eq!(end_time(&now, 20., 20.), None);
+        assert_eq!(
+            end_time("%-I:%M %p", &now, 1440., 600.).as_deref(),
+            Some("Ends at 12:09 AM")
+        );
+        assert_eq!(end_time("%H:%M", &now, 1440., 600.).as_deref(), Some("Ends at 00:09"));
+        assert_eq!(end_time("%H:%M", &now, 20., 20.), None);
     }
 
     #[test]

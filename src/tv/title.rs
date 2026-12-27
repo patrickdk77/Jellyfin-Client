@@ -862,7 +862,7 @@ impl Desktop {
             .filter(|time| *time > 0. && !item.is_folder)
         {
             facts.extend(is_shown("Runtime").then(|| Fact::Text(length(time))));
-            let end = browse::end_time_as(clock_format(), &jiff::Zoned::now(), time, item.resume_position());
+            let end = browse::end_time(clock_format(), &jiff::Zoned::now(), time, item.resume_position());
             facts.extend(end.filter(|_| is_shown("Ends at")).map(Fact::Text));
         }
         let rating = item.official_rating.clone().filter(|rating| !rating.is_empty());

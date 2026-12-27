@@ -6,7 +6,7 @@ use windows::{
         Foundation::{ERROR_SUCCESS, HWND, LPARAM, LRESULT, WPARAM},
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
-            Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+            Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW},
         },
         UI::{Shell::*, WindowsAndMessaging::*},
     },
@@ -163,6 +163,24 @@ impl Drop for Taskbar {
             let _ = unsafe { DestroyIcon(icon) };
         }
     }
+}
+
+/// Whether the clock in the taskbar shows 20:42 and not 8:42 PM. The region settings have its format, like "h:mm tt".
+pub(super) fn has_24_hours() -> bool {
+    let mut format = [0u16; 80];
+    let mut length = size_of_val(&format) as u32;
+    let found = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Control Panel\\International"),
+            w!("sShortTime"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(format.as_mut_ptr().cast()),
+            Some(&mut length),
+        )
+    };
+    found == ERROR_SUCCESS && format.contains(&u16::from(b'H'))
 }
 
 impl Desktop {

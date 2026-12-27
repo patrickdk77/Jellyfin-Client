@@ -2568,13 +2568,13 @@ impl Video {
     /// The time of day, and when this ends.
     pub(super) fn osd_clock(&self, state: &jfc_core::mpv::State) -> [String; 2] {
         let now = jiff::Zoned::now();
-        let format = super::tv::clock_format();
+        let format = super::clock_format();
         let left = self
             .osd_total(state)
             .filter(|_| self.track.is_none() && !self.osd_is_live());
         let end = left.and_then(|total| {
             let left = (total - self.osd_position(state)) / state.rate.max(0.1);
-            super::browse::end_time_as(format, &now, left, 0.)
+            super::browse::end_time(format, &now, left, 0.)
         });
         [now.strftime(format).to_string(), end.unwrap_or_default()]
     }

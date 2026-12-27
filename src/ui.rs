@@ -4,7 +4,7 @@ use gpui_kit::component::{
     Disableable, Icon,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     input::Input,
-    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     switch::Switch,
 };
 use jfc_core::api::{ImageKind, ImageOptions};
@@ -514,6 +514,137 @@ impl Desktop {
         }
     }
 
+    /// How many titles in it are not watched yet, or whether it was watched.
+    fn watched(item: &Item) -> (Option<i64>, bool) {
+        let eligible = item.kind != "Program"
+            && (matches!(item.kind.as_str(), "Season" | "Series" | "BoxSet" | "Folder")
+                || item.media_type == "Book"
+                || (item.media_type == "Video" && item.kind != "TvChannel")
+                || (item.media_type == "Audio" && item.kind == "AudioBook"));
+        let count = item.user_data.unplayed_item_count.filter(|n| eligible && *n > 0);
+        let played = eligible
+            && count.is_none()
+            && (item.user_data.played || item.user_data.played_percentage.is_some_and(|p| p >= 100.));
+        (count, played)
+    }
+
+    fn has_card_menu(item: &Item) -> bool {
+        item.playlist_item_id.is_some()
+            || matches!(
+                item.kind.as_str(),
+                "Season"
+                    | "Episode"
+                    | "Series"
+                    | "Movie"
+                    | "Playlist"
+                    | "Audio"
+                    | "MusicAlbum"
+                    | "Trailer"
+                    | "Video"
+                    | "MusicVideo"
+            )
+    }
+
+    /// The menu of a card. With the marks it also has what the other buttons on the card do, for a finger.
+    fn card_menu(menu: PopupMenu, app: &WeakEntity<Self>, at: (usize, usize), with_marks: bool, cx: &App) -> PopupMenu {
+        let Some(this) = app.upgrade() else { return menu };
+        let this = this.read(cx);
+        let Some(item) = this.media_item(Some(at)) else {
+            return menu;
+        };
+        let is_selected = this.selected_items.iter().any(|m| m.id == item.id);
+        let offered = Self::media_actions(item, is_selected, false);
+        let mut menu = Self::media_menu(menu, app.clone(), &item.id, Some(at), &offered);
+        if with_marks {
+            menu = menu.separator();
+            for (is_favorite, is_on, icon, names) in [
+                (
+                    true,
+                    item.user_data.is_favorite,
+                    if item.user_data.is_favorite {
+                        IconName::StarFill
+                    } else {
+                        IconName::Star
+                    },
+                    ["Add to favorites", "Remove from favorites"],
+                ),
+                (
+                    false,
+                    Self::watched(item).1,
+                    IconName::Check,
+                    ["Mark watched", "Mark unwatched"],
+                ),
+            ] {
+                let (app, id) = (app.clone(), item.id.clone());
+                let entry = PopupMenuItem::new(names[usize::from(is_on)]).icon(icon);
+                menu = menu.item(entry.on_click(move |_, _, cx| {
+                    let _ = app.update(cx, |app, cx| app.change_flag(id.clone(), is_favorite, !is_on, cx));
+                }));
+            }
+        }
+        let manage = this.manage_actions(std::slice::from_ref(item), true);
+        menu = Self::manage_menu(menu, app.clone(), &item.id, Some(at), &manage);
+        let playlist = this.content.item.as_ref().filter(|open| open.kind == "Playlist");
+        let Some((playlist, entry)) = playlist.zip(item.playlist_item_id.as_ref()) else {
+            return menu;
+        };
+        menu = menu.separator();
+        for (label, direction) in [("Move up", -1), ("Move down", 1), ("Remove from playlist", 0)] {
+            if at.1 == 0 && direction < 0 {
+                continue;
+            }
+            let (app, playlist, entry) = (app.clone(), playlist.id.clone(), entry.clone());
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                let _ = app.update(cx, |app, cx| app.change_playlist(&playlist, &entry, at, direction, cx));
+            }));
+        }
+        menu
+    }
+
+    /// Moves an entry of the open playlist up or down, or removes it with 0.
+    fn change_playlist(
+        &mut self,
+        playlist: &str,
+        entry: &str,
+        (row, column): (usize, usize),
+        direction: isize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(client) = self.client.clone()
+            && let Some((_, items)) = self.content.rows.get(row)
+            && let Some(column) =
+                media::find_again(items, column, |item| item.playlist_item_id.as_deref() == Some(entry))
+        {
+            let index = column.saturating_add_signed(direction);
+            if index >= items.len() {
+                return;
+            }
+            let (playlist, entry) = (playlist.to_owned(), entry.to_owned());
+            let page = self.page.clone();
+            let profile = self.cache_dir.clone();
+            let task = cx.background_spawn(async move {
+                if direction == 0 {
+                    client.remove_from_playlist(&playlist, &[entry])
+                } else {
+                    client.move_playlist_entry(&playlist, &entry, index)
+                }
+            });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.page == page && Arc::ptr_eq(&profile, &app.cache_dir) {
+                        match result {
+                            Ok(()) => app.reload(cx),
+                            Err(e) => app.notice = e.to_string(),
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     fn picture(&mut self, item: &Item, wide: bool, card: Option<(usize, usize, &mut Context<Self>)>) -> Div {
         let mut frame = div()
             .relative()
@@ -526,15 +657,7 @@ impl Desktop {
         if let Some(url) = self.picture_url(item, wide) {
             frame = self.image_frame(frame, url, false);
         }
-        let eligible = item.kind != "Program"
-            && (matches!(item.kind.as_str(), "Season" | "Series" | "BoxSet" | "Folder")
-                || item.media_type == "Book"
-                || (item.media_type == "Video" && item.kind != "TvChannel")
-                || (item.media_type == "Audio" && item.kind == "AudioBook"));
-        let count = item.user_data.unplayed_item_count.filter(|n| eligible && *n > 0);
-        let played = eligible
-            && count.is_none()
-            && (item.user_data.played || item.user_data.played_percentage.is_some_and(|p| p >= 100.));
+        let (count, played) = Self::watched(item);
         if card.is_some() {
             frame = frame.child(
                 div()
@@ -546,20 +669,7 @@ impl Desktop {
             );
         }
         if let Some((row, column, cx)) = card
-            && (item.playlist_item_id.is_some()
-                || matches!(
-                    item.kind.as_str(),
-                    "Season"
-                        | "Episode"
-                        | "Series"
-                        | "Movie"
-                        | "Playlist"
-                        | "Audio"
-                        | "MusicAlbum"
-                        | "Trailer"
-                        | "Video"
-                        | "MusicVideo"
-                ))
+            && Self::has_card_menu(item)
         {
             if matches!(
                 item.kind.as_str(),
@@ -676,16 +786,7 @@ impl Desktop {
                 );
             }
             let app = cx.weak_entity();
-            let entry = self
-                .content
-                .item
-                .as_ref()
-                .filter(|v| v.kind == "Playlist")
-                .zip(item.playlist_item_id.as_ref())
-                .map(|(p, e)| (p.id.clone(), e.clone()));
-            let manage = self.manage_actions(std::slice::from_ref(item), true);
             let selected = self.selected_items.iter().any(|m| m.id == item.id);
-            let offered = Self::media_actions(item, selected, false);
             if selected {
                 frame = frame.child(
                     div()
@@ -722,61 +823,8 @@ impl Desktop {
                                 .size_8()
                                 .p_0()
                                 .child(Icon::new(IconName::EllipsisVertical).size_4())
-                                .dropdown_menu(move |menu, _, _| {
-                                    let mut menu = Self::media_menu(menu, app.clone(), Some((row, column)), &offered);
-                                    menu = Self::manage_menu(menu, app.clone(), Some((row, column)), &manage);
-                                    if let Some((playlist, entry)) = &entry {
-                                        menu = menu.separator();
-                                        for (label, direction) in
-                                            [("Move up", -1), ("Move down", 1), ("Remove from playlist", 0)]
-                                        {
-                                            if column == 0 && direction < 0 {
-                                                continue;
-                                            }
-                                            let app = app.clone();
-                                            let playlist = playlist.clone();
-                                            let entry = entry.clone();
-                                            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                                                let _ = app.update(cx, |app, cx| {
-                                                    if let Some(client) = app.client.clone()
-                                                        && let Some((_, items)) = app.content.rows.get(row)
-                                                    {
-                                                        let index = column.saturating_add_signed(direction);
-                                                        if index >= items.len() {
-                                                            return;
-                                                        }
-                                                        let playlist = playlist.clone();
-                                                        let entry = entry.clone();
-                                                        let page = app.page.clone();
-                                                        let profile = app.cache_dir.clone();
-                                                        let task = cx.background_spawn(async move {
-                                                            if direction == 0 {
-                                                                client.remove_from_playlist(&playlist, &[entry])
-                                                            } else {
-                                                                client.move_playlist_entry(&playlist, &entry, index)
-                                                            }
-                                                        });
-                                                        cx.spawn(async move |this, cx| {
-                                                            let result = task.await;
-                                                            let _ = this.update(cx, |app, cx| {
-                                                                if app.page == page
-                                                                    && Arc::ptr_eq(&profile, &app.cache_dir)
-                                                                {
-                                                                    match result {
-                                                                        Ok(()) => app.reload(cx),
-                                                                        Err(e) => app.notice = e.to_string(),
-                                                                    }
-                                                                    cx.notify();
-                                                                }
-                                                            });
-                                                        })
-                                                        .detach();
-                                                    }
-                                                });
-                                            }));
-                                        }
-                                    }
-                                    menu
+                                .dropdown_menu(move |menu, _, cx| {
+                                    Self::card_menu(menu, &app, (row, column), false, cx)
                                 }),
                         ),
                 ),
@@ -1176,7 +1224,8 @@ impl Desktop {
             }
             if !item.is_folder
                 && show("Ends at")
-                && let Some(end) = browse::end_time(&jiff::Zoned::now(), duration, item.resume_position())
+                && let Some(end) =
+                    browse::end_time(clock_format(), &jiff::Zoned::now(), duration, item.resume_position())
             {
                 meta.push(end);
             }
@@ -1403,6 +1452,7 @@ impl Desktop {
         let is_selected = self.selected_items.iter().any(|m| m.id == item.id);
         let offered = Self::media_actions(&item, is_selected, true);
         let manage = self.manage_actions(std::slice::from_ref(&item), false);
+        let title = item.id.clone();
         actions = actions.child(
             div()
                 .bg(rgba(0x0c1017aa))
@@ -1422,8 +1472,8 @@ impl Desktop {
                         )
                         .dropdown_menu(move |menu, window, _| {
                             let target = app.clone();
-                            let menu = Self::media_menu(fitted(menu, window), app.clone(), None, &offered);
-                            let menu = Self::manage_menu(menu, app.clone(), None, &manage);
+                            let menu = Self::media_menu(fitted(menu, window), app.clone(), &title, None, &offered);
+                            let menu = Self::manage_menu(menu, app.clone(), &title, None, &manage);
                             menu.separator()
                                 .item(PopupMenuItem::new("Settings").icon(IconName::Settings).on_click(
                                     move |_, _, cx| {
@@ -2411,7 +2461,19 @@ impl Desktop {
                             }),
                     )
                     .on_click(cx.listener(move |app, _, window, cx| app.open_card(index, n, window, cx)));
-                row = row.child(self.styles.apply(card, path));
+                let card = self.styles.apply(card, path);
+                // A finger cannot point at the buttons on the card, so a long press opens the menu.
+                row = if Self::has_card_menu(item) {
+                    let app = cx.weak_entity();
+                    row.child(
+                        card.context_menu(move |menu, window, cx| {
+                            Self::card_menu(fitted(menu, window), &app, (index, n), true, cx)
+                        })
+                        .occlude(true),
+                    )
+                } else {
+                    row.child(card)
+                };
             }
             let mut heading = div().id(("heading", index)).mt_5().flex().items_center().child(
                 self.styles.apply(

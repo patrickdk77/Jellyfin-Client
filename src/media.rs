@@ -302,7 +302,29 @@ fn cancelled(saved: usize) -> String {
     }
 }
 
+/// Where a title is now that was at `n`. The server can send another order while a menu is open.
+pub(super) fn find_again(items: &[Item], n: usize, is_it: impl Fn(&Item) -> bool) -> Option<usize> {
+    if items.get(n).is_some_and(&is_it) {
+        return Some(n);
+    }
+    items.iter().position(is_it)
+}
+
 impl Desktop {
+    /// Where the title of a menu is now, on a card or as the title of the page. None if it is gone.
+    pub(super) fn place_of(&self, id: &str, at: Option<(usize, usize)>) -> Option<Option<(usize, usize)>> {
+        let Some((row, n)) = at else {
+            return self
+                .content
+                .item
+                .as_ref()
+                .is_some_and(|item| item.id == id)
+                .then_some(None);
+        };
+        let n = find_again(&self.content.rows.get(row)?.1, n, |item| item.id == id)?;
+        Some(Some((row, n)))
+    }
+
     pub(super) fn media_item(&self, at: Option<(usize, usize)>) -> Option<&Item> {
         match at {
             Some((row, n)) => self.content.rows.get(row)?.1.get(n),
@@ -382,6 +404,7 @@ impl Desktop {
     pub(super) fn media_menu(
         mut menu: PopupMenu,
         app: WeakEntity<Self>,
+        id: &str,
         at: Option<(usize, usize)>,
         actions: &[(&'static str, IconName)],
     ) -> PopupMenu {
@@ -389,9 +412,13 @@ impl Desktop {
             if matches!(label, "Select" | "Deselect" | "Media Info") {
                 menu = menu.separator();
             }
-            let app = app.clone();
+            let (app, id) = (app.clone(), id.to_owned());
             menu = menu.item(PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
-                let _ = app.update(cx, |app, cx| app.run_action(label, at, window, cx));
+                let _ = app.update(cx, |app, cx| {
+                    if let Some(at) = app.place_of(&id, at) {
+                        app.run_action(label, at, window, cx);
+                    }
+                });
             }));
         }
         menu
@@ -1017,6 +1044,20 @@ mod tests {
         assert_eq!(names("Movie", "Video", false)[1], "Play all from here");
         assert_eq!(names("Book", "Book", true), ["Download"]);
         assert!(names("Person", "", true).is_empty());
+    }
+
+    #[test]
+    fn a_menu_finds_its_title_again() {
+        let items = |ids: &str| {
+            let item = |id: char| serde_json::from_value(serde_json::json!({"Id": id})).unwrap();
+            ids.chars().map(item).collect::<Vec<super::Item>>()
+        };
+        let find = |ids: &str, n| super::find_again(&items(ids), n, |item| item.id == "b");
+        assert_eq!(find("abc", 1), Some(1));
+        assert_eq!(find("bac", 1), Some(0));
+        assert_eq!(find("ac", 1), None);
+        // The same title twice in a playlist.
+        assert_eq!(find("bab", 2), Some(2));
     }
 
     #[test]

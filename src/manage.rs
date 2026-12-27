@@ -239,6 +239,7 @@ impl Desktop {
     pub(super) fn manage_menu(
         mut menu: PopupMenu,
         app: WeakEntity<Self>,
+        id: &str,
         at: Option<(usize, usize)>,
         actions: &[(&'static str, IconName)],
     ) -> PopupMenu {
@@ -246,10 +247,12 @@ impl Desktop {
             menu = menu.separator();
         }
         for &(label, icon) in actions {
-            let app = app.clone();
+            let (app, id) = (app.clone(), id.to_owned());
             menu = menu.item(PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
                 let _ = app.update(cx, |app, cx| {
-                    if let Some(item) = app.media_item(at).cloned() {
+                    if let Some(at) = app.place_of(&id, at)
+                        && let Some(item) = app.media_item(at).cloned()
+                    {
                         app.media_action(label, vec![item], at.is_none(), window, cx);
                     }
                 });
