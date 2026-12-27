@@ -376,10 +376,12 @@ impl Desktop {
             "BoxSet" | "Folder" => !is_loaded || !self.tv_list_of("Items").is_empty(),
             _ => !self.tv_list_of("Items").is_empty(),
         };
+        let library = item.collection_type.as_deref().unwrap_or_default();
+        let can_shuffle = [&*item.kind, library].into_iter().all(Self::can_shuffle);
         let presses = [
             (Press::Play, has_file && (is_file || is_list)),
             (Press::Restart, has_file && is_file && item.resume_position() > 0.),
-            (Press::Shuffle, has_file && is_list),
+            (Press::Shuffle, has_file && is_list && can_shuffle),
             (Press::Trailer, item.local_trailer_count > 0),
             (Press::Watched, has_mark(item)),
             (Press::Favorite, true),

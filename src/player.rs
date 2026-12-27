@@ -2834,6 +2834,8 @@ pub(super) struct Listed {
     /// The titles themselves. Only a phone shows their pictures.
     pub(super) items: Vec<Item>,
     pub(super) is_shuffled: bool,
+    /// Episodes play in their order.
+    pub(super) can_shuffle: bool,
     pub(super) repeat: Repeat,
     pub(super) has_previous: bool,
     pub(super) has_next: bool,
@@ -2914,6 +2916,7 @@ impl Video {
         self.listed.get_or_init(|| {
             let queue = self.session.as_ref().map(PlaybackSession::queue).unwrap_or_default();
             let entries = queue.entries().into_iter();
+            let is_show = entries.clone().all(|entry| entry.item.kind == "Episode");
             let items = entries.clone().filter(|_| is_phone()).map(|entry| entry.item.clone());
             let items = items.collect();
             let entries = entries.map(|entry| {
@@ -2924,6 +2927,7 @@ impl Video {
                 entries: entries.collect(),
                 items,
                 is_shuffled: queue.is_shuffled(),
+                can_shuffle: !is_show || queue.is_shuffled(),
                 repeat: queue.repeat,
                 has_previous: queue.has_previous(),
                 has_next: queue.peek_next().is_some(),
@@ -3099,10 +3103,9 @@ impl Video {
                 let queue = self.listed();
                 let repeat = format!("{:?}", queue.repeat);
                 let is_on = queue.repeat != Repeat::Off;
-                let mut choices = vec![
-                    Entry::new(Choice::Shuffle, "Shuffle", on(queue.is_shuffled), queue.is_shuffled),
-                    Entry::new(Choice::Repeat, "Repeat", repeat, is_on),
-                ];
+                let shuffle = Entry::new(Choice::Shuffle, "Shuffle", on(queue.is_shuffled), queue.is_shuffled);
+                let mut choices: Vec<_> = queue.can_shuffle.then_some(shuffle).into_iter().collect();
+                choices.push(Entry::new(Choice::Repeat, "Repeat", repeat, is_on));
                 choices.extend(queue.entries.iter().map(|(id, name, number)| {
                     let number = number.clone().unwrap_or_default();
                     Entry::new(Choice::Queue(*id), name.clone(), number, *id == now.entry_id)

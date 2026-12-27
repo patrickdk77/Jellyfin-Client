@@ -345,6 +345,11 @@ impl Desktop {
         cx.notify();
     }
 
+    /// Whether a title or a library can play in any order. People watch shows and series of films from first to last.
+    pub(super) fn can_shuffle(kind: &str) -> bool {
+        !matches!(kind, "Series" | "Season" | "BoxSet" | "tvshows" | "boxsets")
+    }
+
     /// What the menu of a title offers, on a card or on the page of the title.
     pub(super) fn media_actions(item: &Item, is_selected: bool, is_page: bool) -> Vec<(&'static str, IconName)> {
         let folder = matches!(item.kind.as_str(), "Season" | "Series" | "Playlist" | "MusicAlbum");
@@ -370,7 +375,7 @@ impl Desktop {
             "Download" | "Download All" => can_download(),
             "Copy Stream URL" => !folder,
             "Media Info" => stream_info,
-            "Shuffle" => folder,
+            "Shuffle" => folder && Self::can_shuffle(&item.kind),
             "Play all from here" => !is_page || item.kind == "Episode",
             _ => true,
         };
@@ -1075,8 +1080,19 @@ mod tests {
             "Media Info",
         ];
         assert_eq!(names("Movie", "Video", true), film);
-        let show = ["Play All", "Shuffle", "Select", "Add to playlist", "Download All"];
-        assert_eq!(names("Series", "", true), show);
+        let show = ["Play All", "Select", "Add to playlist", "Download All"];
+        assert_eq!([names("Series", "", true), names("Season", "", true)], [show; 2]);
+        assert_eq!(names("MusicAlbum", "", true)[1], "Shuffle");
+        assert!(
+            !["Series", "BoxSet", "tvshows", "boxsets"]
+                .into_iter()
+                .any(Desktop::can_shuffle)
+        );
+        assert!(
+            ["Playlist", "MusicAlbum", "movies", "music"]
+                .into_iter()
+                .all(Desktop::can_shuffle)
+        );
         assert_eq!(names("Episode", "Video", true)[1], "Play all from here");
         assert_eq!(names("Movie", "Video", false)[1], "Play all from here");
         assert_eq!(names("Book", "Book", true), ["Download"]);
