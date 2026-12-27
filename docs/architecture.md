@@ -40,6 +40,8 @@ A setting belongs to the user, so it lives in the Jellyfin profile on the server
 | Only this app has it | Display preferences `usersettings`, client `Jellyfin Client` | Subtitle style, header buttons, episode captions, sorting and filters of each library |
 | It depends on the computer | `settings.json` only | Device name, window, tray, scale, audio device, decoder, cache size, bitrate limit |
 
+The server says 10 seconds for `skipBackLength` when the user has never chosen it. The app takes 10 only if its own object has `seek_backward` too, and 30 otherwise. It writes both when the user changes the setting.
+
 `settings.json` also holds a copy of the profile settings. The app uses it when the server does not answer. When the server answers, the profile wins.
 
 Three lists in `crates/core/src/store.rs` say where each setting lives. A test fails if a new setting is in none of them.
