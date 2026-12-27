@@ -457,6 +457,21 @@ impl X11Connection {
                 &xkb::SelectEventsAux::new(),
             ),
         )?;
+        // Otherwise the server sends a release before every repeat of a held key.
+        let detectable = get_reply(
+            || "Failed to ask for detectable auto-repeat",
+            xcb_connection.xkb_per_client_flags(
+                xkb::ID::USE_CORE_KBD.into(),
+                xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+                xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+                xkb::BoolCtrl::default(),
+                xkb::BoolCtrl::default(),
+                xkb::BoolCtrl::default(),
+            ),
+        );
+        if let Err(err) = detectable {
+            log::warn!("{err:?}");
+        }
 
         let xkb_context = new_xkb_context()?;
         let xkb_device_id = xkbc::x11::get_core_keyboard_device_id(&xcb_connection);

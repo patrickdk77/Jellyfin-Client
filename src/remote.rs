@@ -454,7 +454,7 @@ impl Desktop {
                         "PlayPause" => video.key("space", window),
                         "Seek" => {
                             if let Some(t) = request.seek_position_ticks {
-                                video.player.seek(t.max(0) as f64 / 10_000_000.)
+                                video.seek(t.max(0) as f64 / 10_000_000.)
                             }
                         }
                         "NextTrack" => video.key("next", window),
