@@ -62,6 +62,10 @@ impl Desktop {
             ),
             entry(IconName::House, "Home", Goal::Shortcut("Home"), self.page == Page::Home),
         ];
+        if self.group.is_some() {
+            let is_here = self.page == Page::SyncPlay;
+            entries.push(entry(IconName::Users, "SyncPlay", Goal::Shortcut("SyncPlay"), is_here));
+        }
         for (id, name, kind) in &self.libraries {
             let options = browse::LibraryOptions {
                 kind: kind.clone(),

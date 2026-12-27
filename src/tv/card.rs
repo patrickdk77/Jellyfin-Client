@@ -432,12 +432,17 @@ impl Finish {
             style
         };
         let base = StyleRefinement::default;
+        let words = |part: &Part| {
+            let mut text = look(base(), std::slice::from_ref(part)).text;
+            on_page(&mut text, paint);
+            text
+        };
         let mark = base().rounded(u(20.)).bg(paint.accent).text_color(white());
         let fill = base().rounded(u(4.)).bg(paint.accent);
         Self {
             frame: look(base().rounded(u(12.)).bg(paint.dim(0.1)), &[FRAME, PICTURE]),
-            title: look(base(), &[TITLE]).text,
-            detail: look(base(), &[SUBTITLE]).text,
+            title: words(&TITLE),
+            detail: words(&SUBTITLE),
             played: accented(look(mark.clone(), &[PLAYED])),
             count: accented(look(mark, &[COUNT])),
             bar: look(base().rounded(u(4.)).bg(rgba(0xffffff59)), &[BAR]),

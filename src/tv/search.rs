@@ -211,8 +211,7 @@ impl Desktop {
         } else {
             "Searching".into()
         };
-        // The clock is at the right.
-        let width = WIDTH.min(self.tv.screen.0 - LEFT - 330.);
+        let width = WIDTH.min(self.tv.screen.0 - LEFT - self.tv_head_end());
         let text = div()
             .absolute()
             .left(u(LEFT))

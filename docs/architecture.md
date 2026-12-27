@@ -194,6 +194,8 @@ On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere
 - Themes reach these pages through `Styles::look`. It takes colors, fonts, corners, borders and shadows, and leaves out everything that would move or resize an element. The root element has the class `layout-tv`.
 - The app draws everything on one thread, and TV boxes have slow processors. `tv_part` draws a part of the page again only when its key has changed, so the key has to contain everything that the part shows. A row of cards is one part.
 - A library loads 100 titles at a time around the selection and keeps up to 600 of them.
+- Home starts with the first row of the profile that is not "My Media", because the film that is selected there fills the top of the page. `libraries_second` puts the libraries after it.
+- During SyncPlay the frame shows the name of the group on every page, and the menu has an entry for it. A message goes away by itself, and `Tv::message` keeps the last one for the list of the account.
 - The page of a title is in `title.rs`. Until the server answers it shows what the list knew about the title, so the user can press Play at once. The episodes of the open season are a row of `Content` that only a TV has.
 - The logo of a film, show or season stands in place of its name. It ends where the name would end, so nothing moves when it arrives. Up from the buttons selects the description. OK opens all of it, with the directors, studios, genres and tags.
 - `has_mark` says for every version which titles can be marked as watched. The server ignores that for albums and for playlists with songs.

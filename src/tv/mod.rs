@@ -15,6 +15,7 @@ mod list;
 mod menu;
 mod part;
 mod player;
+mod plugin;
 mod search;
 mod settings;
 mod sign_in;
@@ -38,7 +39,12 @@ const LEFT: f32 = 176.;
 const RIGHT: f32 = 96.;
 /// The keys that arrive closer than this come from a key that is held.
 const HELD: Duration = Duration::from_millis(200);
+/// How long a message stays, and the time for each of its letters if that is longer.
 const TOAST: Duration = Duration::from_secs(6);
+const LETTER: Duration = Duration::from_millis(80);
+/// The space for the clock, and the one for the name of a SyncPlay group before it.
+const CLOCK: f32 = 170.;
+const GROUP: f32 = 420.;
 /// Any error can be the reason, and the notice says which one it was.
 const NOT_LOADED: &str = "This could not be loaded";
 /// An OK that comes this soon after another one was meant for what was selected before.
@@ -175,6 +181,8 @@ pub(super) struct Tv {
     /// The rows of results that have all their titles.
     whole: Vec<String>,
     toast: Option<(String, Task<()>)>,
+    /// The message that was shown last. The user can read it again in the list of the account.
+    message: String,
 }
 
 impl Tv {
@@ -263,6 +271,12 @@ fn calm(mut chosen: Div, paint: &Paint) -> Div {
     }
 }
 
+/// Leaves out a color of the theme that nobody can read on the page. It is for the light card or the light list of the
+/// theme, which a TV does not draw.
+fn on_page(text: &mut TextStyleRefinement, paint: &Paint) {
+    text.color = text.color.filter(|color| (color.l - paint.paper.l).abs() > 0.3);
+}
+
 /// Some themes mark a title with a line at its left side. The text keeps away from it.
 fn marked(mut title: Div) -> Div {
     let has_line = title.style().border_widths.left.is_some();
@@ -313,8 +327,9 @@ impl Desktop {
     pub(super) fn tv_start_page(&mut self, was_open: bool) {
         let form = self.tv_form();
         if form == Some(Form::SignIn) {
-            // The next account must not get what was typed for this one.
+            // The next account must not get what was typed for this one, and not read its messages.
             self.tv.fields.clear();
+            self.tv.message.clear();
         } else {
             self.tv.sign_in = Default::default();
         }
@@ -334,6 +349,12 @@ impl Desktop {
             _ => self.tv.chips.scroll_to_item(self.tv.place.chip.unwrap_or(0)),
         }
         self.tv_fit_rows();
+    }
+
+    /// Where the name of a page has to end, from the right side.
+    fn tv_head_end(&self) -> f32 {
+        let group = if self.group.is_some() { GROUP } else { 0. };
+        RIGHT + CLOCK + 64. + group
     }
 
     /// Where the page starts. The page of a title has no icons at the side.
@@ -703,6 +724,7 @@ impl Desktop {
                 clock.into_any_element()
             },
         ];
+        parts.extend(self.group.as_ref().map(|group| self.tv_group_sign(&group.name, cx)));
         let is_title = self.tv_form() == Some(Form::Title);
         if self.tv.menu.is_none() && !is_title {
             let (_, height) = self.tv_size(window);
@@ -762,18 +784,45 @@ impl Desktop {
             self.tv.toast = None;
         } else {
             if self.tv.toast.as_ref().is_none_or(|(text, _)| *text != self.notice) {
+                let time = TOAST.max(LETTER * self.notice.chars().count().min(300) as u32);
                 let task = cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(TOAST).await;
+                    cx.background_executor().timer(time).await;
                     let _ = this.update(cx, |app, cx| {
                         app.notice.clear();
                         cx.notify();
                     });
                 });
                 self.tv.toast = Some((self.notice.clone(), task));
+                self.tv.message = self.notice.clone();
             }
             parts.push(self.tv_toast(&self.notice, 54.));
         }
         parts
+    }
+
+    /// Says on every page that others in the group can pause and seek here.
+    fn tv_group_sign(&self, name: &str, cx: &mut Context<Self>) -> AnyElement {
+        let paint = &self.tv.paint;
+        let sign = div()
+            .max_w(u(GROUP))
+            .h(u(52.))
+            .px(u(20.))
+            .rounded(u(26.))
+            .bg(paint.paper.opacity(0.6))
+            .flex()
+            .items_center()
+            .gap(u(14.))
+            .text_size(u(26.))
+            .line_height(u(36.))
+            .text_color(paint.dim(0.85))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _, _, cx| app.go(Page::SyncPlay, cx)),
+            )
+            .child(Icon::new(IconName::Users).size(u(30.)))
+            .child(div().min_w_0().truncate().child(name.to_owned()));
+        let place = div().absolute().right(u(RIGHT + CLOCK)).top(u(46.));
+        place.child(sign).into_any_element()
     }
 
     /// A message for a short time.
