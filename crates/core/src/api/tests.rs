@@ -1053,8 +1053,9 @@ fn asks_for_the_sessions_of_this_device() {
 
 #[test]
 fn only_a_step_removes_subtitle_files() {
-    let subtitles =
-        |max_bitrate, max_size| device_profile(max_bitrate, max_size, &BTreeSet::new())["SubtitleProfiles"].clone();
-    assert_eq!(subtitles(Some(10_000_000), None), subtitles(None, None));
-    assert_ne!(subtitles(Some(10_000_000), Some((1280, 720))), subtitles(None, None));
+    let subtitles = |max_bitrate, is_converted| {
+        device_profile(max_bitrate, is_converted, &BTreeSet::new())["SubtitleProfiles"].clone()
+    };
+    assert_eq!(subtitles(Some(10_000_000), false), subtitles(None, false));
+    assert_ne!(subtitles(Some(10_000_000), true), subtitles(None, false));
 }
