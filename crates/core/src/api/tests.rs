@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, UdpSocket};
 use std::sync::Mutex;
 use std::thread;
@@ -126,6 +126,50 @@ fn filters_and_playlist_edits_use_library_and_entry_ids() {
     assert!(requests[2].contains("includeItemTypes=Series"));
     assert!(requests[3].starts_with("POST /stable/Playlists/list/Items/entry/Move/2 "));
     assert!(requests[4].starts_with("DELETE /stable/Playlists/list/Items?entryIds=entry "));
+}
+
+/// Whether the other end has closed the connection. macOS and Windows can report that as a reset.
+pub(crate) fn has_ended(mut stream: impl Read) -> bool {
+    match stream.read(&mut [0; 16]) {
+        Ok(length) => length == 0,
+        Err(e) => matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted),
+    }
+}
+
+#[test]
+fn closing_a_client_ends_only_its_own_requests() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = signed_in(&format!("http://{}", listener.local_addr().unwrap()));
+    let ahead = client.apart();
+    assert_eq!(ahead.session(), client.session());
+    let ask = |client: &Client| {
+        let (client, url) = (client.clone(), format!("{}picture", client.base_url()));
+        thread::spawn(move || client.fetch(&url))
+    };
+    // Without a length only the end of the connection tells where the picture ends.
+    let answer = || {
+        let mut stream = listener.accept().unwrap().0;
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+        let head = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhalf";
+        stream.write_all(head).unwrap();
+        stream
+    };
+    let kept = ask(&client);
+    let mut kept_stream = answer();
+    let closed = ask(&ahead);
+    let mut closed_stream = answer();
+
+    ahead.close();
+    assert!(has_ended(&mut closed_stream));
+    drop(closed_stream);
+    assert!(closed.join().unwrap().is_err());
+    assert!(ahead.is_closed() && !client.is_closed());
+    assert!(ask(&ahead).join().unwrap().is_err());
+
+    kept_stream.write_all(b" and half").unwrap();
+    drop(kept_stream);
+    assert_eq!(kept.join().unwrap().unwrap(), b"half and half");
 }
 
 #[test]

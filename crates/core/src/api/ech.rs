@@ -918,6 +918,58 @@ MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgG5jYayp7RC11tuG1
     }
 
     #[test]
+    fn a_shutdown_closes_the_connection_that_hides_the_name() {
+        let server = ServerConfig::builder_with_provider(CRYPTO.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(CERTIFICATE.as_bytes()).unwrap()],
+                PrivateKeyDer::from_pem_slice(PRIVATE_KEY.as_bytes()).unwrap(),
+            )
+            .unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // rustls has no server with ECH, so the connection of this key does without.
+        let config = ClientConfig::builder_with_provider(CRYPTO.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(verifier())
+            .with_no_client_auth();
+        let key = Key {
+            list: Vec::new(),
+            config: Arc::new(config),
+        };
+        let entry = Entry {
+            key: Some(key),
+            until: Some(Instant::now() + Duration::from_secs(60)),
+            refused: false,
+        };
+        let known = Known::new(Mutex::new(entry));
+        KNOWN
+            .lock()
+            .unwrap()
+            .insert(("server.example.com".to_owned(), port), known);
+        let config = Agent::config_builder().proxy(None).tls_config(tls_config()).build();
+        let agent = Agent::with_parts(config, EchConnector::default(), Loopback(port));
+        let asking = {
+            let agent = agent.clone();
+            thread::spawn(move || agent.get(format!("https://server.example.com:{port}/")).call())
+        };
+        let stream = listener.accept().unwrap().0;
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut stream = StreamOwned::new(ServerConnection::new(Arc::new(server)).unwrap(), stream);
+        assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+
+        agent.shutdown();
+        let has_ended = crate::api::tests::has_ended(&mut stream.sock);
+        drop(stream);
+        assert!(has_ended);
+        assert!(asking.join().unwrap().is_err());
+    }
+
+    #[test]
     fn plain_http_is_not_tried_for_a_server_with_ech() {
         for (refused, key) in [(false, false), (true, false), (false, true)] {
             let (base, log) = crate::api::tests::fake_server(|_, _| {

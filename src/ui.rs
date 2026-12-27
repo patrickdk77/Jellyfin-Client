@@ -12,7 +12,7 @@ use jfc_core::store::{EpisodeArtwork, OriginalTitle, Placement};
 
 use gpui_kit::assets::IconName;
 
-/// How far outside the window cards are built and their pictures loaded, in rems.
+/// How far outside the window cards are built, in rems.
 const NEARBY: f32 = 19.;
 const SHORTCUTS: &[(&str, IconName, Placement)] = &[
     ("Home", IconName::House, Placement::Text),
@@ -120,12 +120,19 @@ fn brand(window: &mut Window, cx: &mut App, name: &str) -> Div {
 }
 
 /// Builds its content only for the visible part of the window and what is close to it, because a page can have
-/// hundreds of cards. The content learns whether it is visible.
-fn near(build: impl FnOnce(bool, &mut App) -> AnyElement + 'static) -> impl IntoElement {
+/// hundreds of cards. The content learns whether it is visible. For a card of the next screen only `ask` runs.
+fn near(
+    build: impl FnOnce(bool, &mut App) -> AnyElement + 'static,
+    ask: impl FnOnce(f32, &mut App) + 'static,
+) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
             let view = Bounds::new(Point::default(), window.viewport_size());
-            if !view.dilate(window.rem_size() * NEARBY).intersects(&bounds) {
+            let close = window.rem_size() * NEARBY;
+            if !view.dilate(close).intersects(&bounds) {
+                if let Some(distance) = distance(bounds, view.size, close) {
+                    ask(distance, cx);
+                }
                 return None;
             }
             let is_visible = view.intersects(&bounds) && window.content_mask().bounds.intersects(&bounds);
@@ -140,6 +147,17 @@ fn near(build: impl FnOnce(bool, &mut App) -> AnyElement + 'static) -> impl Into
         },
     )
     .size_full()
+}
+
+/// How many screens away something is, if it is on the next one, further down or to the right, or no more than `close`
+/// away.
+fn distance(bounds: Bounds<Pixels>, view: Size<Pixels>, close: Pixels) -> Option<f32> {
+    let next = Bounds::new(Point::default(), view.map(|side| side * 2.));
+    let view = Bounds::new(Point::default(), view);
+    (next.intersects(&bounds) || view.dilate(close).intersects(&bounds)).then(|| {
+        let (from, to) = (bounds.origin - view.bottom_right(), view.origin - bounds.bottom_right());
+        from.x.max(to.x).max(px(0.)) / view.size.width + from.y.max(to.y).max(px(0.)) / view.size.height
+    })
 }
 
 impl Desktop {
@@ -349,8 +367,11 @@ impl Desktop {
                             let viewport = Bounds::new(Point::default(), window.viewport_size());
                             if viewport.intersects(&bounds) && window.content_mask().bounds.intersects(&bounds) {
                                 requests.borrow_mut().visible.push(url);
-                            } else if viewport.dilate(window.rem_size() * NEARBY).intersects(&bounds) {
-                                requests.borrow_mut().nearby.push(url);
+                            } else if let Some(distance) = distance(bounds, viewport.size, window.rem_size() * NEARBY) {
+                                let url: Arc<str> = url.into();
+                                let mut requests = requests.borrow_mut();
+                                requests.built.insert(url.clone());
+                                requests.nearby.push((distance, url));
                             }
                         },
                         |_, _, _, _| {},
@@ -429,6 +450,52 @@ impl Desktop {
         .detach();
     }
 
+    /// The address of the picture on a card.
+    pub(super) fn picture_url(&self, item: &Item, wide: bool) -> Option<String> {
+        let client = self.client.as_ref()?;
+        let preference = self.store.get().ui.episode_artwork;
+        [preference, EpisodeArtwork::Still]
+            .into_iter()
+            .filter_map(|mode| browse::artwork(client, item, wide, mode))
+            .filter(|_| item.kind != "Season" || item.image_tags.contains_key("Primary"))
+            .chain(
+                (item.kind == "Season")
+                    .then(|| {
+                        let id = item.series_id.as_deref().or(item.parent_id.as_deref())?;
+                        client
+                            .image_url(
+                                id,
+                                ImageKind::Primary,
+                                &ImageOptions {
+                                    max_width: Some(360),
+                                    tag: item.series_primary_image_tag.clone(),
+                                    format: Some("Jpg".into()),
+                                    quality: Some(88),
+                                    ..Default::default()
+                                },
+                            )
+                            .ok()
+                    })
+                    .flatten(),
+            )
+            .find(|url| !matches!(self.images.get(url), Some(None)))
+    }
+
+    /// Asks for the picture of a card that is not built yet.
+    fn ask_for(&self, card: (usize, usize), wide: bool, distance: f32) {
+        let mut requests = self.requests.borrow_mut();
+        if requests.done.contains(&card) {
+            return;
+        }
+        let item = self.content.rows.get(card.0).and_then(|(_, items)| items.get(card.1));
+        let url = item.and_then(|item| self.picture_url(item, wide));
+        if let Some(url) = url.filter(|url| !self.images.contains_key(url)) {
+            requests.nearby.push((distance, url.into()));
+        } else {
+            requests.done.insert(card);
+        }
+    }
+
     fn picture(&mut self, item: &Item, wide: bool, card: Option<(usize, usize, &mut Context<Self>)>) -> Div {
         let mut frame = div()
             .relative()
@@ -438,34 +505,7 @@ impl Desktop {
             .rounded_md()
             .when(self.styles.elegant, |d| d.rounded_xl());
 
-        let preference = self.store.get().ui.episode_artwork;
-        if let Some(client) = &self.client
-            && let Some(url) = [preference, EpisodeArtwork::Still]
-                .into_iter()
-                .filter_map(|mode| browse::artwork(client, item, wide, mode))
-                .filter(|_| item.kind != "Season" || item.image_tags.contains_key("Primary"))
-                .chain(
-                    (item.kind == "Season")
-                        .then(|| {
-                            let id = item.series_id.as_deref().or(item.parent_id.as_deref())?;
-                            client
-                                .image_url(
-                                    id,
-                                    ImageKind::Primary,
-                                    &ImageOptions {
-                                        max_width: Some(360),
-                                        tag: item.series_primary_image_tag.clone(),
-                                        format: Some("Jpg".into()),
-                                        quality: Some(88),
-                                        ..Default::default()
-                                    },
-                                )
-                                .ok()
-                        })
-                        .flatten(),
-                )
-                .find(|url| !matches!(self.images.get(url), Some(None)))
-        {
+        if let Some(url) = self.picture_url(item, wide) {
             frame = self.image_frame(frame, url, false);
         }
         let eligible = item.kind != "Program"
@@ -1861,12 +1901,7 @@ impl Desktop {
                     enabled,
                     |b| {
                         b.on_click(cx.listener(move |app, _, _, cx| {
-                            app.offset = if label == "Next" {
-                                app.offset + browse::PAGE_SIZE
-                            } else {
-                                app.offset.saturating_sub(browse::PAGE_SIZE)
-                            };
-                            app.reload(cx);
+                            app.turn(label == "Next", cx);
                         }))
                     },
                     |b| b.opacity(0.4),
@@ -2090,6 +2125,27 @@ impl Desktop {
             } else {
                 width
             };
+            let is_square = |item: &Item| {
+                matches!(
+                    item.kind.as_str(),
+                    "Audio" | "MusicAlbum" | "MusicArtist" | "Genre" | "MusicGenre" | "Photo" | "PhotoAlbum"
+                )
+            };
+            let image_height = |item: &Item, width: f32| {
+                width
+                    * scale
+                    * if wide {
+                        0.5625
+                    } else if is_square(item) {
+                        1.
+                    } else {
+                        1.5
+                    }
+            };
+            if let Some(first) = items.first() {
+                let lines = window.viewport_size().height / px(image_height(first, image_width));
+                self.fits = (lines.ceil() as usize * if list { 1 } else { cols as usize }, wide);
+            }
             let mut row = div().id(("row", index)).flex().gap(rems(0.875)).py_2().when_else(
                 shelf,
                 |d| {
@@ -2164,19 +2220,20 @@ impl Desktop {
                         })
                         .into_any_element()
                 };
-                let square = matches!(
-                    item.kind.as_str(),
-                    "Audio" | "MusicAlbum" | "MusicArtist" | "Genre" | "MusicGenre" | "Photo" | "PhotoAlbum"
+                let image_width = if is_square(item) && list { 72. } else { image_width };
+                let (app, asker) = (cx.weak_entity(), cx.weak_entity());
+                let picture = near(
+                    move |is_visible, cx| {
+                        let picture = app.update(cx, |app, cx| {
+                            let item = app.content.rows.get(index)?.1.get(n)?.clone();
+                            Some(app.picture(&item, wide, is_visible.then_some((index, n, cx))))
+                        });
+                        picture.ok().flatten().unwrap_or_else(div).into_any_element()
+                    },
+                    move |distance, cx| {
+                        let _ = asker.update(cx, |app, _| app.ask_for((index, n), wide, distance));
+                    },
                 );
-                let image_width = if square && list { 72. } else { image_width };
-                let app = cx.weak_entity();
-                let picture = near(move |is_visible, cx| {
-                    let picture = app.update(cx, |app, cx| {
-                        let item = app.content.rows.get(index)?.1.get(n)?.clone();
-                        Some(app.picture(&item, wide, is_visible.then_some((index, n, cx))))
-                    });
-                    picture.ok().flatten().unwrap_or_else(div).into_any_element()
-                });
                 let path = if wide {
                     "card overflowBackdropCard"
                 } else {
@@ -2218,15 +2275,7 @@ impl Desktop {
                         div()
                             .flex_shrink_0()
                             .w(px(image_width * scale))
-                            .h(px(image_width
-                                * scale
-                                * if wide {
-                                    0.5625
-                                } else if square {
-                                    1.
-                                } else {
-                                    1.5
-                                }))
+                            .h(px(image_height(item, image_width)))
                             .child(picture),
                     )
                     .child(
@@ -2304,12 +2353,7 @@ impl Desktop {
             for (label, next) in [("Previous", false), ("Next", true)] {
                 if if next { self.content.more } else { self.offset > 0 } {
                     pager = pager.child(button(label, label).on_click(cx.listener(move |app, _, _, cx| {
-                        app.offset = if next {
-                            app.offset + 60
-                        } else {
-                            app.offset.saturating_sub(60)
-                        };
-                        app.reload(cx);
+                        app.turn(next, cx);
                     })));
                 }
             }
@@ -2330,6 +2374,15 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.styles.frame(window, cx);
+        if self.is_covered() {
+            self.stop_loading();
+        }
+        {
+            let mut requests = self.requests.borrow_mut();
+            requests.visible.clear();
+            requests.nearby.clear();
+            requests.built.clear();
+        }
         let mut root = div()
             .relative()
             .size_full()
@@ -3380,37 +3433,10 @@ impl Render for Desktop {
                 let is_title = matches!(self.page, Page::Details(_));
                 page = page.pl(rems(tv::INSIDE)).when(!is_title, |d| d.pt(rems(tv::ABOVE)));
             }
-            if let Some(client) = self.client.clone() {
-                let requests = self.requests.clone();
-                let art = self.art.clone();
-                let dir = self.cache_dir.clone();
-                let epoch = self.generation.load(std::sync::atomic::Ordering::Relaxed);
-                page = page.on_children_prepainted(move |_, _, _| {
-                    let mut batch = requests.borrow_mut();
-                    let Requests {
-                        visible,
-                        nearby,
-                        pending,
-                    } = &mut *batch;
-                    for url in visible.drain(..).chain(nearby.drain(..)) {
-                        if pending.contains(&url) {
-                            continue;
-                        }
-                        if art
-                            .try_send(Artwork {
-                                client: client.clone(),
-                                url: url.clone(),
-                                dir: dir.clone(),
-                                epoch,
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                        pending.insert(url);
-                    }
-                });
-            }
+            let app = cx.weak_entity();
+            page = page.on_children_prepainted(move |_, _, cx| {
+                let _ = app.update(cx, |app, cx| app.load_ahead(cx));
+            });
             if is_framed {
                 page = page.relative().children(self.tv_frame(window, cx));
             }
@@ -3432,7 +3458,25 @@ impl Render for Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{AssetSource, ClientAssets, Placement, SHORTCUTS, placement};
+    use super::{AssetSource, Bounds, ClientAssets, Placement, SHORTCUTS, distance, placement, point, px, size};
+
+    #[test]
+    fn the_next_screen_is_below_and_to_the_right() {
+        let place = |x: f32, y: f32| {
+            let card = Bounds::new(point(px(x), px(y)), size(px(100.), px(100.)));
+            distance(card, size(px(1000.), px(500.)), px(80.))
+        };
+        assert_eq!(place(0., 450.), Some(0.));
+        assert_eq!(place(0., 600.), Some(0.2));
+        assert_eq!(place(0., 950.), Some(0.9));
+        assert_eq!(place(0., 1001.), None);
+        assert_eq!(place(1900., 0.), Some(0.9));
+        assert_eq!(place(2001., 0.), None);
+        assert_eq!(place(1200., 700.), Some(0.2 + 0.4));
+        assert_eq!(place(0., -150.), Some(0.1));
+        assert_eq!(place(0., -190.), None);
+        assert_eq!(place(-190., 0.), None);
+    }
 
     #[test]
     fn required_tabs_stay_accessible() {

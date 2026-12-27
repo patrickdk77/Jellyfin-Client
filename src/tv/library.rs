@@ -2,6 +2,7 @@ use super::{
     card::{Cards, Row, Seat, Shape},
     *,
 };
+use std::collections::HashSet;
 
 const TOP: f32 = 236.;
 pub(super) const TAB: &str =
@@ -12,7 +13,7 @@ const HIGH_TOP: f32 = 150.;
 /// Room for the ring around the cards at the left and upper side.
 const RING: f32 = 16.;
 const LETTERS: &str = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-/// How many titles stay in memory, and how far before the end of them the next ones are loaded.
+/// How many titles stay in memory, and how far the selection can go beyond them before others replace them.
 const KEPT: usize = 600;
 const AHEAD: usize = 60;
 
@@ -106,6 +107,74 @@ fn trim(items: &mut Vec<Item>, start: &mut usize, at: usize) {
     *start += from;
 }
 
+/// Where the part of a list starts that comes next around the selection. `ahead` is how far the list has to go on
+/// below it.
+fn next_start(here: Range<usize>, total: usize, at: usize, size: usize, ahead: usize) -> Option<usize> {
+    if at + AHEAD < here.start || at >= here.end + AHEAD {
+        Some(at.saturating_sub(size / 2))
+    } else if at + ahead >= here.end && here.end < total {
+        Some(here.end)
+    } else if at < here.start + AHEAD && here.start > 0 {
+        Some(here.start.saturating_sub(size))
+    } else {
+        None
+    }
+}
+
+/// The titles of a long list that are here, and the selected place.
+struct Titles {
+    items: Vec<Item>,
+    start: usize,
+    total: usize,
+    at: usize,
+}
+
+impl Titles {
+    /// Adds a part. The titles that are here stay where they are, also when the server has others by now.
+    fn add(&mut self, mut part: Vec<Item>, part_start: usize, total: usize) {
+        let end = self.start + self.items.len();
+        let is_here = (self.start..end).contains(&self.at);
+        if !self.items.is_empty() && part_start <= end && part_start + part.len() >= self.start {
+            let is_before = part_start < self.start;
+            if is_before {
+                part.truncate(self.start - part_start);
+            } else {
+                part.drain(..part.len().min(end - part_start));
+            }
+            let known: HashSet<_> = self.items.iter().map(|item| &item.id).collect();
+            part.retain(|item| !known.contains(&item.id));
+            match (is_before, part.is_empty()) {
+                (true, true) if self.at >= self.start => return,
+                // The server has nothing for the selected card.
+                (true, true) => self.start = part_start,
+                (true, false) => {
+                    self.start -= part.len();
+                    part.append(&mut self.items);
+                    (self.items, self.total) = (part, total);
+                }
+                // The server can count more titles than it has.
+                (false, true) => self.total = end,
+                (false, false) => {
+                    self.items.append(&mut part);
+                    self.total = total;
+                }
+            }
+        } else if is_here {
+            return;
+        } else if part.is_empty() && part_start > 0 {
+            // The list has got shorter, and the titles for its new end come next.
+            self.total = total.min(part_start);
+            self.at = self.at.min(self.total.saturating_sub(1));
+            return;
+        } else {
+            (self.items, self.start, self.total) = (part, part_start, total);
+        }
+        trim(&mut self.items, &mut self.start, self.at);
+        self.total = self.total.max(self.start + self.items.len());
+        self.at = self.at.min(self.total.saturating_sub(1));
+    }
+}
+
 impl Desktop {
     pub(super) fn tv_chips(&self) -> Vec<Chip> {
         let Page::Library(_, _, options) = &self.page else {
@@ -123,9 +192,14 @@ impl Desktop {
         chips
     }
 
-    fn tv_total(&self) -> usize {
+    /// The places of the titles in a grid that are here.
+    fn tv_here(&self) -> Range<usize> {
         let len = self.content.rows.first().map_or(0, |(_, items)| items.len());
-        self.content.total.max(self.offset + len)
+        self.offset..self.offset + len
+    }
+
+    fn tv_total(&self) -> usize {
+        self.content.total.max(self.tv_here().end)
     }
 
     fn tv_grid(&self, window: &Window) -> Grid {
@@ -377,14 +451,18 @@ impl Desktop {
                 before
             })
         });
+        self.stop_loading();
+        self.tv.ahead.clear();
         self.tv.part = Some(cx.spawn(async move |this, cx| {
             let at = task.await;
             let _ = this.update(cx, |app, cx| {
                 app.tv.part = None;
+                app.tv.near = 0..0;
                 match at {
                     Ok(at) => {
                         // The user can have left the letters meanwhile.
                         if app.tv.place.spot == Spot::Letters {
+                            app.stop_loading();
                             app.tv.place.at = at.min(app.tv_total().saturating_sub(1));
                             app.tv.place.spot = Spot::Cards;
                         }
@@ -402,7 +480,7 @@ impl Desktop {
         // The other lists always come as a whole.
         let has_parts = matches!(self.page, Page::Library(..) | Page::Favorites);
         let is_shown = self.tv_form()? == Form::Grid && has_parts && !self.content.rows.is_empty();
-        let part = self.tv.place.at.saturating_sub(browse::PAGE_SIZE / 2).max(self.offset);
+        let part = self.tv.place.at.saturating_sub(self.part_size() / 2).max(self.offset);
         // Without its titles a page starts at the top, where the selection is.
         Some(if is_shown { part } else { 0 })
     }
@@ -411,12 +489,7 @@ impl Desktop {
     pub(crate) fn tv_take(&mut self, mut content: Content, start: usize, is_complete: bool) -> Content {
         self.tv.is_complete |= is_complete;
         self.tv.near = 0..0;
-        if let Some((id, marks)) = &self.tv.marked {
-            let items = content.rows.iter_mut().flat_map(|(_, items)| items);
-            for item in content.item.iter_mut().chain(items).filter(|item| item.id == *id) {
-                item.user_data = marks.clone();
-            }
-        }
+        self.tv_keep_marks(&mut content);
         if self.content.item.is_none() && is_tv() {
             // From here on the form of the page is certain.
             self.tv.known = content.item.clone().or(self.tv.known.take());
@@ -443,6 +516,8 @@ impl Desktop {
             }
             Some(Form::Grid) => {}
         }
+        // The titles of the last part can leave the list now.
+        self.forget_part(true);
         let selected = self.tv_item(self.tv.place.at).map(|item| item.id.clone());
         let is_same = self.tv_total() == content.total.max(start) && self.tv_has_same(&content, start);
         let old = self.content.rows.first_mut().map(|(_, items)| std::mem::take(items));
@@ -462,6 +537,16 @@ impl Desktop {
         content
     }
 
+    /// The answer that was on its way when the user marked a title has its old marks.
+    fn tv_keep_marks(&self, content: &mut Content) {
+        if let Some((id, marks)) = &self.tv.marked {
+            let items = content.rows.iter_mut().flat_map(|(_, items)| items);
+            for item in content.item.iter_mut().chain(items).filter(|item| item.id == *id) {
+                item.user_data = marks.clone();
+            }
+        }
+    }
+
     /// Whether the titles are still in the same order.
     fn tv_has_same(&self, content: &Content, start: usize) -> bool {
         let items = content.rows.iter().take(1).flat_map(|(_, items)| items).enumerate();
@@ -471,50 +556,48 @@ impl Desktop {
 
     /// Loads the titles around the selection that are not here.
     fn tv_fill(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone().filter(|_| self.tv.part.is_none()) else {
+        if self.tv_lacks_titles() {
+            self.forget_part(self.tv_item(self.tv.place.at).is_none());
+        }
+        self.load_part(cx);
+    }
+
+    /// Whether titles are missing on the screen or close to it.
+    pub(crate) fn tv_lacks_titles(&self) -> bool {
+        let (here, at) = (self.tv_here(), self.tv.place.at);
+        // `near` has two screens.
+        let close = AHEAD.max(self.tv.near.len() / 2);
+        (at + close >= here.end && here.end < self.tv_total()) || (at < here.start + close && here.start > 0)
+    }
+
+    /// Where the part starts that comes next around the selection.
+    pub(crate) fn tv_next_start(&self) -> Option<usize> {
+        if self.tv_form() != Some(Form::Grid) {
+            return None;
+        }
+        let (at, size) = (self.tv.place.at, self.part_size());
+        // A small interface has more titles on a screen.
+        let ahead = size.max(self.tv.near.end.saturating_sub(at));
+        next_start(self.tv_here(), self.tv_total(), at, size, ahead)
+    }
+
+    /// Adds a part to the titles that are here.
+    pub(crate) fn tv_join(&mut self, mut part: Content, start: usize) {
+        self.tv_keep_marks(&mut part);
+        self.tv.near = 0..0;
+        let Some((_, items)) = self.content.rows.first_mut() else {
             return;
         };
-        let len = self.content.rows.first().map_or(0, |(_, items)| items.len());
-        let (from, to) = (self.offset, self.offset + len);
-        let at = self.tv.place.at;
-        let size = if matches!(self.page, Page::Library(..)) {
-            browse::PAGE_SIZE
-        } else {
-            browse::SHORT_PAGE
+        let mut titles = Titles {
+            items: std::mem::take(items),
+            start: self.offset,
+            total: self.content.total,
+            at: self.tv.place.at,
         };
-        let start = if at + AHEAD < from || at >= to + AHEAD {
-            at.saturating_sub(size / 2)
-        } else if at + AHEAD >= to && to < self.tv_total() {
-            to
-        } else if at < from + AHEAD && from > 0 {
-            from.saturating_sub(size)
-        } else {
-            return;
-        };
-        let (page, settings) = (self.page.clone(), self.store.get());
-        let task = cx.background_spawn(async move { page.load(&client, start, &settings.ui, |_| true) });
-        self.tv.part = Some(cx.spawn(async move |this, cx| {
-            let part = task.await;
-            let _ = this.update(cx, |app, cx| {
-                app.tv.part = None;
-                match part {
-                    // The server can count more titles than it has.
-                    Ok(part) if part.rows.iter().all(|(_, items)| items.is_empty()) => {
-                        let total = start.max(to);
-                        app.content.total = total;
-                        app.tv.place.at = app.tv.place.at.min(total.saturating_sub(1));
-                        app.tv_fill(cx);
-                    }
-                    Ok(part) => {
-                        let is_complete = app.tv.is_complete;
-                        app.content = app.tv_take(part, start, is_complete);
-                        app.tv_fill(cx);
-                    }
-                    Err(e) => app.notice = e.to_string(),
-                }
-                cx.notify();
-            });
-        }));
+        let part_items = part.rows.into_iter().next().map(|(_, items)| items);
+        titles.add(part_items.unwrap_or_default(), start, part.total);
+        (*items, self.offset) = (titles.items, titles.start);
+        (self.content.total, self.tv.place.at) = (titles.total, titles.at);
     }
 
     pub(super) fn tv_library(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -694,23 +777,29 @@ impl Desktop {
         line.child(self.tv_cards(cards, window, cx))
     }
 
-    /// Asks for the pictures of the next two rows, decodes them before they are on the screen, and drops the decoded
-    /// ones that are far away.
+    /// Loads the pictures and titles of the next screen, decodes the pictures of the next two rows, and drops the
+    /// decoded ones that are far away.
     fn tv_look_ahead(&mut self, grid: &Grid, window: &mut Window, cx: &mut Context<Self>) {
         let row = self.tv_first_row(grid);
-        let near = row.saturating_sub(1) * grid.columns..(row + grid.rows + 2) * grid.columns;
+        let near = row.saturating_sub(1) * grid.columns..(row + 2 * (grid.rows + 1)) * grid.columns;
         if self.tv.near == near {
             return;
         }
-        let next = (row + grid.rows) * grid.columns..near.end;
+        let next = (row + grid.rows) * grid.columns;
+        let end = next + 2 * grid.columns;
         let urls = |titles: Range<usize>| {
             let items = titles.filter_map(|at| self.tv_item(at));
             items
                 .filter_map(|item| self.tv_art(item, &grid.cards, window))
                 .collect::<Vec<_>>()
         };
-        let (next, shown) = (urls(next), urls(near.clone()));
-        self.tv_prepare(&next, window, cx);
+        let shown = urls(near.start..end);
+        let ahead = (next..near.end).filter_map(|at| {
+            let screens = (at / grid.columns - row) as f32 / (grid.rows + 1) as f32;
+            Some((screens, self.tv_art(self.tv_item(at)?, &grid.cards, window)?))
+        });
+        let ahead: Vec<_> = ahead.collect();
+        self.tv_prepare(&urls(next..end), window, cx);
         let image = |url: &Arc<str>| self.images.get(&**url).cloned().flatten();
         let kept: Vec<_> = shown.iter().filter_map(image).map(|image| image.id()).collect();
         for image in self.tv.decoded.iter().filter_map(image) {
@@ -721,43 +810,20 @@ impl Desktop {
         }
         if self.images.len() > KEPT {
             let avatar = self.avatar.as_ref();
-            self.images
-                .retain(|url, _| shown.iter().any(|shown| **shown == **url) || Some(url) == avatar);
+            self.images.retain(|url, _| {
+                let mut near = shown.iter().chain(ahead.iter().map(|(_, url)| url));
+                near.any(|near| **near == **url) || Some(url) == avatar
+            });
         }
-        (self.tv.near, self.tv.decoded) = (near, shown);
+        (self.tv.near, self.tv.decoded, self.tv.ahead) = (near, shown, ahead);
     }
 
-    /// Loads and decodes pictures that are not on the screen yet.
+    /// Decodes pictures that are not on the screen yet.
     pub(super) fn tv_prepare(&self, urls: &[Arc<str>], window: &mut Window, cx: &mut Context<Self>) {
         for url in urls {
-            match self.images.get(&**url) {
-                Some(Some(image)) => {
-                    image.clone().get_render_image(window, cx);
-                }
-                Some(None) => {}
-                None => self.requests.borrow_mut().nearby.push(url.to_string()),
+            if let Some(Some(image)) = self.images.get(&**url) {
+                image.clone().get_render_image(window, cx);
             }
-        }
-    }
-
-    /// Asks for the pictures of the next rows that did not fit into the queue before.
-    pub(crate) fn tv_ask_ahead(&self) {
-        let Some(client) = &self.client else { return };
-        let mut requests = self.requests.borrow_mut();
-        for url in &self.tv.decoded {
-            if self.images.contains_key(&**url) || requests.pending.contains(&**url) {
-                continue;
-            }
-            let artwork = Artwork {
-                client: client.clone(),
-                url: url.to_string(),
-                dir: self.cache_dir.clone(),
-                epoch: self.generation.load(std::sync::atomic::Ordering::Relaxed),
-            };
-            if self.art.try_send(artwork).is_err() {
-                return;
-            }
-            requests.pending.insert(url.to_string());
         }
     }
 
@@ -906,10 +972,10 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, KEPT, Step, join, letter_of, step, trim};
+    use super::{Item, KEPT, Range, Step, Titles, join, letter_of, next_start, step, trim};
     use serde_json::json;
 
-    fn items(range: std::ops::Range<usize>) -> Vec<Item> {
+    fn items(range: impl Iterator<Item = usize>) -> Vec<Item> {
         range
             .map(|n| serde_json::from_value(json!({"Id": n.to_string()})).unwrap())
             .collect()
@@ -964,6 +1030,115 @@ mod tests {
         assert_eq!((ids(&list), start), ((300..500).collect(), 300));
         let (list, start) = join(list, start, items(250..350), 250);
         assert_eq!((ids(&list), start), ((250..500).collect(), 250));
+    }
+
+    fn titles(range: Range<usize>, total: usize, at: usize) -> Titles {
+        Titles {
+            start: range.start,
+            items: items(range),
+            total,
+            at,
+        }
+    }
+
+    /// Loads the parts around the selection until nothing is missing, and returns where they started.
+    fn load_ahead(list: &mut Titles, server: &[usize], total: usize) -> Vec<usize> {
+        let mut asked = Vec::new();
+        loop {
+            let here = list.start..list.start + list.items.len();
+            let start = next_start(here, list.total, list.at, 100, 100);
+            let Some(start) = start.filter(|start| asked.last() != Some(start)) else {
+                return asked;
+            };
+            asked.push(start);
+            assert!(asked.len() < 20, "{asked:?}");
+            let part = items(server.iter().copied().skip(start).take(100));
+            list.add(part, start, total);
+        }
+    }
+
+    #[test]
+    fn a_part_joins_a_list_that_has_changed_on_the_server() {
+        // One title more, which is before the ones that are here, so the last of them comes again.
+        let mut list = titles(0..100, 250, 0);
+        let server: Vec<_> = [900].into_iter().chain(0..250).collect();
+        assert_eq!(load_ahead(&mut list, &server, 251), [100]);
+        assert_eq!((ids(&list.items), list.start), ((0..199).collect(), 0));
+        assert_eq!((list.total, list.at), (251, 0));
+        // One title less, and the end of the list.
+        let server: Vec<_> = (1..250).collect();
+        list.at = 150;
+        assert_eq!(load_ahead(&mut list, &server, 249), [199]);
+        assert_eq!((list.items.len(), list.total, list.at), (249, 249, 150));
+        assert_eq!((ids(&list.items)[198], ids(&list.items)[199]), (198, 200));
+
+        // The same for a part before the list. It ends where the list starts.
+        let mut list = titles(200..300, 300, 210);
+        list.add(items(99..199), 100, 301);
+        assert_eq!((list.start, list.items.len(), list.total), (100, 200, 301));
+        assert_eq!((ids(&list.items)[110], list.at), (210, 210));
+        list.add(items(99..199), 0, 301);
+        assert_eq!((list.start, list.items.len()), (100, 200));
+        let mut list = titles(200..300, 300, 210);
+        list.add(items(101..201), 100, 299);
+        assert_eq!((list.start, list.items.len(), list.total), (101, 199, 300));
+        assert_eq!((ids(&list.items)[109], list.at), (210, 210));
+
+        // A part that reaches over the list keeps its order.
+        let mut list = titles(50..90, 90, 60);
+        let server: Vec<_> = (0..100).collect();
+        assert_eq!(load_ahead(&mut list, &server, 100), [0, 90]);
+        assert_eq!(ids(&list.items), server);
+        list.add(items((50..70).chain([900]).chain(70..149)), 50, 150);
+        assert_eq!(ids(&list.items), (0..149).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_part_that_does_not_touch_the_list_is_only_for_a_selection_outside() {
+        let mut list = titles(20..80, 200, 70);
+        list.add(items(120..180), 120, 199);
+        assert_eq!((ids(&list.items), list.start), ((20..80).collect(), 20));
+        assert_eq!((list.total, list.at), (200, 70));
+        list.at = 150;
+        list.add(items(120..180), 120, 199);
+        assert_eq!((ids(&list.items), list.start), ((120..180).collect(), 120));
+        assert_eq!((list.total, list.at), (199, 150));
+    }
+
+    #[test]
+    fn the_same_part_is_asked_for_only_once() {
+        // The server counts more titles than it sends, or sends only titles that are here already.
+        let (none, twice): (Vec<_>, Vec<_>) = ((0..100).collect(), (0..100).chain(0..100).collect());
+        for server in [none, twice] {
+            let mut list = titles(0..100, 250, 0);
+            assert_eq!(load_ahead(&mut list, &server, 250), [100]);
+            assert_eq!((ids(&list.items), list.total), ((0..100).collect(), 100));
+        }
+        let mut list = titles(100..200, 200, 130);
+        assert_eq!(load_ahead(&mut list, &(100..200).collect::<Vec<_>>(), 200), [0]);
+        assert_eq!((ids(&list.items), list.start), ((100..200).collect(), 100));
+
+        // Nothing is before the list any more. The list stays until the selection leaves it.
+        let mut list = titles(400..500, 500, 410);
+        let server: Vec<_> = (0..250).collect();
+        assert_eq!(load_ahead(&mut list, &server, 250), [300]);
+        assert_eq!(
+            (ids(&list.items), list.start, list.at),
+            ((400..500).collect(), 400, 410)
+        );
+        list.at = 390;
+        assert_eq!(load_ahead(&mut list, &server, 250), [300, 199, 99]);
+        assert_eq!((ids(&list.items), list.start), ((99..250).collect(), 99));
+        assert_eq!((list.total, list.at), (250, 249));
+
+        // The first title is gone, and the selection goes to its place.
+        let mut list = titles(50..150, 150, 60);
+        let server: Vec<_> = (1..150).collect();
+        assert_eq!(load_ahead(&mut list, &server, 149), [0]);
+        assert_eq!((list.start, ids(&list.items)[0], list.at), (1, 1, 60));
+        list.at = 0;
+        assert_eq!(load_ahead(&mut list, &server, 149), [0]);
+        assert_eq!((list.start, ids(&list.items)[0], list.at), (0, 1, 0));
     }
 
     #[test]

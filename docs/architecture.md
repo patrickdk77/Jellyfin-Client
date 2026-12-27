@@ -64,6 +64,20 @@ Server tokens, plugins and their settings stay in `settings.json` and the plugin
 - Its settings are in the Jellyfin profile.
 - On a TV the app keeps the device on, because it would go to sleep before the screensaver starts. "When the remote is not used" under Display turns that off. That setting stays on the device. Without a screensaver, and on the sign-in page, the TV may sleep.
 
+## Loading ahead
+
+The server scales a picture when somebody asks for it the first time, and that can take seconds. So the app loads what comes next while the user looks at a page. The code is in `src/ahead.rs`.
+
+- It works the same on a desktop, a phone and a TV. Only what makes a screen differs. That is the window, or rows and cards on a TV.
+- Five threads load pictures, first the ones on the screen, then the ones of the next screen with the nearest first. The next screen is further down, and further to the right in rows that scroll. One thread always stays free for the screen.
+- When the pictures on the screen are here, `load_part` loads the next part of a long list. "Next" shows it at once, with its first pictures, and asks the server again.
+- On a TV the part joins the list, before it or after it. The titles that are there keep their places, even when the list on the server has changed meanwhile. The app leaves out a title that is there already, and drops a part that does not touch the list, unless the selection has left the list. Loading the page again brings the other changes.
+- The next remote images in the image editor load the same way. "Next" shows them without another request.
+- A part ahead that fails shows no error. "Next" asks again and shows it then. On a TV that happens when the selection gets close to the missing titles.
+- All of this goes through `Desktop::loader`, a `Client` with the same session and its own connections. `stop_loading` closes them when the user opens something or leaves the page. The app shows no error then, and the picture does not count as missing. A request that is still connecting goes on until the server answers or the time limit is over.
+- While a video, a photo or a book covers the page, the app loads no pictures and no parts for it.
+- A picture that is not on the screen does not draw the page again.
+
 ## Playback never waits for JavaScript
 
 - mpv decodes on its own threads. On Windows it renders into its own window, with the gpui window transparent above it to draw the controls. On Linux, macOS and Android it renders frames that gpui draws.

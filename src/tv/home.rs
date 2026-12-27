@@ -494,24 +494,39 @@ impl Desktop {
         }
     }
 
-    /// Loads the pictures of the next row and the next cards before they are on the screen.
-    fn tv_look_ahead_rows(&mut self, shelves: &[Shelf], window: &mut Window, cx: &mut Context<Self>) {
+    /// Loads the pictures of the next screen, and decodes the ones of the next rows and cards before they are on the
+    /// screen. `height` is the space for the rows.
+    fn tv_look_ahead_rows(&mut self, shelves: &[Shelf], height: f32, window: &mut Window, cx: &mut Context<Self>) {
         const MOST: usize = 1000;
         const FAR: usize = 5;
+        /// How many rows, and how many cards that are not on the screen.
+        const CLOSE: usize = 3;
         let place = &self.tv.place;
         let near = place.row * MOST + self.tv_card(shelves, place.row).0..shelves.len() * MOST;
         if self.tv.near == near {
             return;
         }
         let (left, screen) = (self.tv_left(), self.tv.screen.0);
-        let shown = shelves.iter().enumerate().skip(place.row).take(3);
-        let urls = shown.flat_map(|(n, shelf)| {
-            let (_, first) = self.tv_card(shelves, n);
-            let items = shelf.items(&self.content).iter().skip(first);
-            let items = items.take(shelf.fitting(left, screen) + 3);
-            items.filter_map(|item| self.tv_art(item, &Cards::of(shelf.shape), window))
-        });
-        let urls: Vec<_> = urls.collect();
+        let (mut next, mut top, mut end) = (Vec::new(), 0., 0.);
+        for (away, shelf) in shelves.iter().skip(place.row).enumerate() {
+            if shelf.beside.is_none() {
+                (top, end) = (end, end + shelf.height());
+            }
+            if away >= CLOSE && top >= height + self.tv.screen.1 {
+                break;
+            }
+            let below = (top / height) as usize;
+            let (_, first) = self.tv_card(shelves, place.row + away);
+            let fitting = shelf.fitting(left, screen);
+            let items = shelf.items(&self.content).iter().skip(first).take(2 * (fitting + 1));
+            next.extend(items.enumerate().filter_map(|(at, item)| {
+                let url = self.tv_art(item, &Cards::of(shelf.shape), window)?;
+                let is_close = away < CLOSE && at < fitting + CLOSE;
+                Some((is_close, ((below + at / fitting) as f32, url)))
+            }));
+        }
+        let close = next.iter().filter(|(is_close, _)| *is_close);
+        let urls: Vec<_> = close.map(|(_, (_, url))| url.clone()).collect();
         // The decoded pictures of a long list would fill the memory. Every row comes to this distance.
         let (far, close): (Vec<_>, Vec<_>) = (shelves.iter().enumerate())
             .map(|(n, shelf)| (n.abs_diff(place.row), shelf))
@@ -534,6 +549,7 @@ impl Desktop {
         }
         self.tv_prepare(&urls, window, cx);
         (self.tv.near, self.tv.decoded) = (near, urls);
+        self.tv.ahead = next.into_iter().map(|(_, picture)| picture).collect();
     }
 
     /// The rows from the selected one on, with their first line at `top`.
@@ -541,7 +557,7 @@ impl Desktop {
         let (screen, bottom) = self.tv.screen;
         let left = self.tv_left();
         let shelves = self.tv_shelves();
-        self.tv_look_ahead_rows(&shelves, window, cx);
+        self.tv_look_ahead_rows(&shelves, bottom - top, window, cx);
         let mut y = top;
         let mut parts = Vec::new();
         let place = &self.tv.place;
