@@ -74,6 +74,16 @@ pub(super) enum Opened {
     Entries(String, String),
 }
 
+/// What stands at the left side of the page. The administration of the server has the same form as the settings.
+pub(super) struct Side {
+    pub(super) title: &'static str,
+    pub(super) groups: Vec<(&'static str, IconName)>,
+    /// The open group.
+    pub(super) at: usize,
+    /// A sentence below the groups.
+    pub(super) note: Option<&'static str>,
+}
+
 /// From the top of the screen to the first line.
 const TOP: f32 = 150.;
 /// Where the lines at the right start.
@@ -81,6 +91,9 @@ const LINES: f32 = 668.;
 /// A page that is not as wide as this shows the groups or the lines.
 const NARROW: f32 = 1500.;
 const GROUP: f32 = 76.;
+/// The width of the groups, and how many letters of the sentence below them always fit into a line.
+const SIDE: f32 = 460.;
+const NOTE_LETTERS: usize = 28;
 /// The group on a TV that has this setting of the desktop, or `None` if the setting cannot do anything there.
 fn place(section: SettingsSection, title: Option<&str>, name: &str) -> Option<Group> {
     Some(match (name, section) {
@@ -206,6 +219,7 @@ impl Desktop {
     /// The group that a page starts with, and whether the user has asked for just this one.
     fn tv_first_group(&self) -> (Group, bool) {
         match (&self.page, self.section) {
+            (Page::Admin(_), _) => (Group::Playback, false),
             (Page::Themes, _) => (Group::Themes, true),
             (Page::Plugins, _) => (Group::Plugins, true),
             (_, SettingsSection::Profile) => (Group::Profile, true),
@@ -220,6 +234,18 @@ impl Desktop {
         self.tv.place.spot = if is_named { Spot::Lines } else { Spot::Groups };
         self.tv.place.line = 0;
         self.tv.place.line_id.clear();
+    }
+
+    fn tv_side(&self) -> Side {
+        self.tv_server_side().unwrap_or_else(|| Side {
+            title: t!("Settings"),
+            groups: Group::ALL.map(Group::look).into(),
+            at: Group::ALL
+                .iter()
+                .position(|group| *group == self.tv.place.group)
+                .unwrap_or(0),
+            note: None,
+        })
     }
 
     /// Makes the fields of the open group. A field belongs to a window, and the lines are made without one.
@@ -245,6 +271,9 @@ impl Desktop {
 
     /// The lines at the right side.
     pub(super) fn tv_settings_lines(&self, cx: &App) -> Vec<Entry> {
+        if let Page::Admin(section) = self.page {
+            return self.tv_section_lines(section);
+        }
         match &self.tv.place.opened {
             Opened::Nothing => {}
             Opened::Password => return self.tv_password_lines(),
@@ -856,12 +885,12 @@ impl Desktop {
 
     pub(super) fn tv_settings_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.tv.place.spot == Spot::Groups && matches!(key, "up" | "down" | "left") {
-            let group = Group::ALL.iter().position(|group| *group == self.tv.place.group);
-            return match (key, group.unwrap_or(0)) {
+            let side = self.tv_side();
+            return match (key, side.at) {
                 ("left", _) => self.tv_open_menu(),
                 ("up", 0) => self.tv_leave(false, window, cx),
                 ("up", group) => self.tv_select_group(group - 1, cx),
-                (_, group) if group + 1 == Group::ALL.len() => self.tv_leave(true, window, cx),
+                (_, group) if group + 1 == side.groups.len() => self.tv_leave(true, window, cx),
                 (_, group) => self.tv_select_group(group + 1, cx),
             };
         }
@@ -905,6 +934,9 @@ impl Desktop {
     }
 
     fn tv_select_group(&mut self, group: usize, cx: &mut Context<Self>) {
+        if matches!(self.page, Page::Admin(_)) {
+            return self.tv_open_section(group, cx);
+        }
         let place = &mut self.tv.place;
         place.group = Group::ALL[group];
         place.opened = Opened::Nothing;
@@ -917,6 +949,7 @@ impl Desktop {
 
     pub(super) fn tv_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.tv_make_fields(window, cx);
+        self.tv_follow_subject();
         let lines = self.tv_settings_lines(cx);
         self.tv_keep_set(&lines);
         let picture = match &self.tv.place.opened {
@@ -927,7 +960,7 @@ impl Desktop {
         let end = self.tv_end(window, cx);
         let (screen, bottom) = self.tv.screen;
         let place = &self.tv.place;
-        let group = place.group;
+        let side = self.tv_side();
         let title = |text: String, left: f32, width: f32| {
             let title = div()
                 .absolute()
@@ -943,8 +976,7 @@ impl Desktop {
                 .look(title, "skinHeader > headerTop > headerLeft > <h3 pageTitle")
         };
         let name = match &place.opened {
-            Opened::Nothing => group.look().0.to_owned(),
-
+            Opened::Nothing => side.groups[side.at].0.to_owned(),
             Opened::Password => t!("Change password").into(),
             Opened::Css => "QuickCSS".into(),
             Opened::Color("background") => t!("Color of the background").into(),
@@ -963,16 +995,21 @@ impl Desktop {
                 .map(|(setting, _)| setting.label.clone())
                 .unwrap_or_default(),
         };
-        let at = Group::ALL.iter().position(|other| *other == group).unwrap_or(0);
+        let at = side.at;
         let height = bottom - TOP - 54.;
-        let groups = shown(&[GROUP; Group::ALL.len()], at, height);
+        let groups = shown(&vec![GROUP; side.groups.len()], at, height);
+        let below = groups.len() as f32 * GROUP;
+        let note = side.note.filter(|note| {
+            let lines = letters(note).div_ceil(NOTE_LETTERS) as f32;
+            below + 34. + lines * 37. <= height
+        });
         let is_here = self.tv_selects(Spot::Groups);
         let groups: Vec<_> = groups
             .enumerate()
             .map(|(slot, n)| {
                 let is_open = n == at;
                 let state = key((n, is_open, is_open && is_here));
-                self.tv_part(("group", slot), state, (460., GROUP), cx, || {
+                self.tv_part(("group", slot), state, (SIDE, GROUP), cx, || {
                     move |app, _, cx| app.tv_draw_group(n, is_open, is_open && is_here, cx)
                 })
             })
@@ -981,11 +1018,24 @@ impl Desktop {
         let is_narrow = screen < NARROW;
         let has_groups = !is_narrow || place.spot == Spot::Groups;
         let groups = has_groups.then(|| {
-            let groups = div().absolute().left(u(LEFT - 16.)).top(u(TOP)).children(groups);
-            [title(t!("Settings").into(), LEFT, LINES - LEFT - 32.), groups]
+            let note = note.map(|note| {
+                let note = div().px(u(INSET)).pt(u(34.)).child(note);
+                let note = note.text_size(u(25.)).line_height(u(37.));
+                note.text_color(self.tv.paint.dim(0.55))
+            });
+            let groups = div()
+                .absolute()
+                .left(u(LEFT - 16.))
+                .top(u(TOP))
+                .w(u(SIDE))
+                .children(groups);
+            [
+                title(side.title.into(), LEFT, LINES - LEFT - 32.),
+                groups.children(note),
+            ]
         });
         let left = if is_narrow { LEFT - 16. } else { LINES };
-        let area = (left, screen - left - RIGHT);
+        let area = (left, screen - left - self.tv_section_end().unwrap_or(RIGHT));
         let selected = self.tv_selects(Spot::Lines).then_some(place.line);
         let lines = (!is_narrow || !has_groups).then(|| {
             let mut parts = self.tv_draw_entries(&lines, selected, (area, (TOP, end)), picture, window, cx);
@@ -1002,7 +1052,7 @@ impl Desktop {
     fn tv_draw_group(&self, n: usize, is_open: bool, is_selected: bool, cx: &mut Context<Self>) -> AnyElement {
         const LOOK: &str = "#myPreferencesMenuPage page libraryPage userPreferencesPage > readOnlyContent > verticalSection > <a listItem-border emby-button > listItem";
         let paint = &self.tv.paint;
-        let (name, icon) = Group::ALL[n].look();
+        let (name, icon) = self.tv_side().groups.swap_remove(n);
         let line = div()
             .size_full()
             .px(u(INSET))

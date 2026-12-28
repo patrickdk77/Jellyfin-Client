@@ -26,6 +26,7 @@ mod media;
 mod metadata;
 mod offline;
 mod on_now;
+mod orders;
 mod phone;
 mod photos;
 mod player;
@@ -262,6 +263,8 @@ struct Desktop {
     found: Vec<FoundServer>,
     finding: Option<Task<()>>,
     request: Option<Task<()>>,
+    /// The place of an order is the folder of the account and the page.
+    orders: orders::Orders<(Arc<std::path::PathBuf>, Page)>,
     reported: Option<flume::Receiver<()>>,
     scan_task: Option<Task<()>>,
     scanning: bool,
@@ -664,6 +667,7 @@ impl Desktop {
             found: Vec::new(),
             finding: None,
             request: None,
+            orders: Default::default(),
             reported: None,
             scan_task: None,
             scanning: false,
@@ -1240,27 +1244,32 @@ impl Desktop {
         self.go(Page::Details(id), cx)
     }
 
+    /// Sends an order to the server, also while the page still loads or another order is on its way.
     fn server_action(
         &mut self,
         cx: &mut Context<Self>,
         run: impl FnOnce(Client) -> jfc_core::api::Result<()> + Send + 'static,
     ) {
         let Some(client) = self.client.clone() else { return };
-        if self.loading {
-            return;
-        }
         self.loading = true;
         self.notice.clear();
         cx.notify();
-        let (tx, rx) = flume::bounded(1);
-        std::thread::spawn(move || {
-            let _ = tx.send(run(client));
-        });
-        self.request = Some(cx.spawn(async move |this, cx| {
-            if let Ok(result) = rx.recv_async().await {
+        let (profile, page) = (self.cache_dir.clone(), self.page.clone());
+        let place = (profile.clone(), page.clone());
+        let answer = self.orders.send(place, move || run(client));
+        cx.spawn(async move |this, cx| {
+            if let Ok(result) = answer.recv_async().await {
                 let _ = this.update(cx, |app, cx| {
-                    app.loading = false;
+                    if app.client.is_none() || !Arc::ptr_eq(&profile, &app.cache_dir) {
+                        return;
+                    }
+                    let is_guide = matches!((&app.page, &page), (Page::Guide(_), Page::Guide(_)));
+                    let is_here = app.page == page || is_guide;
+                    if is_here {
+                        app.loading = !app.tv.is_complete && !app.tv.has_failed;
+                    }
                     match result {
+                        Ok(()) if !is_here => {}
                         Ok(()) if matches!(app.page, Page::Editor(jfc_core::api::AdminEditor::Backup(_), _)) => {
                             app.history.pop();
                             app.page = Page::Admin("Backups");
@@ -1281,7 +1290,8 @@ impl Desktop {
                     }
                 });
             }
-        }));
+        })
+        .detach();
     }
 
     /// gpui keeps the decoded form of every picture until it is told to drop it. `images` has the small compressed one.
@@ -1567,6 +1577,9 @@ impl Desktop {
             && let Some(item) = &self.content.item
         {
             self.selected_source = self.version_here(&item.id).or_else(|| self.last_played.version(item));
+        }
+        if is_tv() && self.page == Page::Admin("Overview") {
+            self.library_scan(false, cx);
         }
     }
 
@@ -1980,7 +1993,10 @@ gpui_kit::assets::icon_assets!(
         ChevronsRight,
         Volume1,
         Redo2,
-        Square
+        Square,
+        CirclePlay,
+        CalendarClock,
+        Activity
     ]
 );
 

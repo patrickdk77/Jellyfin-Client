@@ -58,6 +58,8 @@ pub(super) enum Kind {
     Mark,
     /// How many of the next episodes of a show stay here.
     Keep,
+    /// What can be done with a device or a task of the server, and all about something that has happened there.
+    Server,
 }
 
 impl Kind {
@@ -90,6 +92,8 @@ pub(crate) enum Question {
     Recording {
         is_series: bool,
     },
+    Restart,
+    ShutDown,
 }
 
 impl Question {
@@ -107,6 +111,8 @@ impl Question {
                 t!("Cancel recording"),
             ],
             Self::Recording { is_series: true } => [t!("Cancel series?"), t!("Keep the series"), t!("Cancel series")],
+            Self::Restart => [t!("Restart the server?"), t!("Keep it running"), t(admin::RESTART)],
+            Self::ShutDown => [t!("Shut down the server?"), t!("Keep it running"), t(admin::SHUT_DOWN)],
         }
     }
 
@@ -118,6 +124,8 @@ impl Question {
             Self::Keys => app.store.update(|s| s.ui.keys.clear()),
             Self::Plugin => app.tv_reset_plugin(window, cx),
             Self::Recording { is_series } => app.tv_cancel_timer(is_series, cx),
+            Self::Restart => app.server_action(cx, |client| client.admin_action("Restart server", "", "")),
+            Self::ShutDown => app.server_action(cx, |client| client.admin_action("Shut down server", "", "")),
         }
     }
 }
@@ -313,7 +321,7 @@ impl Desktop {
         };
         let at = match kind {
             Kind::Account | Kind::More | Kind::About | Kind::Card | Kind::Message | Kind::Ask(_) | Kind::Mark => 0,
-            Kind::Program | Kind::Live | Kind::Photo(_) | Kind::Remote => 0,
+            Kind::Program | Kind::Live | Kind::Photo(_) | Kind::Remote | Kind::Server => 0,
             // The dialog can open while the user presses OK for something else.
             Kind::Dialog => lines.len().saturating_sub(1),
             // The other device does not always say how loud it is.
@@ -345,6 +353,7 @@ impl Desktop {
                 | Kind::Wanted
                 | Kind::Mark
                 | Kind::Keep
+                | Kind::Server
         );
         self.tv.moved_at = is_new.then(Instant::now);
         if let Some(list) = &self.tv.list {
@@ -412,7 +421,11 @@ impl Desktop {
                     (texts!("Play on"), IconName::Cast, is_there),
                     (texts!("Themes"), IconName::Palette, true),
                     (texts!("Plugins"), IconName::Puzzle, true),
-                    (texts!("Admin Panel"), IconName::Server, policy.is_administrator),
+                    (
+                        texts!("Admin Panel"),
+                        IconName::Server,
+                        policy.is_administrator && is_there,
+                    ),
                     (texts!("Last message"), IconName::Info, !self.tv.message.is_empty()),
                     (texts!("Select Server"), IconName::ArrowLeftRight, true),
                     (texts!("Sign Out"), IconName::LogOut, true),
@@ -539,6 +552,7 @@ impl Desktop {
             Kind::Wanted => self.tv_wanted_lines(),
             Kind::Mark => self.tv_mark_lines(),
             Kind::Keep => self.tv_keep_lines(),
+            Kind::Server => self.tv_server_lines(),
             Kind::Devices => self.tv_device_lines(),
             Kind::Remote => self.tv_remote_lines(),
             Kind::Volume => self.tv_volume_lines(),
@@ -675,6 +689,7 @@ impl Desktop {
             }
             Some(Kind::Ask(Question::SignOutWith)) => self.sign_out_words().join("\n\n"),
             Some(Kind::Mark) => self.tv_mark_text(),
+            Some(Kind::Server) => self.tv_server_words()[1].clone(),
             _ => String::new(),
         }
     }
@@ -784,6 +799,7 @@ impl Desktop {
                 .map(|item| item.name.clone())
                 .unwrap_or_default(),
             Kind::Keep => t!("Keep the next here").into(),
+            Kind::Server => self.tv_server_words()[0].clone(),
         };
         let paint = self.tv.paint;
         let is_text = list.kind.is_text();

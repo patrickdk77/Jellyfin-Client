@@ -41,6 +41,7 @@ Every user who is signed in has one WebSocket to the server. The server announce
 - After a lost connection or after sleep nobody knows which messages are missing, so the app asks for the page again. `live_tick` sees sleep as a gap between two ticks. On Android the connection is closed while another app is in front, unless remote control is on, and coming back counts like sleep. All connections can be dead then without a sign of it, so the app takes new ones for everything.
 - The server sends a message to only one connection of a device. During SyncPlay that is the one of the group, so the app closes its own, and the group hands the messages on.
 - "Allow remote playback control" decides whether the server offers this device to others. When it is off, commands do nothing, and the app takes back what it has told the server about the device before.
+- `server_action` sends an order such as "Remove from collection" or "Restart server", also while the page still loads. `Orders` sends the next one when the one before it is done. Then the app asks for the page again if it is still the open one, and it shows an error on any page.
 
 ## What is on now
 
@@ -296,7 +297,7 @@ The app asks Linux and macOS once, when it starts. The tables of the administrat
 On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere else `is_tv()` is false and that folder does nothing.
 
 - Loading, `Page`, `Content` and the actions are the same as on the desktop. The files in `src/tv` draw a page and decide where a key leads.
-- `Desktop::tv_form` names the pages that have a TV form. The others show their usual form inside the TV frame, which is the menu at the left and the clock. The administration of the server is among them.
+- `Desktop::tv_form` names the pages that have a TV form. The others show their usual form inside the TV frame, which is the menu at the left and the clock. The forms for the metadata of a title are among them.
 - On a page with a TV form the selection is an index in `Place`, and the history keeps it with the page. On the others it is still the position of the pointer, see `src/keys.rs`.
 - An answer of the server must not move the selection. `tv_keep_rows` finds the selected title in the new rows by its id, and the menu and the lists at the side keep the name of the selected line. Only at the start of the page it goes to a new row above, which would be out of sight otherwise. The first selection is never a button that marks or deletes a title, because a second OK can arrive before the user has seen the page.
 - Sometimes the selection has to move without a key: the selected line is gone, or a list or other lines have opened. `Tv::moved_at` notes when that was, and for 0.7 seconds `Tv::is_late` ignores an OK, because the user meant it for the line before. Any other key ends that.
@@ -325,6 +326,8 @@ On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere
 - `tv_order` sends the orders to record or to cancel one after the other and does not wait for the page. `record_program` first asks the server for the program and leaves alone what is planned already, because the server would record a series twice.
 - The lines of a list come before the text above them. A large interface shows less of the text, and a program then has a line "Description" that opens all of it.
 - The settings, the themes and the plugins are one page in `settings.rs`: groups at the left, lines at the right. An `Entry` from `entry.rs` is a line and says what OK does with it. The page to sign in uses the same entries.
+- `admin.rs` has the administration of the server: what plays now, the server, its tasks and the activity. They are sections of `Page::Admin` and have the form of the settings. `Side` says which groups a page has. The other sections need a keyboard, and a sentence below the groups says where they are. `Entry` with `What::Own` is a line that draws itself, like the one with a picture and a bar.
+- The server sends no message when a device pauses or a task ends. So `Live::grow_old` asks for an open page of the administration again two seconds after it was loaded and then every ten seconds, but not while something covers it.
 - `Line::choice` is one value of a setting. OK on the value that is set only closes the list. `with_own` adds that value if the list does not have it.
 - Only whole lines are on the screen. `shown` picks them and keeps the selected one in the middle.
 - The keyboard of a TV lies over the lower half of the page and the window keeps its size, so `tv_end` ends the lines above it. The button of the keyboard that goes on arrives as the key `enter`, and `tv_typed` runs what belongs to the field.

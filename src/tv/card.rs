@@ -445,7 +445,7 @@ pub(super) fn progress(item: &Item) -> Option<f32> {
 }
 
 /// Stands for a picture that the server does not have.
-fn icon(item: &Item) -> IconName {
+pub(super) fn icon(item: &Item) -> IconName {
     match item.kind.as_str() {
         "Movie" => IconName::Clapperboard,
         "Series" | "Season" | "Episode" => IconName::Tv,

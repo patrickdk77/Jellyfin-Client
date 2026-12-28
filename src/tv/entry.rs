@@ -9,6 +9,8 @@ use std::rc::Rc;
 
 /// Makes the lines for the side.
 type Lines = dyn Fn(&Desktop) -> Vec<Line>;
+/// Draws a line, which may be selected, in this width.
+type Draw = dyn Fn(&Desktop, bool, f32) -> Div;
 
 /// What a line of a page does.
 pub(super) enum What {
@@ -28,6 +30,17 @@ pub(super) enum What {
     /// The same for a password.
     Secret(Entity<InputState>, Rc<Action>),
     Editor,
+    /// Draws itself.
+    Own(Own),
+}
+
+pub(super) struct Own {
+    pub(super) height: f32,
+    /// Changes with everything that the line shows.
+    pub(super) key: u64,
+    pub(super) draw: Rc<Draw>,
+    /// A line without this cannot be selected.
+    pub(super) run: Option<Rc<Action>>,
 }
 
 pub(super) struct Entry {
@@ -124,7 +137,12 @@ impl Entry {
     pub(super) fn can_select(&self) -> bool {
         matches!(
             self.what,
-            What::Press(_) | What::List(_) | What::Field(..) | What::Secret(..) | What::Editor
+            What::Press(_)
+                | What::List(_)
+                | What::Field(..)
+                | What::Secret(..)
+                | What::Editor
+                | What::Own(Own { run: Some(_), .. })
         )
     }
 
@@ -136,6 +154,7 @@ impl Entry {
             What::Face => 176.,
             What::Picture => 320.,
             What::Editor => 400.,
+            What::Own(own) => own.height,
             _ if is_selected && !self.about.is_empty() => {
                 if letters(&self.about) > ABOUT_LETTERS {
                     136.
@@ -184,7 +203,7 @@ const NOTE_LINE: f32 = 38.;
 /// The part of the screen above the keyboard of a TV.
 const ABOVE_KEYBOARD: f32 = 0.52;
 
-const LINE_LOOK: &str = "page libraryPage userPreferencesPage > readOnlyContent > verticalSection > listItem listItem-border > <button listItem-button emby-button";
+pub(super) const LINE_LOOK: &str = "page libraryPage userPreferencesPage > readOnlyContent > verticalSection > listItem listItem-border > <button listItem-button emby-button";
 
 /// What stands in a field, or the example for an empty one.
 fn typed_text(
@@ -278,7 +297,7 @@ impl Desktop {
 
     pub(super) fn tv_press_set(&mut self, line: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         match &line.what {
-            What::Press(run) => run(self, window, cx),
+            What::Press(run) | What::Own(Own { run: Some(run), .. }) => run(self, window, cx),
             What::List(_) => self.tv_open_list(Kind::Choice, cx),
             What::Field(field, _) | What::Secret(field, _) => self.tv_type(field, window, cx),
             What::Editor => Focusable::focus_handle(self.styles.editor().read(cx), cx).focus(window, cx),
@@ -385,6 +404,21 @@ impl Desktop {
                     div().px(u(INSET)).child(frame).into_any_element()
                 }
                 What::Face => self.tv_draw_person(),
+                What::Own(own) => {
+                    let is_selected = selected == Some(n);
+                    let key = key((n, own.key, is_selected, width.to_bits(), height.to_bits()));
+                    let draw = own.draw.clone();
+                    self.tv_part(("line", slot), key, (width, height), cx, || {
+                        move |app, _, cx| {
+                            let press = cx.listener(move |app, _, window, cx| {
+                                app.tv_click_entry(n, window, cx);
+                                cx.notify();
+                            });
+                            let line = draw(app, is_selected, width).size_full();
+                            line.on_mouse_down(MouseButton::Left, press).into_any_element()
+                        }
+                    })
+                }
                 _ => self.tv_entry_part((slot, n), line, selected == Some(n), (width, height), window, cx),
             };
             parts.push(
@@ -406,7 +440,7 @@ impl Desktop {
 
     /// What a line shows that is not selected and has only a name and a value.
     fn tv_plain(&self, line: &Entry, is_selected: bool, window: &Window, cx: &App) -> Option<Painted> {
-        if is_selected || !line.can_select() || matches!(line.what, What::Editor) {
+        if is_selected || !line.can_select() || matches!(line.what, What::Editor | What::Own(_)) {
             return None;
         }
         let (value, is_hint) = match line.typed() {
