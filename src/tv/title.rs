@@ -125,6 +125,20 @@ pub(crate) fn next_episode(client: &Client, item: &Item) -> jfc_core::api::Resul
     Ok(next_in(&browse::season_episodes(client, series, &item.id)?).cloned())
 }
 
+fn is_started(item: &Item) -> bool {
+    !is_played(item) && item.resume_position() > 0.
+}
+
+/// What the button that plays a title says. A show or a season goes on with its `next` episode.
+pub(crate) fn play_label(item: &Item, next: Option<&Item>) -> String {
+    match (next.and_then(episode_number), is_started(next.unwrap_or(item))) {
+        (Some(episode), true) => t!("Resume %{episode}", episode = episode),
+        (Some(episode), false) => t!("Play %{episode}", episode = episode),
+        (None, true) => t!("Resume").to_owned(),
+        (None, false) => t!("Play").to_owned(),
+    }
+}
+
 /// Where the words stand on the page. The buttons follow them at once, so that a title without a plot leaves no
 /// hole.
 fn space((screen, bottom): (f32, f32), words: &Words, is_show: bool, lines: usize) -> Space {
@@ -172,14 +186,14 @@ pub(crate) fn has_mark(item: &Item) -> bool {
 }
 
 /// How many episodes of a show or a season are left.
-fn unwatched(item: &Item) -> Option<String> {
+pub(crate) fn unwatched(item: &Item) -> Option<String> {
     let count = item.user_data.unplayed_item_count.filter(|count| *count > 0)?;
     Some(plural!("%{count} unwatched", "%{count} unwatched", count = count))
 }
 
 impl Desktop {
     /// The title of the page, or what a list knew about it while the page loads.
-    pub(super) fn tv_opened(&self) -> Option<&Item> {
+    pub(crate) fn tv_opened(&self) -> Option<&Item> {
         self.content.item.as_ref().or(self.tv.known.as_ref())
     }
 
@@ -189,7 +203,7 @@ impl Desktop {
     }
 
     /// The episode that a show or a season goes on with.
-    fn tv_next(&self) -> Option<&Item> {
+    pub(crate) fn tv_next(&self) -> Option<&Item> {
         match self.tv_opened()?.kind.as_str() {
             "Series" => self.tv_list_of("Next Up").first(),
             "Season" => next_in(self.tv_list_of(EPISODES)),
@@ -197,14 +211,16 @@ impl Desktop {
         }
     }
 
+    /// The one that the button plays. After it was marked as watched, only the server knows which one is next.
+    pub(crate) fn tv_to_play(&self) -> Option<&Item> {
+        self.tv_next().filter(|next| !is_played(next))
+    }
+
     /// The place of the open season in the list of seasons.
     fn tv_open_season(&self) -> Option<usize> {
         let seasons = self.tv_list_of("Seasons");
         let next = self.tv_next().and_then(|episode| episode.season_id.as_ref());
-        let open = self.tv.place.season.as_ref().or(next);
-        let open = seasons.iter().position(|season| Some(&season.id) == open);
-        let first = || seasons.iter().position(|season| season.index_number != Some(0));
-        open.or_else(first).or((!seasons.is_empty()).then_some(0))
+        browse::open_season(seasons, self.tv.place.season.as_ref().or(next))
     }
 
     /// Adds what only the page on a TV has, and leaves out what it shows in another form.
@@ -435,10 +451,14 @@ impl Desktop {
 
     /// The tracks that will play.
     fn tv_usual_tracks(&self, item: &Item) -> (Option<i32>, i32) {
-        let chosen = (self.selected_audio, self.selected_subtitle);
+        self.tracks_with(item, self.selected_audio, self.selected_subtitle)
+    }
+
+    /// The tracks that will play when the user has chosen these.
+    pub(crate) fn tracks_with(&self, item: &Item, audio: Option<i32>, subtitle: Option<i32>) -> (Option<i32>, i32) {
         let tracks = |source| {
             let playback = &self.settings.playback;
-            self.last_played.tracks(item, source, playback, chosen.0, chosen.1)
+            self.last_played.tracks(item, source, playback, audio, subtitle)
         };
         self.opened_source(item).map_or((None, NO_SUBTITLE), tracks)
     }
@@ -450,23 +470,15 @@ impl Desktop {
         let piece = |icon, size, name: &str| Piece::new(Some((icon, size)), name.to_owned());
         let button = |press: Press| match press {
             Press::Play => {
-                let next = self.tv_next();
-                let started = next.unwrap_or(item);
-                let is_started = !is_played(started) && started.resume_position() > 0.;
-                let name = match (next.and_then(episode_number), is_started) {
-                    (Some(episode), true) => t!("Resume %{episode}", episode = episode),
-                    (Some(episode), false) => t!("Play %{episode}", episode = episode),
-                    (None, true) => t!("Resume").to_owned(),
-                    (None, false) => t!("Play").to_owned(),
-                };
-                let left = started.duration().map(|time| time - started.resume_position());
-                let left = left.filter(|left| is_started && *left > 0. && !item.is_folder);
+                let next = self.tv_to_play();
+                let left = item.duration().map(|time| time - item.resume_position());
+                let left = left.filter(|left| is_started(item) && *left > 0. && !item.is_folder);
                 Piece {
                     progress: progress(item).filter(|_| left.is_some()),
                     note: left
                         .map(|left| t!("%{time} left", time = length(left)))
                         .unwrap_or_default(),
-                    ..piece(IconName::Play, 34., &name)
+                    ..piece(IconName::Play, 34., &play_label(item, next))
                 }
             }
             Press::Restart => piece(IconName::RotateCcw, 32., t!("From the start")),
@@ -652,20 +664,36 @@ impl Desktop {
         };
         match press {
             Press::Play if is_file => self.play_title(&item, false, window, cx),
-            Press::Play if is_show => match self.tv_next().cloned() {
-                Some(next) => self.play_title(&next, false, window, cx),
-                None => self.media_action("Resume", list, false, window, cx),
-            },
+            Press::Play if is_show => self.play_next(item, window, cx),
             Press::Play => self.media_action("Play All", list, false, window, cx),
             Press::Restart => self.play_title(&item, true, window, cx),
-            Press::Trailer if item.local_trailer_count > 1 => {
-                self.go(Page::Extras(item.id.clone(), "Trailers".into()), cx);
-            }
-            Press::Trailer => self.media_action("Trailer", vec![item], false, window, cx),
+            Press::Trailer => self.play_trailer(item, window, cx),
             Press::Watched => self.change_flag(item.id.clone(), false, !item.user_data.played, cx),
             Press::Favorite => self.change_flag(item.id.clone(), true, !item.user_data.is_favorite, cx),
             Press::Download => self.tv_open_mark(cx),
             Press::More => self.tv_open_list(Kind::More, cx),
+        }
+    }
+
+    /// Goes on with the show or the season of the page.
+    pub(crate) fn play_next(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tv_to_play().cloned() {
+            Some(next) => self.play_title(&next, false, window, cx),
+            None => self.media_action("Resume", vec![item], false, window, cx),
+        }
+    }
+
+    /// Plays the trailer, or opens the page with all of them if there are more.
+    pub(crate) fn play_trailer(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        let only = {
+            let mut links = browse::web_trailers(&item);
+            let first = links.next().map(|link| link.url.clone());
+            first.filter(|_| links.next().is_none())
+        };
+        match (item.local_trailer_count, only) {
+            (1, _) => self.media_action("Trailer", vec![item], false, window, cx),
+            (0, Some(link)) => self.open_link(&link, cx),
+            _ => self.go(Page::Extras(item.id.clone(), "Trailers".into()), cx),
         }
     }
 
@@ -1297,7 +1325,7 @@ impl Desktop {
 mod tests {
     use super::{
         BUTTON, LINE, ORDER, PLOT_LINE, Press, SIMILAR, Words, first_press, has_form, has_mark, has_place, next_in,
-        space, unwatched,
+        play_label, space, unwatched,
     };
     use jfc_core::api::Item;
     use serde_json::json;
@@ -1343,6 +1371,22 @@ mod tests {
         let mut missing = episodes(&[seen, new, new]);
         missing[1].location_type = Some("Virtual".into());
         assert_eq!(next_in(&missing).unwrap().id, "2");
+    }
+
+    #[test]
+    fn a_button_says_what_it_plays() {
+        let title = |number: Option<i32>, position: i64, played: bool| {
+            let data = json!({"Played": played, "PlaybackPositionTicks": position});
+            let title = json!({"ParentIndexNumber": number.map(|_| 2), "IndexNumber": number, "UserData": data});
+            serde_json::from_value::<Item>(title).unwrap()
+        };
+        let show = title(None, 0, false);
+        assert_eq!(play_label(&show, Some(&title(Some(4), 5, false))), "Resume S2 E4");
+        assert_eq!(play_label(&show, Some(&title(Some(1), 0, false))), "Play S2 E1");
+        // A show that is watched to its end, and one that is still on its way.
+        assert_eq!(play_label(&show, None), "Play");
+        assert_eq!(play_label(&title(None, 5, false), None), "Resume");
+        assert_eq!(play_label(&title(None, 5, true), None), "Play");
     }
 
     #[test]

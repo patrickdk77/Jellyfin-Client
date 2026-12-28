@@ -110,7 +110,7 @@ pub(super) const ICONS: &[IconName] = &[
 pub(super) const RECORDING: u32 = 0xe5484d;
 
 /// "1 h 52 min"
-pub(super) fn length(seconds: f64) -> String {
+pub(crate) fn length(seconds: f64) -> String {
     let minutes = (seconds / 60.).round().max(1.) as u64;
     match (minutes / 60, minutes % 60) {
         (0, minutes) => t!("%{minutes} min", minutes = minutes),
@@ -119,7 +119,7 @@ pub(super) fn length(seconds: f64) -> String {
     }
 }
 
-fn time_left(item: &Item) -> Option<String> {
+pub(crate) fn time_left(item: &Item) -> Option<String> {
     let position = item.resume_position();
     let left = item.duration()? - position;
     (position > 0. && left > 0.).then(|| t!("%{time} left", time = length(left)))

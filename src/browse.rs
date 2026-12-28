@@ -1,6 +1,6 @@
 use jfc_core::api::{
-    Client, DisplayPreferences, Error, ImageKind, ImageOptions, Item, ItemData, ItemsPage, ItemsQuery, Result,
-    UserConfiguration,
+    Client, DisplayPreferences, Error, ExternalUrl, ImageKind, ImageOptions, Item, ItemData, ItemsPage, ItemsQuery,
+    Result, UserConfiguration,
 };
 use jfc_core::store::{APP_SETTINGS, ChannelOrder, EpisodeArtwork, JELLYFIN_SETTINGS, LibraryView, Settings, Ui};
 use jfc_text::{t, texts};
@@ -1252,14 +1252,7 @@ impl Page {
                         item.overview = Some(overview_text(overview));
                         content.item = Some(item.clone());
                     }
-                    let name = item
-                        .season_name
-                        .clone()
-                        .filter(|name| !name.trim().is_empty())
-                        .unwrap_or_else(|| {
-                            item.parent_index_number
-                                .map_or_else(|| "this season".into(), |n| t!("Season %{number}", number = n))
-                        });
+                    let name = season_name(&item).unwrap_or_else(|| "this season".into());
                     content.rows.push((format!("More from {name}"), episodes));
                     return Ok(content);
                 }
@@ -1279,8 +1272,15 @@ impl Page {
                                     season.series_id = Some(id.clone());
                                     season.series_primary_image_tag = item.image_tags.get("Primary").cloned();
                                 }
-                                if let Ok(answer) = next.join() {
-                                    content.add(texts!("Next Up"), answer);
+                                if let Ok(next) = next.join() {
+                                    // A TV asks for them itself, because the user picks the season there.
+                                    let episodes = (!is_tv()).then(|| open_episodes(client, id, &next, &seasons));
+                                    content.add(texts!("Next Up"), next);
+                                    match episodes {
+                                        Some(Some(episodes)) => drop(content.add(texts!("Episodes"), episodes)),
+                                        Some(None) => content.lose(texts!("Episodes"), false),
+                                        None => {}
+                                    }
                                 }
                                 content.add(texts!("Seasons"), seasons);
                             }
@@ -1354,25 +1354,23 @@ impl Page {
                     } else {
                         Vec::new()
                     };
-                    for (i, link) in item.remote_trailers.iter().enumerate() {
-                        if url::Url::parse(&link.url).is_ok_and(|url| matches!(url.scheme(), "https" | "http")) {
-                            items.push(Item {
-                                data: ItemData {
-                                    id: item.id.clone(),
-                                    name: if link.name.trim().is_empty() {
-                                        t!("Trailer %{number}", number = i + 1)
-                                    } else {
-                                        link.name.clone()
-                                    },
-                                    kind: "RemoteTrailer".into(),
-                                    image_tags: item.image_tags.clone(),
-                                    backdrop_image_tags: item.backdrop_image_tags.clone(),
-                                    external_urls: vec![link.clone()],
-                                    ..Default::default()
+                    for (i, link) in web_trailers(&item).enumerate() {
+                        items.push(Item {
+                            data: ItemData {
+                                id: item.id.clone(),
+                                name: if link.name.trim().is_empty() {
+                                    t!("Trailer %{number}", number = i + 1)
+                                } else {
+                                    link.name.clone()
                                 },
+                                kind: "RemoteTrailer".into(),
+                                image_tags: item.image_tags.clone(),
+                                backdrop_image_tags: item.backdrop_image_tags.clone(),
+                                external_urls: vec![link.clone()],
                                 ..Default::default()
-                            });
-                        }
+                            },
+                            ..Default::default()
+                        });
                     }
                     items
                 } else {
@@ -1707,6 +1705,52 @@ pub fn results(client: &Client, term: &str, row: &str, start: usize) -> Result<V
         ..Default::default()
     };
     Ok(client.items(&query)?.items)
+}
+
+/// The place of the season with this id, else the first one that is not the specials.
+pub fn open_season(seasons: &[Item], id: Option<&String>) -> Option<usize> {
+    let open = seasons.iter().position(|season| Some(&season.id) == id);
+    let first = || seasons.iter().position(|season| season.index_number != Some(0));
+    open.or_else(first).or((!seasons.is_empty()).then_some(0))
+}
+
+/// The episodes of the season with the next one, `None` if it is not known which season that is.
+fn open_episodes(
+    client: &Client,
+    series: &str,
+    next: &Result<Vec<Item>>,
+    seasons: &Result<Vec<Item>>,
+) -> Option<Result<Vec<Item>>> {
+    let (Ok(next), Ok(seasons)) = (next, seasons) else {
+        return None;
+    };
+    let id = next.first().and_then(|next| next.season_id.as_ref());
+    let season = open_season(seasons, id).map(|at| season_episodes(client, series, &seasons[at].id));
+    Some(season.unwrap_or_else(|| Ok(Vec::new())))
+}
+
+/// The name of the season of an episode.
+fn season_name(episode: &Item) -> Option<String> {
+    let name = episode.season_name.clone().filter(|name| !name.trim().is_empty());
+    let number = episode.parent_index_number;
+    name.or_else(|| number.map(|number| t!("Season %{number}", number = number)))
+}
+
+/// The name of the season with these episodes. The specials that belong between them have another one.
+pub fn season_title(episodes: &[Item]) -> Option<String> {
+    let is_usual = |episode: &&Item| episode.parent_index_number != Some(0);
+    episodes
+        .iter()
+        .find(is_usual)
+        .or(episodes.first())
+        .and_then(season_name)
+}
+
+/// The trailers that a browser can show. The others lead to a file or to another player.
+pub fn web_trailers(item: &Item) -> impl Iterator<Item = &ExternalUrl> {
+    let is_web = |url: url::Url| matches!(url.scheme(), "https" | "http");
+    let links = item.remote_trailers.iter();
+    links.filter(move |link| url::Url::parse(&link.url).is_ok_and(is_web))
 }
 
 pub fn season_episodes(client: &Client, series: &str, season: &str) -> Result<Vec<Item>> {
@@ -2568,10 +2612,9 @@ pub(crate) mod tests {
             "{lost:?}"
         );
         let (rows, lost) = load(Page::Details("show".into()));
-        assert_eq!(
-            (rows, lost),
-            (vec!["Seasons".into()], vec!["More Like This".into(), "Next Up".into()])
-        );
+        // Without the next episode nobody knows which season to show.
+        let right = ["Episodes", "More Like This", "Next Up"].map(str::to_owned);
+        assert_eq!((rows, lost), (vec!["Seasons".into()], right.to_vec()));
         let (rows, lost) = load(Page::Details("video".into()));
         assert_eq!((rows, lost), (vec![], vec!["More Like This".into()]));
         // Another row must not take the place of the episodes.
@@ -2759,6 +2802,87 @@ pub(crate) mod tests {
         }
         ui.max_days_for_next_up = u32::MAX;
         assert_eq!(next_up_limits(&ui).len(), 2);
+    }
+
+    #[test]
+    fn a_show_has_the_season_with_the_next_episode() {
+        let rows = |next: &'static str, error: &'static str| {
+            let client = serve(move |request, _| {
+                if !error.is_empty() && request.contains(error) {
+                    return ("500 Internal Server Error", String::new());
+                }
+                let body = if request.contains("/Shows/NextUp") {
+                    next
+                } else if request.contains("/Seasons") {
+                    r#"[{"Id":"s0","IndexNumber":0},{"Id":"s1","IndexNumber":1},{"Id":"s2","IndexNumber":2}]"#
+                } else if request.contains("seasonId=s1") {
+                    r#"[{"Id":"a","ParentIndexNumber":1}]"#
+                } else if request.contains("seasonId=s2") {
+                    r#"[{"Id":"b","SeasonName":"The end"},{"Id":"c"}]"#
+                } else if request.contains("/Items/show?") {
+                    return ("200 OK", r#"{"Id":"show","Type":"Series"}"#.into());
+                } else {
+                    "[]"
+                };
+                ("200 OK", format!(r#"{{"Items":{body}}}"#))
+            });
+            let content = Page::Details("show".into()).load(&client, 0, &Ui::default(), |_| true);
+            let content = content.unwrap();
+            let rows = content.rows.iter().map(|(name, items)| {
+                let ids: Vec<_> = items.iter().map(|item| item.id.as_str()).collect();
+                format!("{name} {}", ids.join(" "))
+            });
+            let lost: Vec<_> = content.lost.iter().map(|lost| lost.name.clone()).collect();
+            (rows.collect::<Vec<_>>(), lost, content.rows)
+        };
+        let next = r#"[{"Id":"c","SeasonId":"s2"}]"#;
+        let (names, lost, content) = rows(next, "");
+        assert_eq!(names, ["Next Up c", "Episodes b c", "Seasons s0 s1 s2"]);
+        assert!(lost.is_empty());
+        assert_eq!(season_title(&content[1].1).unwrap(), "The end");
+        // Everything or nothing is watched.
+        let (names, lost, content) = rows("[]", "");
+        assert_eq!(names, ["Episodes a", "Seasons s0 s1 s2"]);
+        assert!(lost.is_empty());
+        assert_eq!(season_title(&content[0].1).unwrap(), "Season 1");
+        let (names, lost, _) = rows(next, "/Episodes");
+        assert_eq!(names, ["Next Up c", "Seasons s0 s1 s2"]);
+        assert_eq!(lost, ["Episodes"]);
+        // Nobody knows which season it is.
+        let (names, lost, _) = rows(next, "/Shows/NextUp");
+        assert_eq!(names, ["Seasons s0 s1 s2"]);
+        assert_eq!(lost, ["Next Up", "Episodes"]);
+    }
+
+    #[test]
+    fn a_special_does_not_name_the_season() {
+        let episode =
+            |season: i32| json!({"ParentIndexNumber": season, "SeasonName": if season == 0 { "Specials" } else { "" }});
+        let name = |seasons: &[i32]| {
+            let episodes: Vec<Item> = seasons
+                .iter()
+                .map(|season| serde_json::from_value(episode(*season)).unwrap())
+                .collect();
+            season_title(&episodes)
+        };
+        assert_eq!(name(&[0, 2, 2]).unwrap(), "Season 2");
+        assert_eq!(name(&[0, 0]).unwrap(), "Specials");
+        assert_eq!(name(&[]), None);
+    }
+
+    #[test]
+    fn only_links_for_a_browser_are_trailers() {
+        let link = |url: &str| json!({"Url": url});
+        let links = [
+            "plugin://video/?id=1",
+            "file:///tmp/trailer.mkv",
+            "https://example.com/1",
+            "nothing",
+        ]
+        .map(link);
+        let film: Item = serde_json::from_value(json!({"RemoteTrailers": links})).unwrap();
+        let links: Vec<_> = web_trailers(&film).map(|link| link.url.as_str()).collect();
+        assert_eq!(links, ["https://example.com/1"]);
     }
 
     #[test]

@@ -24,15 +24,16 @@ mod sign_in;
 mod timers;
 mod title;
 
-pub(super) use card::episode_number;
+pub(super) use card::{episode_number, length, time_left};
 pub(super) use entry::CUSTOM;
 use home::find;
+pub(super) use home::is_4k;
 use list::Kind;
 pub(super) use list::Question;
 use part::key;
 pub(super) use player::Osd;
 pub(super) use search::WIDE;
-pub(super) use title::{has_mark, next_episode};
+pub(super) use title::{has_mark, next_episode, play_label, unwatched};
 
 /// Where the usual form of a page starts, in rem. It keeps `TV_SIDE` to the edges itself.
 pub(super) const INSIDE: f32 = 2.5;

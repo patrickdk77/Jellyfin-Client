@@ -295,10 +295,14 @@ fn opacity(at: f32, points: [(f32, f32); 3]) -> f32 {
     points[2].1
 }
 
+pub(crate) fn is_4k(width: i32, height: i32) -> bool {
+    width > 3200 || height > 1800
+}
+
 /// "4K HDR"
 pub(super) fn quality(item: &Item, is_hdr: bool) -> Option<String> {
     let size = match (item.width?, item.height?) {
-        (width, height) if width > 3200 || height > 1800 => "4K",
+        (width, height) if is_4k(width, height) => "4K",
         (width, height) if width >= 1200 || height >= 700 => "HD",
         _ => "",
     };
@@ -548,10 +552,10 @@ impl Desktop {
         }
     }
 
-    /// Opens a card. Its page shows what the list knows about the title until the server answers.
+    /// Opens a card, if there is one.
     pub(super) fn tv_open_card(&mut self, row: usize, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let item = self.content.rows.get(row).and_then(|(_, items)| items.get(at));
-        let Some(mut item) = item.filter(|item| !item.id.is_empty()).cloned() else {
+        let Some(item) = item.filter(|item| !item.id.is_empty()).cloned() else {
             return;
         };
         if matches!(self.page, Page::Timers(_)) {
@@ -563,11 +567,6 @@ impl Desktop {
             return self.tv_open_found(item, cx);
         }
         self.open_card(row, at, window, cx);
-        let is_other = matches!(item.kind.as_str(), "Extras" | "RemoteTrailer");
-        if self.page == Page::Details(item.id.clone()) && self.content.item.is_none() && !is_other {
-            item.overview = item.overview.take().map(browse::overview_text);
-            self.tv.known = Some(item);
-        }
     }
 
     /// Loads the pictures of the next screen, and decodes the ones of the next rows and cards before they are on the

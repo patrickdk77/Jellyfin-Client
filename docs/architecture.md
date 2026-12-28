@@ -106,6 +106,15 @@ A desktop, a phone and a TV search the same way. The code is in `src/tv/search.r
 - If a request fails, the other rows stay, and a message says that some are missing.
 - Going back to a search puts its word into the field again.
 
+## Pages of titles
+
+`details` in `src/ui.rs` draws the page of a title for a desktop and a phone, and `src/tv/title.rs` draws it for a TV. What they say comes from the same functions.
+
+- `open_card` gives the page what the list knows about the title, `tv.known`. So the poster, the name, the facts and the buttons are there at once, and "Loading..." stands below them until the server answers. They work already. What only the answer has must not move a button to where another one was. So the button of a show always has room for a long number. Only the button for the trailer comes later, and for half a second after that the row takes no click (`has_moved_buttons`).
+- The button of a show or a season plays `tv_next`, and `play_label` says which episode that is. For a show the server knows it. For a season `next_in` finds it. After the user has marked that episode as watched, the button asks the server. If everything is watched, all of it plays again, and the specials come last.
+- `Page::load` puts the season with the next episode into the row "Episodes" on the page of a show. A TV asks for it itself, because the user picks the season there. The row starts at the next episode. When another one comes next, `show_next` brings it into view, if it is not there already. A season can have hundreds of episodes, so only the cards of this screen and the next one are built. `is_far` finds the others, which have a place without content.
+- `tracks_with` says which audio track and which subtitles play for a choice in the lists. "Auto" shows what it takes.
+
 ## Places and dialogs
 
 - `refresh` asks the server for the page again and shows what is there until the answer comes. `reload` starts at the top with an empty page. It is for another list, another part of one, or another filter.
