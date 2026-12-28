@@ -17,6 +17,8 @@ pub(super) enum Kind {
     About,
     /// The menu of the selected card.
     Card,
+    /// The message that was shown last.
+    Message,
     /// The menus of the player.
     Player(player::Menu),
     /// The values of the selected setting.
@@ -33,6 +35,8 @@ pub(super) enum Kind {
 pub(crate) enum Question {
     SignOut,
     Keys,
+    /// The settings of the plugin that is open.
+    Plugin,
 }
 
 impl Question {
@@ -41,6 +45,7 @@ impl Question {
         match self {
             Self::SignOut => ["Sign out?", "Stay signed in", "Sign out"],
             Self::Keys => ["Reset keys?", "Keep my keys", "Reset keys"],
+            Self::Plugin => ["Reset settings?", "Keep my settings", "Reset settings"],
         }
     }
 
@@ -48,6 +53,7 @@ impl Question {
         match self {
             Self::SignOut => app.shortcut("Sign Out", window, cx),
             Self::Keys => app.store.update(|s| s.ui.keys.clear()),
+            Self::Plugin => app.tv_reset_plugin(window, cx),
         }
     }
 }
@@ -208,7 +214,7 @@ impl Desktop {
             _ => self.tv_lines(cx),
         };
         let at = match kind {
-            Kind::Account | Kind::More | Kind::About | Kind::Card | Kind::Ask(_) => 0,
+            Kind::Account | Kind::More | Kind::About | Kind::Card | Kind::Message | Kind::Ask(_) => 0,
             // The dialog can open while the user presses OK for something else.
             Kind::Dialog => lines.len().saturating_sub(1),
             _ => lines.iter().position(|line| line.is_checked).unwrap_or(0),
@@ -272,6 +278,7 @@ impl Desktop {
         match kind {
             Kind::Account => {
                 let policy = &self.policy;
+                let group = self.group.as_ref().map(|group| group.name.clone().into());
                 [
                     ("Profile", IconName::CircleUser, true),
                     ("Playlists", IconName::ListMusic, true),
@@ -280,6 +287,7 @@ impl Desktop {
                     ("Themes", IconName::Palette, true),
                     ("Plugins", IconName::Puzzle, true),
                     ("Admin Panel", IconName::Server, policy.is_administrator),
+                    ("Last message", IconName::Info, !self.tv.message.is_empty()),
                     ("Select Server", IconName::ArrowLeftRight, true),
                     ("Sign Out", IconName::LogOut, true),
                     ("Exit Application", IconName::Power, true),
@@ -288,11 +296,13 @@ impl Desktop {
                 .filter(|(.., is_shown)| *is_shown)
                 .map(|(name, icon, _)| Line {
                     icon: Some(icon),
+                    value: group.clone().filter(|_| name == "SyncPlay").unwrap_or_default(),
                     is_apart: name == "Select Server",
                     ..Line::new(name, move |app, window, cx| {
                         app.tv.list = None;
                         match name {
                             "Sign Out" => app.tv_open_list(Kind::Ask(Question::SignOut), cx),
+                            "Last message" => app.tv_open_list(Kind::Message, cx),
                             _ => app.shortcut(name, window, cx),
                         }
                     })
@@ -372,6 +382,7 @@ impl Desktop {
             Kind::More => self.tv_more_lines(),
             Kind::About => Vec::new(),
             Kind::Card => self.tv_card_lines(),
+            Kind::Message => vec![Line::new("Close", |app, _, _| app.tv.list = None)],
             Kind::Player(menu) => self.tv_player_lines(menu),
             Kind::Choice => self.tv_choice(cx).map(|(_, lines)| lines).unwrap_or_default(),
             Kind::Ask(question) => self.tv_answers(question),
@@ -468,6 +479,7 @@ impl Desktop {
                 "No other device can play now".into()
             }
             Some(Kind::Dialog) => self.plugins.dialog_parts().map(|parts| parts.text).unwrap_or_default(),
+            Some(Kind::Message) => self.tv.message.clone(),
             _ => String::new(),
         }
     }
@@ -537,6 +549,7 @@ impl Desktop {
             Kind::Player(menu) => menu.title().into(),
             Kind::Choice => list.setting.clone(),
             Kind::Ask(question) => question.words()[0].into(),
+            Kind::Message => "Last message".into(),
             Kind::Devices => "Play on".into(),
             Kind::Dialog => self.plugins.dialog_parts().map(|parts| parts.title).unwrap_or_default(),
         };
@@ -586,6 +599,8 @@ impl Desktop {
         let panel = self
             .styles
             .look(panel, "dialogContainer > focuscontainer dialog actionSheet");
+        let mut panel = over(panel, &paint);
+        on_page(panel.text_style(), &paint);
         let title = div()
             .mx(u(32.))
             .mb(u(24.))
@@ -594,10 +609,11 @@ impl Desktop {
             .font_weight(FontWeight::BOLD)
             .when(!is_text, |d| d.truncate())
             .child(title);
-        let title = self.styles.look(
+        let mut title = self.styles.look(
             title,
             "dialogContainer > focuscontainer dialog actionSheet > actionSheetContent > <h1 actionSheetTitle",
         );
+        on_page(title.text_style(), &paint);
         div()
             .absolute()
             .right_0()
@@ -613,7 +629,7 @@ impl Desktop {
                 color: black().opacity(0.8),
                 inset: false,
             }])
-            .child(over(panel, &paint).child(title).children(note).map(|d| match text {
+            .child(panel.child(title).children(note).map(|d| match text {
                 Some(text) => d.child(text),
                 None => d.child(lines).when(is_more, |d| {
                     let more = Icon::new(IconName::ChevronDown).size(u(34.));
@@ -634,10 +650,11 @@ impl Desktop {
             .items_center()
             .text_size(u(30.))
             .line_height(u(41.));
-        let row = self.styles.look(
+        let mut row = self.styles.look(
             row,
             "dialogContainer > focuscontainer dialog actionSheet > actionSheetContent > actionSheetScroller > <button listItem listItem-button actionSheetMenuItem emby-button",
         );
+        on_page(row.text_style(), paint);
         let value = div()
             .max_w(relative(0.5))
             .flex_none()

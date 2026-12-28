@@ -142,6 +142,18 @@ fn line_of(shelves: &[Shelf], row: usize) -> Range<usize> {
     start..end.unwrap_or(shelves.len())
 }
 
+/// The film that is selected in the first row fills the top of Home, so the row with the libraries comes after it. Until
+/// everything is here, it waits for that row.
+fn libraries_second<T>(rows: &mut Vec<T>, is_done: bool, is_libraries: impl Fn(&T) -> bool) {
+    if rows.first().is_some_and(is_libraries) {
+        match rows.len() {
+            1 if !is_done => rows.clear(),
+            1 => {}
+            _ => rows.swap(0, 1),
+        }
+    }
+}
+
 /// The row that has this place of a long list, or the last one if the list is shorter now.
 fn row_at(rows: &[usize], shelves: &[Shelf], place: usize) -> Option<usize> {
     rows.iter().copied().rfind(|n| shelves[*n].start <= place)
@@ -328,14 +340,13 @@ impl Desktop {
             let section = browse::HOME_SECTIONS.iter().find(|(_, label)| *label == name)?.0;
             settings.ui.home_sections.iter().position(|shown| shown == section)
         };
-        // The menu lists the libraries.
-        let mut shown: Vec<_> = rows
-            .clone()
-            .filter(|(index, _)| *index > 0)
-            .filter_map(|row| Some((place(&row.1.0)?, row)))
-            .collect();
+        let shown = rows.clone().filter_map(|row| Some((place(&row.1.0)?, row)));
+        let mut shown: Vec<_> = shown.collect();
         shown.sort_by_key(|(place, _)| *place);
-        let mut shelves: Vec<_> = shown.into_iter().map(|(_, row)| shelf(row)).collect();
+        let mut shown: Vec<_> = shown.into_iter().map(|(_, row)| row).collect();
+        let is_done = self.tv.is_complete || self.tv.has_failed;
+        libraries_second(&mut shown, is_done, |(index, _)| *index == 0);
+        let mut shelves: Vec<_> = shown.into_iter().map(shelf).collect();
         if shelves.is_empty() && self.tv.is_complete {
             shelves.extend(rows.take(1).map(shelf));
         }
@@ -1061,7 +1072,9 @@ impl Cards {
 
 #[cfg(test)]
 mod tests {
-    use super::{AT_SIDE, Shape, Shelf, faded, find, is_title, opacity, plot, quality, row_at, slide};
+    use super::{
+        AT_SIDE, Shape, Shelf, faded, find, is_title, libraries_second, opacity, plot, quality, row_at, slide,
+    };
     use jfc_core::api::Item;
     use serde_json::json;
 
@@ -1102,6 +1115,21 @@ mod tests {
         assert_eq!([0, 6, 7, 13, 15].map(|place| row(16, place).unwrap()), [0, 0, 1, 1, 2]);
         assert_eq!(row(14, 14), Some(1));
         assert_eq!(row(0, 3), None);
+    }
+
+    #[test]
+    fn home_never_starts_with_the_libraries() {
+        let order = |rows: &str, is_done| {
+            let mut rows: Vec<_> = rows.chars().collect();
+            libraries_second(&mut rows, is_done, |row| *row == 'L');
+            rows.into_iter().collect::<String>()
+        };
+        assert_eq!(order("Lab", false), "aLb");
+        assert_eq!(order("abL", true), "abL");
+        // Films that come later would push the libraries down.
+        assert_eq!(order("L", false), "");
+        assert_eq!(order("L", true), "L");
+        assert_eq!(order("", true), "");
     }
 
     #[test]

@@ -776,7 +776,7 @@ impl Desktop {
             .absolute()
             .left(u(LEFT))
             .top(u(48.))
-            .right(u(330.))
+            .right(u(self.tv_head_end()))
             .flex()
             .items_end()
             .gap(u(24.))

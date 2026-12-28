@@ -984,7 +984,7 @@ impl Desktop {
                 .absolute()
                 .left(u(RIGHT))
                 .top(u(48.))
-                .right(u(330.))
+                .right(u(self.tv_head_end()))
                 .truncate()
                 .text_size(u(48.))
                 .line_height(u(66.))

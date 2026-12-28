@@ -66,6 +66,8 @@ pub(super) enum Opened {
     Color(&'static str),
     Theme(String),
     Plugin(String),
+    /// The setting of a plugin that is a list.
+    Entries(String, String),
 }
 
 /// From the top of the screen to the first line.
@@ -215,12 +217,13 @@ impl Desktop {
 
     /// Makes the fields of the open group. A field belongs to a window, and the lines are made without one.
     fn tv_make_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        const FIELDS: [(&str, bool); 5] = [
+        const FIELDS: [(&str, bool); 6] = [
             ("code", false),
             ("password", true),
             ("new password", true),
             ("same password", true),
             ("color", false),
+            ("entry", false),
         ];
         if self.tv.fields.is_empty() {
             let field = |(name, is_secret): (&'static str, bool)| {
@@ -242,6 +245,7 @@ impl Desktop {
             Opened::Color(key) => return self.tv_color_lines(key),
             Opened::Theme(id) => return self.tv_theme_lines(id),
             Opened::Plugin(id) => return self.tv_plugin_lines(id),
+            Opened::Entries(id, key) => return self.tv_entries_of(id, key, cx),
         }
         let group = self.tv.place.group;
         let mut lines = match group {
@@ -318,7 +322,14 @@ impl Desktop {
             with_own(browse::EPISODE_PRESETS.iter().enumerate().map(line).collect(), CUSTOM)
         });
         let words = "You can use {series}, {title}, {season}, {episode}, {season:02} and {episode:02}.";
-        let field = |name, n: usize| Entry::field(name, &self.episode_lines[n], |_, _, _| {}).about(words);
+        let own = format
+            .clone()
+            .unwrap_or(browse::EPISODE_PRESETS[0].1.map(str::to_owned));
+        let field = |name, n: usize| {
+            let (example, _) = browse::episode_label(&own[n], "Low Tide", "Harbor Street", 2, 4);
+            let about = format!("{words} Now a card says: {example}");
+            Entry::field(name, &self.episode_lines[n], |_, _, _| {}).about(about)
+        };
         let hidden = self.store.get().ui.hidden_episode_info.len();
         vec![
             info.about("What stands on the page of an episode.")
@@ -374,10 +385,8 @@ impl Desktop {
 
     fn tv_home_lines(&self) -> Vec<Entry> {
         let sections = &self.store.get().ui.home_sections;
-        // The menu at the left has the libraries, so Home does not show them again.
-        let all = browse::HOME_SECTIONS.into_iter().filter(|(key, _)| *key != "views");
         let place = |key: &str| sections.iter().position(|shown| shown == key);
-        let mut all: Vec<_> = all.collect();
+        let mut all: Vec<_> = browse::HOME_SECTIONS.into();
         all.sort_by_key(|(key, _)| place(key).unwrap_or(sections.len()));
         let order: Vec<_> = all
             .iter()
@@ -400,8 +409,12 @@ impl Desktop {
                 }
                 lines
             });
-            list.about("Shows, hides or moves this row.")
-                .value(if at.is_some() { "On" } else { "Off" })
+            let about = if key == "views" {
+                "Shows, hides or moves the row with your libraries. On a TV it is never the first row."
+            } else {
+                "Shows, hides or moves this row."
+            };
+            list.about(about).value(if at.is_some() { "On" } else { "Off" })
         }));
         if self.home.libraries.is_empty() {
             return lines;
@@ -418,7 +431,7 @@ impl Desktop {
             let id = library.id.clone();
             let list = Entry::list(&library.name, move |_| {
                 let mut lines = vec![change_line(
-                    "In the menu",
+                    "In the menu and in My Media",
                     is_shown,
                     &ProfileEdit::MyMedia(id.clone(), !is_shown),
                 )];
@@ -631,6 +644,11 @@ impl Desktop {
             lines.push(Entry::title("Settings"));
         }
         let values = self.plugins.engine.settings(id).unwrap_or_default();
+        let is_own = |setting: &jfc_plugins::Setting| {
+            let value = values.get(&setting.key);
+            value.is_some_and(|value| *value != setting.default)
+        };
+        let has_own = manifest.settings.iter().any(is_own);
         lines.extend(manifest.settings.iter().map(|setting| {
             let value = values.get(&setting.key).unwrap_or(&setting.default);
             let line = self.tv_plugin_line(id, setting, value);
@@ -639,6 +657,13 @@ impl Desktop {
                 ..line.about(setting.description.clone())
             }
         }));
+        if has_own {
+            let ask = |app: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                app.tv_open_list(Kind::Ask(list::Question::Plugin), cx);
+            };
+            lines
+                .push(Entry::press("Reset settings", ask).about("Every setting of this plugin is as it was at first."));
+        }
         lines
     }
 
@@ -655,11 +680,17 @@ impl Desktop {
         };
         let list = |choices: Vec<(String, serde_json::Value)>, shown: String| {
             let (set, now, own) = (set.clone(), value.clone(), shown.clone());
+            let default = setting.default.clone();
             let lines = move |_: &Self| {
                 let line = |(name, value): &(String, serde_json::Value)| {
                     let (set, chosen) = (set.clone(), value.clone());
-                    let is_set = *value == now || (value.is_number() && value.as_f64() == now.as_f64());
-                    Line::choice(name, is_set, move |app, _, _| set(app, chosen.clone()))
+                    let is = |other: &serde_json::Value| {
+                        value == other || (value.is_number() && value.as_f64() == other.as_f64())
+                    };
+                    Line {
+                        value: if is(&default) { "Default".into() } else { "".into() },
+                        ..Line::choice(name, is(&now), move |app, _, _| set(app, chosen.clone()))
+                    }
                 };
                 with_own(choices.iter().map(line).collect(), &own)
             };
@@ -704,7 +735,9 @@ impl Desktop {
             },
             SettingKind::List => {
                 let items = value.as_array().into_iter().flatten().filter_map(|item| item.as_str());
-                Entry::fact(name, items.collect::<Vec<_>>().join(", "))
+                let open = Opened::Entries(id.to_owned(), setting.key.clone());
+                let open = Entry::press(name, move |app, window, cx| app.tv_open_set(open.clone(), window, cx));
+                open.value(items.collect::<Vec<_>>().join(", "))
             }
         }
     }
@@ -770,6 +803,10 @@ impl Desktop {
                 theme.map(|theme| theme.name.clone()).unwrap_or_default()
             }
             Opened::Plugin(id) => id,
+            Opened::Entries(id, key) => {
+                self.tv.place.opened = Opened::Plugin(id);
+                key
+            }
         };
         self.tv.place.line_id = from;
         true
@@ -888,6 +925,10 @@ impl Desktop {
                 let plugin = self.plugins.installed().iter().find(|plugin| plugin.manifest.id == *id);
                 plugin.map(|plugin| plugin.manifest.name.clone()).unwrap_or_default()
             }
+            Opened::Entries(id, key) => self
+                .tv_setting_of(id, key)
+                .map(|(setting, _)| setting.label.clone())
+                .unwrap_or_default(),
         };
         let at = Group::ALL.iter().position(|other| *other == group).unwrap_or(0);
         let height = bottom - TOP - 54.;
@@ -916,7 +957,7 @@ impl Desktop {
         let lines = (!is_narrow || !has_groups).then(|| {
             let mut parts = self.tv_draw_entries(&lines, selected, (area, (TOP, end)), picture, window, cx);
             let left = left + if is_narrow { 16. } else { INSET };
-            parts.push(title(name, left, screen - left - 330.).into_any_element());
+            parts.push(title(name, left, screen - left - self.tv_head_end()).into_any_element());
             parts
         });
         div()
