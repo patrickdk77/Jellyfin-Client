@@ -1146,11 +1146,7 @@ mod tests {
                         shown.extend(changed.map(|(name, _)| name).filter(|_| is_shown));
                     }
                     assert!(!is_shown || (setting.choices)().len() > 1 || setting.name == "Output device");
-                    assert!(
-                        !is_shown || !setting.about.is_empty(),
-                        "{} has no sentence",
-                        setting.name
-                    );
+                    assert!(!setting.about.is_empty(), "{} has no sentence", setting.name);
                 }
             }
         }

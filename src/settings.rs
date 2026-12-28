@@ -17,7 +17,7 @@ pub(super) struct Choice {
 
 pub(super) struct Setting {
     pub(super) name: &'static str,
-    /// What it does. Only a TV shows it.
+    /// What it does.
     pub(super) about: &'static str,
     /// The name of the choice that is on.
     pub(super) value: Option<String>,
@@ -227,7 +227,11 @@ fn details(settings: &Settings) -> Vec<Setting> {
     let mut list = vec![
         Setting::switch(
             texts!("Backdrops"),
-            t!("A large picture behind the title that is open or selected."),
+            if is_tv() {
+                t!("A large picture behind the title that is open or selected.")
+            } else {
+                t!("A large picture behind the title that is open.")
+            },
             ui.backdrops,
             |s, on| s.ui.backdrops = on,
         ),
@@ -256,14 +260,18 @@ fn details(settings: &Settings) -> Vec<Setting> {
     list.extend([
         Setting::new(
             texts!("Movie and show layout"),
-            "",
+            t!("Classic poster makes the poster larger and the picture behind it smaller."),
             [(false, t!("Theme default")), (true, t!("Classic poster"))],
             ui.classic_details,
             |s, classic| s.ui.classic_details = classic,
         ),
         Setting::new(
             texts!("Actions"),
-            t!("The buttons on the page of an album, an artist, a book or a photo."),
+            if is_tv() {
+                t!("The buttons on the page of an album, an artist, a book or a photo.")
+            } else {
+                t!("The buttons on the page of a title.")
+            },
             [(true, t!("Icons")), (false, t!("Text"))],
             ui.action_icons,
             |s, icons| s.ui.action_icons = icons,
@@ -297,28 +305,32 @@ fn media(settings: &Settings) -> Vec<Setting> {
     vec![
         Setting::new(
             texts!("Cards per row"),
-            "",
+            t!("How many libraries are next to each other in My Media. Fit row shows all of them."),
             columns.chain((2..=16).map(|n| (Some(n), n.to_string()))),
             ui.media_columns,
             |s, columns| s.ui.media_columns = columns,
         ),
         Setting::new(
             texts!("Latest shows"),
-            "",
+            t!("What stands below a show in the rows with new titles."),
             [(false, t!("Updated \u{b7} Years")), (true, t!("Years only"))],
             ui.hide_updated,
             |s, hide| s.ui.hide_updated = hide,
         ),
         Setting::new(
             texts!("Year alignment"),
-            t!("The place of the year below the cards of albums and artists."),
+            if is_tv() {
+                t!("The place of the year below the cards of albums and artists.")
+            } else {
+                t!("The place of the year below a card.")
+            },
             texts!(["Left", "Center", "Right"]).map(|side| (side.to_owned(), t(side))),
             ui.year_alignment.clone(),
             |s, side| s.ui.year_alignment = side,
         ),
         Setting::new(
             texts!("Episode layout"),
-            "",
+            t!("How the page of a season shows its episodes."),
             [(false, t!("Grid")), (true, t!("List"))],
             ui.episode_list,
             |s, list| s.ui.episode_list = list,
@@ -336,7 +348,7 @@ fn media(settings: &Settings) -> Vec<Setting> {
         ),
         Setting::new(
             texts!("Quick play"),
-            "",
+            t!("What the button on a card does with a title that you have started."),
             [(true, t!("Resume")), (false, t!("Start from beginning"))],
             ui.resume_quick_play,
             |s, resume| s.ui.resume_quick_play = resume,
@@ -430,7 +442,11 @@ fn display(known: &Known) -> Vec<Group> {
     let channels = vec![
         Setting::switch(
             texts!("Favorite channels first"),
-            t!("Puts the channels with a heart at the start of the list."),
+            if is_tv() {
+                t!("Puts the channels with a heart at the start of the list.")
+            } else {
+                t!("Puts the channels with a star at the start of the list.")
+            },
             ui.favorite_channels_first,
             |s, on| s.ui.favorite_channels_first = on,
         ),
@@ -617,7 +633,7 @@ fn playback(known: &Known) -> Vec<Group> {
     if known.monitors.len() > 2 {
         first.push(Setting::new(
             texts!("Monitor for fullscreen"),
-            "",
+            t!("Where the window goes when it fills the screen."),
             known.monitors.clone(),
             playback.fullscreen_monitor.clone(),
             |s, name| s.playback.fullscreen_monitor = name,
@@ -912,7 +928,7 @@ fn advanced(playback: &jfc_core::store::Playback) -> Vec<Setting> {
     if cfg!(windows) {
         list.push(Setting::switch(
             texts!("Match refresh rate in fullscreen"),
-            "",
+            t!("Changes the rate of the monitor to the one of the video, so that it moves smoothly."),
             playback.match_refresh_rate,
             |s, on| s.playback.match_refresh_rate = on,
         ));

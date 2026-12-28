@@ -28,7 +28,7 @@ jf.ui.insert(".videoOsdBottom", "append", h("button", {
 ## Desktop support
 
 - Use `#homeTab`, `.detailPageContent` and `.videoOsdBottom` for inserts. Each is a fixed slot. Text, nested rows, button clicks and item links work. Home sections render item links or a tree. Item links use `item/<id>`.
-- Register a page with `jf.ui.page` and a matching `jf.ui.navItem` to link it from Plugins. Item and player menu actions accept type lists and async visibility checks. The desktop accepts dialogs, toast messages, key bindings, plugin CSS and Discord activity. Notifications appear inside the app. Use modifier order `ctrl+alt+shift+meta+fn`, omitting unused keys.
+- Register a page with `jf.ui.page` and a matching `jf.ui.navItem` to link it from Plugins and from the menu of the account. Item and player menu actions accept type lists and async visibility checks. The desktop accepts dialogs, toast messages, key bindings, plugin CSS and Discord activity. Notifications appear inside the app. Use modifier order `ctrl+alt+shift+meta+fn`, omitting unused keys.
 - Player commands, queue reads, playback events and native skip segments use the player bridge. JavaScript runs separately from playback. The bridge can drop events and commands under load.
 - Jellyfin API calls use the signed-in account. Grant `library:write` only to code you trust. External requests require a matching `net:` permission. Redirects return to the plugin without being followed. The text of an error can be in the language of the user, so do not compare it.
 - Settings and storage live in each plugin's `data.json`. Windows protects secret settings with DPAPI. Other settings and plugin storage are plain text. Edit text fields directly. Paste one line per list entry.

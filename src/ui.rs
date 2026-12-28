@@ -31,6 +31,38 @@ const SHORTCUTS: &[(&str, IconName, Placement)] = &[
     (texts!("Search"), IconName::Search, Placement::BesideAvatar),
 ];
 
+/// What the settings say about a button of the header.
+fn shortcut_about(label: &str) -> &'static str {
+    match label {
+        "Home" => t!("The page that the app starts with."),
+        "Favorites" => t!("The titles that you have marked with a star."),
+        "Playlists" => t!("Your own lists of films, episodes and songs."),
+        "Themes" => t!("Themes change how the app looks."),
+        "Plugins" => t!("Plugins add new things to the app."),
+        "Settings" => t!("The settings, starting with Playback."),
+        "Client Settings" => t!("The settings, starting with this page."),
+        "Play on" => t!("Plays on another device that is signed in."),
+        "Fullscreen" => t!("Fills the screen with the app."),
+        "Search" => t!("Finds titles and people in all libraries."),
+        _ => "",
+    }
+}
+
+/// What the settings say about a row of Home.
+fn section_about(key: &str) -> &'static str {
+    match key {
+        "views" => t!("Your libraries."),
+        "resume" => t!("Films and episodes that you have started."),
+        "resume_audio" => t!("Songs and audiobooks that you have started."),
+        "resume_book" => t!("Books that you have started."),
+        "live_tv" => t!("What your TV channels show at the moment."),
+        "next_up" => t!("The next episode of every show that you watch."),
+        "latest" => t!("The new titles of every library."),
+        "active_recordings" => t!("What the server records at the moment."),
+        _ => "",
+    }
+}
+
 /// What can be hidden on the page of an episode.
 pub(super) const EPISODE_INFO: [&str; 12] = [
     texts!("Season and episode"),
@@ -308,7 +340,10 @@ impl Desktop {
     fn library_settings(&self, cx: &Context<Self>) -> Div {
         let libraries = &self.home.libraries;
         let list = div().flex().flex_col().gap_2();
-        let list = list.child(div().mt_5().mb_1().text_lg().child(t!("Libraries")));
+        let about = t!("My Media shows a library on Home, Latest the row with its new titles.");
+        let list = list
+            .child(div().mt_5().text_lg().child(t!("Libraries")))
+            .child(div().mb_1().text_xs().opacity(0.62).child(about));
         let rows = libraries.iter().enumerate().map(|(i, library)| {
             let name = div().flex_1().min_w_24().truncate().child(library.name.clone());
             let id = library.id.clone();
@@ -353,14 +388,9 @@ impl Desktop {
         let hide = hide.on_click(cx.listener(|app, hide, _, cx| {
             app.sync_home(Some(ProfileEdit::HideWatched(*hide)), cx);
         }));
-        list.children(rows).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(div().min_w_0().child(t!("Hide watched items in Latest")))
-                .child(hide),
-        )
+        let hide_name = Self::setting_name(t!("Hide watched items in Latest"), t!("For the rows with what is new."));
+        list.children(rows)
+            .child(div().flex().items_center().gap_2().child(hide_name).child(hide))
     }
 
     pub(super) fn library_profile(&self) -> &str {
@@ -1042,17 +1072,22 @@ impl Desktop {
             .find(|(v, _)| *v == current)
             .map(|(_, s)| s.clone())
             .unwrap_or_default();
-        let row = Self::selector_line(label);
+        Self::selector_line(label).child(Self::selector(label, name, choices, current, select, cx))
+    }
+
+    /// A list, or only the `name` of what is on if there is nothing else.
+    fn selector<T: Clone + PartialEq + 'static>(
+        label: &'static str,
+        name: String,
+        choices: Vec<(T, String)>,
+        current: T,
+        select: impl Fn(&mut Desktop, T) + Clone + 'static,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         if choices.len() == 1 {
-            return row.child(div().min_w_0().truncate().child(name));
+            return div().min_w_0().truncate().child(name).into_any_element();
         }
-        row.child(Self::dropdown(
-            format!("selector-{label}"),
-            choices,
-            current,
-            select,
-            cx,
-        ))
+        Self::dropdown(format!("selector-{label}"), choices, current, select, cx).into_any_element()
     }
 
     pub(super) fn dropdown<T: Clone + PartialEq + 'static>(
@@ -1124,13 +1159,42 @@ impl Desktop {
         div().flex().items_center().gap_2().child(name.child(label))
     }
 
+    /// The name of a setting, and below it in gray what it does.
+    fn setting_name(name: impl IntoElement, about: &'static str) -> Div {
+        let about = div().text_xs().line_height(rems(1.06)).opacity(0.62).child(about);
+        div().flex_1().min_w(relative(0.4)).child(name).child(about)
+    }
+
+    /// A setting with what changes it at its right side.
+    fn setting_line(name: &'static str, about: &'static str, control: impl IntoElement) -> Div {
+        let name = div().text_sm().line_height(rems(1.16)).opacity(0.8).child(t(name));
+        let line = div().flex().items_center().gap_2().min_h(rems(2.35));
+        line.child(Self::setting_name(name, about)).child(control)
+    }
+
+    /// The same for a setting that has no place in `settings.rs`.
+    fn choice_line<T: Clone + PartialEq + 'static>(
+        name: &'static str,
+        about: &'static str,
+        choices: Vec<(T, String)>,
+        current: T,
+        select: impl Fn(&mut Desktop, T) + Clone + 'static,
+        cx: &Context<Self>,
+    ) -> Div {
+        let list = Self::selector(name, String::new(), choices, current, select, cx);
+        Self::setting_line(name, about, list)
+    }
+
     fn setting(setting: settings::Setting, cx: &Context<Self>) -> Div {
         let choices = (setting.choices)();
-        let names = choices.iter().map(|choice| choice.name.clone()).enumerate().collect();
+        let names: Vec<_> = choices.iter().map(|choice| choice.name.clone()).enumerate().collect();
         let current = choices.iter().position(|choice| choice.is_on);
+        let name = setting.value.unwrap_or_default();
         let changes: std::rc::Rc<[_]> = choices.into_iter().map(|choice| choice.change).collect();
         let select = move |app: &mut Self, n: usize| app.change_setting(&*changes[n]);
-        Self::media_selector(t(setting.name), names, current.unwrap_or(usize::MAX), select, cx).justify_between()
+        let current = current.unwrap_or(usize::MAX);
+        let list = Self::selector(setting.name, name, names, current, select, cx);
+        Self::setting_line(setting.name, setting.about, list)
     }
 
     fn settings_panel(panel: Div, groups: Vec<settings::Group>, cx: &Context<Self>) -> Div {
@@ -3135,6 +3199,9 @@ impl Render for Desktop {
                             .on_click(cx.listener(move |app, _, window, cx| app.shortcut(label, window, cx))),
                     );
                 }
+                let pages = self.plugins.pages();
+                let pages: Vec<_> = pages.map(|(name, route)| (name.to_owned(), route.to_owned())).collect();
+                let own = entries.len();
                 entries.extend([
                     None,
                     Some((texts!("Select Server"), IconName::Server)),
@@ -3170,7 +3237,20 @@ impl Render for Desktop {
                         .tooltip(username)
                         .child(face)
                         .dropdown_menu(move |mut menu, _, _| {
-                            for entry in &entries {
+                            for (n, entry) in entries.iter().enumerate() {
+                                for (name, route) in pages.iter().filter(|_| n == own) {
+                                    let (target, route) = (target.clone(), route.clone());
+                                    menu = menu.item(PopupMenuItem::new(name.clone()).icon(IconName::Puzzle).on_click(
+                                        move |_, _, cx| {
+                                            let _ = target.update(cx, |app, cx| {
+                                                // The plugin can be off since the menu is open.
+                                                if app.plugins.pages().any(|(_, known)| known == route) {
+                                                    app.go(Page::Custom(route.clone()), cx);
+                                                }
+                                            });
+                                        },
+                                    ));
+                                }
                                 if let Some((label, glyph)) = *entry {
                                     let target = target.clone();
                                     menu = menu.item(PopupMenuItem::new(t(label)).icon(glyph).on_click(
@@ -3510,11 +3590,8 @@ impl Render for Desktop {
                                     sections.into_iter().enumerate().map(|(i, (key, label))| {
                                         let visible = i < shown.len();
                                         let row = div().flex().items_center().gap_2().child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .when(!visible, |d| d.opacity(0.5))
-                                                .child(browse::row_title(label)),
+                                            Self::setting_name(browse::row_title(label), section_about(key))
+                                                .when(!visible, |d| d.opacity(0.5)),
                                         );
                                         row.children(
                                             [
@@ -3556,8 +3633,11 @@ impl Render for Desktop {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .justify_between()
-                                    .child(div().min_w_0().child(t!("Episode metadata")))
+                                    .gap_2()
+                                    .child(Self::setting_name(
+                                        t!("Episode metadata"),
+                                        t!("What stands on the page of an episode."),
+                                    ))
                                     .child(
                                         Button::new("metadata")
                                             .label(t!("Visible fields"))
@@ -3572,11 +3652,11 @@ impl Render for Desktop {
                                 groups,
                                 cx,
                             )
-                            .child(
-                                Self::selector_line(t!("Episode format"))
-                                    .justify_between()
-                                    .child(presets),
-                            )
+                            .child(Self::setting_line(
+                                texts!("Episode format"),
+                                t!("The two lines below the card of an episode."),
+                                presets,
+                            ))
                             .child(
                                 div()
                                     .text_sm()
@@ -3742,37 +3822,39 @@ impl Render for Desktop {
                                 let panel = panel.child(div().text_2xl().mb_3().child(t!("Display")));
                                 #[cfg(not(mobile))]
                                 let panel = panel.when(super::window::can_control(window), |d| {
-                                    d.child(
-                                        Self::media_selector(
-                                            if cfg!(target_os = "macos") {
-                                                t!("Close to menu bar")
-                                            } else {
-                                                t!("Close to tray")
-                                            },
-                                            vec![(true, t!("On").into()), (false, t!("Off").into())],
-                                            settings.ui.close_to_tray,
-                                            |app, on| app.store.update(|s| s.ui.close_to_tray = on),
-                                            cx,
+                                    let (name, about) = if cfg!(target_os = "macos") {
+                                        (
+                                            texts!("Close to menu bar"),
+                                            t!("The app stays in the menu bar when you close the window."),
                                         )
-                                        .justify_between(),
-                                    )
-                                    .child(
-                                        Self::media_selector(
-                                            t!("Always on top"),
-                                            vec![(true, t!("On").into()), (false, t!("Off").into())],
-                                            settings.ui.always_on_top,
-                                            |app, on| app.store.update(|s| s.ui.always_on_top = on),
-                                            cx,
+                                    } else {
+                                        (
+                                            texts!("Close to tray"),
+                                            t!("The app stays in the tray when you close the window."),
                                         )
-                                        .justify_between(),
-                                    )
+                                    };
+                                    d.child(Self::choice_line(
+                                        name,
+                                        about,
+                                        vec![(true, t!("On").into()), (false, t!("Off").into())],
+                                        settings.ui.close_to_tray,
+                                        |app, on| app.store.update(|s| s.ui.close_to_tray = on),
+                                        cx,
+                                    ))
+                                    .child(Self::choice_line(
+                                        texts!("Always on top"),
+                                        t!("The window stays above the ones of other apps."),
+                                        vec![(true, t!("On").into()), (false, t!("Off").into())],
+                                        settings.ui.always_on_top,
+                                        |app, on| app.store.update(|s| s.ui.always_on_top = on),
+                                        cx,
+                                    ))
                                 });
-                                let name = div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(div().text_sm().opacity(0.8).child(t!("Device name")))
-                                    .child(div().w(px(240.)).child(Input::new(&self.device_name)));
+                                let name = Self::setting_line(
+                                    texts!("Device name"),
+                                    t!("The server and your other devices show this name."),
+                                    div().w(px(240.)).child(Input::new(&self.device_name)),
+                                );
                                 Self::settings_panel(panel.child(name), groups, cx)
                             }
                             Header => {
@@ -3809,8 +3891,9 @@ impl Render for Desktop {
                                             .gap_3()
                                             .child(Icon::new(glyph).size_4())
                                             .child(
-                                                Self::media_selector(
-                                                    t(label),
+                                                Self::choice_line(
+                                                    label,
+                                                    shortcut_about(label),
                                                     choices,
                                                     selected,
                                                     move |app, value| {
@@ -3820,8 +3903,7 @@ impl Render for Desktop {
                                                     },
                                                     cx,
                                                 )
-                                                .flex_1()
-                                                .justify_between(),
+                                                .flex_1(),
                                             ),
                                     );
                                 }
@@ -3942,6 +4024,10 @@ impl Render for Desktop {
                                 })),
                         );
                     }
+                    // As high as a button, so that it is one more line of the list.
+                    let version = concat!("Kasafin ", env!("CARGO_PKG_VERSION"));
+                    let version = div().text_xs().opacity(0.62).child(version);
+                    let nav = nav.child(div().h_10().px_4().flex_shrink_0().flex().items_center().child(version));
                     div()
                         .size_full()
                         .flex()
@@ -4004,7 +4090,7 @@ impl Render for Desktop {
 mod tests {
     use super::{
         AssetSource, Bounds, ClientAssets, Item, Placement, SHORTCUTS, best_quality, distance, has_season, is_far,
-        placement, point, px, size, top_card,
+        placement, point, px, section_about, shortcut_about, size, top_card,
     };
 
     #[test]
@@ -4052,6 +4138,13 @@ mod tests {
         assert_eq!(built(0.), (0..8).collect::<Vec<_>>());
         assert_eq!(built(-264. * 100.), (99..108).collect::<Vec<_>>());
         assert_eq!(built(-264. * 496.), (495..500).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn every_setting_of_the_desktop_says_what_it_does() {
+        assert!(SHORTCUTS.iter().all(|(label, ..)| !shortcut_about(label).is_empty()));
+        let mut rows = crate::browse::HOME_SECTIONS.iter();
+        assert!(rows.all(|(key, _)| !section_about(key).is_empty()));
     }
 
     #[test]

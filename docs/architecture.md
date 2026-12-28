@@ -63,7 +63,7 @@ The server says 10 seconds for `skipBackLength` when the user has never chosen i
 
 Three lists in `crates/core/src/store.rs` say where each setting lives. A test fails if a new setting is in none of them.
 
-`src/settings.rs` has every setting with a list of values, in the order of the desktop. The desktop and the TV draw their pages from it, so a new setting appears on both. `place` in `src/tv/settings.rs` decides which group of the TV has it. A test fails when a setting is neither on the TV nor in the list of those that cannot do anything there.
+`src/settings.rs` has every setting with a list of values, in the order of the desktop, and one sentence for each that says what it does. The desktop and the TV draw their pages from it, so a new setting appears on both. `place` in `src/tv/settings.rs` decides which group of the TV has it. A test fails when a setting is neither on the TV nor in the list of those that cannot do anything there.
 
 Server tokens, plugins and their settings stay in `settings.json` and the plugin folders. They can hold secrets.
 
