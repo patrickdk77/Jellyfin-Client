@@ -341,6 +341,49 @@ fn reports_and_continues_with_the_next_episode() {
 }
 
 #[test]
+fn the_player_knows_when_the_colors_change() {
+    let ranges = ["SDR", "HDR10", "HLG", "HLG", "SDR", "SDR"];
+    let s = setup_with(move |line, text| {
+        let Some(id) = line
+            .split_once("/Items/")
+            .and_then(|(_, rest)| rest.split_once("/PlaybackInfo"))
+        else {
+            return answer(line, text);
+        };
+        let range = ranges[id.0.parse::<usize>().unwrap()];
+        let video = json!({ "Type": "Video", "Index": 0, "VideoRangeType": range });
+        let source = json!({ "Id": "s", "SupportsDirectPlay": true, "MediaStreams": [video] });
+        reply("200 OK", &json!({ "MediaSources": [source] }).to_string())
+    });
+    let items = (0..ranges.len()).map(|id| episode(&id.to_string())).collect();
+    s.session.play(items, 0, PlayOptions::default());
+    for (at, transfer) in ["bt.1886", "pq", "hlg", "hlg", "bt.1886"].into_iter().enumerate() {
+        until("load", || s.loads() == at + 1);
+        s.player.state.lock().unwrap().transfer = Some(transfer.to_owned());
+        s.session.next();
+    }
+    until("the last one", || s.loads() == ranges.len());
+    let loads = s.player.loads.lock().unwrap();
+    let changes: Vec<_> = loads.iter().map(|load| load.has_other_colors).collect();
+    assert_eq!(changes, [false, true, true, false, true, false]);
+}
+
+#[test]
+fn colors_of_a_converted_video_are_unknown() {
+    let source = |range: &str, is_direct: bool| {
+        let video = json!({ "Type": "Video", "Index": 0, "VideoRangeType": range });
+        let source = json!({ "SupportsDirectPlay": is_direct, "TranscodingUrl": "/x.m3u8", "MediaStreams": [video] });
+        serde_json::from_value::<MediaSource>(source).unwrap()
+    };
+    assert!(!has_other_colors("pq", &source("DOVIWithHDR10", true)));
+    assert!(has_other_colors("pq", &source("DOVIWithHLG", true)));
+    assert!(has_other_colors("pq", &source("HDR10", false)));
+    assert!(has_other_colors("bt.1886", &source("HDR10", false)));
+    assert!(!has_other_colors("bt.1886", &source("SDR", false)));
+    assert!(!has_other_colors("pq", &MediaSource::default()));
+}
+
+#[test]
 fn an_episode_has_the_one_before_and_after() {
     let s = setup();
     let names = || {

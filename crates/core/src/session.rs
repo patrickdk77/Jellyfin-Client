@@ -561,6 +561,15 @@ struct Worker {
     next_report: Instant,
 }
 
+/// Whether a video has other colors than the one that mpv shows with the light curve `shown`. Nobody knows which ones
+/// an HDR video has after the server has converted it.
+fn has_other_colors(shown: &str, source: &MediaSource) -> bool {
+    source.video().is_some_and(|video| {
+        let next = quality::transfer(video);
+        next != Some(shown).filter(|shown| ["pq", "hlg"].contains(shown)) || (next.is_some() && !source.is_direct())
+    })
+}
+
 /// The episodes before and after one in the list of the server, without those that have no file.
 fn neighbors(mut episodes: Vec<Item>, id: &str) -> (Option<Item>, Option<Item>) {
     let is_here = |episode: &Item| episode.location_type.as_deref() != Some("Virtual");
@@ -1282,6 +1291,7 @@ impl Worker {
             Normalization::Track => track_gain,
             Normalization::Album => item.raw["AlbumNormalizationGain"].as_f64().or(track_gain),
         };
+        let shown = self.backend.state().transfer.clone();
         let load = Load {
             url,
             headers: Vec::new(),
@@ -1292,6 +1302,7 @@ impl Worker {
             subtitle: subtitle_track.unwrap_or(TrackChoice::Off),
             subtitle_files,
             segments: Vec::new(),
+            has_other_colors: shown.is_some_and(|shown| has_other_colors(&shown, &source)),
         };
         // Jellyfin has no limit for a video that comes from another server.
         let is_ignored = |quality: &Quality| {
