@@ -173,7 +173,7 @@ struct Desktop {
     plugins: Plugins,
     client: Option<Client>,
     loader: Option<Client>,
-    /// Has the connections for the results of a search.
+    /// The connections of the last search, for the next one.
     finder: Option<Client>,
     remote: Option<remote::Remote>,
     live: live::Live,
@@ -1422,8 +1422,8 @@ impl Desktop {
                 {
                     break;
                 }
-                if let Some(search) = &mut search {
-                    search.is_done = done;
+                if done && let Some(search) = &mut search {
+                    let _ = this.update(cx, |app, _| app.end_search(search));
                 }
             }
         }));

@@ -97,7 +97,7 @@ A desktop, a phone and a TV search the same way. The code is in `src/tv/search.r
 - `RESULTS` has the rows and their kinds of titles, and every row is a request of its own. In a single list, hundreds of episodes would come before the first movie.
 - The rows of the word before stay until something is found for the new word, or until all answers are here and there is nothing.
 - A row starts with 60 titles on a TV and with 20 elsewhere, because only a TV leaves the cards out that are not on the screen. `tv_more_results` loads as many again when the user comes close to the end of the row.
-- The results have connections of their own, `finder`. They close when the user types on or leaves the page before all of the results are here.
+- Every search has connections of its own. They close when the user types on or leaves the page before all of the results are here. When a search is over, `finder` keeps them for the next one.
 - If a request fails, the other rows stay, and a message says that some are missing.
 - Going back to a search puts its word into the field again.
 
