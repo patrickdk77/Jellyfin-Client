@@ -315,8 +315,8 @@ impl Desktop {
         let known = std::mem::take(&mut self.tv.place.cards);
         let is_in_rows = self.tv.place.spot == Spot::Cards;
         let content = &self.content;
-        let name = |content: &Content, shelf: &Shelf| content.rows[shelf.index].0.clone();
-        let is_same = |shelf: &Shelf, old: &Shelf| name(content, shelf) == name(before, old);
+        let (names, known_names) = (content.names(), before.names());
+        let is_same = |shelf: &Shelf, old: &Shelf| names[shelf.index] == known_names[old.index];
 
         let id = |old: &Shelf, at: usize| old.items(before).get(at).map(|item| &item.id);
         let find =
@@ -332,7 +332,13 @@ impl Desktop {
                 Some((old, (at, first))) => {
                     let moved = find(shelf, at, id(old, at)).unwrap_or(at);
                     let moved = moved.min(shelf.len.saturating_sub(1));
-                    (moved, (first + moved).saturating_sub(at).min(moved))
+                    // New cards at the start of the row are on the screen if the start was there.
+                    let shift = if first == 0 {
+                        0
+                    } else {
+                        (first + moved).saturating_sub(at)
+                    };
+                    (moved, shift.min(moved))
                 }
                 None => self.tv_first_card(shelf),
             });
@@ -354,6 +360,14 @@ impl Desktop {
                 next = Some(n);
             }
             next = next.or(near);
+        }
+        // The user is still at the start of the page, so a new row above has to come into sight.
+        let is_first = known.first().is_none_or(|(at, _)| *at == 0);
+        let is_at_start = row == 0 && (is_first || !self.tv.place.has_moved);
+        if is_at_start && self.tv_form() == Some(Form::Rows) && next.is_some_and(|n| n > 0) {
+            cards[0] = (0, 0);
+            next = Some(0);
+            self.tv.moved_at = Some(Instant::now());
         }
         // The block of a plugin comes after the last row.
         let is_in_block = self.tv.place.spot == Spot::Outside { below: true } && row >= old.len();
@@ -406,6 +420,7 @@ impl Desktop {
     }
 
     pub(super) fn tv_rows_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.tv.place.has_moved |= key != "enter";
         let shelves = self.tv_shelves();
         let row = self.tv.place.row;
         let Some(shelf) = shelves.get(row) else {
@@ -684,7 +699,7 @@ impl Desktop {
         }
     }
 
-    fn tv_selected(&self) -> Option<&Item> {
+    pub(super) fn tv_selected(&self) -> Option<&Item> {
         let shelves = self.tv_shelves();
         let row = self.tv.place.row;
         let (at, _) = self.tv_card(&shelves, row);

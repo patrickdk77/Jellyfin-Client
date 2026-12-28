@@ -89,19 +89,29 @@ impl Target {
 }
 
 pub(super) struct Remote {
+    /// Whether other devices may start and stop videos here.
+    is_controlled: bool,
     _connection: Socket,
     events: flume::Receiver<(SocketEvent, jfc_core::api::Result<Vec<Item>>)>,
 }
 
 impl Remote {
-    pub(super) fn new(client: Client) -> Self {
-        let socket = client.open_socket();
+    fn new(client: Client, is_controlled: bool) -> Self {
+        let socket = client.event_socket(is_controlled);
         let incoming = socket.events.clone();
         let (tx, events) = flume::bounded(100);
         std::thread::spawn(move || {
             while let Ok(event) = incoming.recv() {
                 if tx.is_disconnected() {
                     break;
+                }
+                match &event {
+                    _ if is_controlled => {}
+                    SocketEvent::Connected => {
+                        let _ = client.clear_capabilities();
+                    }
+                    SocketEvent::Play(_) | SocketEvent::Playstate(_) | SocketEvent::Command(_) => continue,
+                    _ => {}
                 }
                 let items = if let SocketEvent::Play(play) = &event {
                     let mut found = HashMap::new();
@@ -131,6 +141,7 @@ impl Remote {
             }
         });
         Self {
+            is_controlled,
             _connection: socket,
             events,
         }
@@ -351,7 +362,27 @@ impl Desktop {
         )
     }
 
+    /// Keeps one connection to the server. A message only goes to one connection of a device, so there is none while the
+    /// one of SyncPlay is open, which hands on what concerns the pages.
+    pub(super) fn follow_connection(&mut self) {
+        let is_controlled = self.store.get().playback.remote_control;
+        let is_here = is_controlled || !self.live.is_away;
+        let is_wanted = is_here && self.group.is_none() && self.rename.is_none();
+        let Some(client) = self.client.clone().filter(|_| is_wanted) else {
+            self.remote = None;
+            return;
+        };
+        if self
+            .remote
+            .as_ref()
+            .is_none_or(|remote| remote.is_controlled != is_controlled)
+        {
+            self.remote = Some(Remote::new(client, is_controlled));
+        }
+    }
+
     pub(super) fn remote_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_connection();
         let Some(remote) = &self.remote else { return };
         let events = remote.events.clone();
         for (event, result) in events.try_iter().take(32) {
@@ -375,17 +406,8 @@ impl Desktop {
                     self.notice = "Session expired".into();
                     break;
                 }
-                SocketEvent::UserDataChanged(changes) => {
-                    for item in self
-                        .content
-                        .item
-                        .iter_mut()
-                        .chain(self.content.rows.iter_mut().flat_map(|r| &mut r.1))
-                    {
-                        if let Some(data) = changes.iter().find(|d| d.item_id == item.id) {
-                            item.user_data = data.clone();
-                        }
-                    }
+                event @ (SocketEvent::Connected | SocketEvent::LibraryChanged(_) | SocketEvent::UserDataChanged(_)) => {
+                    self.live_event(event)
                 }
                 _ if self.group.is_some() => continue,
                 SocketEvent::Play(play) => {

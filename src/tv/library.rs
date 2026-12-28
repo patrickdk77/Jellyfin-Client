@@ -175,6 +175,74 @@ impl Titles {
     }
 }
 
+/// What a page needs besides its usual answer to stay as it is.
+pub(crate) enum Rest {
+    /// The episodes of the open season.
+    Season { series: String, season: String },
+    /// The selected title. It is in another part of the list when titles before it have come or gone.
+    Title { id: String, at: usize, total: usize },
+}
+
+impl Rest {
+    /// Adds it to the answer and returns where the titles start.
+    pub(crate) fn load(
+        self,
+        client: &Client,
+        page: &Page,
+        ui: &Ui,
+        start: usize,
+        content: &mut Content,
+        is_open: impl Fn() -> bool,
+    ) -> jfc_core::api::Result<usize> {
+        let (id, at, total) = match self {
+            Self::Title { id, at, total } => (id, at, total),
+            Self::Season { series, season } => {
+                match browse::season_episodes(client, &series, &season) {
+                    Ok(episodes) => content.season = Some((season, episodes)),
+                    // The season is gone, and the page opens another one.
+                    Err(jfc_core::api::Error::NotFound) => {}
+                    // The old ones stay. No row has this name, so the page is only asked for again.
+                    Err(_) => content.lose(&season, false),
+                }
+                return Ok(start);
+            }
+        };
+        let (come, gone) = (content.total.saturating_sub(total), total.saturating_sub(content.total));
+        let Some((_, items)) = content.rows.first_mut() else {
+            return Ok(start);
+        };
+        let has = |items: &[Item]| items.iter().any(|item| item.id == id);
+        if come + gone == 0 || has(items) {
+            return Ok(start);
+        }
+        let from = start.saturating_sub(gone);
+        let mut titles = Titles {
+            items: if from < start {
+                Vec::new()
+            } else {
+                std::mem::take(items)
+            },
+            start: from,
+            total: content.total,
+            at: at + come,
+        };
+        while !has(&titles.items) && titles.items.len() < KEPT && is_open() {
+            let (len, end) = (titles.items.len(), titles.start + titles.items.len());
+            if end > at + come {
+                break;
+            }
+            let part = page.load(client, end, ui, |_| is_open())?;
+            let part_items = part.rows.into_iter().next().map(|(_, items)| items);
+            titles.add(part_items.unwrap_or_default(), end, part.total);
+            if titles.items.len() == len {
+                break;
+            }
+        }
+        (*items, content.total) = (titles.items, titles.total);
+        Ok(titles.start)
+    }
+}
+
 impl Desktop {
     pub(super) fn tv_chips(&self) -> Vec<Chip> {
         let Page::Library(_, _, options) = &self.page else {
@@ -475,21 +543,77 @@ impl Desktop {
         }));
     }
 
+    /// The other lists always come as a whole.
+    fn tv_has_parts(&self) -> bool {
+        matches!(self.page, Page::Library(..) | Page::Favorites)
+    }
+
     /// Where the server starts when the page is loaded again. The part around the selection is the one that matters.
     pub(crate) fn tv_start(&self) -> Option<usize> {
-        // The other lists always come as a whole.
-        let has_parts = matches!(self.page, Page::Library(..) | Page::Favorites);
-        let is_shown = self.tv_form()? == Form::Grid && has_parts && !self.content.rows.is_empty();
+        let is_shown = self.tv_form()? == Form::Grid && self.tv_has_parts() && !self.content.rows.is_empty();
         let part = self.tv.place.at.saturating_sub(self.part_size() / 2).max(self.offset);
         // Without its titles a page starts at the top, where the selection is.
         Some(if is_shown { part } else { 0 })
     }
 
-    /// Takes what the server has sent for the page. In a grid that is only a part of the list.
-    pub(crate) fn tv_take(&mut self, mut content: Content, start: usize, is_complete: bool) -> Content {
+    /// What a refresh has to ask for besides the page, so that the page can stay as it is.
+    pub(crate) fn tv_rest(&self) -> Option<Rest> {
+        match self.tv_form()? {
+            Form::Title => {
+                let series = self.tv_opened().filter(|item| item.kind == "Series")?.id.clone();
+                let season = self.tv.place.shown.clone()?;
+                Some(Rest::Season { series, season })
+            }
+            Form::Grid if self.tv_has_parts() => Some(Rest::Title {
+                id: self.tv_item(self.tv.place.at)?.id.clone(),
+                at: self.tv.place.at,
+                total: self.tv_total(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The place of the selected title in a grid.
+    pub(crate) fn tv_at(&self) -> usize {
+        self.tv.place.at
+    }
+
+    /// Whether the user has gone on from this place to one that the answer does not have.
+    pub(crate) fn tv_has_left(&self, content: &Content, start: usize, at: usize) -> bool {
+        let is_grid = self.tv_form() == Some(Form::Grid) && self.tv_has_parts();
+        let items = content.rows.first().map_or(&[][..], |(_, items)| items);
+        let now = self.tv.place.at;
+        let selected = self.tv_item(now).map(|item| &item.id);
+        let is_there = (start..start + items.len()).contains(&now);
+        is_grid && now != at && !is_there && !items.iter().any(|item| Some(&item.id) == selected)
+    }
+
+    pub(crate) fn tv_selected_id(&self) -> Option<String> {
+        let item = match self.tv_form()? {
+            Form::Grid => self.tv_item(self.tv.place.at),
+            _ if self.tv.place.spot == Spot::Cards => self.tv_selected(),
+            _ => None,
+        };
+        item.map(|item| item.id.clone())
+    }
+
+    /// Something was selected that the user has not gone to.
+    pub(crate) fn tv_note_move(&mut self) {
+        self.tv.moved_at = Some(Instant::now());
+    }
+
+    /// Whether a part of the page is still on its way.
+    pub(crate) fn tv_is_asking(&self) -> bool {
+        self.tv.part.is_some() || self.tv.season.as_ref().is_some_and(|season| !season.is_here)
+    }
+
+    /// Takes what the server has sent for the page. In a grid that is only a part of the list. `from` says where the
+    /// part starts and when the server was asked for it.
+    pub(crate) fn tv_take(&mut self, mut content: Content, from: (usize, Instant), is_complete: bool) -> Content {
+        let (start, asked) = from;
         self.tv.is_complete |= is_complete;
         self.tv.near = 0..0;
-        self.tv_keep_marks(&mut content);
+        self.live.keep_marks(content.titles(), asked);
         if self.content.item.is_none() && is_tv() {
             // From here on the form of the page is certain.
             self.tv.known = content.item.clone().or(self.tv.known.take());
@@ -537,16 +661,6 @@ impl Desktop {
         content
     }
 
-    /// The answer that was on its way when the user marked a title has its old marks.
-    fn tv_keep_marks(&self, content: &mut Content) {
-        if let Some((id, marks)) = &self.tv.marked {
-            let items = content.rows.iter_mut().flat_map(|(_, items)| items);
-            for item in content.item.iter_mut().chain(items).filter(|item| item.id == *id) {
-                item.user_data = marks.clone();
-            }
-        }
-    }
-
     /// Whether the titles are still in the same order.
     fn tv_has_same(&self, content: &Content, start: usize) -> bool {
         let items = content.rows.iter().take(1).flat_map(|(_, items)| items).enumerate();
@@ -555,7 +669,7 @@ impl Desktop {
     }
 
     /// Loads the titles around the selection that are not here.
-    fn tv_fill(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn tv_fill(&mut self, cx: &mut Context<Self>) {
         if self.tv_lacks_titles() {
             self.forget_part(self.tv_item(self.tv.place.at).is_none());
         }
@@ -582,8 +696,7 @@ impl Desktop {
     }
 
     /// Adds a part to the titles that are here.
-    pub(crate) fn tv_join(&mut self, mut part: Content, start: usize) {
-        self.tv_keep_marks(&mut part);
+    pub(crate) fn tv_join(&mut self, part: Content, start: usize) {
         self.tv.near = 0..0;
         let Some((_, items)) = self.content.rows.first_mut() else {
             return;
@@ -972,7 +1085,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, KEPT, Range, Step, Titles, join, letter_of, next_start, step, trim};
+    use super::{Content, Item, KEPT, Page, Range, Rest, Step, Titles, Ui, join, letter_of, next_start, step, trim};
     use serde_json::json;
 
     fn items(range: impl Iterator<Item = usize>) -> Vec<Item> {
@@ -1139,6 +1252,108 @@ mod tests {
         list.at = 0;
         assert_eq!(load_ahead(&mut list, &server, 149), [0]);
         assert_eq!((list.start, ids(&list.items)[0], list.at), (0, 1, 0));
+    }
+
+    /// Looks for a title that was at this place among `before` titles. The server has `server` now.
+    fn find(id: usize, at: usize, before: usize, server: Vec<usize>) -> (usize, Vec<usize>, usize) {
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let total = server.len();
+        let client = crate::browse::tests::serve(move |request, _| {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let start = request.split("startIndex=").nth(1).unwrap();
+            let start: usize = start.split(['&', ' ']).next().unwrap().parse().unwrap();
+            let part = server.iter().skip(start).take(100);
+            let part: Vec<_> = part.map(|n| json!({"Id": n.to_string()})).collect();
+            ("200 OK", json!({"Items": part, "TotalRecordCount": total}).to_string())
+        });
+        let page = Page::Library("films".into(), "Films".into(), Default::default());
+        let (start, ui) = (at.saturating_sub(50), Ui::default());
+        let mut content = page.load(&client, start, &ui, |_| true).unwrap();
+        let rest = Rest::Title {
+            id: id.to_string(),
+            at,
+            total: before,
+        };
+        let start = rest.load(&client, &page, &ui, start, &mut content, || true).unwrap();
+        (
+            start,
+            ids(&content.rows[0].1),
+            asked.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    #[test]
+    fn a_refresh_finds_the_selected_title_again() {
+        // The numbers are the names of the titles, and the new ones start at 1000.
+        let with_new = |new: usize, before: usize| -> Vec<usize> {
+            let new = 1000..1000 + new;
+            (0..before).chain(new).chain(before..300).collect()
+        };
+        let all = |start: usize, len: usize, server: &[usize]| server[start..start + len].to_vec();
+        // Nothing has changed, then one title has come.
+        assert_eq!(find(150, 150, 300, (0..300).collect()), (100, (100..200).collect(), 1));
+        let server = with_new(1, 0);
+        assert_eq!(find(150, 150, 300, server.clone()), (100, all(100, 100, &server), 1));
+        // 500 titles have come, all of them before the selected one, or all after it.
+        let server = with_new(500, 0);
+        assert_eq!(find(150, 150, 300, server.clone()), (100, all(100, 600, &server), 6));
+        let server = with_new(500, 300);
+        assert_eq!(find(150, 150, 300, server.clone()), (100, all(100, 100, &server), 1));
+        // 90 titles before it are gone.
+        let server: Vec<_> = (90..300).collect();
+        assert_eq!(find(150, 150, 300, server.clone()), (10, all(10, 100, &server), 2));
+        // The title itself is gone.
+        let server: Vec<_> = (0..300).filter(|n| *n != 150).collect();
+        assert_eq!(find(150, 150, 300, server.clone()), (99, all(99, 100, &server), 2));
+        // So many have come that the title is out of reach. The list gets no longer than it may be.
+        let (start, titles, asked) = find(150, 150, 300, with_new(5000, 0));
+        assert_eq!((start, titles.len(), asked), (100, KEPT, 6));
+        // The server counts more titles than it sends.
+        let server: Vec<_> = (1000..1100).collect();
+        let (_, titles, asked) = find(150, 150, 90, server);
+        assert_eq!((titles.len(), asked), (0, 2));
+    }
+
+    #[test]
+    fn the_search_for_a_title_ends_with_its_page() {
+        let client = crate::browse::tests::serve(|_, _| panic!("nobody waits for this"));
+        let page = Page::Library("films".into(), "Films".into(), Default::default());
+        let mut content = Content {
+            rows: vec![("Films".into(), items(0..100))],
+            total: 5300,
+            ..Default::default()
+        };
+        let rest = Rest::Title {
+            id: "150".into(),
+            at: 150,
+            total: 300,
+        };
+        let start = rest.load(&client, &page, &Ui::default(), 100, &mut content, || false);
+        assert_eq!((start.unwrap(), content.rows[0].1.len()), (100, 100));
+    }
+
+    #[test]
+    fn a_refresh_brings_the_episodes_of_the_open_season() {
+        let ask = |status: &'static str| {
+            let episodes = r#"{"Items":[{"Id":"e","SeasonId":"one"},{"Id":"special","SeasonId":"specials"}]}"#;
+            let client = crate::browse::tests::serve(move |_, _| (status, episodes.into()));
+            let rest = Rest::Season {
+                series: "show".into(),
+                season: "one".into(),
+            };
+            let mut content = Content::default();
+            let page = Page::Details("show".into());
+            let start = rest.load(&client, &page, &Ui::default(), 0, &mut content, || true);
+            assert_eq!(start.unwrap(), 0);
+            let season = content.season.map(|(id, episodes)| (id, episodes.len()));
+            (season, content.lost.len())
+        };
+        // A special that aired between two episodes belongs to another season.
+        assert_eq!(ask("200 OK"), (Some(("one".into(), 2)), 0));
+        // Without the season the rest of the page is still good. After another error the page is asked for again.
+        assert_eq!(ask("404 Not Found"), (None, 0));
+        assert_eq!(ask("500 Internal Server Error"), (None, 1));
     }
 
     #[test]

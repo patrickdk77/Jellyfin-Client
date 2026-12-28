@@ -236,6 +236,9 @@ impl Desktop {
 
     /// Adds what only the page on a TV has, and leaves out what it shows in another form.
     pub(super) fn tv_fill_title(&self, content: &mut Content) {
+        // The user can have opened another season since the refresh began.
+        let known = content.season.take();
+        let known = known.filter(|(season, _)| Some(season) == self.tv.place.shown.as_ref());
         for (name, items) in &mut content.rows {
             // There is a button for them.
             items.retain(|item| name != "Extras" || item.name != "Trailers");
@@ -244,7 +247,7 @@ impl Desktop {
         if let Some((_, seasons)) = content.rows.iter_mut().find(|(name, _)| name == "Seasons") {
             // The specials come last.
             seasons.sort_by_key(|season| season.index_number == Some(0));
-            let episodes = self.tv_list_of(EPISODES).to_vec();
+            let episodes = known.map_or_else(|| self.tv_list_of(EPISODES).to_vec(), |(_, episodes)| episodes);
             content.rows.insert(0, (EPISODES.into(), episodes));
         }
         let people = content.item.iter().flat_map(|item| &item.people);
@@ -308,7 +311,7 @@ impl Desktop {
         {
             episodes.retain(|episode| episode.season_id.as_ref() == Some(&id));
         }
-        let season = id.clone();
+        let (season, asked) = (id.clone(), Instant::now());
         let task = cx.background_spawn(async move { browse::season_episodes(&client, &series, &season) });
         let task = cx.spawn(async move |this, cx| {
             let episodes = task.await;
@@ -318,7 +321,8 @@ impl Desktop {
                     season.has_failed = episodes.is_err();
                 }
                 match episodes {
-                    Ok(episodes) => {
+                    Ok(mut episodes) => {
+                        app.live.keep_marks(&mut episodes, asked);
                         let (old, before) = (app.tv_shelves(), app.content.clone());
                         let mut rows = app.content.rows.iter_mut();
                         if let Some((_, items)) = rows.find(|(name, _)| name == EPISODES) {

@@ -33,7 +33,7 @@ pub(super) struct NextPart {
     /// Is there until the server has answered.
     task: Option<Task<()>>,
     /// What "Next" shows. On a TV the titles go to the ones that are here.
-    content: Option<Content>,
+    pub(super) content: Option<Content>,
     pub(super) pictures: Vec<String>,
 }
 
@@ -118,6 +118,11 @@ impl Desktop {
         }
     }
 
+    /// Whether the next part of the list is on its way.
+    pub(super) fn is_loading_part(&self) -> bool {
+        self.next.as_ref().is_some_and(|next| next.task.is_some())
+    }
+
     /// Loads the next part of the list, if there is one that nobody has asked for.
     pub(super) fn load_part(&mut self, cx: &mut Context<Self>) {
         let start = match self.page {
@@ -133,7 +138,7 @@ impl Desktop {
             return;
         }
         let Some(client) = self.loader() else { return };
-        let (page, settings) = (self.page.clone(), self.store.get());
+        let (page, settings, asked) = (self.page.clone(), self.store.get(), Instant::now());
         let images = self.images_query(start as u64);
         let task = cx.background_spawn(async move {
             let Page::Images(id) = &page else {
@@ -146,8 +151,11 @@ impl Desktop {
             })
         });
         let task = cx.spawn(async move |this, cx| {
-            let answer = task.await;
-            let _ = this.update(cx, |app, cx| app.take_part(start, answer, cx));
+            let mut answer = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.live.keep_marks(answer.iter_mut().flat_map(Content::titles), asked);
+                app.take_part(start, answer, cx);
+            });
         });
         self.next = Some(NextPart {
             start,

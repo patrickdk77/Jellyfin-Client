@@ -822,11 +822,6 @@ impl Desktop {
     }
 
     pub(super) fn change_setting(&mut self, change: &Change) {
-        let had_remote = self.store.get().playback.remote_control;
         self.store.update(change);
-        let has_remote = self.store.get().playback.remote_control;
-        if has_remote != had_remote {
-            self.remote = self.client.clone().filter(|_| has_remote).map(remote::Remote::new);
-        }
     }
 }

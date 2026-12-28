@@ -1,5 +1,5 @@
 use jfc_core::api::{
-    Client, DisplayPreferences, ImageKind, ImageOptions, Item, ItemData, ItemsQuery, Result, UserConfiguration,
+    Client, DisplayPreferences, Error, ImageKind, ImageOptions, Item, ItemData, ItemsQuery, Result, UserConfiguration,
 };
 use jfc_core::store::{APP_SETTINGS, ChannelOrder, EpisodeArtwork, JELLYFIN_SETTINGS, LibraryView, Settings, Ui};
 use serde_json::{Map, Value, json};
@@ -384,9 +384,97 @@ pub struct Content {
     pub programs: Vec<Item>,
     pub total: usize,
     pub more: bool,
+    /// The rows that an error has kept away.
+    pub lost: Vec<Lost>,
+    /// The open season of a show on a TV, and its episodes. Only a refresh brings them.
+    pub season: Option<(String, Vec<Item>)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lost {
+    name: String,
+    /// Two libraries can have the same name. This is how many rows with it come before.
+    nth: usize,
+    /// The rest of the row is here.
+    is_part: bool,
 }
 
 impl Content {
+    /// Adds a row and says whether there is something in it.
+    fn add(&mut self, name: &str, answer: Result<Vec<Item>>) -> bool {
+        match answer {
+            Ok(items) if !items.is_empty() => {
+                self.rows.push((name.into(), items));
+                true
+            }
+            // An account that may not see this has no such row.
+            Ok(_) | Err(Error::Forbidden) => false,
+            Err(_) => {
+                self.lose(name, false);
+                false
+            }
+        }
+    }
+
+    /// Adds the new titles of a library. Without its details the row is not whole.
+    fn add_latest(&mut self, name: &str, answer: Result<(Vec<Item>, bool)>) -> bool {
+        let answer = answer.map(|(items, is_whole)| {
+            if !is_whole {
+                self.lose(name, true);
+            }
+            items
+        });
+        self.add(name, answer)
+    }
+
+    /// Notes a row that is missing at this place, or a part of the one that comes next.
+    pub(crate) fn lose(&mut self, name: &str, is_part: bool) {
+        let rows = self.rows.iter().filter(|(row, _)| row == name).count();
+        let lost = self.lost.iter().filter(|lost| lost.name == name && !lost.is_part);
+        self.lost.push(Lost {
+            name: name.into(),
+            nth: rows + lost.count(),
+            is_part,
+        });
+    }
+
+    /// The names of the rows, and how many rows with the same name come before.
+    pub fn names(&self) -> Vec<(String, usize)> {
+        let mut seen = HashMap::new();
+        let names = self.rows.iter().map(|(name, _)| {
+            let count = seen.entry(name).or_insert(0);
+            *count += 1;
+            (name.clone(), *count - 1)
+        });
+        names.collect()
+    }
+
+    /// Takes the rows that are lost from the page that was here before.
+    pub fn keep_lost(&mut self, old: &Self) {
+        let known = old.names();
+        for lost in std::mem::take(&mut self.lost) {
+            let row = (lost.name, lost.nth);
+            let Some(at) = known.iter().position(|name| *name == row) else {
+                continue;
+            };
+            let names = self.names();
+            let place = |row: &(String, usize)| names.iter().position(|name| name == row);
+            let kept = old.rows[at].clone();
+            match place(&row).filter(|_| lost.is_part) {
+                Some(part) => self.rows[part] = kept,
+                None => {
+                    let before = known[..at].iter().rev().find_map(place);
+                    self.rows.insert(before.map_or(0, |n| n + 1), kept);
+                }
+            }
+        }
+    }
+
+    pub fn titles(&mut self) -> impl Iterator<Item = &mut Item> {
+        let rows = self.rows.iter_mut().flat_map(|(_, items)| items);
+        self.item.iter_mut().chain(rows)
+    }
+
     pub fn schedule(&mut self, index: usize) -> Option<&mut Value> {
         let policy = &self.server_data[self.admin_user?]["Policy"];
         self.admin_edits
@@ -868,17 +956,19 @@ pub fn next_up_limits(ui: &Ui) -> Vec<(String, String)> {
     limits
 }
 
-fn latest(client: &Client, id: &str) -> Result<Vec<Item>> {
-    Ok(latest_shows(client.latest(id, 16)?, |ids| {
-        client
-            .items(&ItemsQuery {
-                ids,
-                recursive: true,
-                ..Default::default()
-            })
-            .map(|r| r.items)
-            .unwrap_or_default()
-    }))
+/// Also says whether the details of the shows are here.
+fn latest(client: &Client, id: &str) -> Result<(Vec<Item>, bool)> {
+    let mut is_whole = true;
+    let items = latest_shows(client.latest(id, 16)?, |ids| {
+        let shows = client.items(&ItemsQuery {
+            ids,
+            recursive: true,
+            ..Default::default()
+        });
+        is_whole = shows.is_ok();
+        shows.map(|r| r.items).unwrap_or_default()
+    });
+    Ok((items, is_whole))
 }
 
 impl Page {
@@ -947,8 +1037,8 @@ impl Page {
                     let views = client.views()?;
                     let preferences = preferences.join().ok().and_then(Result::ok);
                     content.sections = preferences.as_ref().map(home_sections);
-                    let sections = content.sections.as_deref().unwrap_or(&ui.home_sections);
-                    for section in sections {
+                    let sections = content.sections.clone().unwrap_or_else(|| ui.home_sections.clone());
+                    for section in &sections {
                         tasks.entry(section.clone()).or_insert_with(|| fetch(section));
                     }
                     content.rows.push(("My Media".into(), views));
@@ -987,26 +1077,22 @@ impl Page {
                             }
                         });
                     }
-                    for section in sections {
+                    for section in &sections {
                         if let Some(task) = tasks.remove(section).flatten()
                             && let Some((_, name)) = HOME_SECTIONS.iter().find(|(key, _)| key == section)
-                            && let Ok(Ok(items)) = task.join()
-                            && !items.is_empty()
+                            && let Ok(answer) = task.join()
+                            && content.add(name, answer)
+                            && !publish(&content)
                         {
-                            content.rows.push(((*name).into(), items));
-                            if !publish(&content) {
-                                return Ok(());
-                            }
+                            return Ok(());
                         }
                         if section == "latest" {
                             for (name, rx) in shelves.drain(..) {
-                                if let Ok(Ok(items)) = rx.recv()
-                                    && !items.is_empty()
+                                if let Ok(answer) = rx.recv()
+                                    && content.add_latest(&name, answer)
+                                    && !publish(&content)
                                 {
-                                    content.rows.push((name, items));
-                                    if !publish(&content) {
-                                        return Ok(());
-                                    }
+                                    return Ok(());
                                 }
                             }
                         }
@@ -1030,7 +1116,7 @@ impl Page {
                     && let (Some(series), Some(season)) = (item.series_id.as_deref(), item.season_id.as_deref())
                     && !series.is_empty()
                     && !season.is_empty()
-                    && let Ok(episodes) = client.episodes(series, Some(season))
+                    && let episodes = client.episodes(series, Some(season))?
                     && !episodes.is_empty()
                 {
                     if item.overview.as_deref().is_none_or(|text| text.trim().is_empty())
@@ -1064,19 +1150,15 @@ impl Page {
                             let collections = scope.spawn(|| client.item_collections(id));
                             if item.kind == "Series" {
                                 let next = scope.spawn(|| client.next_up(Some(id), 1, &[]));
-                                let mut seasons = client.seasons(id).unwrap_or_default();
-                                for season in &mut seasons {
+                                let mut seasons = client.seasons(id);
+                                for season in seasons.iter_mut().flatten() {
                                     season.series_id = Some(id.clone());
                                     season.series_primary_image_tag = item.image_tags.get("Primary").cloned();
                                 }
-                                if let Ok(Ok(items)) = next.join()
-                                    && !items.is_empty()
-                                {
-                                    content.rows.push(("Next Up".into(), items));
+                                if let Ok(answer) = next.join() {
+                                    content.add("Next Up", answer);
                                 }
-                                if !seasons.is_empty() {
-                                    content.rows.push(("Seasons".into(), seasons));
-                                }
+                                content.add("Seasons", seasons);
                             }
                             if !publish(&content) {
                                 return;
@@ -1086,7 +1168,11 @@ impl Page {
                                 ("Trailers", trailers, !item.remote_trailers.is_empty()),
                                 ("Special Features", extras, false),
                             ] {
-                                let first = task.and_then(|t| t.join().ok()?.ok()?.into_iter().next());
+                                let answer = task.and_then(|t| t.join().ok());
+                                if let Some(Err(_)) = answer {
+                                    content.lose("Extras", true);
+                                }
+                                let first = answer.and_then(|videos| videos.ok()?.into_iter().next());
                                 if first.is_some() || remote {
                                     let still = first.filter(|video| video.image_tags.contains_key("Primary"));
                                     groups.push(extras_card(label, still.as_ref().unwrap_or(&item)));
@@ -1095,25 +1181,17 @@ impl Page {
                             if !groups.is_empty() {
                                 content.rows.push(("Extras".into(), groups));
                             }
-                            if let Ok(Ok(items)) = similar.join()
-                                && !items.is_empty()
+                            let last = content.rows.len();
+                            if let Ok(answer) = similar.join()
+                                && content.add("More Like This", answer)
+                                && !publish(&content)
                             {
-                                content.rows.push(("More Like This".into(), items));
-                                if !publish(&content) {
-                                    return;
-                                }
+                                return;
                             }
-                            if let Ok(Ok(items)) = collections.join()
-                                && !items.is_empty()
+                            if let Ok(answer) = collections.join()
+                                && content.add("Collections", answer)
                             {
-                                content.rows.insert(
-                                    content
-                                        .rows
-                                        .iter()
-                                        .position(|row| row.0 == "More Like This")
-                                        .unwrap_or(content.rows.len()),
-                                    ("Collections".into(), items),
-                                );
+                                content.rows[last..].rotate_right(1);
                             }
                         });
                         return Ok(content);
@@ -1127,7 +1205,13 @@ impl Page {
                     "MusicAlbum" => ("Tracks", client.album_tracks(id)?),
                     "MusicArtist" => ("Albums", client.albums(Some(id), &ItemsQuery::default())?.items),
                     _ if item.is_folder || item.kind == "BoxSet" => ("Items", titles(client, id)?),
-                    _ => ("More Like This", client.similar(id, 16).unwrap_or_default()),
+                    _ => {
+                        let similar = client.similar(id, 16).unwrap_or_else(|_| {
+                            content.lose("More Like This", false);
+                            Vec::new()
+                        });
+                        ("More Like This", similar)
+                    }
                 };
                 if !items.is_empty() {
                     content.rows.push((title.into(), items))
@@ -1342,7 +1426,7 @@ impl Page {
                     })?;
                     content.rows.push((title.into(), page.items));
                 }
-                content.rows.push(("Latest".into(), latest(client, id)?));
+                content.add_latest("Latest", Ok(latest(client, id)?));
                 if options.kind == "tvshows" {
                     let next = client.page(
                         "Shows/NextUp",
@@ -2287,6 +2371,129 @@ pub(crate) mod tests {
             rows,
             "My Media, Active Recordings, Continue Watching, Continue Listening, Continue Reading, On Now, Latest A, Latest D"
         );
+    }
+
+    #[test]
+    fn a_page_names_the_rows_that_the_server_did_not_send() {
+        let client = serve(|request, _| {
+            let is_lost = ["/NextUp", "/Similar", "/Shows/show/Episodes"];
+            if is_lost.iter().any(|path| request.contains(path)) {
+                ("500 Internal Server Error", String::new())
+            } else if request.contains("/UserViews") {
+                (
+                    "200 OK",
+                    r#"{"Items":[{"Id":"a","Name":"A","CollectionType":"movies"}]}"#.into(),
+                )
+            } else if request.contains("/Items/show?") {
+                ("200 OK", r#"{"Id":"show","Type":"Series"}"#.into())
+            } else if request.contains("/Items/video?") {
+                ("200 OK", r#"{"Id":"video","Type":"Video"}"#.into())
+            } else if request.contains("/Items/episode?") {
+                (
+                    "200 OK",
+                    r#"{"Id":"episode","Type":"Episode","SeriesId":"show","SeasonId":"season"}"#.into(),
+                )
+            } else if request.contains("/Seasons") {
+                ("200 OK", r#"{"Items":[{"Id":"season"}]}"#.into())
+            } else {
+                ("200 OK", r#"{"Items":[]}"#.into())
+            }
+        });
+        let load = |page: Page| {
+            let content = page.load(&client, 0, &Ui::default(), |_| true).unwrap();
+            let mut lost: Vec<_> = content.lost.into_iter().map(|lost| lost.name).collect();
+            lost.sort();
+            let rows: Vec<_> = content.rows.into_iter().map(|row| row.0).collect();
+            (rows, lost)
+        };
+        // Only this one is lost, and a row without titles is not.
+        let (rows, lost) = load(Page::Home);
+        assert_eq!((rows[0].as_str(), rows.len()), ("My Media", 1));
+        assert!(
+            lost.contains(&"Next Up".into()) && !lost.contains(&"Continue Watching".into()),
+            "{lost:?}"
+        );
+        let (rows, lost) = load(Page::Details("show".into()));
+        assert_eq!(
+            (rows, lost),
+            (vec!["Seasons".into()], vec!["More Like This".into(), "Next Up".into()])
+        );
+        let (rows, lost) = load(Page::Details("video".into()));
+        assert_eq!((rows, lost), (vec![], vec!["More Like This".into()]));
+        // Another row must not take the place of the episodes.
+        let episode = Page::Details("episode".into()).load(&client, 0, &Ui::default(), |_| true);
+        assert!(episode.is_err());
+    }
+
+    fn page_of(rows: &[(&str, &str)]) -> Content {
+        let row = |(name, id): &(&str, &str)| {
+            let item = serde_json::from_value(serde_json::json!({"Id": id})).unwrap();
+            ((*name).to_owned(), vec![item])
+        };
+        Content {
+            rows: rows.iter().map(row).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn ids(content: &Content) -> Vec<&str> {
+        content.rows.iter().map(|(_, items)| items[0].id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_lost_row_stays_the_way_it_was() {
+        let (views, films, shows) = ("My Media", "Latest Movies", "Latest Shows");
+        let old = page_of(&[(views, "v"), (films, "a"), (films, "b"), (shows, "s")]);
+        assert_eq!(old.names()[1..3], [(films.into(), 0), (films.into(), 1)]);
+        let titles = |id: &str| Ok(page_of(&[("", id)]).rows.remove(0).1);
+        let error = || Err(Error::Unreadable(String::new()));
+        // Two libraries have the same name, and another row has come.
+        for (first, second, right) in [
+            (titles("a2"), titles("b2"), ["v2", "n", "a2", "b2", "s"]),
+            (titles("a2"), error(), ["v2", "n", "a2", "b", "s"]),
+            (error(), error(), ["v2", "a", "b", "s", "n"]),
+        ] {
+            let mut new = page_of(&[(views, "v2"), ("Next Up", "n")]);
+            new.add(films, first);
+            new.add(films, second);
+            new.add(shows, error());
+            new.keep_lost(&old);
+            assert_eq!(ids(&new), right);
+            assert!(new.lost.is_empty());
+        }
+        let mut new = page_of(&[(views, "v2")]);
+        new.add(films, error());
+        new.add(films, titles("b2"));
+        new.keep_lost(&old);
+        assert_eq!(ids(&new), ["v2", "a", "b2"]);
+        // Only a part of the second one is here, and a row that nobody has seen before is lost.
+        let mut new = page_of(&[(views, "v2")]);
+        new.add(films, titles("a2"));
+        new.add_latest(films, titles("b2").map(|titles| (titles, false)));
+        new.add("Continue Watching", error());
+        new.add(shows, Err(Error::Forbidden));
+        new.keep_lost(&old);
+        assert_eq!(ids(&new), ["v2", "a2", "b"]);
+    }
+
+    #[test]
+    fn new_titles_say_when_the_details_of_their_shows_are_missing() {
+        for has_details in [true, false] {
+            let client = serve(move |request, _| {
+                if request.contains("/Latest") {
+                    (
+                        "200 OK",
+                        r#"[{"Id":"e","Type":"Episode","SeriesId":"s","SeriesName":"S"}]"#.into(),
+                    )
+                } else if has_details {
+                    ("200 OK", r#"{"Items":[{"Id":"s","Type":"Series","Name":"S"}]}"#.into())
+                } else {
+                    ("500 Internal Server Error", String::new())
+                }
+            });
+            let (items, is_whole) = super::latest(&client, "shows").unwrap();
+            assert_eq!((items[0].id.as_str(), is_whole), ("s", has_details));
+        }
     }
 
     #[test]

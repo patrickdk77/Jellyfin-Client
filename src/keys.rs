@@ -467,6 +467,10 @@ impl Desktop {
             cx.notify();
             return;
         }
+        if self.tv.is_late(key) {
+            cx.stop_propagation();
+            return;
+        }
         let on_seek_bar = steering
             && self.watching()
             && self
