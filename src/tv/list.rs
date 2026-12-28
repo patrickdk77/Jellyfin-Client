@@ -42,6 +42,8 @@ pub(super) enum Kind {
     Devices,
     /// The dialog of a plugin.
     Dialog,
+    /// What opens over a photo.
+    Photo(photos::Menu),
     /// What can be done with a program of the guide and with a channel.
     Program,
     /// The time of the guide, and the other pages of Live TV.
@@ -308,7 +310,7 @@ impl Desktop {
         };
         let at = match kind {
             Kind::Account | Kind::More | Kind::About | Kind::Card | Kind::Message | Kind::Ask(_) | Kind::Mark => 0,
-            Kind::Program | Kind::Live => 0,
+            Kind::Program | Kind::Live | Kind::Photo(_) => 0,
             // The dialog can open while the user presses OK for something else.
             Kind::Dialog => lines.len().saturating_sub(1),
             _ => lines.iter().position(|line| line.is_checked).unwrap_or(0),
@@ -329,6 +331,7 @@ impl Desktop {
                 | Kind::Devices
                 | Kind::Dialog
                 | Kind::Program
+                | Kind::Photo(_)
                 | Kind::Wanted
                 | Kind::Mark
                 | Kind::Keep
@@ -526,6 +529,7 @@ impl Desktop {
             Kind::Keep => self.tv_keep_lines(),
             Kind::Devices => self.tv_device_lines(),
             Kind::Dialog => self.tv_dialog_lines(),
+            Kind::Photo(menu) => self.tv_photo_lines(menu),
             Kind::Program => self.tv_program_lines(),
             Kind::Day => self.tv_day_lines(),
             Kind::Live => self.tv_live_lines(),
@@ -668,7 +672,7 @@ impl Desktop {
         if self.tv.is_late(key) {
             return;
         }
-        if kind.is_text() && matches!(key, "up" | "down") {
+        if (kind.is_text() || kind == Kind::Photo(photos::Menu::Facts)) && matches!(key, "up" | "down") {
             if let Some(list) = &self.tv.list {
                 let step = u(STEP).to_pixels(window.rem_size());
                 let y = list.text.offset().y + if key == "up" { step } else { -step };
@@ -692,6 +696,9 @@ impl Desktop {
                 Kind::About if self.tv_opened().is_none() => self.tv_open_list_on(Kind::Program, t(timers::ABOUT), cx),
                 Kind::About if self.tv.place.spot != Spot::Words => {
                     self.tv_open_list_on(Kind::More, t(title::ABOUT), cx)
+                }
+                Kind::Photo(photos::Menu::Edit) => {
+                    self.tv_open_list_on(Kind::Photo(photos::Menu::More), t!("Edit"), cx);
                 }
                 Kind::Player(menu) => self.tv_leave_player_list(menu, cx),
                 Kind::Dialog => {
@@ -738,6 +745,7 @@ impl Desktop {
             Kind::Choice => list.setting.clone(),
             Kind::Ask(question) => question.words()[0].into(),
             Kind::Message => t!("Last message").into(),
+            Kind::Photo(menu) => self.tv_photo_title(menu),
             Kind::Program => self.tv_program_name(),
             Kind::Day => t!("Go to").into(),
             Kind::Live => t!("Live TV").into(),
@@ -758,11 +766,13 @@ impl Desktop {
         };
         let paint = self.tv.paint;
         let is_text = list.kind.is_text();
+        let are_facts = list.kind == Kind::Photo(photos::Menu::Facts);
         let is_player = matches!(list.kind, Kind::Player(_));
         let text = is_text.then(|| match list.kind {
             Kind::Info => self.tv_draw_info(&list.text),
             _ => self.tv_about(&list.text),
         });
+        let text = text.or_else(|| are_facts.then(|| self.tv_photo_facts(&list.text)));
         let (strong, note) = match self.tv_dialog_text(list.kind) {
             (strong, text) if strong.is_empty() && text.is_empty() => (strong, self.tv_list_text()),
             texts => texts,

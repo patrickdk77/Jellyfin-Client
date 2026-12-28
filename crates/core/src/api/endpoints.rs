@@ -84,9 +84,12 @@ impl ItemsQuery {
             }
         }
         if !self.sort_by.is_empty() {
+            let order = if self.descending { "Descending" } else { "Ascending" };
+            // Folders come first in both directions.
+            let has_folders = self.sort_by[0] == "IsFolder";
             pairs.push((
                 "sortOrder",
-                if self.descending { "Descending" } else { "Ascending" }.to_owned(),
+                if has_folders { "Ascending," } else { "" }.to_owned() + order,
             ));
         }
         if self.recursive {
@@ -573,6 +576,14 @@ impl Client {
     /// The header that opens an address, for a program that downloads it itself. Another host must not get the token.
     pub fn header_for(&self, url: &Url) -> Option<String> {
         self.owns(url).then(|| self.authorization())
+    }
+
+    /// How many bytes the file of a title has. The server tells it for videos and songs only, and has no HEAD for a file.
+    pub fn file_size(&self, id: &str) -> Result<Option<u64>> {
+        let url = self.resolve(&format!("Items/{id}/File"))?;
+        let (_, mut response) = self.follow(&Method::GET, url, None, true, Some(""))?;
+        check(&mut response)?;
+        Ok(response.body().content_length())
     }
 
     /// The address that the file came from after all redirects, its type and its content.

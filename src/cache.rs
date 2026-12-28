@@ -1,4 +1,4 @@
-use crate::{Client, Content, Image, Page, Secret, art_image};
+use crate::{Client, Content, Image, Page, Secret, art_image, is_tv, photos};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -63,7 +63,14 @@ pub fn page(dir: &Path, page: &Page, offset: usize) -> Option<Content> {
     } else {
         (content.rows, content.total, content.more) = serde_json::from_str(&data.0).ok()?;
     }
-    (!content.rows.is_empty()).then_some(content)
+    let (_, items) = content.rows.first()?;
+    if let Page::Library(_, _, options) = page
+        && options.may_have_photos()
+        && is_tv()
+    {
+        content.albums = photos::albums_in(items);
+    }
+    Some(content)
 }
 
 pub fn save_page(dir: &Path, page: &Page, offset: usize, content: &Content) {

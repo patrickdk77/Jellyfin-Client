@@ -216,6 +216,14 @@ The cascade is: built-in base sheet, enabled themes in order, plugin styles, Qui
 
 The CSS engine is based on the one in Equicord-2 (GPL-3.0).
 
+## Photos
+
+`src/photos.rs` has the viewer of every version. `facts` lists what the camera has written into a photo. A desktop and a phone show it on the page of the photo, and a TV in the viewer.
+
+- The server reads the time in a photo as its own time and sends it in UTC. `taken` turns it back with the time zone of the device. A server that runs in UTC, as many containers do, gives other hours than the camera.
+- The server has no field for the size of the file, so the app asks for the file and reads only the header with the length.
+- The aperture comes as the exponent that the camera writes ("ApertureValue"), 4.97 for f/5.6. If a file has only the f-number, the server leaves it out.
+
 ## Time of day
 
 Every page takes the format from `clock_format`, which asks the system for 20:42 or 8:42 PM.
@@ -286,7 +294,7 @@ The app asks Linux and macOS once, when it starts. The tables of the administrat
 On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere else `is_tv()` is false and that folder does nothing.
 
 - Loading, `Page`, `Content` and the actions are the same as on the desktop. The files in `src/tv` draw a page and decide where a key leads.
-- `Desktop::tv_form` names the pages that have a TV form. The others show their usual form inside the TV frame, which is the menu at the left and the clock. Photos and the administration of the server are among them.
+- `Desktop::tv_form` names the pages that have a TV form. The others show their usual form inside the TV frame, which is the menu at the left and the clock. The administration of the server is among them.
 - On a page with a TV form the selection is an index in `Place`, and the history keeps it with the page. On the others it is still the position of the pointer, see `src/keys.rs`.
 - An answer of the server must not move the selection. `tv_keep_rows` finds the selected title in the new rows by its id, and the menu and the lists at the side keep the name of the selected line. Only at the start of the page it goes to a new row above, which would be out of sight otherwise. The first selection is never a button that marks or deletes a title, because a second OK can arrive before the user has seen the page.
 - Sometimes the selection has to move without a key: the selected line is gone, or a list or other lines have opened. `Tv::moved_at` notes when that was, and for 0.7 seconds `Tv::is_late` ignores an OK, because the user meant it for the line before. Any other key ends that.
@@ -305,6 +313,8 @@ On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere
 - `songs.rs` draws the lines of songs on the page of an album and of a playlist with songs, and in the tab "Songs". On a page they are one `Shelf` with `lines`, in the tab they are the grid with one column. OK on a song plays it at once, with everything after it in its list. A library can have more songs than the page, so `PlaybackSession::extend` adds the others to the queue in the background, up to 1000.
 - The tab "Songs" sorts by name, but `nameLessThan` compares the names that start with the number of the song. So a letter looks at a few songs until it finds the first one with it, see `count_before`.
 - "Show as a grid" for songs is `covers` in the view of the library. `list` is what the desktop has for the same tab.
+- A library with photos starts with its albums, then come the photos that are in no album, in `src/tv/photos.rs`. The server sorts the folders to the top, and `Content::albums` says how many there are, because an album and a photo have cards of other sizes. A library of home videos without photos keeps the usual grid. Photos have no names there, and videos between them do.
+- One photo has no page on a TV. The viewer has everything instead, and `tv_photo_key` decides what a key does there: turn, open the line of buttons, or move a photo that is larger than the screen. While a photo is open, the app does not draw the page below it.
 - "Live TV" opens the guide, in `guide.rs`. The selection there is a channel and a time, and the program that has this time is the selected one. So a late answer cannot move it. Without a key the time follows the clock.
 - The guide loads its channels like the titles of a library, and their programs in parts of six hours for the rows on the screen. With a kind of programs like "Sports" it loads a day for all channels at once, because the server cannot say which channels have such programs, and shows the channels that have one on the screen. The next day comes before this one ends. Keys ask for it, and so does `follow_guide` once a minute, because the time goes on without a key too.
 - `timers.rs` has the list for a program, which opens for a later program or when OK is held, and the planned recordings. The channels, the recordings and the planned ones use the grid of a library. When the server says that a recording was planned or canceled, the open page of these is asked for again.

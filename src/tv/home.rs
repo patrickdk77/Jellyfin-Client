@@ -62,6 +62,8 @@ pub(super) struct Shelf {
     /// How many lines the songs of an album or a playlist have. A row of cards has none.
     pub(super) lines: usize,
     pub(super) second: Second,
+    /// The tiles of an album with photos.
+    pub(super) tiles: Option<Cards>,
 }
 
 impl Shelf {
@@ -77,15 +79,20 @@ impl Shelf {
             beside: None,
             lines: 0,
             second: Second::Usual,
+            tiles: None,
         }
     }
 
     /// How wide the row is with all its cards.
     pub(super) fn width(&self) -> f32 {
-        self.len as f32 * (self.cards().width + GAP) - GAP
+        let cards = self.cards();
+        self.len as f32 * (cards.width + cards.gap) - cards.gap
     }
 
     pub(super) fn cards(&self) -> Cards {
+        if let Some(tiles) = self.tiles {
+            return tiles;
+        }
         let title = self.title.as_deref().unwrap_or_default();
         let usual = Cards::of(self.shape);
         Cards {
@@ -108,7 +115,9 @@ impl Shelf {
             return self.lines as f32 * songs::HEIGHT + 64.;
         }
         let cards = self.cards();
-        let below = if self.is_season && self.has_plots {
+        let below = if self.tiles.is_some() {
+            cards.gap
+        } else if self.is_season && self.has_plots {
             EPISODE_END
         } else {
             BELOW + cards.shift
@@ -119,7 +128,13 @@ impl Shelf {
     /// How many cards are complete between `left` and the end of the screen.
     pub(super) fn fitting(&self, left: f32, screen: f32) -> usize {
         let cards = self.cards();
-        (((screen - left + GAP) / (cards.width + GAP)) as usize).max(1)
+        (((screen - left + cards.gap) / (cards.width + cards.gap)) as usize).max(1)
+    }
+
+    /// The card of another row that is above or below this one. An album is wider than the photos below it.
+    pub(super) fn across(&self, at: usize, other: &Self) -> usize {
+        let step = |cards: Cards| cards.width + cards.gap;
+        ((at as f32 + 0.5) * step(self.cards()) / step(other.cards())) as usize
     }
 
     /// Splits a long list into rows, which have the title above the first one only.
@@ -522,12 +537,12 @@ impl Desktop {
         // The rows of a long list belong together, so the selection keeps its column there.
         let go = |app: &mut Self, next: usize| {
             if shelves[next].index == shelf.index {
-                app.tv.place.cards[next].0 = at;
+                app.tv.place.cards[next].0 = shelf.across(at, &shelves[next]);
             }
             app.tv.place.row = next;
         };
         let own = line_of(&shelves, row);
-        let place = shelf.beside.unwrap_or(0.) + (at - first) as f32 * (shelf.cards().width + GAP);
+        let place = shelf.beside.unwrap_or(0.) + (at - first) as f32 * (shelf.cards().width + shelf.cards().gap);
         // On a line with several rows the one above or below the card is next.
         let nearest = |n: usize| {
             let line = line_of(&shelves, n);
@@ -755,6 +770,7 @@ impl Desktop {
                 // The episodes are still on their way.
                 items = vec![None; shelf.fitting(left, screen) + 1];
             }
+            let names = self.tv_video_names(&items, &shelf.cards(), (left, cards));
             let row = Row {
                 n: n - first_row,
                 seat: Seat::Shelf { row: n, first },
@@ -772,6 +788,7 @@ impl Desktop {
             let width = if is_alone { screen - left - RIGHT } else { shelf.width() };
             parts.extend(shelf.title.as_ref().map(|name| title(name, left, y, width)));
             parts.push(row);
+            parts.extend(names);
             if shelf.is_season {
                 let plot = cards + shelf.shape.height(shelf.cards().width) + EPISODE_PLOT;
                 let plot = self.tv_episode_plot(shelf.items(&self.content).get(at), plot, cx);

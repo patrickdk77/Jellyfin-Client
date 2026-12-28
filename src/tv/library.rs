@@ -5,7 +5,7 @@ use super::{
 use jfc_core::api::ItemsQuery;
 use std::collections::HashSet;
 
-const TOP: f32 = 236.;
+pub(super) const TOP: f32 = 236.;
 pub(super) const TAB: &str =
     "skinHeader > headerTabs sectionTabs > emby-tabs > emby-tabs-slider > <button emby-tab-button emby-button";
 pub(super) const OPEN_TAB: &str = "skinHeader > headerTabs sectionTabs > emby-tabs > emby-tabs-slider > <button emby-tab-button emby-button emby-tab-button-active";
@@ -355,6 +355,7 @@ impl Desktop {
         };
         let shape = match (items.is_empty(), tab) {
             _ if matches!(self.page, Page::Extras(..) | Page::LiveTv | Page::Timers(_)) => Shape::Wide,
+            _ if self.content.albums.is_some() => Shape::Square,
             (true, "Genres" | "Albums" | "Album artists" | "Artists" | "Songs") => Shape::Square,
             _ => Shape::of(items, matches!(tab, "Studios" | "Episodes")),
         };
@@ -397,7 +398,11 @@ impl Desktop {
         let Page::Library(_, _, options) = &self.page else {
             return false;
         };
-        options.sort == 0 && !matches!(options.tab(), "Suggestions" | "Upcoming" | "Episodes") && self.tv_total() > 0
+        options.sort == 0
+            // The names of photos come from the camera.
+            && self.content.albums.is_none()
+            && !matches!(options.tab(), "Suggestions" | "Upcoming" | "Episodes")
+            && self.tv_total() > 0
     }
 
     pub(crate) fn tv_item(&self, at: usize) -> Option<&Item> {
@@ -476,8 +481,13 @@ impl Desktop {
             Chip::Sort => self.tv_open_list(Kind::Sort, cx),
             Chip::Filter => self.tv_open_list(Kind::Filter, cx),
             Chip::Play => {
+                let label = if self.content.albums.is_some() {
+                    "Slideshow"
+                } else {
+                    "Play library"
+                };
                 if let Some(first) = self.content.rows.first().and_then(|row| row.1.first()).cloned() {
-                    self.media_action("Play library", vec![first], false, window, cx);
+                    self.media_action(label, vec![first], false, window, cx);
                 }
             }
             _ => self.tv_press_live_chip(chip, cx),
@@ -513,7 +523,11 @@ impl Desktop {
             }
             return;
         }
-        match step(key, at, grid.columns, grid.total, repeats) {
+        let next = match self.tv_wall(window) {
+            Some(wall) => wall.step(key, at, repeats),
+            None => step(key, at, grid.columns, grid.total, repeats),
+        };
+        match next {
             Step::To(at) => self.tv.place.at = at,
             Step::Menu => self.tv_open_menu(),
             Step::Letters if self.tv_has_letters() => self.tv_enter_letters(),
@@ -878,7 +892,12 @@ impl Desktop {
             _ => (t!("Favorites").into(), self.tv_total()),
         };
         let has_count = form == Form::Grid && (count > 0 || self.tv.is_complete);
-        let has_moved = has_count && self.tv_first_row(&self.tv_grid(window)) > 0;
+        let wall = self.tv_wall(window);
+        let first = match &wall {
+            Some(wall) => wall.first(self.tv.place.at),
+            None => self.tv_first_row(&self.tv_grid(window)),
+        };
+        let has_moved = has_count && first > 0;
         let count = self::count(self.tv.place.at, count, has_moved);
         let title = div()
             .absolute()
@@ -916,6 +935,7 @@ impl Desktop {
                 )
             });
         let chips = (self.tv_chips().len(), self.tv.place.chip, self.tv_selects(Spot::Chips));
+        let chips = (chips, wall.is_some());
         let view = match &self.page {
             Page::Library(id, _, options) => (id, options.tab, options.sort, options.filter, &options.facets[..]),
             _ => (&String::new(), 0, 0, 0, &[][..]),
@@ -953,6 +973,10 @@ impl Desktop {
         }
         if form == Form::Rows {
             let rows = self.tv_rows(TOP - 12., window, cx);
+            return page.children(rows);
+        }
+        if let Some(wall) = wall {
+            let rows = self.tv_draw_wall(&wall, window, cx);
             return page.children(rows);
         }
         let grid = self.tv_grid(window);
@@ -1084,6 +1108,17 @@ impl Desktop {
         });
         let ahead: Vec<_> = ahead.collect();
         self.tv_prepare(&urls(next..end), window, cx);
+        self.tv_keep_pictures(near, shown, ahead, cx);
+    }
+
+    /// Notes which pictures the page needs now, and drops the decoded ones that are far away.
+    pub(super) fn tv_keep_pictures(
+        &mut self,
+        near: Range<usize>,
+        shown: Vec<Arc<str>>,
+        ahead: Vec<(f32, Arc<str>)>,
+        cx: &mut Context<Self>,
+    ) {
         self.keep_pictures(shown, &ahead, cx);
         (self.tv.near, self.tv.ahead) = (near, ahead);
     }
@@ -1216,6 +1251,7 @@ impl Desktop {
                     };
                     (Some(IconName::Funnel), name, TOOL)
                 }
+                Chip::Play if self.content.albums.is_some() => (Some(IconName::Play), t!("Slideshow").to_owned(), TOOL),
                 Chip::Play => (Some(IconName::Play), String::new(), TOOL),
                 _ => {
                     let (icon, name, is_on) = self.tv_live_chip(*chip);

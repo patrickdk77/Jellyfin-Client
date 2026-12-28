@@ -17,6 +17,7 @@ mod library;
 mod list;
 mod menu;
 mod part;
+mod photos;
 mod player;
 mod plugin;
 mod search;
@@ -33,6 +34,7 @@ pub(super) use home::is_4k;
 use list::Kind;
 pub(super) use list::Question;
 use part::key;
+pub(super) use photos::{Enlarged, Viewer};
 pub(super) use player::Osd;
 pub(super) use search::WIDE;
 pub(super) use title::{has_mark, next_episode, play_label, unwatched};
@@ -213,6 +215,11 @@ pub(super) struct Tv {
 }
 
 impl Tv {
+    /// A list does not stay open when a photo comes or goes.
+    pub(super) fn close_list(&mut self) {
+        self.list = None;
+    }
+
     /// Closes what lies over the page.
     pub(super) fn close(&mut self) {
         self.menu = None;
@@ -481,6 +488,9 @@ impl Desktop {
         if self.tv_plays() {
             return !self.tv_points_in_player();
         }
+        if is_tv() && self.photos.is_some() {
+            return self.media_dialog.is_none() && !self.plugins.has_dialog();
+        }
         let is_over = self.tv.menu.is_some() || self.tv.list.is_some();
         !self.tv_is_covered() && (is_over || (self.tv_form().is_some() && !self.tv_is_outside()))
     }
@@ -624,6 +634,9 @@ impl Desktop {
             // Nothing is selected yet, and the pointer can be on the button that deletes.
             return true;
         }
+        if self.photos.is_some() {
+            return self.tv_photo_key(key, window, cx);
+        }
         if self.tv_is_covered() || !matches!(key, "up" | "down" | "left" | "right" | "enter" | "escape") {
             return false;
         }
@@ -711,6 +724,10 @@ impl Desktop {
 
     /// The page, if it has a form for a TV.
     pub(super) fn tv_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if is_tv() && self.photos.is_some() {
+            // The photo hides all of it, and has colors of its own.
+            return Some(div().into_any_element());
+        }
         if is_tv() {
             let paint = self.tv_paint();
             self.tv_follow_look(paint);
@@ -866,7 +883,7 @@ impl Desktop {
         }
         self.tv_follow_dialog(cx);
         self.tv_follow_card();
-        if self.tv.list.is_some() {
+        if self.tv.list.is_some() && self.photos.is_none() {
             let lines = self.tv_keep_line(cx);
             parts.push(
                 div()

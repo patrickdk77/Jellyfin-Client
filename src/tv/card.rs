@@ -108,6 +108,9 @@ pub(super) const ICONS: &[IconName] = &[
     IconName::ListPlus,
     IconName::Disc3,
     IconName::CircleUser,
+    IconName::ZoomIn,
+    IconName::ChevronsLeft,
+    IconName::ChevronsRight,
     IconName::Download,
     IconName::Pencil,
     IconName::Trash,
@@ -147,12 +150,17 @@ pub(super) fn caption(item: &Item, episode_format: Option<&[String; 2]>, is_seas
     if let Some(program) = &item.current_program {
         return [item.name.clone(), program.name.clone()];
     }
+    if item.kind == "Photo" {
+        // The camera has made the name of the file, and it says nothing.
+        return Default::default();
+    }
     if item.kind != "Episode" {
         let detail = time_left(item).or_else(|| match item.kind.as_str() {
             "Audio" | "MusicAlbum" => item.album_artist.clone(),
             "Series" => browse::series_caption(item, false),
             "Person" => item.taglines.first().cloned(),
             "Season" => item.series_name.clone(),
+            "PhotoAlbum" => photos::count_in(item),
             "Timer" | "SeriesTimer" => timers::note(item),
             _ => item.production_year.map(|year| year.to_string()),
         });
@@ -276,7 +284,8 @@ impl Desktop {
     pub(super) fn tv_art(&self, item: &Item, cards: &Cards, window: &Window) -> Option<Arc<str>> {
         let client = self.client.as_ref()?;
         let width = u(cards.width).to_pixels(window.rem_size());
-        let width = (f32::from(width) * window.scale_factor() / 20.).ceil() as u32 * 20;
+        let width = f32::from(width) * photos::overhang(item, cards.shape);
+        let width = (width * window.scale_factor() / 20.).ceil() as u32 * 20;
         let is_wide = cards.shape == Shape::Wide;
         let mut art = self.tv.art.borrow_mut();
         let urls = art.entry(key((&item.id, is_wide, width))).or_insert_with(|| {
@@ -400,6 +409,8 @@ impl Desktop {
         match data.unplayed_item_count.filter(|count| *count > 0) {
             _ if !is_watchable(item) => None,
             Some(_) if self.page == Page::Home => None,
+            // The server counts photos as videos that nobody has watched.
+            Some(_) if item.kind == "Folder" && (self.content.albums.is_some() || self.tv_has_photos()) => None,
             Some(100..) => Some(Mark::Count("99+".into())),
             Some(count) => Some(Mark::Count(count.to_string().into())),
             None => is_played(item).then_some(Mark::Played),
@@ -729,6 +740,10 @@ mod tests {
             caption(&item(episode), Some(&own), false),
             ["Low Tide", "Harbor Street 2x4"]
         );
+        let photo = json!({"Type": "Photo", "Name": "IMG_2023", "ProductionYear": 2024});
+        assert_eq!(caption(&item(photo), None, false), ["", ""]);
+        let album = json!({"Type": "PhotoAlbum", "Name": "Garden Party", "RecursiveItemCount": 71});
+        assert_eq!(caption(&item(album), None, false), ["Garden Party", "71 photos"]);
         let nameless = json!({"Type": "Episode", "Name": "Pilot", "IndexNumber": 1});
         assert_eq!(caption(&item(nameless), None, false), ["Pilot", "E1"]);
     }
