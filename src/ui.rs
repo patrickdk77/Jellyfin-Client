@@ -998,7 +998,7 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let name = choices.iter().find(|(value, _)| *value == current);
-        let name = name.map(|(_, name)| name.clone()).unwrap_or_default();
+        let name = name.map_or_else(|| tv::CUSTOM.into(), |(_, name)| name.clone());
         let choices = choices.into_iter().map(|(value, name)| (value, name, String::new()));
         Self::noted_dropdown(id, name, choices.collect(), current, select, cx)
     }
@@ -1140,10 +1140,6 @@ impl Desktop {
                 field.update(cx, |input, cx| input.set_value("", window, cx));
             }
         };
-        // Typing with a remote is slow, so on a TV the text stays until the server has taken it.
-        if !is_tv() {
-            clear(window, cx);
-        }
         let account = self.cache_dir.clone();
         self.saving_profile = true;
         cx.notify();
@@ -2588,11 +2584,17 @@ impl Render for Desktop {
                         return;
                     }
                 }
-                if event.keystroke.key == "escape" && app.close_dialog() {
+                // Enter gives the answer that changes nothing, if no dialog of a plugin lies over the question.
+                let is_asked = matches!(app.media_dialog, Some(media::Dialog::Ask(_))) && !app.plugins.has_dialog();
+                let is_no = event.keystroke.key == "escape" || (is_asked && event.keystroke.key == "enter");
+                if is_no && app.close_dialog() {
                     // A field of the dialog would keep the keys.
                     app.focus.focus(window, cx);
                     cx.stop_propagation();
                     return cx.notify();
+                }
+                if event.keystroke.key == "escape" && app.stop_sign_in(cx) {
+                    return cx.stop_propagation();
                 }
                 if app.client.is_some() && app.focus.is_focused(window) {
                     app.plugins.key(&event.keystroke);
@@ -2927,7 +2929,10 @@ impl Render for Desktop {
                                     let target = target.clone();
                                     menu = menu.item(PopupMenuItem::new(label).icon(glyph).on_click(
                                         move |_, window, cx| {
-                                            let _ = target.update(cx, |app, cx| app.shortcut(label, window, cx));
+                                            let _ = target.update(cx, |app, cx| match label {
+                                                "Sign Out" => app.ask(tv::Question::SignOut),
+                                                _ => app.shortcut(label, window, cx),
+                                            });
                                         },
                                     ));
                                 } else {
@@ -2992,6 +2997,26 @@ impl Render for Desktop {
             let is_old = is_framed && tv_page.is_none();
             let content = if let Some(page) = tv_page {
                 page
+            } else if let Some(name) = &self.signing_in {
+                let stop = cx.listener(|app, _, _, cx| {
+                    app.stop_sign_in(cx);
+                });
+                let form = div()
+                    .flex()
+                    .flex_col()
+                    .w(rems(22.1875))
+                    .max_w_full()
+                    .gap_4()
+                    .child(div().flex().justify_center().mb_5().child(brand(window, cx, "Kasafin")))
+                    .child(div().text_center().child(format!("Connecting to {name}")))
+                    .child(button("stop-sign-in", "Cancel").on_click(stop));
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(self.styles.apply(form, "readOnlyContent loginPage"))
+                    .into_any_element()
             } else if self.client.is_none() {
                 let mut form = div()
                     .flex()
@@ -3007,6 +3032,7 @@ impl Render for Desktop {
                         button(("server", i), format!("{} · {}", server.name, server.user_name))
                             .truncate()
                             .on_click(cx.listener(move |app, _, window, cx| {
+                                app.tv_stop_sign_in(cx);
                                 app.login(Some(server.clone()), false, window, cx)
                             })),
                     );
@@ -3045,6 +3071,7 @@ impl Render for Desktop {
                                 .py_2()
                                 .child(div().text_sm().text_color(rgb(0xcacaca)).child(address.clone()))
                                 .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.leave_server(window, cx);
                                     app.address
                                         .update(cx, |input, cx| input.set_value(address.clone(), window, cx));
                                     app.username.read(cx).focus_handle(cx).focus(window, cx);

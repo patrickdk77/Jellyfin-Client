@@ -173,7 +173,7 @@ impl From<Setting> for Entry {
 }
 
 /// The name of a value that is not in the list.
-pub(super) const CUSTOM: &str = "Custom";
+pub(crate) const CUSTOM: &str = "Custom";
 /// How far the text of a line is inside.
 pub(super) const INSET: f32 = 32.;
 const LINE: f32 = 88.;

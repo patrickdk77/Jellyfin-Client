@@ -108,6 +108,8 @@ A desktop, a phone and a TV search the same way. The code is in `src/tv/search.r
 - When rows come or go, `keep_shelves` finds each one again by its name. The first rows of a page have no places yet, so the row of a season can start at the open episode.
 - `change_rows` shows at once that a title was moved, removed or deleted, and the answer of the server follows.
 - Escape, Back and the B button close the dialog that is on top, with `close_dialog`, and do nothing else. The dialog of a plugin lies over the others.
+- `Desktop::ask` asks before the app signs out or resets the keys. Enter, OK and Escape give the answer that changes nothing. A TV asks with a list at the side.
+- While the app signs in with what it has saved, it shows only the name of the server and "Cancel". A wrong password stays in its field. When the user picks another server or changes the address, `leave_server` empties the field and stops what still runs for the server before.
 
 ## Playback never waits for JavaScript
 

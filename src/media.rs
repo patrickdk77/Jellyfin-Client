@@ -22,6 +22,7 @@ pub(super) enum Dialog {
     Devices(Vec<serde_json::Value>),
     Lists(&'static str, Vec<String>, Vec<Item>),
     Delete(Vec<Item>),
+    Ask(tv::Question),
     Refresh(manage::Refresh),
     Identify(Box<manage::Identify>),
 }
@@ -760,6 +761,12 @@ impl Desktop {
         self.media_dialog.take().is_some()
     }
 
+    /// Asks before it does something that takes work to undo.
+    pub(super) fn ask(&mut self, question: tv::Question) {
+        self.media_dialog = Some(Dialog::Ask(question));
+        self.tv_aim_again();
+    }
+
     pub(super) fn media_overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let mut panel = div()
             .id("media-dialog")
@@ -773,7 +780,8 @@ impl Desktop {
             .rounded_lg()
             .bg(rgb(0x222326))
             .p_5();
-        let is_delete = matches!(self.media_dialog, Some(Dialog::Delete(_)));
+        let is_asking = matches!(self.media_dialog, Some(Dialog::Delete(_) | Dialog::Ask(_)));
+        let mut close = "Close";
         match self.media_dialog.as_ref()? {
             Dialog::Filters(options, current) => {
                 panel = panel.child(div().text_xl().child("Library filters"));
@@ -966,6 +974,20 @@ impl Desktop {
                         })),
                 );
             }
+            &Dialog::Ask(question) => {
+                let [title, no, yes] = question.words();
+                close = no;
+                panel = panel.child(div().text_xl().child(title)).child(
+                    button("agree", yes)
+                        .flex_shrink_0()
+                        .bg(rgb(0x8f2d2d))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            app.media_dialog = None;
+                            question.agree(app, window, cx);
+                            cx.notify();
+                        })),
+                );
+            }
             Dialog::Devices(devices) => {
                 panel = panel.child(div().text_xl().child("Play on"));
                 if devices.is_empty() {
@@ -1009,9 +1031,10 @@ impl Desktop {
             Dialog::Queue(_) => return None,
         }
         panel = panel.child(
-            button("close-media", "Close")
+            button("close-media", close)
                 .flex_shrink_0()
-                .when(is_tv() && is_delete, |d| d.child(self.tv_start_here(true)))
+                .when(is_asking, |d| d.child(self.tv_start_here(true)))
+                .when(close != "Close", |d| self.styles.accent(d.bg(rgb(0x007da5))))
                 .on_click(cx.listener(|app, _, _, cx| {
                     app.media_dialog = None;
                     cx.notify();

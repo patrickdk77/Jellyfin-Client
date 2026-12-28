@@ -28,9 +28,26 @@ pub(super) enum Kind {
 
 /// What the app asks before it does something that takes work to undo.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Question {
+pub(crate) enum Question {
     SignOut,
     Keys,
+}
+
+impl Question {
+    /// The question, the answer that changes nothing, and the other one.
+    pub(crate) fn words(self) -> [&'static str; 3] {
+        match self {
+            Self::SignOut => ["Sign out?", "Stay signed in", "Sign out"],
+            Self::Keys => ["Reset keys?", "Keep my keys", "Reset keys"],
+        }
+    }
+
+    pub(crate) fn agree(self, app: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>) {
+        match self {
+            Self::SignOut => app.shortcut("Sign Out", window, cx),
+            Self::Keys => app.store.update(|s| s.ui.keys.clear()),
+        }
+    }
 }
 
 /// A list at the right side, over the page.
@@ -331,16 +348,10 @@ impl Desktop {
     /// The first line changes nothing, because a second press can arrive before the user has read the question.
     fn tv_answers(&self, question: Question) -> Vec<Line> {
         let close = |app: &mut Self, _: &mut Window, _: &mut Context<Self>| app.tv.list = None;
-        let [no, yes] = match question {
-            Question::SignOut => ["Stay signed in", "Sign out"],
-            Question::Keys => ["Keep my keys", "Reset keys"],
-        };
+        let [_, no, yes] = question.words();
         let answer = Line::new(yes, move |app, window, cx| {
             app.tv.list = None;
-            match question {
-                Question::SignOut => app.shortcut("Sign Out", window, cx),
-                Question::Keys => app.store.update(|s| s.ui.keys.clear()),
-            }
+            question.agree(app, window, cx);
         });
         vec![Line::new(no, close), answer]
     }
@@ -489,8 +500,7 @@ impl Desktop {
             Kind::More | Kind::About => self.tv_opened().map(|item| item.name.clone()).unwrap_or_default(),
             Kind::Player(menu) => menu.title().into(),
             Kind::Choice => list.setting.clone(),
-            Kind::Ask(Question::SignOut) => "Sign out?".into(),
-            Kind::Ask(Question::Keys) => "Reset keys?".into(),
+            Kind::Ask(question) => question.words()[0].into(),
             Kind::Devices => "Play on".into(),
             Kind::Dialog => self.plugins.dialog_parts().map(|parts| parts.title).unwrap_or_default(),
         };
