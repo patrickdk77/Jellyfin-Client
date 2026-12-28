@@ -315,10 +315,11 @@ pub(super) fn sound_news() -> Option<News> {
     news().pop_front()
 }
 
-/// Asks the other apps to be quiet, or lets them play again.
-pub(super) fn take_sound(wanted: bool) {
+/// Asks the other apps to be quiet, or lets them play again. After a short sound they go on by themselves.
+pub(super) fn take_sound(wanted: bool, is_short: bool) {
     news().clear();
-    call(jni_str!("takeSound"), jni_sig!("(Z)V"), &[JValue::Bool(wanted)]);
+    let wanted = [JValue::Bool(wanted), JValue::Bool(is_short)];
+    call(jni_str!("takeSound"), jni_sig!("(ZZ)V"), &wanted);
 }
 
 #[unsafe(no_mangle)]

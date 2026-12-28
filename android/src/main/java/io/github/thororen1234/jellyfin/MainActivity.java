@@ -103,13 +103,14 @@ public class MainActivity extends GpuiInputActivity {
 
     private static native void videoSize(int width, int height);
 
-    /** Asks the other apps to be quiet, or lets them play again. */
-    public void takeSound(boolean wanted) {
+    /** Asks the other apps to be quiet, or lets them play again. After a short sound they go on by themselves. */
+    public void takeSound(boolean wanted, boolean isShort) {
         AudioManager audio = getSystemService(AudioManager.class);
         if (sound != null) audio.abandonAudioFocusRequest(sound);
         sound = null;
         if (!wanted) return;
-        sound = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        int gain = isShort ? AudioManager.AUDIOFOCUS_GAIN_TRANSIENT : AudioManager.AUDIOFOCUS_GAIN;
+        sound = new AudioFocusRequest.Builder(gain)
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
                 .setOnAudioFocusChangeListener(MainActivity::soundChanged, new Handler(Looper.getMainLooper()))
                 .build();
