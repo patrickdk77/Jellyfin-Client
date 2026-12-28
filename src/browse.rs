@@ -1963,7 +1963,8 @@ pub fn sized_artwork(
             &ImageOptions {
                 tag: tag.cloned(),
                 max_width: Some(width),
-                format: Some("Jpg".into()),
+                // The page is seen through most logos of channels, and a JPEG has a black ground there.
+                format: Some(if item.kind == "TvChannel" { "Png" } else { "Jpg" }.into()),
                 quality: Some(88),
                 ..Default::default()
             },
@@ -1974,6 +1975,23 @@ pub fn sized_artwork(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn the_logo_of_a_channel_comes_without_a_ground() {
+        let client = Client::new("https://example.com", "test").unwrap();
+        let format = |kind: &str| {
+            let item = json!({"Id": "a", "Type": kind, "ImageTags": {"Primary": "b"}});
+            let item = serde_json::from_value(item).unwrap();
+            let url = artwork(&client, &item, true, EpisodeArtwork::Still).unwrap();
+            let url = url::Url::parse(&url).unwrap();
+            let format = url.query_pairs().find(|(name, _)| name == "format");
+            format.unwrap().1.into_owned()
+        };
+        assert_eq!(
+            (format("TvChannel"), format("Movie")),
+            ("Png".to_owned(), "Jpg".to_owned())
+        );
+    }
 
     #[test]
     fn latest_shows_keep_update_order_and_group_seasons_with_episodes() {
