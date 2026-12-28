@@ -212,3 +212,37 @@ fn episodes_are_in_the_order_of_the_server() {
         .collect();
     assert_eq!(ids, ["s", "a", "b", "c"]);
 }
+
+#[test]
+fn the_episode_that_plays_stays() {
+    let root = TempDir::new().unwrap();
+    let episode = |id: &str, number: i32| {
+        let data = json!({"Played": number < 3, "LastPlayedDate": "2026-12-26T10:00:00Z"});
+        json!({"Id": id, "Type": "Episode", "SeriesId": "show", "ParentIndexNumber": 1, "IndexNumber": number, "UserData": data})
+    };
+    let list = json!({"Items": [episode("a", 1), episode("b", 2)]}).to_string();
+    let (base, _) = fake_server(move |_, _| reply("200 OK", &list));
+    for (id, number) in [("a", 1), ("b", 2)] {
+        let mut item = episode(id, number);
+        item["UserData"] = json!({});
+        put(&root, id, json!({"item": item}));
+    }
+    let offline = open(&root, "ann");
+    offline
+        .keep(&item(json!({"Id": "show", "Type": "Series"})), Some(3), None)
+        .unwrap();
+    offline.set_playing(Some("b"));
+    let client = signed_in(&base);
+    offline.refill(&client).unwrap();
+    let ids = || {
+        offline
+            .titles()
+            .iter()
+            .map(|title| title.item.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(), ["b"]);
+    offline.set_playing(None);
+    offline.refill(&client).unwrap();
+    assert!(ids().is_empty());
+}

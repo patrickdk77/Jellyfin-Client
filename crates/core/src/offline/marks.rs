@@ -26,7 +26,7 @@ pub struct Mark {
     pub favorite: Option<bool>,
     pub(super) plays: i64,
     /// When the position or the watched mark has changed, by the clock of this device.
-    at: Option<Timestamp>,
+    pub(super) at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

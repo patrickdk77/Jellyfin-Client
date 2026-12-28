@@ -1071,7 +1071,12 @@ mod tests {
     /// The list has them on Android, and `video_output` on Linux if the desktop can show HDR.
     const ANDROID: [&str; 2] = ["keep_tv_on", "video_output"];
     /// A TV has no header, no window and one screen, and other forms of the pages that these belong to.
-    const NOT_ON_A_TV: [&str; 17] = [
+    const NOT_ON_A_TV: [&str; 22] = [
+        "download_folder",
+        "download_folders_before",
+        "download_limit",
+        "download_quality",
+        "downloads_stopped",
         "header",
         "pinned_libraries",
         "classic_details",

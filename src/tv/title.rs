@@ -731,7 +731,7 @@ impl Desktop {
             }
         };
         let is_chosen = self.selected_items.iter().any(|chosen| chosen.id == item.id);
-        let actions = self.available(Self::media_actions(item, is_chosen, true));
+        let actions = self.available(item, Self::media_actions(item, is_chosen, true));
         let has_next = self.tv_next().is_some();
         let actions: Vec<_> = actions
             .into_iter()

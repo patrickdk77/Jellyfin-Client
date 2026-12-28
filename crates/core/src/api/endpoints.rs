@@ -405,6 +405,16 @@ impl Client {
         self.page("Items", query)
     }
 
+    /// Titles by their ids, with their versions and tracks.
+    pub fn items_with_sources(&self, ids: &[String]) -> Result<ItemsPage> {
+        let query = [
+            ("userId", self.user_id()?),
+            ("ids", ids.join(",")),
+            ("fields", "MediaSources".to_owned()),
+        ];
+        self.get("Items", &query.each_ref().map(|(key, value)| (*key, value.as_str())))
+    }
+
     pub fn library_filters(&self, id: &str, kind: Option<&str>) -> Result<[Vec<(String, String)>; 7]> {
         let user = self.user_id()?;
         let mut query = vec![("parentId", id), ("userId", &user)];

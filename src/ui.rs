@@ -204,6 +204,7 @@ impl Desktop {
             "Favorites" => self.go(Page::Favorites, cx),
             "Playlists" => self.go(Page::Playlists, cx),
             "Themes" => self.go(Page::Themes, cx),
+            "Downloads" => self.go(Page::Downloads(None), cx),
             "Plugins" => self.go(Page::Plugins, cx),
             "Settings" | "Client Settings" | "Profile" => {
                 self.section = match label {
@@ -244,7 +245,7 @@ impl Desktop {
                 self.target = None;
                 self.plugins.session(None);
                 self.send_settings(cx);
-                self.close_downloads();
+                let leave = self.leave_downloads();
                 let logout = label == "Sign Out";
                 let sync = self.home_sync.take();
                 if let Some(client) = self.client.take() {
@@ -252,6 +253,7 @@ impl Desktop {
                         if let Some(sync) = sync {
                             sync.await;
                         }
+                        leave(&client);
                         if logout {
                             let _ = client.logout();
                         }
@@ -564,7 +566,7 @@ impl Desktop {
             return menu;
         };
         let is_selected = this.selected_items.iter().any(|m| m.id == item.id);
-        let offered = this.available(Self::media_actions(item, is_selected, false));
+        let offered = this.available(item, Self::media_actions(item, is_selected, false));
         let mut menu = Self::media_menu(menu, app.clone(), &item.id, Some(at), &offered);
         if with_marks {
             menu = menu.separator();
@@ -669,7 +671,7 @@ impl Desktop {
         }
     }
 
-    fn picture(&mut self, item: &Item, wide: bool, card: Option<(usize, usize, &mut Context<Self>)>) -> Div {
+    pub(super) fn picture(&mut self, item: &Item, wide: bool, card: Option<(usize, usize, &mut Context<Self>)>) -> Div {
         let mut frame = div()
             .relative()
             .size_full()
@@ -1480,9 +1482,10 @@ impl Desktop {
                     })),
             );
         }
+        actions = actions.children(self.mark_button(&item, cx));
         let app = cx.weak_entity();
         let is_selected = self.selected_items.iter().any(|m| m.id == item.id);
-        let offered = self.available(Self::media_actions(&item, is_selected, true));
+        let offered = self.available(&item, Self::media_actions(&item, is_selected, true));
         let manage = self.manage_actions(std::slice::from_ref(&item), false);
         let title = item.id.clone();
         actions = actions.child(
@@ -2400,6 +2403,8 @@ impl Desktop {
                         })
                         .into_any_element()
                 };
+                // Without the server everything on the page is here.
+                let mark = self.mark_of(&item.id).filter(|_| !self.is_away());
                 let image_width = if is_square(item) && list { 72. } else { image_width };
                 let (app, asker) = (cx.weak_entity(), cx.weak_entity());
                 let picture = near(
@@ -2474,15 +2479,15 @@ impl Desktop {
                                     "card > cardBox > cardText",
                                 )
                             })
-                            .when_some(sub, |el, subtitle| {
-                                let label = self.styles.apply(
-                                    div()
-                                        .text_sm()
-                                        .text_ellipsis()
-                                        .text_color(rgb(0xa9a9a9))
-                                        .child(caption_text(subtitle, 1)),
-                                    "card > cardBox > cardText cardText-secondary",
-                                );
+                            .when_some(sub.or_else(|| mark.map(|_| Default::default())), |el, subtitle| {
+                                let text = caption_text(subtitle, 1);
+                                let label = div().text_sm().text_ellipsis().text_color(rgb(0xa9a9a9));
+                                let label = label.child(text).when_some(mark, |label, mark| {
+                                    let place = div().absolute().left_0().top_0().h_full();
+                                    let mark = place.flex().items_center().child(downloads::small(mark));
+                                    label.relative().pl(rems(1.25)).child(mark)
+                                });
+                                let label = self.styles.apply(label, "card > cardBox > cardText cardText-secondary");
                                 el.child(if item.kind != "Episode" && !live {
                                     match settings.ui.year_alignment.as_str() {
                                         "Center" => label.text_center(),
@@ -2698,14 +2703,12 @@ impl Render for Desktop {
                 let shortcuts: Vec<_> = SHORTCUTS
                     .iter()
                     .map(|&(label, glyph, default)| (label, glyph, placement(&settings.ui, label, default)))
-                    .filter_map(|entry| {
-                        if self.is_away() {
-                            offline::shortcut(entry.0, entry.1)
-                        } else {
-                            Some(entry)
-                        }
-                    })
                     .collect();
+                let shortcuts = if self.is_away() {
+                    offline::SHORTCUTS.to_vec()
+                } else {
+                    shortcuts
+                };
                 let right_count = shortcuts
                     .iter()
                     .filter(|(label, _, pos)| {
@@ -2879,6 +2882,9 @@ impl Render for Desktop {
                             })),
                     );
                 }
+                if !self.is_away() {
+                    right = right.children(self.downloads_button(cx));
+                }
                 for &(label, glyph, pos) in &shortcuts {
                     if label == "Themes" {
                         for (i, (id, name, kind)) in pins.iter().enumerate() {
@@ -2921,6 +2927,7 @@ impl Render for Desktop {
                         Page::Themes => label == "Themes",
                         Page::Plugins => label == "Plugins",
                         Page::Settings => label == "Settings",
+                        Page::Downloads(_) => label == "Downloads",
                         Page::Search(_) => label == "Search",
                         _ => false,
                     };
@@ -2979,7 +2986,7 @@ impl Render for Desktop {
                                     menu = menu.item(PopupMenuItem::new(t(label)).icon(glyph).on_click(
                                         move |_, window, cx| {
                                             let _ = target.update(cx, |app, cx| match label {
-                                                "Sign Out" => app.ask(tv::Question::SignOut),
+                                                "Sign Out" => app.ask_to_sign_out(),
                                                 _ => app.shortcut(label, window, cx),
                                             });
                                         },
@@ -3662,6 +3669,10 @@ impl Render for Desktop {
                                 }
                                 panel
                             }
+                            SettingsSection::Downloads => {
+                                let title = div().text_2xl().mb_3().child(t!("Downloads"));
+                                self.download_settings(panel.child(title), groups, cx)
+                            }
                             Themes | Plugins => unreachable!(),
                         };
                         div()
@@ -3672,6 +3683,10 @@ impl Render for Desktop {
                             .p_8()
                             .child(div().flex().justify_center().child(panel))
                             .into_any_element()
+                    }
+                    (Page::Downloads(open), _) => {
+                        rest = px(0.);
+                        self.downloads_page(open.clone(), window, cx)
                     }
                     (Page::SyncPlay, _) => self.sync_picker(window, cx),
                     (Page::Editor(editor, name), _) => self.admin_editor(editor, name, window, cx),
@@ -3710,6 +3725,7 @@ impl Render for Desktop {
                         (Display, texts!("Display")),
                         (Header, texts!("Header")),
                         (Playback, texts!("Playback")),
+                        (SettingsSection::Downloads, texts!("Downloads")),
                         (SettingsSection::Home, texts!("Home")),
                         (Details, texts!("Details")),
                         (Media, texts!("My Media")),

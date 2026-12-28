@@ -23,6 +23,7 @@ pub(super) enum Dialog {
     Lists(&'static str, Vec<String>, Vec<Item>),
     Delete(Vec<Item>),
     Ask(tv::Question),
+    Download(Box<downloads::Wanted>),
     Refresh(manage::Refresh),
     Identify(Box<manage::Identify>),
 }
@@ -162,7 +163,7 @@ fn media_fields(data: &serde_json::Value) -> Vec<(&'static str, String)> {
     fields
 }
 
-fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
+pub(super) fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
     let mut queue = Vec::new();
     for item in items {
         let episodes = match item.kind.as_str() {
@@ -362,7 +363,7 @@ impl Desktop {
         let playable =
             stream_info || folder || matches!(item.kind.as_str(), "Audio" | "Video" | "MusicVideo" | "Trailer");
         if is_page && !playable {
-            let is_offered = item.media_type == "Book" && can_download();
+            let is_offered = item.media_type == "Book";
             let download = is_offered.then_some((texts!("Download"), IconName::Download));
             return download.into_iter().collect();
         }
@@ -390,7 +391,6 @@ impl Desktop {
             (texts!("Media Info"), IconName::Info),
         ];
         let is_offered = |label: &str| match label {
-            "Download" | "Download All" => can_download(),
             "Copy Stream URL" => !folder,
             "Media Info" => stream_info,
             "Play all from here" => !is_page || item.kind == "Episode",
@@ -399,11 +399,24 @@ impl Desktop {
         actions.into_iter().filter(|(label, _)| is_offered(label)).collect()
     }
 
-    /// Without the server only what the downloads can do is left.
-    pub(super) fn available(&self, mut actions: Vec<(&'static str, IconName)>) -> Vec<(&'static str, IconName)> {
+    /// What of `actions` the account, the device and the downloads can do. Some of them need the server.
+    pub(super) fn available(
+        &self,
+        item: &Item,
+        mut actions: Vec<(&'static str, IconName)>,
+    ) -> Vec<(&'static str, IconName)> {
         const HERE: [&str; 4] = ["Play", "Play All", "Play all from here", "Media Info"];
-        actions.retain(|(label, _)| !self.is_away() || HERE.contains(label));
+        actions.retain(|(label, _)| match *label {
+            label if self.is_away() => HERE.contains(&label),
+            "Download" | "Download All" => self.may_download(item) || self.may_save(),
+            _ => true,
+        });
         actions
+    }
+
+    /// Whether files can go into a folder of the user.
+    fn may_save(&self) -> bool {
+        can_download() && self.policy.enable_content_downloading
     }
 
     /// Runs an entry of `media_actions`.
@@ -482,7 +495,11 @@ impl Desktop {
             }
             return;
         }
-        if matches!(label, "Download" | "Download All") {
+        if matches!(label, "Download" | "Download All") && items.iter().all(|item| self.may_download(item)) {
+            let source = self.selected_source.clone().filter(|_| details);
+            return self.ask_what_to_download(items, source, cx);
+        }
+        if matches!(label, "Download" | "Download All" | "Save as files") {
             if self.download.is_some() {
                 self.notice = t!("A download is already running").into();
                 cx.notify();
@@ -769,7 +786,7 @@ impl Desktop {
             bar = bar.child(t!("%{count} selected", count = self.selected_items.len()));
             for label in [texts!("Play"), texts!("Add to playlist"), texts!("Download")]
                 .into_iter()
-                .filter(|label| can_download() || *label != "Download")
+                .filter(|label| *label != "Download" || !self.is_away() && self.may_save())
                 .chain(
                     self.manage_actions(&self.selected_items, false)
                         .into_iter()
@@ -1032,6 +1049,8 @@ impl Desktop {
                         })),
                 );
             }
+            Dialog::Download(wanted) => panel = self.download_dialog(wanted, panel, window, cx),
+            Dialog::Ask(tv::Question::SignOutWith) => panel = self.sign_out_dialog(panel, window, cx),
             &Dialog::Ask(question) => {
                 let [title, no, yes] = question.words();
                 close = Some(no);

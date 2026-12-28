@@ -2,6 +2,7 @@
 //! what the user wants, and the files say what is there, so the app can end at any point.
 
 mod marks;
+mod place;
 mod play;
 mod room;
 mod transfer;
@@ -25,6 +26,7 @@ use crate::quality::{self, Quality};
 use crate::store::write_atomic;
 
 pub use marks::Mark;
+pub use place::{disk_size, has_downloads, move_all};
 pub(crate) use play::Step;
 pub use play::{Closing, Watch};
 pub use room::free_room;
@@ -178,6 +180,8 @@ struct Inner {
     client: Option<Client>,
     /// The marks that have changed here and are not in the file yet.
     unsaved: BTreeSet<String>,
+    /// The title that plays, which `refill` leaves alone.
+    playing: Option<String>,
     /// The folders whose files somebody changes right now, see `Shared::reserve`.
     busy: BTreeSet<String>,
     /// This window looks after the downloads. Another one only shows and plays them.
@@ -515,6 +519,11 @@ fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
+/// Where the marks of an account are, below the folder of the settings. `account` is its server and its user.
+fn marks_dir(data: &Path, account: &Path) -> PathBuf {
+    data.join("offline").join(account)
+}
+
 /// A file that others look at to see that somebody is there. None if the folder does not take it.
 fn lock_file(path: &Path) -> Option<File> {
     OpenOptions::new()
@@ -529,6 +538,10 @@ fn lock_file(path: &Path) -> Option<File> {
 /// nobody else counts.
 fn is_taken(file: &File) -> bool {
     matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+}
+
+fn is_full(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
 }
 
 /// A link is none, wherever it leads to.
@@ -549,7 +562,7 @@ impl Offline {
 
     fn open_with(dir: &Path, data: &Path, server_id: &str, user_id: &str, setup: Setup) -> io::Result<Self> {
         let (server, user) = (folder(server_id)?, folder(user_id)?);
-        let marks = data.join("offline").join(server).join(user);
+        let marks = marks_dir(data, &Path::new(server).join(user));
         fs::create_dir_all(&marks)?;
         let dir = dir.join(server).join(user);
         let hold = lock_file(&marks.join(LOCK));
@@ -762,6 +775,15 @@ impl Offline {
         Ok(())
     }
 
+    /// No new episodes of a show come any more. The result is its name, if some would have come.
+    pub fn end_keep(&self, id: &str) -> io::Result<Option<String>> {
+        let Some(show) = self.parent(id).filter(|show| show.keep.is_some()) else {
+            return Ok(None);
+        };
+        self.keep(&show.item, None, show.quality)?;
+        Ok(Some(show.item.name.clone()))
+    }
+
     /// Takes titles off the disk, and what they belong to if nothing else needs it. Marks stay until the server has them.
     /// A show that keeps its next episodes here goes on with that. It goes away with `remove_show`.
     pub fn remove(&self, ids: &[String]) -> io::Result<()> {
@@ -936,7 +958,9 @@ impl Offline {
         self.heard(&said.collect::<Vec<_>>());
         let (add, remove) = {
             let inner = self.shared.lock();
-            refill(&episodes, &inner.titles, &inner.marks, count)
+            let (add, mut remove) = refill(&episodes, &inner.titles, &inner.marks, count);
+            remove.retain(|id| inner.playing.as_ref() != Some(id));
+            (add, remove)
         };
         let wishes = add.into_iter().map(|item| Wish {
             item,

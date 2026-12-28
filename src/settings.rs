@@ -1,6 +1,7 @@
 //! The settings that have a list of values. The desktop and a TV show the same ones, each in its own form.
 use super::*;
 use jfc_core::{
+    quality::Quality,
     skip::SkipMode,
     store::{ChannelOrder, EpisodeArtwork, Normalization, OriginalTitle, Screensaver, SubtitleMode},
 };
@@ -96,6 +97,7 @@ pub(super) fn of(section: SettingsSection, known: &Known) -> Vec<Group> {
         SettingsSection::Media => vec![group(None, media(known.settings))],
         SettingsSection::Display => display(known),
         SettingsSection::Playback => playback(known),
+        SettingsSection::Downloads => vec![group(None, downloads(known.settings))],
         _ => Vec::new(),
     }
 }
@@ -144,6 +146,34 @@ fn next_up(settings: &Settings) -> Vec<Setting> {
             t!("Next Up also has the next episode of a show that you have finished before."),
             settings.ui.rewatching_in_next_up,
             |s, on| s.ui.rewatching_in_next_up = on,
+        ),
+    ]
+}
+
+fn downloads(settings: &Settings) -> Vec<Setting> {
+    const GB: u64 = 1_000_000_000;
+    let limits = [10, 25, 50, 100, 250].map(|size| (Some(size * GB), t!("%{size} GB", size = size)));
+    let limits: Vec<_> = std::iter::once((None, t!("No limit").to_owned()))
+        .chain(limits)
+        .collect();
+    let steps = Quality::all().map(|quality| (Some(quality), quality.label()));
+    let qualities: Vec<_> = std::iter::once((None, t!("Original", context = "quality").to_owned()))
+        .chain(steps)
+        .collect();
+    vec![
+        Setting::new(
+            texts!("Use at most"),
+            t!("1 GB always stays free on the disk."),
+            limits,
+            settings.playback.download_limit,
+            |s, limit| s.playback.download_limit = limit,
+        ),
+        Setting::new(
+            texts!("New downloads"),
+            t!("What the dialog suggests. You can choose another quality for every title."),
+            qualities,
+            settings.playback.download_quality,
+            |s, quality| s.playback.download_quality = quality,
         ),
     ]
 }
