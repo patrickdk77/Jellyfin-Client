@@ -408,6 +408,7 @@ impl Desktop {
         let is_offered = |label: &str| match label {
             "Copy Stream URL" => !folder,
             "Media Info" => stream_info,
+            "Select" | "Deselect" => can_select(item),
             "Play all from here" => !is_page || item.kind == "Episode",
             _ => true,
         };
@@ -1200,7 +1201,11 @@ mod tests {
         ];
         assert_eq!(names("Movie", "Video", true), film);
         let list = ["Play All", "Select", "Add to playlist", "Download All"];
-        for kind in ["Series", "Season", "Playlist", "MusicAlbum"] {
+        for kind in ["Series", "Season"] {
+            assert_eq!(names(kind, "", true), list);
+        }
+        let list = ["Play All", "Add to playlist", "Download All"];
+        for kind in ["Playlist", "MusicAlbum"] {
             assert_eq!(names(kind, "", true), list);
         }
         assert_eq!(names("Episode", "Video", true)[1], "Play all from here");
