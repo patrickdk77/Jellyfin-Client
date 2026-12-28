@@ -317,6 +317,15 @@ fn save_item(
     Ok(true)
 }
 
+/// The titles that are gone, and what the user reads. After an error some can be gone, too. Only the server knows which,
+/// and it says so when the page asks again.
+fn deleted(ids: Vec<String>, result: jfc_core::api::Result<()>) -> (Vec<String>, String) {
+    match result {
+        Ok(()) => (ids, t!("Deleted").into()),
+        Err(error) => (Vec::new(), error.to_string()),
+    }
+}
+
 /// What the user reads after "Cancel download". Android goes on with the files that it has.
 fn cancelled(saved: usize) -> String {
     if cfg!(target_os = "android") && saved > 0 {
@@ -874,11 +883,13 @@ impl Desktop {
     pub(super) fn delete_items(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
         let ids = items.into_iter().map(|i| i.id.clone()).collect::<Vec<_>>();
         let page = self.page.clone();
-        let deleted = ids.clone();
         self.run_task(
             cx,
-            move |client| client.delete_items(&ids),
-            move |app, (), cx| {
+            move |client| {
+                let result = client.delete_items(&ids);
+                Ok(deleted(ids, result))
+            },
+            move |app, (deleted, message), cx| {
                 let gone = |page: &Page| matches!(page, Page::Details(id) if deleted.contains(id));
                 app.history.retain(|visited| !gone(&visited.page));
                 let views = app.history.iter_mut().filter_map(|visited| visited.view.as_mut());
@@ -890,7 +901,7 @@ impl Desktop {
                 } else if app.page == page {
                     app.refresh(cx);
                 }
-                app.notice = t!("Deleted").into();
+                app.notice = message;
             },
         );
     }
@@ -1181,8 +1192,16 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{AtomicBool, Client, Desktop, Item, expand, save_item};
+    use super::{AtomicBool, Client, Desktop, Item, deleted, expand, save_item};
     use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn after_an_error_the_page_asks_which_titles_are_gone() {
+        let ids = vec!["a".to_owned(), "b".to_owned()];
+        assert_eq!(deleted(ids.clone(), Ok(())), (ids.clone(), "Deleted".to_owned()));
+        let (gone, message) = deleted(ids, Err(jfc_core::api::Error::NotFound));
+        assert_eq!((gone.len(), message), (0, jfc_core::api::Error::NotFound.to_string()));
+    }
 
     #[test]
     fn a_title_offers_only_what_it_can_do() {
