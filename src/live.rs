@@ -332,11 +332,12 @@ impl Desktop {
         let (page, dir, settings) = (self.page.clone(), self.cache_dir.clone(), self.store.get());
         let limits = browse::next_up_limits(&settings.ui);
         let serial = self.home_sync.is_none().then_some(self.home_serial);
-        // In a form for a TV the list has no pages.
-        let has_pages = self.tv_form().is_none();
+        // The other lists join their parts.
+        let has_pages = self.tv_form().is_none() && !self.is_grid();
+        let is_part = self.is_grid();
         let start = self.tv_start().unwrap_or(self.offset);
         let size = has_pages.then(|| self.part_size());
-        let (rest, at) = (self.tv_rest(), self.tv_at());
+        let (rest, seen, at) = (self.tv_rest(), self.seen(), self.tv_at());
         let (generation, epoch) = (self.generation.clone(), self.generation.load(Ordering::Relaxed));
         let task = cx.background_spawn(async move {
             let is_open = || generation.load(Ordering::Relaxed) == epoch;
@@ -344,13 +345,16 @@ impl Desktop {
             if !is_open() {
                 return None;
             }
-            if start == 0 || !is_tv() {
+            if start == 0 || !is_part {
                 cache::save_page(&dir, &page, start, &content);
             }
             if let Some(rest) = rest {
                 start = rest
                     .load(&client, &page, &settings.ui, start, &mut content, is_open)
                     .ok()?;
+            }
+            if let Some(seen) = seen {
+                seen.load(&client, &page, &settings.ui, start, &mut content, is_open);
             }
             Some((content, start))
         });
@@ -406,7 +410,7 @@ impl Desktop {
         if self.tv_selected_id() != selected || !pointed.is_none_or(is_same) {
             self.tv_note_move();
         }
-        if self.tv_is_long() {
+        if self.is_grid() {
             self.tv_fill(cx);
         }
     }

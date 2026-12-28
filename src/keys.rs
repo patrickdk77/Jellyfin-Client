@@ -248,6 +248,7 @@ impl Desktop {
     /// With a remote something is always selected, also on a page that just opened.
     pub(super) fn aim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let is_busy = (self.loading && self.tv_form().is_none())
+            || self.waits_for_title()
             || self.watching()
             || self.photos.is_some()
             || self.reader.is_some()
@@ -281,6 +282,7 @@ impl Desktop {
     }
 
     pub(super) fn step(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.aim_at = None;
         let view = window.viewport_size();
         let mut stops = stops(window.click_targets(None), view);
         let in_menu = self.watching() && self.video.as_ref().is_some_and(|v| v.menu.is_some());

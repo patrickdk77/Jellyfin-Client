@@ -57,7 +57,6 @@
     "%{path} has the unsupported version %{version}": "%{path} má nepodporovanou verzi %{version}",
     "%{plugin} needs version %{version} of the app or newer": "%{plugin} potřebuje aplikaci verze %{version} nebo novější",
     "%{provider} ID": "ID %{provider}",
-    "%{range} of %{count}": "%{range} z %{count}",
     "%{rate} Hz": "%{rate} Hz",
     "%{rate} Mbps": "%{rate} Mbps",
     "%{rate} fps": "%{rate} fps",

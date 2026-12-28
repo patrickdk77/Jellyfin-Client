@@ -48,7 +48,6 @@
     "%{path} has the unsupported version %{version}": "%{path} desteklenmeyen %{version} sürümünde",
     "%{plugin} needs version %{version} of the app or newer": "%{plugin} için uygulamanın %{version} veya daha yeni sürümü gerekir",
     "%{provider} ID": "%{provider} Kimliği",
-    "%{range} of %{count}": "%{range} / %{count}",
     "%{rate} Hz": "%{rate} Hz",
     "%{rate} Mbps": "%{rate} Mb/sn",
     "%{rate} fps": "%{rate} fps",

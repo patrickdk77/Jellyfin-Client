@@ -554,7 +554,7 @@ impl Desktop {
     }
 
     /// Asks for the picture of a card that is not built yet.
-    fn ask_for(&self, card: (usize, usize), wide: bool, distance: f32) {
+    pub(super) fn ask_for(&self, card: (usize, usize), wide: bool, distance: f32) {
         let mut requests = self.requests.borrow_mut();
         if requests.done.contains(&card) {
             return;
@@ -2023,14 +2023,10 @@ impl Desktop {
             }
             let playable = options.kind != "books" && !matches!(tab, "Suggestions" | "Upcoming" | "Genres" | "Studios");
             let mut toolbar = div().flex().flex_wrap().items_center().gap_2().pt_3();
-            let total = self.content.total;
+            let total = self.tv_total();
             let size = self.content.rows.iter().map(|r| r.1.len()).sum::<usize>();
-            let number = grouped;
-            let range = if size == 0 {
-                "0".into()
-            } else {
-                format!("{}-{}", number(self.offset + 1), number(self.offset + size))
-            };
+            let count = plural!("%{count} title", "%{count} titles", count = total);
+            let count = count.replace(&total.to_string(), &grouped(total));
             let label = texts!("Play All");
             let command = "Play library";
             let play = div()
@@ -2073,7 +2069,7 @@ impl Desktop {
                 .px_3()
                 .py_1()
                 .text_sm()
-                .child(t!("%{range} of %{count}", range = range, count = number(total)));
+                .child(count);
             toolbar = toolbar
                 .child(count)
                 .child(div().flex_1())
@@ -2173,20 +2169,6 @@ impl Desktop {
                         }),
                 );
             }
-            for (label, icon, enabled) in [
-                (texts!("Previous"), IconName::ChevronLeft, self.offset > 0),
-                (texts!("Next"), IconName::ChevronRight, self.content.more),
-            ] {
-                toolbar = toolbar.child(Button::new(label).icon(icon).tooltip(t(label)).when_else(
-                    enabled,
-                    |b| {
-                        b.on_click(cx.listener(move |app, _, _, cx| {
-                            app.turn(label == "Next", cx);
-                        }))
-                    },
-                    |b| b.opacity(0.4),
-                ));
-            }
             if tab != "Suggestions" {
                 view = view.child(toolbar);
             }
@@ -2197,6 +2179,9 @@ impl Desktop {
                 .justify_center()
                 .min_h_full()
                 .py_1();
+            // In the order of the names a letter leads to its titles. In another order it hides the ones without it.
+            let jumps = options.sort == 0;
+            let shown = if jumps { self.lines.letter } else { options.letter };
             for (i, letter) in [None, Some('#')].into_iter().chain(('A'..='Z').map(Some)).enumerate() {
                 let label = letter.map_or_else(|| t!("All", context = "letters").to_owned(), |c| c.to_string());
                 bar = bar.child(
@@ -2208,9 +2193,11 @@ impl Desktop {
                         .text_sm()
                         .rounded_full()
                         .bg(transparent_black())
-                        .when(options.letter == letter, |d| self.styles.accent(d.bg(rgb(0x007da5))))
+                        .when(shown == letter, |d| self.styles.accent(d.bg(rgb(0x007da5))))
                         .on_click(cx.listener(move |app, _, _, cx| {
-                            if let Page::Library(_, _, options) = &mut app.page {
+                            if jumps {
+                                app.go_to_letter(letter, cx);
+                            } else if let Page::Library(_, _, options) = &mut app.page {
                                 options.letter = letter;
                                 app.offset = 0;
                                 app.reload(cx);
@@ -2342,6 +2329,10 @@ impl Desktop {
             );
         }
         let next = self.tv_next().map(|next| next.id.clone());
+        let (is_grid, total) = (self.is_grid(), self.tv_total());
+        // Where the titles that are here start in the list, and the ones that the window needs.
+        let start = if is_grid { self.offset } else { 0 };
+        let mut shown = None;
         let rows = std::mem::take(&mut self.content.rows);
         let settings = self.store.get();
         let first = self.scroll.children_count().saturating_sub(self.live.drawn.len());
@@ -2455,12 +2446,22 @@ impl Desktop {
                 let lines = window.viewport_size().height / px(image_height(first, image_width));
                 self.fits = (lines.ceil() as usize * if list { 1 } else { cols as usize }, wide);
             }
+            if let Some(first) = items.first().filter(|_| is_grid) {
+                let (across, high) = ((width + 14.) * scale, image_height(first, image_width));
+                self.lines
+                    .set_look(if list { 1 } else { cols as usize }, px(width * scale), list);
+                let usual = px(high) + window.rem_size() * 4.5;
+                shown = Some((self.lines_here(total, px(across), usual, window), wide));
+            }
+            let lines = shown.as_ref().map(|(lines, _)| lines);
             let (app, shelf_cards) = (cx.weak_entity(), shelf.then(|| self.shelves[index].clone()));
-            let row = div().on_children_prepainted(move |cards, window, cx| {
-                // A row that scrolls keeps the places of its cards itself.
-                let first = shelf_cards.as_ref().and_then(|shelf| shelf.bounds_for_item(0));
-                let cards = first.map_or(cards, |first| vec![first]);
-                let _ = app.update(cx, |app, _| app.keep_place(index, &cards, window));
+            let row = div().when(!is_grid, |row| {
+                row.on_children_prepainted(move |cards, window, cx| {
+                    // A row that scrolls keeps the places of its cards itself.
+                    let first = shelf_cards.as_ref().and_then(|shelf| shelf.bounds_for_item(0));
+                    let cards = first.map_or(cards, |first| vec![first]);
+                    let _ = app.update(cx, |app, _| app.keep_place(index, &cards, window));
+                })
             });
             let mut row = row.id(("row", index)).flex().gap(rems(0.875)).py_2().when_else(
                 shelf,
@@ -2486,11 +2487,23 @@ impl Desktop {
             if season_row && handle.bounds_for_item(0).is_some_and(is_same) {
                 row = row.min_h(handle.bounds().size.height);
             }
-            for (n, item) in items.iter().enumerate() {
+            let mut cards = Vec::new();
+            for at in lines.map_or(0..items.len(), |lines| lines.before.start..lines.here.end) {
+                let Some((n, item)) = at.checked_sub(start).and_then(|n| Some((n, items.get(n)?))) else {
+                    // The server has not sent it yet.
+                    let image = div().w(px(image_width * scale)).rounded_md().bg(rgb(0x252a31));
+                    let image = image.when(self.styles.elegant, |d| d.rounded_xl());
+                    let image = image.h(px(items.first().map_or(0., |first| image_height(first, image_width))));
+                    let card = div().flex_shrink_0().child(image);
+                    let card = card.when_else(list, |d| d.w_full(), |d| d.w(px(width * scale)));
+                    // With the margins of the theme as many fit into a line as later.
+                    cards.push(self.styles.apply(card, path).into_any_element());
+                    continue;
+                };
                 let card = handle.bounds_for_item(n).filter(|_| season_row);
                 if card.is_some_and(|card| is_far(card, handle.offset().x, handle.bounds(), screen)) {
                     let card = div().flex_shrink_0().w(px(width * scale));
-                    row = row.child(self.styles.apply(card, path));
+                    cards.push(self.styles.apply(card, path).into_any_element());
                     continue;
                 }
                 let title = browse::card_name(item);
@@ -2572,7 +2585,7 @@ impl Desktop {
                     },
                 );
                 let card = div()
-                    .id(("card", n))
+                    .id(("card", at))
                     .group("media-card")
                     .flex_shrink_0()
                     .cursor_pointer()
@@ -2620,7 +2633,7 @@ impl Desktop {
                                         .when_else(
                                             list,
                                             |d| d.text_lg().font_weight(FontWeight::MEDIUM),
-                                            |d| d.text_ellipsis(),
+                                            |d| if is_grid { d.truncate() } else { d.text_ellipsis() },
                                         )
                                         .child(caption_text(caption, 0)),
                                     "card > cardBox > cardText",
@@ -2634,6 +2647,7 @@ impl Desktop {
                                 let name = sub.map(|subtitle| caption_text(subtitle, 1));
                                 let line = div().text_sm().text_color(rgb(0xa9a9a9));
                                 let line = match left {
+                                    None if is_grid => line.truncate().children(name),
                                     None => line.text_ellipsis().children(name),
                                     // Without enough room the name gets shorter, and never the time.
                                     Some(left) => line
@@ -2672,20 +2686,23 @@ impl Desktop {
                                 })
                             }),
                     )
-                    .on_click(cx.listener(move |app, _, window, cx| app.open_card(index, n, window, cx)));
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        // More titles can have come before it.
+                        let n = if is_grid { at.saturating_sub(app.offset) } else { n };
+                        app.open_card(index, n, window, cx)
+                    }));
                 let card = self.styles.apply(card, path);
                 // A finger cannot point at the buttons on the card, so a long press opens the menu.
-                row = if Self::has_card_menu(item) {
+                cards.push(if Self::has_card_menu(item) {
                     let app = cx.weak_entity();
-                    row.child(
-                        card.context_menu(move |menu, window, cx| {
-                            Self::card_menu(fitted(menu, window), &app, (index, n), true, cx)
-                        })
-                        .occlude(true),
-                    )
+                    card.context_menu(move |menu, window, cx| {
+                        Self::card_menu(fitted(menu, window), &app, (index, n), true, cx)
+                    })
+                    .occlude(true)
+                    .into_any_element()
                 } else {
-                    row.child(card)
-                };
+                    card.into_any_element()
+                });
             }
             // Without a tab the row has the name of its library.
             let title = match &self.page {
@@ -2726,16 +2743,20 @@ impl Desktop {
                 div().relative().top(-end)
             });
             drawn.push(None);
-            view = view
-                .child(heading)
-                .children(anchor)
-                .child(self.styles.apply(row, "verticalSection > itemsContainer"));
+            let row = self.styles.apply(row, "verticalSection > itemsContainer");
+            view = view.child(heading).children(anchor).child(match lines {
+                Some(lines) => self.place_lines(row, lines, start..start + items.len(), cards, cx),
+                None => row.children(cards),
+            });
         }
         drawn.extend(cast_section.is_some().then_some(None));
         view = view.children(cast_section);
         self.live.anchor = None;
         self.content.rows = rows;
-        if !matches!(self.page, Page::Library(..)) && (self.offset > 0 || self.content.more) {
+        if let Some((lines, wide)) = shown {
+            self.look_around(&lines, wide, cx);
+        }
+        if !is_grid && !matches!(self.page, Page::Library(..)) && (self.offset > 0 || self.content.more) {
             let mut pager = div().flex().gap_3().mt_4();
             for (label, next) in [(texts!("Previous"), false), (texts!("Next"), true)] {
                 if if next { self.content.more } else { self.offset > 0 } {

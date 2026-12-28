@@ -168,7 +168,9 @@ pub(super) struct Tv {
     pub(super) part: Option<Task<()>>,
     /// The titles whose pictures are loaded, the pictures that are decoded, and the ones for `Requests::nearby`.
     near: Range<usize>,
-    decoded: Vec<Arc<str>>,
+    /// The titles whose decoded pictures stay on a desktop and a phone.
+    kept: Range<usize>,
+    pub(super) decoded: Vec<Arc<str>>,
     ahead: Vec<(f32, Arc<str>)>,
     held: Option<(String, Instant, usize)>,
     /// The letter that is shown in the middle while a key is held.

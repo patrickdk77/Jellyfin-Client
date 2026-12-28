@@ -32,7 +32,7 @@ pub(super) struct NextPart {
     start: usize,
     /// Is there until the server has answered.
     task: Option<Task<()>>,
-    /// What "Next" shows. On a TV the titles go to the ones that are here.
+    /// What "Next" shows. In a list without pages the titles go to the ones that are here.
     pub(super) content: Option<Content>,
     pub(super) pictures: Vec<String>,
 }
@@ -160,7 +160,7 @@ impl Desktop {
     /// Loads the next part of the list, if there is one that nobody has asked for.
     pub(super) fn load_part(&mut self, cx: &mut Context<Self>) {
         let start = match self.page {
-            _ if self.tv_form().is_some() => self.tv_next_start(),
+            _ if self.tv_form().is_some() || self.is_grid() => self.tv_next_start(),
             Page::Images(_) => self.next_images(),
             _ => self.content.more.then(|| self.offset + self.part_size()),
         };
@@ -200,10 +200,14 @@ impl Desktop {
 
     fn take_part(&mut self, start: usize, answer: jfc_core::api::Result<Content>, cx: &mut Context<Self>) {
         self.next = None;
-        let is_joined = self.tv_form().is_some();
+        let is_joined = self.tv_form().is_some() || self.is_grid();
         let content = match answer {
             Ok(content) if is_joined => {
                 self.tv_join(content, start);
+                if self.lines.error.take().is_some_and(|error| error == self.notice) {
+                    self.notice.clear();
+                }
+                self.requests.borrow_mut().done.clear();
                 cx.notify();
                 // It stays without its titles, so that nobody asks for it again.
                 self.next = Some(NextPart {
@@ -218,6 +222,7 @@ impl Desktop {
                 // "Next" asks again and shows the error. On a TV the selection does when it comes closer.
                 if is_joined && self.tv_lacks_titles() {
                     self.notice = e.to_string();
+                    self.lines.error = Some(self.notice.clone());
                     cx.notify();
                 }
                 None

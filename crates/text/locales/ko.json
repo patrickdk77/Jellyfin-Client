@@ -39,7 +39,6 @@
     "%{path} has the unsupported version %{version}": "%{path}의 버전 %{version}은(는) 지원되지 않습니다",
     "%{plugin} needs version %{version} of the app or newer": "%{plugin}에는 앱 버전 %{version} 이상이 필요합니다",
     "%{provider} ID": "%{provider} ID",
-    "%{range} of %{count}": "%{count}개 중 %{range}",
     "%{rate} Hz": "%{rate} Hz",
     "%{rate} Mbps": "%{rate} Mbps",
     "%{rate} fps": "%{rate} fps",

@@ -48,7 +48,6 @@
     "%{path} has the unsupported version %{version}": "%{path} a la version non gérée %{version}",
     "%{plugin} needs version %{version} of the app or newer": "%{plugin} exige la version %{version} de l'appli ou plus",
     "%{provider} ID": "ID %{provider}",
-    "%{range} of %{count}": "%{range} sur %{count}",
     "%{rate} Hz": "%{rate} Hz",
     "%{rate} Mbps": "%{rate} Mbit/s",
     "%{rate} fps": "%{rate} i/s",

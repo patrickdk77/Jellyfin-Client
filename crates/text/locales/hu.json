@@ -48,7 +48,6 @@
     "%{path} has the unsupported version %{version}": "a(z) %{path} verziója nem támogatott: %{version}",
     "%{plugin} needs version %{version} of the app or newer": "A(z) %{plugin} bővítményhez az app %{version} vagy újabb verziója kell",
     "%{provider} ID": "%{provider}-azonosító",
-    "%{range} of %{count}": "%{range} / %{count}",
     "%{rate} Hz": "%{rate} Hz",
     "%{rate} Mbps": "%{rate} Mbps",
     "%{rate} fps": "%{rate} fps",

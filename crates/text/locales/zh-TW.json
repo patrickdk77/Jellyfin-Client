@@ -39,7 +39,6 @@
     "%{path} has the unsupported version %{version}": "%{path} 的版本 %{version} 不受支援",
     "%{plugin} needs version %{version} of the app or newer": "%{plugin} 需要 %{version} 或更新版本的應用程式",
     "%{provider} ID": "%{provider} ID",
-    "%{range} of %{count}": "第 %{range} 項，共 %{count} 項",
     "%{rate} Hz": "%{rate} Hz",
     "%{rate} Mbps": "%{rate} Mbps",
     "%{rate} fps": "%{rate} fps",

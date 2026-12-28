@@ -87,13 +87,25 @@ The server scales a picture when somebody asks for it the first time, and that c
 
 - It works the same on a desktop, a phone and a TV. Only what makes a screen differs. That is the window, or rows and cards on a TV.
 - Five threads load pictures, first the ones on the screen, then the ones of the next screen with the nearest first. The next screen is further down, and further to the right in rows that scroll. One thread always stays free for the screen.
-- When the pictures on the screen are here, `load_part` loads the next part of a long list. "Next" shows it at once, with its first pictures, and asks the server again.
-- On a TV the part joins the list, before it or after it. The titles that are there keep their places, even when the list on the server has changed meanwhile. The app leaves out a title that is there already, and drops a part that does not touch the list, unless the selection has left the list. Loading the page again brings the other changes.
+- When the pictures on the screen are here, `load_part` loads the next part of a long list. In the TV guide, Live TV and the recordings on a desktop and a phone "Next" shows it at once, with its first pictures, and asks the server again.
+- In a library, in the favorites and in every list on a TV the part joins the list, before it or after it. The titles that are there keep their places, even when the list on the server has changed meanwhile. The app leaves out a title that is there already, and drops a part that does not touch the list, unless the selection has left the list. Loading the page again brings the other changes.
 - The next remote images in the image editor load the same way. "Next" shows them without another request.
-- A part ahead that fails shows no error. "Next" asks again and shows it then. On a TV that happens when the selection gets close to the missing titles.
+- A part ahead that fails shows no error. "Next" asks again and shows it then. In a list without "Next" that happens when the selection or the window gets close to the missing titles. The message goes away when they come.
 - All of this goes through `Desktop::loader`, a `Client` with the same session and its own connections. `stop_loading` closes them when the user opens something or leaves the page. The app shows no error then, and the picture does not count as missing. A request that is still connecting goes on until the server answers or the time limit is over.
 - While a video, a photo or a book covers the page, the app loads no pictures and no parts for it.
 - A picture that is not on the screen does not draw the page again.
+
+## Long lists on a desktop and a phone
+
+`src/grid.rs` draws libraries and favorites. The titles come in parts, and at most 600 stay in memory, with the functions of `src/tv/library.rs`. `is_grid` says which pages work like this.
+
+- Only the lines in the window and one line above and below it are built. Empty space stands for the others, so a frame takes as long with 3,000 titles as with 100.
+- A theme can make cards higher or give them margins, so `Lines` measures the lines that were drawn. The others count as high as these on average, until they come into the window.
+- `Lines` remembers which title is in the first line of the window, and where that line was. When lines above turn out to be higher, when titles come or go, or when the window gets another width, it scrolls the page so that this line stays in its place.
+- In the order of the names a letter scrolls the list to its titles, and the letter of the first line is the one in color. In another order a letter hides the titles without it.
+- When the page is asked for again, the answer has only the titles around the first one in the window. `Seen` adds the next parts until the window is full, because a list that has changed drops all its old titles.
+- The first title after a jump can still be on its way. `aim` waits for it, because nobody can select a gray card.
+- The decoded pictures of the titles near the window stay. The others leave the memory. Their files stay as well while another page is open, so that going back shows them at once.
 
 ## Search
 

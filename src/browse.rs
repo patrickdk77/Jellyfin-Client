@@ -306,7 +306,7 @@ impl LibraryOptions {
     pub fn tabs(&self) -> &'static [&'static str] {
         match self.kind.as_str() {
             "movies" if is_tv() => texts!(&["Movies", "Suggestions", "Genres", "Collections", "Studios"]),
-            "movies" => texts!(&["Movies", "Suggestions", "Genres", "Studios"]),
+            "movies" => texts!(&["Movies", "Suggestions", "Genres", "Studios", "Collections"]),
             "tvshows" => texts!(&["Shows", "Suggestions", "Upcoming", "Episodes", "Genres", "Studios"]),
             "music" => texts!(&["Albums", "Suggestions", "Album artists", "Artists", "Songs", "Genres"]),
             _ => &[],
@@ -331,12 +331,21 @@ impl LibraryOptions {
         for (n, (name, _)) in FACETS.iter().enumerate().filter(|(n, _)| self.opened != Some(*n)) {
             self.facets[n] = view.facets.get(*name).cloned().unwrap_or_default();
         }
+        self.clear_letter();
+    }
+
+    /// In the order of the names a letter is a place in the list, and no filter.
+    fn clear_letter(&mut self) {
+        if self.sort == 0 {
+            self.letter = None;
+        }
     }
 
     /// Makes a change of the user, and puts only what it changed into `view`.
     pub fn change(&mut self, view: &mut LibraryView, change: impl FnOnce(&mut Self)) {
         let before = self.clone();
         change(self);
+        self.clear_letter();
         if self.sort != before.sort {
             view.sort = SORTS[self.sort].1.into();
         }
@@ -3167,6 +3176,21 @@ pub(crate) mod tests {
             content.rows.iter().map(|(_, episodes)| episodes.len()).sum::<usize>(),
             250
         );
+    }
+
+    #[test]
+    fn a_letter_is_no_filter_in_the_order_of_the_names() {
+        let (mut options, mut view) = (LibraryOptions::default(), LibraryView::default());
+        options.change(&mut view, |options| options.sort = 1);
+        options.letter = Some('M');
+        options.change(&mut view, |options| options.descending = true);
+        assert_eq!(options.query("films", 0).name_starts_with.as_deref(), Some("M"));
+        options.change(&mut view, |options| options.sort = 0);
+        assert_eq!(options.query("films", 0).name_starts_with, None);
+        // The user has changed the order on another page of the library, or on another device.
+        options.letter = Some('M');
+        options.show(&view);
+        assert_eq!(options.query("films", 0).name_starts_with, None);
     }
 
     #[test]
