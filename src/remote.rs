@@ -413,9 +413,10 @@ impl Desktop {
                     self.notice = t!("Session expired").into();
                     break;
                 }
-                event @ (SocketEvent::Connected | SocketEvent::LibraryChanged(_) | SocketEvent::UserDataChanged(_)) => {
-                    self.live_event(event)
-                }
+                event @ (SocketEvent::Connected
+                | SocketEvent::LibraryChanged(_)
+                | SocketEvent::UserDataChanged(_)
+                | SocketEvent::Other { .. }) => self.live_event(event),
                 _ if self.group.is_some() => continue,
                 SocketEvent::Play(play) => {
                     let items = match result {

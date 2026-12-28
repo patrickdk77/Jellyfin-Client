@@ -48,9 +48,11 @@ impl Desktop {
                 let shelf = shelves.get(row)?;
                 (shelf.index, shelf.start + self.tv_card(&shelves, row).0)
             }
+            Form::Guide => (0, self.tv.place.at.checked_sub(self.offset)?),
             Form::Settings | Form::SignIn => return None,
         };
-        let item = self.media_item(Some(at)).filter(|item| Self::has_card_menu(item))?;
+        let has_menu = |item: &&Item| Self::has_card_menu(item) || item.kind == "TvChannel";
+        let item = self.media_item(Some(at)).filter(has_menu)?;
         Some(Chosen {
             id: item.id.clone(),
             entry: item.playlist_item_id.clone(),
@@ -89,8 +91,13 @@ impl Desktop {
             }
             let _ = this.update(cx, |app, cx| {
                 if let Some(card) = app.tv.hold.take().and_then(|hold| app.tv_still_on(&hold.card)) {
-                    app.tv.chosen = Some(card);
-                    app.tv_open_list(Kind::Card, cx);
+                    let channel = app.media_item(Some(card.at)).filter(|item| item.kind == "TvChannel");
+                    if let Some(channel) = channel.cloned() {
+                        app.tv_open_channel(channel, cx);
+                    } else {
+                        app.tv.chosen = Some(card);
+                        app.tv_open_list(Kind::Card, cx);
+                    }
                     cx.notify();
                 }
             });

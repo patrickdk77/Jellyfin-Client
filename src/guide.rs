@@ -132,13 +132,13 @@ impl Desktop {
                     .on_click(cx.listener(|app, _, _, cx| app.go(Page::Timers(false), cx))),
             );
         }
-        let chosen = &self.store.get().ui.guide_categories;
+        let chosen = browse::guide_kinds(&self.store.get().ui);
         let mut filters = div().flex().items_center().gap_2().flex_wrap().pt_3();
         for (category, label) in [("", texts!("All"))].into_iter().chain(browse::GUIDE_CATEGORIES) {
             let on = if category.is_empty() {
                 chosen.is_empty()
             } else {
-                chosen.iter().any(|c| c == category)
+                chosen.contains(&category)
             };
             filters = filters.child(
                 button(label, t(label))
@@ -265,7 +265,9 @@ impl Desktop {
                             ));
                         } else {
                             for (label, series) in [(texts!("Record"), false), (texts!("Record series"), true)] {
-                                if series && p.raw["IsSeries"] != true {
+                                // This one can be left out of a series that is recorded.
+                                let is_planned = p.raw["SeriesTimerId"].as_str().is_some_and(|id| !id.is_empty());
+                                if series && (p.raw["IsSeries"] != true || is_planned) {
                                     continue;
                                 }
                                 let id = p.id.clone();
@@ -283,7 +285,13 @@ impl Desktop {
                 list = list.child(row);
             }
             if count == 0 && !self.loading {
-                list = list.child(div().opacity(0.65).child(t!("No listings")));
+                // After the guide has gone on with the time, the programs are the ones from before.
+                let text = if self.live_is_asking() {
+                    t!("Loading...")
+                } else {
+                    t!("No listings")
+                };
+                list = list.child(div().opacity(0.65).child(text));
             }
             view = view.child(
                 div()

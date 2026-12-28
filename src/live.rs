@@ -182,6 +182,7 @@ fn lists_by_marks(page: &Page, item: Option<&Item>, content: &Content) -> bool {
 fn lists_titles(page: &Page) -> bool {
     match page {
         Page::Search(term) => !term.is_empty(),
+        page if lists_recordings(page) => true,
         page => matches!(
             page,
             Page::Home
@@ -191,9 +192,16 @@ fn lists_titles(page: &Page) -> bool {
                 | Page::Details(_)
                 | Page::Extras(..)
                 | Page::LiveTv
+                | Page::Guide(_)
                 | Page::Recordings
         ),
     }
+}
+
+/// The pages with planned recordings. The desktop asks on them whether the user is sure, and forgets that with a new
+/// answer.
+fn lists_recordings(page: &Page) -> bool {
+    is_tv() && matches!(page, Page::Guide(_) | Page::Timers(_))
 }
 
 /// The titles of the pages that the user can go back to.
@@ -212,7 +220,7 @@ impl Desktop {
         }
     }
 
-    fn live_is_busy(&self, window: &Window) -> bool {
+    pub(super) fn live_is_busy(&self, window: &Window) -> bool {
         let is_asking = self.loading || self.request.as_ref().is_some_and(|request| !request.is_ready());
         let is_asking = is_asking || self.is_loading_part() || self.tv_is_asking();
         is_asking || self.is_covered() || self.live.is_away || has_menu(window)
@@ -227,6 +235,18 @@ impl Desktop {
         (self.loader, self.finder) = (None, None);
         self.live_miss(WAIT);
         cx.notify();
+    }
+
+    /// Asks for the page again soon, if nothing else does.
+    pub(super) fn live_soon(&mut self) {
+        if self.live.due.is_none() {
+            self.live_miss(Duration::ZERO);
+        }
+    }
+
+    /// Whether an answer for the open page is on its way or will be soon.
+    pub(super) fn live_is_asking(&self) -> bool {
+        self.live.due.is_some() || self.request.as_ref().is_some_and(|request| !request.is_ready())
     }
 
     fn live_miss(&mut self, wait: Duration) {
@@ -259,6 +279,10 @@ impl Desktop {
                 }
             }
             SocketEvent::UserDataChanged(marks) => self.live_marks(marks),
+            // "TimerCreated", "SeriesTimerCancelled" and the like. A TV marks what will be recorded in the guide.
+            SocketEvent::Other { kind, .. } if kind.contains("Timer") && lists_recordings(&self.page) => {
+                self.live.message(Instant::now());
+            }
             _ => {}
         }
     }
@@ -344,7 +368,7 @@ impl Desktop {
         }));
     }
 
-    fn take_quietly(
+    pub(super) fn take_quietly(
         &mut self,
         mut content: Content,
         serial: Option<usize>,
@@ -373,7 +397,7 @@ impl Desktop {
         if self.tv_selected_id() != selected || !pointed.is_none_or(is_same) {
             self.tv_note_move();
         }
-        if self.tv_form() == Some(tv::Form::Grid) {
+        if self.tv_is_long() {
             self.tv_fill(cx);
         }
     }

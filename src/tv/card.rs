@@ -103,7 +103,12 @@ pub(super) const ICONS: &[IconName] = &[
     IconName::Search,
     IconName::ChevronDown,
     IconName::Tv,
+    IconName::Calendar,
+    IconName::CircleDot,
 ];
+
+/// The color of what the server records.
+pub(super) const RECORDING: u32 = 0xe5484d;
 
 /// "1 h 52 min"
 pub(super) fn length(seconds: f64) -> String {
@@ -142,6 +147,7 @@ pub(super) fn caption(item: &Item, episode_format: Option<&[String; 2]>, is_seas
             "Series" => browse::series_caption(item, false),
             "Person" => item.taglines.first().cloned(),
             "Season" => item.series_name.clone(),
+            "Timer" | "SeriesTimer" => timers::note(item),
             _ => item.production_year.map(|year| year.to_string()),
         });
         return [browse::card_name(item), detail.unwrap_or_default()];
@@ -291,6 +297,7 @@ impl Desktop {
             if let Some(item) = item {
                 let data = &item.user_data;
                 (&item.id, data.played, data.unplayed_item_count, self.tv_is_chosen(item)).hash(&mut content);
+                is_recording(item).hash(&mut content);
                 data.played_percentage.map(f64::to_bits).hash(&mut content);
             }
             let caption = item.filter(|_| cards.text > 0.);
@@ -307,6 +314,7 @@ impl Desktop {
                 |(column, (item, ((has_url, image), lines)))| Picture {
                     lines: lines.map(SharedString::from),
                     is_chosen: item.is_some_and(|item| self.tv_is_chosen(item)),
+                    is_recording: item.is_some_and(is_recording),
                     mark: item.filter(|_| is_card).and_then(|item| self.tv_mark(item)),
                     progress: item.filter(|_| is_card).and_then(progress),
                     icon: item.filter(|_| !has_url).map(icon),
@@ -369,6 +377,11 @@ pub(super) fn is_watchable(item: &Item) -> bool {
             || (item.media_type == "Audio" && item.kind == "AudioBook"))
 }
 
+/// Whether the server records this at the moment.
+fn is_recording(item: &Item) -> bool {
+    item.status.as_deref() == Some("InProgress")
+}
+
 pub(super) fn is_played(item: &Item) -> bool {
     item.user_data.played || item.user_data.played_percentage.is_some_and(|part| part >= 100.)
 }
@@ -384,7 +397,7 @@ fn icon(item: &Item) -> IconName {
         "Movie" => IconName::Clapperboard,
         "Series" | "Season" | "Episode" => IconName::Tv,
         "Audio" | "MusicAlbum" | "MusicArtist" | "MusicGenre" => IconName::Music,
-        "TvChannel" | "Program" => IconName::Radio,
+        "TvChannel" | "Program" | "Timer" | "SeriesTimer" => IconName::Radio,
         "Playlist" => IconName::ListMusic,
         "Book" | "AudioBook" => IconName::BookOpen,
         "Photo" | "PhotoAlbum" => IconName::Image,
@@ -461,6 +474,7 @@ pub(super) fn accent(styles: &Styles) -> Option<Hsla> {
 struct Picture {
     lines: [SharedString; 2],
     is_chosen: bool,
+    is_recording: bool,
     mark: Option<Mark>,
     progress: Option<f32>,
     icon: Option<IconName>,
@@ -502,7 +516,14 @@ impl Picture {
                 bar.size.width *= progress;
                 self.finish.fill.paint(bar, window, cx, |_, _| {});
             }
-            if let Some(mark) = &self.mark {
+            if self.is_recording {
+                // The dot that the guide has for it too.
+                let middle = point(frame.right() - p(32.), frame.top() + p(32.));
+                for (side, color) in [(p(40.), rgba(0x000000a0)), (p(24.), rgb(RECORDING))] {
+                    let dot = Bounds::centered_at(middle, size(side, side));
+                    window.paint_quad(fill(dot, color).corner_radii(side / 2.));
+                }
+            } else if let Some(mark) = &self.mark {
                 self.paint_mark(mark, frame, base, window, cx);
             }
             if self.is_chosen {

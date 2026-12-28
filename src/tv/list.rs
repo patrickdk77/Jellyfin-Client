@@ -28,6 +28,11 @@ pub(super) enum Kind {
     Devices,
     /// The dialog of a plugin.
     Dialog,
+    /// What can be done with a program of the guide and with a channel.
+    Program,
+    /// The time of the guide, and the other pages of Live TV.
+    Day,
+    Live,
 }
 
 /// What the app asks before it does something that takes work to undo.
@@ -37,6 +42,10 @@ pub(crate) enum Question {
     Keys,
     /// The settings of the plugin that is open.
     Plugin,
+    /// The recording in `Guide::timer`.
+    Recording {
+        is_series: bool,
+    },
 }
 
 impl Question {
@@ -46,6 +55,12 @@ impl Question {
             Self::SignOut => [t!("Sign out?"), t!("Stay signed in"), t!("Sign out")],
             Self::Keys => [t!("Reset keys?"), t!("Keep my keys"), t!("Reset keys")],
             Self::Plugin => [t!("Reset settings?"), t!("Keep my settings"), t!("Reset settings")],
+            Self::Recording { is_series: false } => [
+                t!("Cancel recording?"),
+                t!("Keep the recording"),
+                t!("Cancel recording"),
+            ],
+            Self::Recording { is_series: true } => [t!("Cancel series?"), t!("Keep the series"), t!("Cancel series")],
         }
     }
 
@@ -54,6 +69,7 @@ impl Question {
             Self::SignOut => app.shortcut("Sign Out", window, cx),
             Self::Keys => app.store.update(|s| s.ui.keys.clear()),
             Self::Plugin => app.tv_reset_plugin(window, cx),
+            Self::Recording { is_series } => app.tv_cancel_timer(is_series, cx),
         }
     }
 }
@@ -124,6 +140,23 @@ pub(super) fn apart(lines: impl IntoIterator<Item = Line>) -> Vec<Line> {
     lines.map(line).collect()
 }
 
+/// How many lines a text takes, by the usual width of a letter.
+fn text_lines(text: &str) -> usize {
+    let lines = text.lines().map(|line| letters(line).div_ceil(LETTERS).max(1));
+    lines.sum()
+}
+
+/// How many lines of a text there is room for, on a screen of this height and with so many lines to select.
+fn text_room(screen: f32, count: usize) -> usize {
+    let room = (screen - ABOVE - BELOW - TEXT_END - count as f32 * HEIGHT) / TEXT_LINE;
+    (room.max(0.) as usize).clamp(LEAST_LINES, MOST_LINES)
+}
+
+/// Whether the text above so many lines ends before it is complete.
+pub(super) fn is_cut(text: &str, screen: f32, count: usize) -> bool {
+    text_lines(text) > text_room(screen, count)
+}
+
 /// Adds the value that is set, if the list of the app does not have it.
 pub(super) fn with_own(mut lines: Vec<Line>, name: &str) -> Vec<Line> {
     if !lines.iter().any(|line| line.is_checked) {
@@ -136,9 +169,13 @@ const HEIGHT: f32 = 88.;
 /// The space above the first line, with the title, and below the last one.
 const ABOVE: f32 = 132.;
 const BELOW: f32 = 40.;
-/// How many letters of a text fit into one line, and how many lines it has at most.
+/// How many letters of a text fit into one line, the height of that and the space below the text.
 const LETTERS: usize = 36;
+const TEXT_LINE: f32 = 42.;
+const TEXT_END: f32 = 40.;
+/// How many lines a text has at most. It has fewer when the lines to select need the room, but never fewer than this.
 const MOST_LINES: usize = 14;
+const LEAST_LINES: usize = 3;
 /// A longer name does not fit into two lines.
 const TWO_LINES: usize = 56;
 /// A name and a value with fewer letters always fit next to each other.
@@ -215,6 +252,7 @@ impl Desktop {
         };
         let at = match kind {
             Kind::Account | Kind::More | Kind::About | Kind::Card | Kind::Message | Kind::Ask(_) => 0,
+            Kind::Program | Kind::Live => 0,
             // The dialog can open while the user presses OK for something else.
             Kind::Dialog => lines.len().saturating_sub(1),
             _ => lines.iter().position(|line| line.is_checked).unwrap_or(0),
@@ -222,7 +260,7 @@ impl Desktop {
         self.tv_select_line(at, &lines);
         let is_new = matches!(
             kind,
-            Kind::Choice | Kind::Card | Kind::Ask(_) | Kind::Devices | Kind::Dialog
+            Kind::Choice | Kind::Card | Kind::Ask(_) | Kind::Devices | Kind::Dialog | Kind::Program
         );
         self.tv.moved_at = is_new.then(Instant::now);
         if let Some(list) = &self.tv.list {
@@ -394,6 +432,9 @@ impl Desktop {
             Kind::Ask(question) => self.tv_answers(question),
             Kind::Devices => self.tv_device_lines(),
             Kind::Dialog => self.tv_dialog_lines(),
+            Kind::Program => self.tv_program_lines(),
+            Kind::Day => self.tv_day_lines(),
+            Kind::Live => self.tv_live_lines(),
         }
     }
 
@@ -486,6 +527,11 @@ impl Desktop {
             }
             Some(Kind::Dialog) => self.plugins.dialog_parts().map(|parts| parts.text).unwrap_or_default(),
             Some(Kind::Message) => self.tv.message.clone(),
+            Some(Kind::Program) => self.tv_program_text(),
+            Some(Kind::Ask(Question::Recording { .. })) => {
+                let timer = self.tv.guide.timer.as_ref();
+                timer.map(|(_, about)| about.clone()).unwrap_or_default()
+            }
             _ => String::new(),
         }
     }
@@ -520,6 +566,7 @@ impl Desktop {
             "left" | "escape" => match kind {
                 // Goes back to the line that has opened it.
                 Kind::Facet(facet) => self.tv_open_list_on(Kind::Filter, t(browse::FACETS[facet].0), cx),
+                Kind::About if self.tv_opened().is_none() => self.tv_open_list_on(Kind::Program, t(timers::ABOUT), cx),
                 Kind::About if self.tv.place.spot != Spot::Words => {
                     self.tv_open_list_on(Kind::More, t(title::ABOUT), cx)
                 }
@@ -552,12 +599,16 @@ impl Desktop {
             Kind::Version => t!("Version").into(),
             Kind::Audio => t!("Audio").into(),
             Kind::Subtitles => t!("Subtitles").into(),
+            Kind::About if self.tv_opened().is_none() => self.tv_program_name(),
             Kind::More | Kind::About => self.tv_opened().map(|item| item.name.clone()).unwrap_or_default(),
             Kind::Card => self.tv_card_name(),
             Kind::Player(menu) => menu.title().into(),
             Kind::Choice => list.setting.clone(),
             Kind::Ask(question) => question.words()[0].into(),
             Kind::Message => t!("Last message").into(),
+            Kind::Program => self.tv_program_name(),
+            Kind::Day => t!("Go to").into(),
+            Kind::Live => t!("Live TV").into(),
             Kind::Devices => t!("Play on").into(),
             Kind::Dialog => self.plugins.dialog_parts().map(|parts| parts.title).unwrap_or_default(),
         };
@@ -566,21 +617,20 @@ impl Desktop {
         let is_player = matches!(list.kind, Kind::Player(_));
         let text = is_text.then(|| self.tv_about(&list.text));
         let note = Some(self.tv_list_text()).filter(|text| !text.is_empty());
-        let note_lines = note.iter().flat_map(|text| text.lines());
-        let note_lines: usize = note_lines.map(|line| letters(line).div_ceil(LETTERS).max(1)).sum();
-        let note_lines = note_lines.min(MOST_LINES);
+        let note_lines = note.as_deref().map_or(0, text_lines);
+        let note_lines = note_lines.min(text_room(self.tv.screen.1, lines.len()));
         let note_height = if note_lines == 0 {
             0.
         } else {
-            note_lines as f32 * 42. + 40.
+            note_lines as f32 * TEXT_LINE + TEXT_END
         };
         let note = note.map(|text| {
             let block = div()
                 .h(u(note_height))
                 .px(u(32.))
-                .pb(u(40.))
+                .pb(u(TEXT_END))
                 .text_size(u(28.))
-                .line_height(u(42.));
+                .line_height(u(TEXT_LINE));
             let text = div().line_clamp(note_lines).text_ellipsis().child(text);
             block.text_color(paint.dim(0.72)).child(text)
         });
@@ -610,6 +660,7 @@ impl Desktop {
         // The name of a list of the player is whole in every language. The name of a title can be cut.
         let size = if is_player && letters(&title) > 22 { 34. } else { 40. };
         let title = div()
+            .flex_none()
             .mx(u(32.))
             .mb(u(24.))
             .text_size(u(size))
@@ -720,7 +771,29 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Line, with_own};
+    use super::{ABOVE, BELOW, HEIGHT, Line, TEXT_END, TEXT_LINE, is_cut, text_lines, text_room, with_own};
+
+    #[test]
+    fn what_can_be_selected_stays_below_a_long_text() {
+        let long = "word ".repeat(180);
+        assert_eq!((text_lines("a\n\nb"), text_lines(&long)), (3, 25));
+        // The height of the screen for a scale of 100, 130, 150, 170 and 200 percent.
+        let rows = |count: usize| {
+            [1080., 831., 720., 635., 540.].map(|screen| {
+                let text = text_room(screen, count).min(text_lines(&long)) as f32 * TEXT_LINE + TEXT_END;
+                (((screen - ABOVE - BELOW - text) / HEIGHT).floor() as usize).min(count)
+            })
+        };
+        assert_eq!(rows(1), [1; 5]);
+        assert_eq!(rows(2), [2; 5]);
+        assert_eq!(rows(5), [5, 5, 4, 3, 2]);
+        // A short text needs less, and an interface of the usual size shows as much of it as before.
+        assert_eq!((text_room(1080., 1), text_room(1080., 3)), (14, 14));
+
+        // Only a text that ends too soon gets a line that opens all of it.
+        assert!(is_cut(&long, 1080., 5) && !is_cut("A short one.", 540., 5));
+        assert!(is_cut(&"a".repeat(6 * 36), 635., 4) && !is_cut(&"a".repeat(6 * 36), 1080., 4));
+    }
 
     #[test]
     fn the_value_that_is_set_is_always_in_the_list() {

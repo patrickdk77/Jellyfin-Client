@@ -822,10 +822,10 @@ impl Desktop {
     /// The whole text about a title, for the list at the side.
     pub(super) fn tv_about(&self, scroll: &ScrollHandle) -> AnyElement {
         let paint = &self.tv.paint;
-        let parts = self
-            .tv_opened()
-            .map(|item| self.tv_about_parts(item))
-            .unwrap_or_default();
+        let parts = match self.tv_opened() {
+            Some(item) => self.tv_about_parts(item),
+            None => vec![("", self.tv_program_about())],
+        };
         let parts = parts.into_iter().map(|(name, text)| {
             let heading = div()
                 .text_size(u(24.))

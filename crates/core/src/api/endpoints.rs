@@ -1308,7 +1308,13 @@ impl Client {
         Ok(self.page("LiveTv/Recordings", &query)?.items)
     }
 
+    /// Plans a recording. What is planned already stays as it is, because the server would record a series twice.
     pub fn record_program(&self, id: &str, series: bool) -> Result<()> {
+        let planned = if series { "SeriesTimerId" } else { "TimerId" };
+        let program = self.item(id)?;
+        if program.raw[planned].as_str().is_some_and(|timer| !timer.is_empty()) {
+            return Ok(());
+        }
         let defaults: Value = self.get("LiveTv/Timers/Defaults", &[("programId", id)])?;
         if !defaults.is_object() {
             return Err(Error::Refused(t!("Recording defaults unavailable").into()));

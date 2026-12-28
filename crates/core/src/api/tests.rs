@@ -792,12 +792,31 @@ fn guide_and_recording_requests_preserve_server_defaults() {
         if line.contains("/Timers/Defaults") {
             return reply("200 OK", r#"{"ProgramId":"p","PrePaddingSeconds":20}"#);
         }
+        if line.starts_with("GET /stable/Items/") {
+            let planned = match line.split(['/', '?']).nth(3).unwrap() {
+                "once" => r#","TimerId":"t","SeriesTimerId":null"#,
+                // The server records the series without this one.
+                "series" => r#","TimerId":"","SeriesTimerId":"s""#,
+                _ => "",
+            };
+            return reply("200 OK", &format!(r#"{{"Id":"p"{planned}}}"#));
+        }
         if line.starts_with("GET") {
             return reply("200 OK", r#"{"Items":[{"Id":"p","ChannelId":"c","TimerId":"t"}]}"#);
         }
         reply("204 No Content", "")
     });
     let client = signed_in(&base);
+    // What is planned already is not planned twice.
+    client.record_program("once", false).unwrap();
+    client.record_program("series", true).unwrap();
+    let calls = std::mem::take(&mut *log.lock().unwrap());
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    for (id, series) in [("once", true), ("series", false)] {
+        client.record_program(id, series).unwrap();
+        let calls = std::mem::take(&mut *log.lock().unwrap());
+        assert!(calls.len() == 3 && calls[2].starts_with("POST "), "{calls:?}");
+    }
     let programs = client.live_programs(&["c".into()], "start", "end", "").unwrap();
     assert_eq!(programs[0].raw["TimerId"], "t");
     client.record_program("p", false).unwrap();
@@ -808,7 +827,8 @@ fn guide_and_recording_requests_preserve_server_defaults() {
     assert_eq!(client.recording_schedule(false).unwrap()[0].id, "p");
     assert_eq!(client.recording_schedule(true).unwrap()[0].id, "p");
     client.cancel_recording("series", true).unwrap();
-    let calls = log.lock().unwrap();
+    let mut calls = std::mem::take(&mut *log.lock().unwrap());
+    calls.retain(|call| !call.starts_with("GET /stable/Items/"));
     assert!(
         calls[0].contains("channelIds=c")
             && calls[0].contains("minEndDate=start")
