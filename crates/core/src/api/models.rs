@@ -143,6 +143,7 @@ model! {
         is_forced: bool,
         is_external: bool,
         is_external_url: bool,
+        path: Option<String>,
         is_hearing_impaired: bool,
         is_text_subtitle_stream: bool,
         is_interlaced: bool,
