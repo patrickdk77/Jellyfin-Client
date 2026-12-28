@@ -5,10 +5,14 @@ import android.content.pm.ActivityInfo;
 import android.database.Cursor;
 import android.graphics.PixelFormat;
 import android.graphics.Region;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.Surface;
@@ -23,6 +27,7 @@ import java.io.File;
 
 public class MainActivity extends GpuiInputActivity {
     private SurfaceView video;
+    private AudioFocusRequest sound;
     /** The rotation before {@code turn}, and how wide the narrower side of the screen was. */
     private int before;
     private int width;
@@ -83,6 +88,21 @@ public class MainActivity extends GpuiInputActivity {
     private static native void videoSurface(Surface surface);
 
     private static native void videoSize(int width, int height);
+
+    /** Asks the other apps to be quiet, or lets them play again. */
+    public void takeSound(boolean wanted) {
+        AudioManager audio = getSystemService(AudioManager.class);
+        if (sound != null) audio.abandonAudioFocusRequest(sound);
+        sound = null;
+        if (!wanted) return;
+        sound = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+                .setOnAudioFocusChangeListener(MainActivity::soundChanged, new Handler(Looper.getMainLooper()))
+                .build();
+        audio.requestAudioFocus(sound);
+    }
+
+    private static native void soundChanged(int change);
 
     /** Saves a file in the public folder Downloads. Returns false if it is there already or on its way. */
     public boolean download(String address, String authorization, String name) {

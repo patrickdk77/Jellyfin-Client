@@ -1,7 +1,7 @@
 #!/bin/bash
-# Builds libmpv.so with the command sub-image and libavfilter.so with the filters of night mode for the given ABIs,
-# into android/build/native. The other FFmpeg libraries stay those of the package in build.gradle, so the versions here
-# have to match it.
+# Builds libmpv.so with the command sub-image and libavfilter.so with the filters of night mode and deinterlacing for
+# the given ABIs, into android/build/native. The other FFmpeg libraries stay those of the package in build.gradle, so
+# the versions here have to match it.
 set -euo pipefail
 
 mpv=0.42.0
@@ -151,14 +151,14 @@ EOF
     mkdir -p "$here/../build/native/$abi"
     llvm-strip --strip-unneeded -o "$here/../build/native/$abi/libmpv.so" build/libmpv.so
 
-    # The package has no audio filters at all.
+    # The package has no audio filters at all, and none against the lines of an interlaced video.
     mkdir "$top/$abi/avfilter"
     tar xf "$top/sources/ffmpeg.tar.xz" -C "$top/$abi/avfilter" --strip-components 1
     cd "$top/$abi/avfilter"
     ./configure --target-os=android --enable-cross-compile --arch="${clang%%-*}" --cc="${clang}26-clang" \
         --cxx="${clang}26-clang++" --nm=llvm-nm --ar=llvm-ar --ranlib=llvm-ranlib --strip=llvm-strip \
         --enable-{shared,gpl,version3} --disable-{static,autodetect,everything,programs,doc,avcodec,avformat,avdevice} \
-        --enable-filter=aresample,acompressor,alimiter
+        --enable-filter=aresample,acompressor,alimiter,bwdif,scale
     make -j "$jobs" libavfilter/libavfilter.so
     llvm-strip --strip-unneeded -o "$here/../build/native/$abi/libavfilter.so" libavfilter/libavfilter.so
 done

@@ -372,7 +372,7 @@ impl Desktop {
                     None => {}
                 },
                 "left" | "right" if has_card => self.tv_step_offer(key),
-                "left" | "right" => self.seek_by_key(key, key == "left", true),
+                "left" | "right" => self.seek_by_key(key, key == "left"),
                 "escape" if has_card => self.tv_take_offer(Offer::Hide, window),
                 // This was meant for the bar.
                 "escape" if video.osd.hidden.is_some_and(|at| at.elapsed() < QUICK) => video.osd_stay_closed(),
@@ -425,7 +425,7 @@ impl Desktop {
                 let at = self.tv_button_at();
                 self.tv_select_button(if key == "left" { at.saturating_sub(1) } else { at + 1 });
             }
-            (Area::Seek, "left" | "right") => self.seek_by_key(key, key == "left", true),
+            (Area::Seek, "left" | "right") => self.seek_by_key(key, key == "left"),
             (Area::Offers, "left" | "right") => self.tv_step_offer(key),
             (Area::Offers, _) => {
                 if let Some(offer) = self.video.as_ref().and_then(Video::osd_offer) {

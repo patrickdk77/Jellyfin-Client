@@ -1,4 +1,4 @@
-use super::keys::Typing;
+use super::{keys::Typing, sound::News};
 use ::jni::{
     jni_sig, jni_str,
     objects::{Global, JObject, JValue, JValueOwned},
@@ -18,6 +18,7 @@ use gpui_mobile::{
     packages::url_launcher,
 };
 use jfc_core::mpv::Player;
+use std::collections::VecDeque;
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -172,6 +173,39 @@ pub(super) fn stay_awake(_: bool) -> Awake {
         app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
     }
     Awake
+}
+
+/// What Android has said about the sound since the app has asked for it.
+static NEWS: Mutex<VecDeque<News>> = Mutex::new(VecDeque::new());
+
+fn news() -> MutexGuard<'static, VecDeque<News>> {
+    NEWS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) fn sound_news() -> Option<News> {
+    news().pop_front()
+}
+
+/// Asks the other apps to be quiet, or lets them play again.
+pub(super) fn take_sound(wanted: bool) {
+    news().clear();
+    call(jni_str!("takeSound"), jni_sig!("(Z)V"), &[JValue::Bool(wanted)]);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Java_io_github_thororen1234_jellyfin_MainActivity_soundChanged(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    change: c_int,
+) {
+    // The other values are messages for which Android makes the sound of the app quieter by itself.
+    let change = match change {
+        1 => News::Back,
+        -1 => News::Gone,
+        -2 => News::Lent,
+        _ => return,
+    };
+    news().push_back(change);
 }
 
 /// The names that Android has for `ActivityInfo.screenOrientation`.

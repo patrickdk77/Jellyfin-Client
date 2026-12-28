@@ -2603,7 +2603,7 @@ impl Render for Desktop {
                     match event.keystroke.key.as_str() {
                         key @ ("i" | "enter" | "space") if event.is_held || !video.is_new_press(key, LET_GO) => {}
                         "enter" | "space" => video.confirm(window),
-                        key @ ("left" | "right" | "j" | "l") => app.seek_by_key(key, matches!(key, "left" | "j"), true),
+                        key @ ("left" | "right" | "j" | "l") => app.seek_by_key(key, matches!(key, "left" | "j")),
                         key => video.key(key, window),
                     }
                     cx.stop_propagation();

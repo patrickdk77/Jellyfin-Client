@@ -449,7 +449,7 @@ impl Desktop {
                     let Some(video) = &mut self.video else { continue };
                     match request.command.as_str() {
                         "Stop" => video.key("stop", window),
-                        "Pause" => video.player.set_paused(true),
+                        "Pause" => video.pause(),
                         "Unpause" => video.player.set_paused(false),
                         "PlayPause" => video.key("space", window),
                         "Seek" => {

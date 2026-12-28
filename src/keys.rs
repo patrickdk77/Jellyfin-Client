@@ -487,7 +487,7 @@ impl Desktop {
                         key: key.to_owned(),
                         ..Default::default()
                     });
-                    self.seek_by_key(key, key == "left", false);
+                    self.seek_by_key(key, key == "left");
                 }
                 "up" | "down" => {
                     video.active = std::time::Instant::now();
@@ -565,7 +565,7 @@ impl Desktop {
                 .current(window)
                 .is_some_and(|t| t.bounds.size.width > window.viewport_size().width * 0.9);
         match key {
-            "left" | "right" if on_seek_bar => self.seek_by_key(key, key == "left", is_key),
+            "left" | "right" if on_seek_bar => self.seek_by_key(key, key == "left"),
             "enter" if on_seek_bar => {
                 if let Some(video) = &mut self.video {
                     video.key("space", window);
@@ -616,7 +616,7 @@ impl Desktop {
         };
         // The desktop sends these only once.
         if is_key && matches!(name, "Rewind" | "Fast forward") {
-            return self.seek_by_key(pressed, name == "Rewind", true);
+            return self.seek_by_key(pressed, name == "Rewind");
         }
         video.key(
             match name {
