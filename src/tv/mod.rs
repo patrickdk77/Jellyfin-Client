@@ -127,8 +127,6 @@ pub(super) struct Tv {
     parts: std::cell::RefCell<part::Parts>,
     /// The addresses of the pictures on the cards.
     art: std::cell::RefCell<HashMap<u64, Vec<Arc<str>>>>,
-    /// The pictures on the screen that are not here yet.
-    wanted: std::cell::RefCell<std::collections::HashSet<Arc<str>>>,
     /// The selected entry while the menu is open.
     menu: Option<usize>,
     /// Its name. The libraries can arrive while the menu is open.
@@ -160,10 +158,11 @@ pub(super) struct Tv {
     /// Nothing on the page was selected yet.
     is_new: bool,
     /// Loads the part of a long list that the selection comes close to.
-    part: Option<Task<()>>,
-    /// The titles whose pictures are decoded, and the pictures.
+    pub(super) part: Option<Task<()>>,
+    /// The titles whose pictures are loaded, the pictures that are decoded, and the ones for `Requests::nearby`.
     near: Range<usize>,
     decoded: Vec<Arc<str>>,
+    ahead: Vec<(f32, Arc<str>)>,
     held: Option<(String, Instant, usize)>,
     /// The letter that is shown in the middle while a key is held.
     letter: Option<(char, Task<()>)>,
@@ -204,6 +203,7 @@ impl Tv {
         self.near = 0..0;
         self.whole.clear();
         self.decoded.clear();
+        self.ahead.clear();
         self.art.get_mut().clear();
     }
 
@@ -401,7 +401,7 @@ impl Desktop {
     }
 
     pub(super) fn tv_is_covered(&self) -> bool {
-        self.watching() || self.photos.is_some() || self.reader.is_some() || self.media_dialog.is_some()
+        self.is_covered() || self.media_dialog.is_some()
     }
 
     /// Selects something again, because a dialog covers what was selected.
@@ -618,7 +618,6 @@ impl Desktop {
         }
         let form = self.tv_form()?;
         self.tv_fit_rows();
-        self.tv.wanted.get_mut().clear();
         let page = match (form, &self.page) {
             (Form::SignIn, _) => self.tv_sign_in(window, cx),
             (Form::Settings, _) => self.tv_settings(window, cx),
@@ -627,6 +626,7 @@ impl Desktop {
             (Form::Title, _) => self.tv_title(window, cx),
             (form, _) => self.tv_library(form, window, cx),
         };
+        self.requests.borrow_mut().nearby.extend_from_slice(&self.tv.ahead);
         Some(
             div()
                 .relative()
@@ -637,8 +637,8 @@ impl Desktop {
         )
     }
 
-    /// Whether a picture that just came is on the screen. One that comes ahead of the selection is decoded, so that it
-    /// is ready when its row appears.
+    /// Whether a picture that just came is on the screen. One that is close to it is decoded, so that it is ready when
+    /// its card appears.
     pub(super) fn tv_waits_for(
         &self,
         url: &str,
@@ -646,10 +646,12 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.tv_form().is_none() || self.avatar.as_deref() == Some(url) || self.tv.wanted.borrow().contains(url) {
+        let is_visible = self.requests.borrow().visible.iter().any(|shown| shown == url);
+        if is_visible || self.avatar.as_deref() == Some(url) {
             return true;
         }
-        if let Some(image) = image.filter(|_| self.tv.decoded.iter().any(|near| **near == *url)) {
+        let is_close = self.requests.borrow().built.contains(url) || self.tv.decoded.iter().any(|near| **near == *url);
+        if let Some(image) = image.filter(|_| is_close) {
             image.clone().get_render_image(window, cx);
         }
         false

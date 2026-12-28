@@ -172,18 +172,10 @@ impl Desktop {
             self.offset + channels.len(),
             self.content.total
         ));
-        for (name, enabled, offset) in [
-            (
-                "Previous",
-                self.offset > 0,
-                self.offset.saturating_sub(browse::GUIDE_CHANNELS),
-            ),
-            ("Next", self.content.more, self.offset + browse::GUIDE_CHANNELS),
-        ] {
+        for (name, enabled) in [("Previous", self.offset > 0), ("Next", self.content.more)] {
             if enabled {
                 pages = pages.child(button(name, name).on_click(cx.listener(move |app, _, _, cx| {
-                    app.offset = offset;
-                    app.reload(cx);
+                    app.turn(name == "Next", cx);
                 })));
             }
         }

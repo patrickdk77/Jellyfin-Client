@@ -265,7 +265,6 @@ impl Desktop {
                 Some(image) => image.clone(),
                 None => {
                     self.requests.borrow_mut().visible.push(url.to_string());
-                    self.tv.wanted.borrow_mut().insert(url.clone());
                     None
                 }
             });

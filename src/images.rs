@@ -21,6 +21,13 @@ const KINDS: &[(ImageKind, &str)] = &[
 ];
 const REMOTE_LIMIT: u64 = 24;
 
+/// The address of the small form of a remote image.
+pub(super) fn preview(image: &Value) -> Option<String> {
+    let text = |key: &str| image[key].as_str().filter(|text| !text.is_empty());
+    let url = text("Url")?;
+    Some(text("ThumbnailUrl").unwrap_or(url).to_owned())
+}
+
 impl Desktop {
     fn image_task(
         &mut self,
@@ -37,7 +44,8 @@ impl Desktop {
         });
     }
 
-    fn find_images(&mut self, id: &str, start: u64, cx: &mut Context<Self>) {
+    /// Asks for the remote images from `start` on that the user has chosen.
+    pub(super) fn images_query(&self, start: u64) -> Vec<(String, String)> {
         let edits = &self.content.admin_edits;
         let text = |key: &str, unset: &str| edits.get(key).and_then(Value::as_str).unwrap_or(unset).to_owned();
         let all = edits.get("AllLanguages") == Some(&Value::Bool(true));
@@ -51,7 +59,28 @@ impl Desktop {
         if !provider.is_empty() {
             query.push(("providerName".into(), provider));
         }
+        query
+    }
+
+    /// Where the next part of the remote images starts.
+    pub(super) fn next_images(&self) -> Option<usize> {
+        let start = self.content.admin_edits.get("Start").and_then(Value::as_u64)? + REMOTE_LIMIT;
+        let total = self.content.server_data["RemoteImages"]["TotalRecordCount"].as_u64()?;
+        (start < total && !self.loading).then_some(start as usize)
+    }
+
+    fn find_images(&mut self, id: &str, start: u64, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
         self.content.admin_edits.insert("Start".into(), start.into());
+        if let Some(next) = self.take_next(start as usize) {
+            self.content.server_data["RemoteImages"] = next.server_data;
+            return cx.notify();
+        }
+        self.stop_loading();
+        self.next = None;
+        let query = self.images_query(start);
         self.image_task(id, "RemoteImages", query, cx, |_| Ok(()));
     }
 
@@ -268,7 +297,7 @@ impl Desktop {
             let mut results = div().mt_3().flex().flex_wrap().gap_3();
             for (n, image) in found.iter().enumerate() {
                 let text = |key: &str| image[key].as_str().filter(|text| !text.is_empty());
-                let Some(url) = text("Url").map(str::to_owned) else {
+                let (Some(url), Some(preview)) = (text("Url").map(str::to_owned), preview(image)) else {
                     continue;
                 };
                 let title = [text("ProviderName"), text("Language")]
@@ -279,7 +308,7 @@ impl Desktop {
                 let kind = text("Type").unwrap_or_default().to_owned();
                 let id = id.to_owned();
                 results = results.child(
-                    card(Some(text("ThumbnailUrl").unwrap_or(&url).to_owned()), title, image)
+                    card(Some(preview), title, image)
                         .id(("remote-image", n))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(0x404040)))

@@ -1,4 +1,5 @@
 mod admin;
+mod ahead;
 #[cfg(target_os = "android")]
 mod android;
 mod browse;
@@ -36,6 +37,7 @@ mod update;
 #[cfg(not(mobile))]
 mod window;
 
+use ahead::{Artwork, NextPart, Requests, THREADS};
 #[cfg(target_os = "android")]
 use android as mobile;
 use browse::{Content, Page};
@@ -128,20 +130,6 @@ fn art_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(format, bytes)))
 }
 
-struct Artwork {
-    client: Client,
-    url: String,
-    dir: Arc<std::path::PathBuf>,
-    epoch: usize,
-}
-
-#[derive(Default)]
-struct Requests {
-    visible: Vec<String>,
-    nearby: Vec<String>,
-    pending: std::collections::HashSet<String>,
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum SettingsSection {
     Profile,
@@ -170,6 +158,7 @@ struct Desktop {
     styles: Styles,
     plugins: Plugins,
     client: Option<Client>,
+    loader: Option<Client>,
     remote: Option<remote::Remote>,
     target: Option<remote::Target>,
     group: Option<syncplay::Group>,
@@ -245,6 +234,9 @@ struct Desktop {
     art: flume::Sender<Artwork>,
     queued_art: flume::Receiver<Artwork>,
     requests: std::rc::Rc<std::cell::RefCell<Requests>>,
+    next: Option<NextPart>,
+    /// How many cards fill the screen, and whether they are wide.
+    fits: (usize, bool),
     generation: Arc<std::sync::atomic::AtomicUsize>,
     bounds: Option<(std::time::Instant, WindowBounds)>,
     maximize: bool,
@@ -353,25 +345,15 @@ impl Desktop {
             cx.observe(&search, follow).detach();
         }
         let generation = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (art, requests) = flume::bounded::<Artwork>(4);
+        let (art, requests) = flume::unbounded::<Artwork>();
         let (tx, rx) = flume::bounded(12);
-        for _ in 0..4 {
+        for _ in 0..THREADS {
             let requests = requests.clone();
             let tx = tx.clone();
-            let generation = generation.clone();
             std::thread::spawn(move || {
-                while let Ok(Artwork {
-                    client,
-                    url,
-                    dir,
-                    epoch,
-                }) = requests.recv()
-                {
-                    if generation.load(std::sync::atomic::Ordering::Relaxed) != epoch {
-                        continue;
-                    }
+                while let Ok(Artwork { client, url, dir }) = requests.recv() {
                     let image = cache::artwork(&dir, &client, &url);
-                    if tx.send((url, image, epoch)).is_err() {
+                    if tx.send((url, image, client)).is_err() {
                         break;
                     }
                 }
@@ -382,9 +364,8 @@ impl Desktop {
                 if this
                     .update_in(cx, |app, window, cx| {
                         let mut is_shown = false;
-                        let current = app.generation.load(std::sync::atomic::Ordering::Relaxed);
-                        for (url, image, epoch) in std::iter::once(first).chain(rx.drain()) {
-                            if epoch == current {
+                        for (url, image, client) in std::iter::once(first).chain(rx.drain()) {
+                            if !client.is_closed() {
                                 is_shown |= app.tv_waits_for(&url, image.as_ref(), window, cx);
                                 app.requests.borrow_mut().pending.remove(&url);
                                 app.images.insert(url, image);
@@ -392,9 +373,8 @@ impl Desktop {
                         }
                         if is_shown {
                             cx.notify();
-                        } else {
-                            app.tv_ask_ahead();
                         }
+                        app.load_ahead(cx);
                     })
                     .is_err()
                 {
@@ -512,6 +492,7 @@ impl Desktop {
             plugins: Plugins::new(store.dir()),
             store,
             client: None,
+            loader: None,
             remote: None,
             target: None,
             group: None,
@@ -597,6 +578,8 @@ impl Desktop {
             art,
             queued_art: requests,
             requests: Default::default(),
+            next: None,
+            fits: Default::default(),
             generation,
             bounds: None,
             maximize: settings.ui.window.is_some_and(|window| window.maximized),
@@ -1175,12 +1158,16 @@ impl Desktop {
                 .sum::<usize>()
                 > 64 * 1024 * 1024
         {
-            self.images.clear();
+            // "Next" shows the ones that were loaded for it at once.
+            let next = self.next.iter().filter(|_| self.client.is_some());
+            let ahead: Vec<_> = next.flat_map(|next| &next.pictures).collect();
+            self.images.retain(|url, image| image.is_some() && ahead.contains(&url));
         } else {
             self.images.retain(|url, image| image.is_some() && url.contains("tag="));
         }
-        self.queued_art.drain();
-        self.requests = Default::default();
+        self.stop_loading();
+        self.next = None;
+        self.fits = Default::default();
         let has_content = |view: &View| view.content.item.is_some() || !view.content.rows.is_empty();
         let is_shown = view.as_ref().is_some_and(has_content);
         self.aim_at = view.as_ref().map(|view| view.aimed).filter(|_| self.steer);
@@ -1276,7 +1263,11 @@ impl Desktop {
                     .update(cx, |app, cx| {
                         app.loading = !done && !cache::keeps(&app.page) && !is_shown;
                         match result {
-                            Ok(content) => {
+                            Ok(mut content) => {
+                                if matches!(app.page, Page::Guide(_)) {
+                                    // The program whose details are open.
+                                    content.item = app.content.item.clone();
+                                }
                                 if serial == Some(app.home_serial)
                                     && let Some(sections) = &content.sections
                                 {
@@ -1306,6 +1297,7 @@ impl Desktop {
                                     app.opened(item, cx);
                                 }
                                 app.content = app.tv_take(content, offset, done);
+                                app.requests.borrow_mut().done.clear();
                                 app.tv_load_season(cx);
                                 if app.selected_source.is_none()
                                     && let Some(item) = &app.content.item
@@ -1612,6 +1604,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let Some(client) = self.client.clone() else { return };
+        self.stop_loading();
         self.stop_theme(cx);
         self.close_photos(cx);
         self.close_reader(cx);

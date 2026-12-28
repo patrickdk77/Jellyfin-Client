@@ -8,6 +8,7 @@ mod socket;
 
 use std::fmt;
 use std::net::UdpSocket;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -150,7 +151,6 @@ struct CollectionIndex {
 }
 
 struct Inner {
-    agent: Agent,
     base: Url,
     device_id: String,
     device_name: ArcSwapOption<String>,
@@ -163,6 +163,8 @@ struct Inner {
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
+    agent: Agent,
+    is_closed: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for Client {
@@ -171,6 +173,19 @@ impl fmt::Debug for Client {
             .field("base", &self.inner.base.as_str())
             .finish_non_exhaustive()
     }
+}
+
+fn agent() -> Agent {
+    let config = Agent::config_builder()
+        .user_agent(USER_AGENT)
+        .tls_config(tls_config())
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(6)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        .timeout_recv_body(Some(Duration::from_secs(120)))
+        .build();
+    Agent::with_parts(config, ech::EchConnector::default(), DefaultResolver::default())
 }
 
 pub fn address_candidates(address: &str) -> Result<Vec<Url>> {
@@ -216,19 +231,8 @@ impl Client {
     }
 
     fn with_base(base: Url, device_id: &str) -> Self {
-        let config = Agent::config_builder()
-            .user_agent(USER_AGENT)
-            .tls_config(tls_config())
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(6)))
-            .timeout_recv_response(Some(Duration::from_secs(60)))
-            .timeout_recv_body(Some(Duration::from_secs(120)))
-            .build();
-        let agent = Agent::with_parts(config, ech::EchConnector::default(), DefaultResolver::default());
         Self {
             inner: Arc::new(Inner {
-                agent,
                 base,
                 device_id: device_id.to_owned(),
                 device_name: ArcSwapOption::empty(),
@@ -236,7 +240,29 @@ impl Client {
                 collections: ArcSwapOption::empty(),
                 editing: Mutex::new(()),
             }),
+            agent: agent(),
+            is_closed: Default::default(),
         }
+    }
+
+    /// The same session with connections of its own, which can be closed without the others.
+    pub fn apart(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            agent: agent(),
+            is_closed: Default::default(),
+        }
+    }
+
+    /// Ends the requests of this client and its clones. One that still connects fails when the server has answered or
+    /// after the time limit. They cannot be used after that.
+    pub fn close(&self) {
+        self.is_closed.store(true, Ordering::Release);
+        self.agent.clone().shutdown();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.is_closed.load(Ordering::Acquire)
     }
 
     pub fn connect(address: &str, device_id: &str) -> Result<(Self, PublicInfo)> {
@@ -371,18 +397,18 @@ impl Client {
         let invalid = |_| Error::Refused("the address is not valid".to_owned());
         let result = if matches!(*method, Method::GET | Method::HEAD | Method::DELETE) {
             let request = request.body(()).map_err(invalid)?;
-            let config = self.inner.agent.configure_request(request);
+            let config = self.agent.configure_request(request);
             let config = if relayed.is_some() {
                 config.timeout_recv_body(None)
             } else {
                 config
             };
-            self.inner.agent.run(config.build())
+            self.agent.run(config.build())
         } else {
             if let Some((mime, _)) = body {
                 request = request.header(header::CONTENT_TYPE, mime);
             }
-            self.inner.agent.run(
+            self.agent.run(
                 request
                     .body(body.map(|(_, bytes)| bytes).unwrap_or_default())
                     .map_err(invalid)?,
@@ -427,12 +453,17 @@ impl Client {
         let url = Url::parse(url).map_err(|_| Error::InvalidAddress(url.to_owned()))?;
         let (_, mut response) = self.follow(&Method::GET, url, None, true, None)?;
         check(&mut response)?;
-        response
+        let bytes = response
             .body_mut()
             .with_config()
             .limit(MAX_BODY)
             .read_to_vec()
-            .map_err(|e| Error::Unreadable(e.to_string()))
+            .map_err(|e| Error::Unreadable(e.to_string()))?;
+        // A body without a length looks complete after `close`.
+        if self.is_closed() {
+            return Err(Error::Unreadable("the connection was closed".to_owned()));
+        }
+        Ok(bytes)
     }
 
     pub fn stream(&self, url: &str) -> Result<Stream> {

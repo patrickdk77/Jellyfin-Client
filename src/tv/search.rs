@@ -7,7 +7,7 @@ const WIDE: [&str; 4] = ["Episodes", "Videos", "Channels", "Programs"];
 const TOP: f32 = 196.;
 /// Between two short rows that stand next to each other.
 const BESIDE: f32 = 72.;
-/// A row gets more titles when the selection comes this close to its end, up to `MOST`.
+/// A row gets more titles when the selection comes at least this close to its end, up to `MOST`.
 const AHEAD: usize = 20;
 const MOST: usize = 600;
 /// The size of the field.
@@ -84,15 +84,19 @@ impl Desktop {
             return;
         };
         let name = self.content.rows[shelf.index].0.clone();
-        let is_near = self.tv_card(&shelves, row).0 + AHEAD >= shelf.len;
+        // A small interface has more titles on a screen.
+        let ahead = AHEAD.max(2 * shelf.fitting(self.tv_left(), self.tv.screen.0));
+        let is_near = self.tv_card(&shelves, row).0 + ahead >= shelf.len;
         let is_part =
             shelf.len.is_multiple_of(browse::SHORT_PAGE) && shelf.len < MOST && !self.tv.whole.contains(&name);
         let is_done = self.tv.is_complete || self.tv.has_failed;
-        let is_wanted = self.tv.place.spot == Spot::Cards && is_done && self.tv.part.is_none();
-        let Some(client) = self.client.clone().filter(|_| is_near && is_part && is_wanted) else {
+        // An open photo or book lies over the page.
+        let is_free = self.tv.part.is_none() && !self.is_covered();
+        let is_wanted = self.tv.place.spot == Spot::Cards && is_done && is_free;
+        let (term, start) = (term.clone(), shelf.len);
+        let Some(client) = self.loader().filter(|_| is_near && is_part && is_wanted) else {
             return;
         };
-        let (term, start) = (term.clone(), shelf.len);
         let task = cx.background_spawn(async move { (browse::results(&client, &term, &name, start), name) });
         self.tv.part = Some(cx.spawn(async move |this, cx| {
             let (titles, name) = task.await;
