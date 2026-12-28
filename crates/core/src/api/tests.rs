@@ -807,6 +807,49 @@ fn subtitle_urls_stay_on_the_server() {
 }
 
 #[test]
+fn the_player_can_read_every_webvtt_subtitle() {
+    let client = signed_in("https://media.example/stable");
+    let stream = |index, is_external, has_url: bool| MediaStream {
+        index,
+        kind: "Subtitle".into(),
+        codec: "webvtt".into(),
+        is_external,
+        delivery_method: Some("External".into()),
+        delivery_url: has_url.then(|| format!("/Videos/i/s/Subtitles/{index}/0/Stream.webvtt")),
+        ..Default::default()
+    };
+    let of = |path: &str| MediaStream {
+        path: Some(path.into()),
+        ..stream(5, true, true)
+    };
+    let source = MediaSource {
+        id: "s".into(),
+        media_streams: vec![
+            stream(0, true, true),
+            stream(1, true, false),
+            stream(4, false, true),
+            of("/films/a.en.vtt"),
+            of("/films/a.mks"),
+        ],
+        ..Default::default()
+    };
+    let urls: Vec<_> = client
+        .external_subtitles("i", &source)
+        .into_iter()
+        .map(|s| s.url)
+        .collect();
+    let expected = [
+        "0/0/Stream.vtt",
+        "1/0/Stream.vtt",
+        "4/0/Stream.srt",
+        "5/0/Stream.vtt",
+        "5/0/Stream.srt",
+    ]
+    .map(|end| format!("https://media.example/stable/Videos/i/s/Subtitles/{end}"));
+    assert_eq!(urls, expected);
+}
+
+#[test]
 fn trickplay_tiles_are_cut_from_the_right_sheet() {
     let client = signed_in("https://media.example");
     let info = TrickplayInfo {

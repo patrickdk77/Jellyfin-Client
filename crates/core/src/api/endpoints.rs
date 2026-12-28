@@ -1031,7 +1031,6 @@ impl Client {
             .filter_map(|s| {
                 let format = match s.codec.as_str() {
                     "subrip" | "" => "srt",
-                    "webvtt" => "vtt",
                     codec => codec,
                 };
                 let fallback = format!("Videos/{item_id}/{}/Subtitles/{}/0/Stream.{format}", source.id, s.index);
@@ -1042,9 +1041,18 @@ impl Client {
                     .unwrap_or(&fallback);
                 let mut url = self.resolve(path).ok()?;
                 url.set_query(None);
+                // FFmpeg finds no line in a WebVTT file that Jellyfin has written. It gets the file as it is, or as SRT.
+                let url = match url.as_str().strip_suffix(".webvtt") {
+                    Some(start) => {
+                        // It can also be a track in a file of its own that has several of them.
+                        let is_file = s.path.as_ref().is_none_or(|path| path.to_lowercase().ends_with(".vtt"));
+                        format!("{start}.{}", if s.is_external && is_file { "vtt" } else { "srt" })
+                    }
+                    None => url.into(),
+                };
                 Some(ExternalSubtitle {
                     index: s.index,
-                    url: url.into(),
+                    url,
                     title: s.title.clone().or_else(|| s.display_title.clone()).unwrap_or_default(),
                     language: s.language.clone().unwrap_or_default(),
                 })
