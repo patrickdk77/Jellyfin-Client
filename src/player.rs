@@ -208,6 +208,8 @@ pub(super) const SUBTITLE_SIZES: [(f64, &str); 8] = [
     (90., texts!("Huge")),
 ];
 
+/// How wide the cover on the page of a song is on a phone, in pixels.
+const COVER: u32 = 1000;
 const ANSWER_LIFETIME: Duration = Duration::from_secs(5);
 const NOTICE_LIFETIME: Duration = Duration::from_secs(8);
 /// How long after the last key or movement of the mouse a paused video counts as still.
@@ -931,12 +933,13 @@ impl Video {
                                 .as_ref()
                                 .and_then(|downloads| downloads.store()?.title(&item.id));
                             cx.background_spawn(async move {
-                                let url = super::browse::artwork(
-                                    &client,
-                                    &item,
-                                    false,
-                                    jfc_core::store::EpisodeArtwork::Still,
-                                );
+                                let still = jfc_core::store::EpisodeArtwork::Still;
+                                let url = if is_phone() {
+                                    // The cover is as wide as the screen there.
+                                    super::browse::sized_artwork(&client, &item, false, still, COVER)
+                                } else {
+                                    super::browse::artwork(&client, &item, false, still)
+                                };
                                 let cover = url.as_ref().and_then(|url| super::cache::artwork(&cache, &client, url));
                                 let art = match url {
                                     Some(url) if cover.is_some() => super::cache::artwork_path(&cache, &url),
@@ -1034,8 +1037,9 @@ impl Video {
         if cfg!(mobile) && started && self.track.is_none() && !window.is_visible() {
             self.player.set_paused(true);
         }
+        // The setting counts episodes. Songs and the parts of an audiobook go on.
         let limit = self.store.get().playback.ask_after_episodes;
-        if started && limit > 0 && self.unattended >= limit && self.sync.is_none() {
+        if started && limit > 0 && self.unattended >= limit && self.sync.is_none() && self.track.is_none() {
             self.asking = true;
             self.pause();
         }
@@ -2032,7 +2036,7 @@ impl Video {
         let percent = key.parse::<u8>().ok().filter(|n| *n < 10);
         match key {
             "escape" if self.menu.is_some() => self.menu = None,
-            "escape" if self.stats && self.is_on_phone() => self.stats = false,
+            "escape" if self.stats && self.has_phone_form() => self.stats = false,
             "escape" if self.next.is_some() => self.next_dismissed = true,
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
             "escape" | "back" if self.track.is_some() && self.sync.is_none() => self.minimized = true,
@@ -2103,7 +2107,7 @@ impl Video {
             | MORE => {
                 let mut menus = MENUS.into_iter().chain([MORE]);
                 self.menu = menus.find(|v| *v == key && self.menu != Some(*v));
-                if self.is_on_phone() {
+                if self.has_phone_form() {
                     self.phone_show_choice(&Screen::of(window));
                 } else {
                     self.show_choice(&state);
@@ -4127,7 +4131,7 @@ impl Video {
                 view = view.child(surface(frame).absolute().inset_0().size_full());
             }
         }
-        if super::is_tv() || self.is_on_phone() {
+        if super::is_tv() || self.has_phone_form() {
             return view.child(slot).into_any_element();
         }
         let is_song = self.track.is_some();

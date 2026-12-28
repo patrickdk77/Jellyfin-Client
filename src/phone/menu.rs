@@ -72,6 +72,23 @@ pub(super) fn place(action: &str) -> Place {
     }
 }
 
+impl Subject {
+    pub(super) fn card(item: &Item, card: Chosen) -> Self {
+        Self {
+            id: item.id.clone(),
+            card: Some(card),
+        }
+    }
+}
+
+/// Whether a title has a page and nothing in a list that could be played or selected.
+fn is_plain(item: &Item) -> bool {
+    matches!(
+        item.kind.as_str(),
+        "Photo" | "PhotoAlbum" | "MusicArtist" | "Book" | "Folder"
+    )
+}
+
 impl Desktop {
     /// Where the title of a menu is now. `None` if it is gone.
     fn phone_place_of(&self, subject: &Subject) -> Option<Option<(usize, usize)>> {
@@ -119,7 +136,15 @@ impl Desktop {
     /// Everything that the menu of this title has, each with its place.
     pub(super) fn phone_menu_actions(&self, item: &Item, is_page: bool) -> Vec<(&'static str, IconName)> {
         let is_chosen = self.selected_items.iter().any(|chosen| chosen.id == item.id);
-        let mut actions = Self::media_actions(item, is_chosen, is_page);
+        let mut actions = Self::media_actions(item, is_chosen, is_page || is_plain(item));
+        if item.kind == "Audio" {
+            // A tap on the song does it.
+            actions.retain(|(action, _)| *action != "Play all from here");
+        }
+        if item.media_type == "Audio" || item.kind == "MusicAlbum" {
+            // Only films, shows, seasons and episodes can be selected.
+            actions.retain(|(action, _)| !matches!(*action, "Select" | "Deselect"));
+        }
         if matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio") {
             actions.push(("Instant Mix", IconName::ListMusic));
         }
@@ -159,7 +184,12 @@ impl Desktop {
             (entry, is_on)
         };
         let UserData { is_favorite, .. } = item.user_data;
-        let watched = tv::has_mark(item).then(|| mark(false, tv::is_played(item), IconName::Check, t!("Watched")));
+        let name = if item.media_type == "Audio" {
+            t!("Played")
+        } else {
+            t!("Watched")
+        };
+        let watched = tv::has_mark(item).then(|| mark(false, tv::is_played(item), IconName::Check, name));
         let marks = watched
             .into_iter()
             .chain([mark(true, is_favorite, IconName::Heart, t!("Favorite"))]);
@@ -228,6 +258,18 @@ impl Desktop {
                     app.open(id.clone(), cx);
                 },
             ));
+        }
+        if item.kind == "Audio" {
+            let links = self
+                .music_links(item)
+                .into_iter()
+                .filter(|(_, id, _)| self.can_open(id));
+            entries.extend(links.map(|(icon, id, name)| {
+                Entry::new(icon, t!("Go to %{name}", name = name), move |app: &mut Self, _, cx| {
+                    app.phone.sheet = None;
+                    app.open(id.clone(), cx);
+                })
+            }));
         }
         entries.extend(self.phone_playlist_lines(subject, item));
         let mut edit = (!edit.is_empty()).then(|| {

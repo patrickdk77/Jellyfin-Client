@@ -195,7 +195,7 @@ pub(super) fn rows_start(bottom: f32, buttons: f32, has_songs: bool, picture: Op
 
 /// How far the user is in a book, for the button that goes on with it: a part of it, or the page of a comic or a PDF.
 /// Only the reader knows how many pages these have.
-fn place_in_book(item: &Item) -> (Option<f32>, String) {
+pub(crate) fn place_in_book(item: &Item) -> (Option<f32>, String) {
     let ticks = item.user_data.playback_position_ticks;
     let path = item.raw.get("Path").and_then(|path| path.as_str());
     match path.and_then(|path| path.rsplit_once('.')) {
@@ -398,6 +398,11 @@ impl Desktop {
         own.or(other.filter(|item| item.media_type == "Audio"))
     }
 
+    /// Whether this is the song that plays, here or on the other device.
+    pub(crate) fn is_playing(&self, item: &Item) -> bool {
+        self.tv_playing_song().is_some_and(|playing| is_same(item, playing))
+    }
+
     /// Whether the page is a library with a line for each song.
     pub(super) fn tv_has_song_lines(&self) -> bool {
         matches!(&self.page, Page::Library(_, _, options) if options.tab() == "Songs" && !options.covers)
@@ -543,7 +548,7 @@ impl Desktop {
     }
 
     /// Plays a song and what comes after it in its list.
-    pub(super) fn tv_play_from(&mut self, row: usize, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn tv_play_from(&mut self, row: usize, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let is_playlist = self.tv_opened().is_some_and(|item| item.kind == "Playlist");
         let is_library = matches!(&self.page, Page::Library(_, _, options) if options.tab() == "Songs");
         let Some((_, items)) = self.content.rows.get(row) else {
@@ -679,8 +684,9 @@ impl Desktop {
         piece
     }
 
-    /// The lines that lead from a song to its album and from both to their artists, without the page that is open.
-    pub(super) fn tv_music_links(&self, item: &Item) -> Vec<Line> {
+    /// Where a song leads: its album and their artists, each with an icon, the id and the name. The page that is open is
+    /// not there.
+    pub(crate) fn music_links(&self, item: &Item) -> Vec<(IconName, String, String)> {
         let is_shown = !self.watching();
         let is_open = |id: &str| is_shown && matches!(&self.page, Page::Details(open) if open == id);
         let album = item.album_id.as_ref().zip(item.album.as_ref());
@@ -695,14 +701,22 @@ impl Desktop {
         let links = albums.chain(artists.map(|artist| (IconName::CircleUser, artist)));
         let links = links.filter(|(_, (id, name))| !id.is_empty() && !name.is_empty() && !is_open(id));
         links
-            .map(|(icon, (id, name))| {
-                let id = id.clone();
-                Line {
-                    icon: Some(icon),
-                    ..Line::new(&t!("Go to %{name}", name = name), move |app, _, cx| {
-                        app.tv_leave_for(id.clone(), cx)
-                    })
-                }
+            .map(|(icon, (id, name))| (icon, id.clone(), name.clone()))
+            .collect()
+    }
+
+    /// The lines that lead from a song to its album and from both to their artists.
+    pub(super) fn tv_music_links(&self, item: &Item) -> Vec<Line> {
+        let links = self
+            .music_links(item)
+            .into_iter()
+            .filter(|(_, id, _)| self.can_open(id));
+        links
+            .map(|(icon, id, name)| Line {
+                icon: Some(icon),
+                ..Line::new(&t!("Go to %{name}", name = name), move |app, _, cx| {
+                    app.tv_leave_for(id.clone(), cx)
+                })
             })
             .collect()
     }

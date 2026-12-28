@@ -17,11 +17,15 @@ mod libraries;
 mod library;
 mod lines;
 mod menu;
+mod music;
 mod parts;
+mod photos;
 mod player;
 mod playlists;
+mod reader;
 mod remote;
 mod sheet;
+mod song;
 mod takes;
 mod title;
 mod touch;
@@ -31,7 +35,9 @@ mod tracks;
 use crate::android as device;
 
 pub(super) use frame::{Frame, PhonePage};
+pub(super) use photos::Viewer;
 pub(super) use player::Controls;
+pub(super) use reader::{Reading, with_names};
 pub(super) use title::Kept;
 
 use super::*;
@@ -125,5 +131,33 @@ pub(super) fn page_width(window: &Window) -> Pixels {
         Screen::of(window).page().size.width
     } else {
         window.viewport_size().width
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{AssetSource, ClientAssets};
+    use gpui_kit::assets::IconName;
+
+    /// An icon that the app does not carry leaves an empty place, and nothing else says so.
+    #[test]
+    fn the_app_has_every_icon_of_these_pages() {
+        let files = [
+            include_str!("menu.rs"),
+            include_str!("music.rs"),
+            include_str!("photos.rs"),
+            include_str!("reader.rs"),
+            include_str!("song.rs"),
+        ];
+        let mut count = 0;
+        for part in files.iter().flat_map(|file| file.split("IconName::").skip(1)) {
+            let name = part.split(|letter: char| !letter.is_ascii_alphanumeric()).next();
+            let icon = IconName::ALL.iter().find(|icon| Some(&*format!("{icon:?}")) == name);
+            if let Some(icon) = icon {
+                assert!(ClientAssets.load(&icon.path()).unwrap().is_some(), "{icon:?}");
+                count += 1;
+            }
+        }
+        assert!(count > 60, "{count}");
     }
 }

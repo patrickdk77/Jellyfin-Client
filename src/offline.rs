@@ -561,6 +561,12 @@ impl Desktop {
         self.downloads.away.is_some()
     }
 
+    /// Whether the page of a title can open. Without the server only the downloads have one.
+    pub(super) fn can_open(&self, id: &str) -> bool {
+        self.away_store()
+            .is_none_or(|store| store.title(id).is_some() || store.parent(id).is_some())
+    }
+
     /// Whether the app asks a server that is away right now. `None` if it is there.
     pub(super) fn is_asking_server(&self) -> Option<bool> {
         self.downloads.away.as_ref().map(|away| away.asking.is_some())

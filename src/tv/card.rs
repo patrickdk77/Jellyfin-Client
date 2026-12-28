@@ -137,6 +137,8 @@ pub(crate) fn length(seconds: f64) -> String {
 }
 
 pub(crate) fn time_left(item: &Item) -> Option<String> {
+    // The position in a book is no time.
+    let item = Some(item).filter(|item| item.media_type != "Book")?;
     let position = item.resume_position();
     let left = item.duration()? - position;
     (position > 0. && left > 0.).then(|| t!("%{time} left", time = length(left)))

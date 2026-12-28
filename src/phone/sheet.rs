@@ -1,7 +1,7 @@
 //! The sheets: lists that come from the lower edge, or stand at the right side when the screen lies on its side. The
 //! player and the pages have the same ones.
 
-use super::{Screen, touch::Finger};
+use super::{Screen, bars::Pulled, touch::Finger};
 use crate::{
     Desktop,
     player::{Choice, Entry, Hidden, MORE, Stepper, Video, audio_lines, menu_face},
@@ -311,7 +311,7 @@ impl Desktop {
         let Some(name) = heading(kind) else {
             return div().flex_none().child(phone_handle(screen));
         };
-        let back = parent(kind).map(|parent| {
+        let back = parent(kind).filter(|_| !video.has_song_tool(kind)).map(|parent| {
             let back = self.phone_button(screen, "sheet-back", Icon::new(IconName::ArrowLeft), 24.);
             back.on_click(cx.listener(move |app, _, window, cx| app.phone_open(parent, window, cx)))
         });
@@ -377,7 +377,18 @@ impl Desktop {
             }));
             line.into_any_element()
         });
-        let lines: Vec<_> = lines.collect();
+        let mut lines: Vec<_> = lines.collect();
+        lines.extend(self.phone_player_plugins(now, screen, cx));
+        lines
+    }
+
+    /// The buttons that plugins have in the player.
+    pub(super) fn phone_player_plugins(
+        &self,
+        now: &NowPlaying,
+        screen: &Screen,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let plugins = self.plugins.buttons("player", &now.item).map(|(id, name)| {
             let words = [name.to_owned().into(), SharedString::default()];
             let line = self.phone_line(screen, ("plugin", id), Some(IconName::Puzzle), words, End::Nothing);
@@ -390,7 +401,7 @@ impl Desktop {
             }));
             line.into_any_element()
         });
-        lines.into_iter().chain(plugins).collect()
+        plugins.collect()
     }
 
     /// The titles of the queue. It can have hundreds of them, so only the ones in view are there.
@@ -405,8 +416,15 @@ impl Desktop {
         let entries = items.iter().zip(ids).enumerate();
         for (n, (item, id)) in entries.skip(range.start).take(range.len()) {
             let is_on = id == now.entry_id;
-            let picture = self.phone_picture(item, size(side(92.), side(52.)), side(6.));
-            let number = video.listed().entries[n].2.clone();
+            // A cover is square.
+            let is_song = item.media_type == "Audio";
+            let area = if is_song { [48.; 2] } else { [92., 52.] };
+            let picture = self.phone_picture(item, size(side(area[0]), side(area[1])), side(6.));
+            let number = if is_song {
+                Some(item.artists.join(", ").into()).filter(|names: &SharedString| !names.is_empty())
+            } else {
+                video.listed().entries[n].2.clone()
+            };
             let words = div()
                 .flex_1()
                 .min_w_0()
@@ -475,7 +493,12 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         match kind {
-            MORE => return self.phone_dots(video, now, state, screen, cx),
+            MORE => {
+                return match &video.track {
+                    Some(track) => self.phone_song_dots(video, track, now, state, screen, cx),
+                    None => self.phone_dots(video, now, state, screen, cx),
+                };
+            }
             STATS => return self.phone_stats(video, state, screen),
             "Queue" => return self.phone_queue(video, now, screen, cx),
             _ => {}
@@ -548,6 +571,10 @@ impl Desktop {
             heading,
             lines,
         )
+        // Over a video the player takes the fingers itself.
+        .when(video.track.is_some(), |d| {
+            d.occlude().child(self.phone_pull(Pulled::List, cx))
+        })
         .into_any_element()
     }
 

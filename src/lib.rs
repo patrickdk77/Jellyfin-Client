@@ -2021,6 +2021,8 @@ gpui_kit::assets::icon_assets!(
         Pencil,
         FileSearch,
         Image,
+        Images,
+        Upload,
         MicVocal,
         ArrowLeftRight,
         Columns2,

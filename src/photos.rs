@@ -9,7 +9,7 @@ use jfc_core::{
 };
 use jiff::{Timestamp, Zoned, civil::Date, tz::TimeZone};
 
-enum Photo {
+pub(super) enum Photo {
     Loading { _task: Task<()> },
     Ready(Arc<Image>),
     Failed,
@@ -17,10 +17,11 @@ enum Photo {
 
 pub(super) struct Photos {
     pub(super) items: Vec<Item>,
-    index: usize,
-    images: HashMap<String, Photo>,
-    zoom: f32,
-    pan: Point<Pixels>,
+    pub(super) phone: phone::Viewer,
+    pub(super) index: usize,
+    pub(super) images: HashMap<String, Photo>,
+    pub(super) zoom: f32,
+    pub(super) pan: Point<Pixels>,
     drag: Option<Point<Pixels>>,
     swipe: Option<Pixels>,
     pub(super) controls: bool,
@@ -269,7 +270,7 @@ impl Photos {
         }
     }
 
-    fn zoom_to(&mut self, zoom: f32, at: Point<Pixels>, view: Size<Pixels>) {
+    pub(super) fn zoom_to(&mut self, zoom: f32, at: Point<Pixels>, view: Size<Pixels>) {
         let zoom = zoom.clamp(1., 8.);
         let from = at - point(view.width / 2., view.height / 2.);
         self.pan = from - (from - self.pan) * (zoom / self.zoom);
@@ -339,6 +340,7 @@ impl Desktop {
         self.photos = Some(Photos {
             index: items.iter().position(|item| item.id == id).unwrap_or_default(),
             items,
+            phone: Default::default(),
             images: HashMap::new(),
             zoom: 1.,
             pan: Point::default(),
@@ -402,6 +404,11 @@ impl Desktop {
         if is_tv() {
             return cx.notify();
         }
+        if phone::is_phone() && photos.slideshow.is_none() {
+            // A tap hides them.
+            photos.hide = Task::ready(());
+            return cx.notify();
+        }
         photos.hide = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(3)).await;
             let _ = this.update(cx, |app, cx| {
@@ -457,17 +464,19 @@ impl Desktop {
         }
     }
 
-    fn turn_photo(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn turn_photo(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(photos) = &mut self.photos else { return };
         photos.index = index % photos.items.len();
         photos.zoom = 1.;
         photos.pan = Point::default();
         photos.drag = None;
+        photos.phone.turned();
         if let Some((_, timer)) = &mut photos.slideshow {
             *timer = Self::photo_timer(cx);
         }
         self.load_photos(cx);
         self.tv_follow_photo(cx);
+        self.phone_ask_photo(cx);
         cx.notify();
     }
 
@@ -541,6 +550,9 @@ impl Desktop {
     }
 
     pub(super) fn photo_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if phone::is_phone() {
+            return self.phone_viewer(window, cx);
+        }
         let photos = self.photos.as_mut()?;
         let item = &photos.items[photos.index];
         let mut current = None;
@@ -939,6 +951,7 @@ mod tests {
             slideshow: None,
             _rest: Task::ready(()),
             fullscreen: false,
+            phone: Default::default(),
             tv: Default::default(),
         };
         let view = size(px(1800.), px(900.));

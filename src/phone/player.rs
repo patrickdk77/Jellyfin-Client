@@ -9,7 +9,9 @@ use super::{
 use crate::player::WordsAt;
 use crate::{
     Desktop,
-    player::{MENUS, MORE, Offer, Video, chapter_name, episode_title, jump_icon, menu_face, step_icon, timestamp},
+    player::{
+        MENUS, MORE, Offer, Video, chapter_name, episode_title, jump_icon, menu_face, step_icon, step_label, timestamp,
+    },
 };
 use gpui_kit::{
     assets::IconName,
@@ -107,6 +109,8 @@ pub(crate) struct Controls {
     /// How far the statistics are scrolled.
     stats: ScrollHandle,
     signs: Signs,
+    /// What only the page of a song needs.
+    pub(super) song: super::song::SongPage,
 }
 
 /// What a finger finds. A question lies over a list, and a list over everything else. A button that reaches into the seek
@@ -304,9 +308,14 @@ impl Video {
         self.session.as_ref()?.now_playing()
     }
 
+    /// Whether a phone draws what plays, and not the small bar.
+    pub(crate) fn has_phone_form(&self) -> bool {
+        is_phone() && !self.minimized
+    }
+
     /// Whether the player of a phone shows a video. A song has its own page.
     pub(crate) fn is_on_phone(&self) -> bool {
-        is_phone() && self.track.is_none() && !self.minimized
+        self.has_phone_form() && self.track.is_none()
     }
 
     /// Where the picture of the video is. On an upright phone mpv draws nothing else, and the app moves it.
@@ -332,6 +341,9 @@ impl Video {
     }
 
     pub(super) fn phone_most(&self, screen: &Screen) -> Pixels {
+        if self.track.is_some() {
+            return screen.size.height - screen.safe.top - screen.dp(20.);
+        }
         screen.most(self.phone_picture(screen).size.height)
     }
 
@@ -477,7 +489,11 @@ impl Desktop {
         self.phone_page_tick(window, cx);
         let Some(video) = &mut self.video else { return };
         if !video.is_on_phone() {
-            video.phone_forget();
+            if !video.is_song_on_phone() {
+                video.phone_forget();
+            } else if video.follow_lyrics() {
+                cx.notify();
+            }
             return video.phone.let_go();
         }
         let now = Instant::now();
@@ -522,13 +538,13 @@ impl Desktop {
 
     /// Whether the player shows pictures that are not here yet, like the ones of the queue.
     pub(crate) fn phone_wants_pictures(&self) -> bool {
-        let video = self.video.as_ref().filter(|video| video.is_on_phone());
+        let video = self.video.as_ref().filter(|video| video.has_phone_form());
         video.is_some_and(|video| video.menu == Some("Queue") || video.next.is_some())
     }
 
     /// Whether the button belongs to the list that is open.
     pub(crate) fn phone_has_in_list(&self, target: &ClickTarget) -> bool {
-        let video = self.video.as_ref().filter(|video| video.is_on_phone());
+        let video = self.video.as_ref().filter(|video| video.has_phone_form());
         video.is_some_and(|video| video.phone.drawer.area.get().contains(&target.bounds.center()))
     }
 
@@ -832,6 +848,9 @@ impl Desktop {
 
     /// Everything that lies over a video. `None` where another form of the player is used.
     pub(crate) fn phone_player(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(song) = self.phone_song(window, cx) {
+            return Some(song);
+        }
         let video = self.video.as_ref().filter(|video| video.is_on_phone())?;
         let screen = &Screen::of(window);
         let state = video.player.state();
@@ -969,6 +988,32 @@ impl Desktop {
         screen: &Screen,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (buttons, sum) = self.phone_step_buttons(video, now, state, false, screen, cx);
+        let most = screen.pick(if screen.is_upright() { 12. } else { 40. }, 56.);
+        let gap = ((screen.size.width - screen.side() * 2. - sum) / 4.).clamp(px(0.), most);
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(phone_center(picture, screen) - screen.pick(72., 88.) / 2.)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(gap)
+            .children(buttons)
+            .into_any_element()
+    }
+
+    /// The buttons that go somewhere, and how wide all of them are. The one in the middle is white on the page of a song.
+    pub(super) fn phone_step_buttons(
+        &self,
+        video: &Video,
+        now: Option<&NowPlaying>,
+        state: &State,
+        is_song: bool,
+        screen: &Screen,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, Pixels) {
         let steps = video.osd_steps(now, state);
         let playback = &self.store.get().playback;
         let places = MIDDLE.map(|(key, [phone, tablet])| (key, screen.pick(phone, tablet)));
@@ -1003,29 +1048,25 @@ impl Desktop {
                 .justify_center()
                 .cursor_pointer();
             let button = button.when(key == "space", |d| {
+                let (ground, ring) = if is_song {
+                    (white(), black().opacity(0.5))
+                } else {
+                    (black().opacity(0.45), white())
+                };
                 d.rounded_full()
-                    .bg(black().opacity(0.45))
-                    .children(phone_progress(state, large))
+                    .bg(ground)
+                    .when(is_song, |d| d.text_color(rgb(0x111111)))
+                    .children(phone_progress(state, large, ring))
             });
             button
+                .role(Role::Button)
+                .aria_label(step_label(key, state.paused, playback))
                 .child(icon)
                 .on_click(cx.listener(move |app, _, window, cx| app.phone_press(key, window, cx)))
                 .into_any_element()
         });
         let sum = places.iter().fold(px(0.), |sum, (_, side)| sum + *side);
-        let most = screen.pick(if screen.is_upright() { 12. } else { 40. }, 56.);
-        let gap = ((screen.size.width - screen.side() * 2. - sum) / 4.).clamp(px(0.), most);
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .top(phone_center(picture, screen) - large / 2.)
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(gap)
-            .children(buttons)
-            .into_any_element()
+        (buttons.into(), sum)
     }
 
     /// The ring of the pause button alone.
@@ -1039,7 +1080,7 @@ impl Desktop {
             .top(phone_center(picture, screen) - side / 2.);
         let place = place.flex().justify_center();
         place
-            .child(ring.children(phone_progress(state, side)))
+            .child(ring.children(phone_progress(state, side, white())))
             .into_any_element()
     }
 
@@ -1313,7 +1354,7 @@ impl Desktop {
     }
 
     /// The button that skips, the card of the next episode and a message, at the right side above the two lines.
-    fn phone_offers(
+    pub(super) fn phone_offers(
         &self,
         video: &Video,
         state: &State,
@@ -1434,7 +1475,12 @@ impl Desktop {
     }
 
     /// "Still watching?", below the picture or in the middle.
-    fn phone_question(&self, picture: Bounds<Pixels>, screen: &Screen, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn phone_question(
+        &self,
+        picture: Bounds<Pixels>,
+        screen: &Screen,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         const LOOK: &str = "dialogContainer > focuscontainer dialog";
         let side = |side: f32| screen.dp(side);
         let button = |key: &'static str, name: &'static str, ground: Rgba| {
@@ -1496,7 +1542,7 @@ fn phone_chapter(chapters: &[(f64, String)], position: f64) -> String {
 }
 
 /// The parts of the seek bar between the starts of the chapters.
-fn pieces(starts: impl Iterator<Item = f32>) -> Vec<[f32; 2]> {
+pub(super) fn pieces(starts: impl Iterator<Item = f32>) -> Vec<[f32; 2]> {
     let mut edges = vec![0.];
     for start in starts.filter(|start| *start < 1.) {
         if edges.last().is_some_and(|last| start > *last) {
@@ -1518,11 +1564,11 @@ fn phone_center(picture: Bounds<Pixels>, screen: &Screen) -> Pixels {
 }
 
 /// The ring around the pause button while the video loads.
-fn phone_progress(state: &State, side: Pixels) -> Option<Div> {
+pub(super) fn phone_progress(state: &State, side: Pixels, color: Hsla) -> Option<Div> {
     if state.loaded && !state.buffering {
         return None;
     }
-    let ring = ProgressCircle::new("loading").color(white()).size(side);
+    let ring = ProgressCircle::new("loading").color(color).size(side);
     let ring = if state.loaded {
         ring.value(state.buffer_percent as f32)
     } else {
@@ -1532,7 +1578,7 @@ fn phone_progress(state: &State, side: Pixels) -> Option<Div> {
 }
 
 /// The dark parts behind the controls. A gradient has two colors only.
-fn phone_shades(screen: &Screen) -> [AnyElement; 2] {
+pub(super) fn phone_shades(screen: &Screen) -> [AnyElement; 2] {
     let shade = |angle: f32, dark: f32, height: Pixels| {
         let stops = [(dark, 0.), (0., 1.)].map(|(dark, at)| linear_color_stop(black().opacity(dark), at));
         let shade = div().absolute().left_0().right_0().h(height);

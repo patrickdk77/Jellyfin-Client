@@ -49,7 +49,7 @@ pub(super) enum State {
 
 pub(super) struct PageBook {
     pages: Arc<Pages>,
-    index: usize,
+    pub(super) index: usize,
     drawn: HashMap<usize, Drawn>,
     zoom: f32,
     /// A remote has made one page larger, so the one next to it is not shown.
@@ -69,12 +69,12 @@ struct Drawn {
 }
 
 pub(super) struct TextBook {
-    book: Arc<(Box<Text>, TempPath)>,
+    pub(super) book: Arc<(Box<Text>, TempPath)>,
     pub(super) list: ListState,
     images: Arc<Mutex<HashMap<String, Arc<Image>>>>,
     contents: bool,
     pub(super) jumps: Vec<ListOffset>,
-    /// The lines of the page on a TV. Everywhere else a line can end outside of the page.
+    /// The lines of the page on a TV or a phone. On a desktop a line can end outside of the page.
     pub(super) lines: Option<Lines>,
 }
 
@@ -91,6 +91,7 @@ pub(super) struct Reader {
     pub(super) state: State,
     pub(super) look: Look,
     pub(super) tv: tv::Reading,
+    pub(super) phone: phone::Reading,
     saved: Look,
     saving: Option<Task<()>>,
     pub(super) controls: bool,
@@ -131,7 +132,7 @@ impl PageBook {
         }
     }
 
-    fn zoom_to(&mut self, zoom: f32, at: Point<Pixels>, view: Size<Pixels>) {
+    pub(super) fn zoom_to(&mut self, zoom: f32, at: Point<Pixels>, view: Size<Pixels>) {
         let zoom = zoom.clamp(1., 8.);
         let from = at - point(view.width / 2., view.height / 2.);
         self.pan = from - (from - self.pan) * (zoom / self.zoom);
@@ -526,6 +527,7 @@ impl Desktop {
             item,
             state: State::Loading(0),
             tv: Default::default(),
+            phone: Default::default(),
             saved: look.clone(),
             look,
             saving: None,
@@ -561,7 +563,7 @@ impl Desktop {
         }
     }
 
-    fn page_book(&mut self) -> Option<&mut PageBook> {
+    pub(super) fn page_book(&mut self) -> Option<&mut PageBook> {
         match &mut self.reader.as_mut()?.state {
             State::Pages(book) => Some(book),
             _ => None,
@@ -570,6 +572,10 @@ impl Desktop {
 
     pub(super) fn show_reader_controls(&mut self, cx: &mut Context<Self>) {
         let Some(reader) = &mut self.reader else { return };
+        if phone::is_phone() {
+            // There a tap shows and hides them.
+            return cx.notify();
+        }
         reader.controls = true;
         if matches!(reader.state, State::Pages(_)) {
             reader.hide = cx.spawn(async move |this, cx| {
@@ -807,7 +813,7 @@ impl Desktop {
             }))
     }
 
-    fn page_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn page_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         self.draw_pages(window, cx);
         let reader = self.reader.as_mut()?;
         let State::Pages(book) = &mut reader.state else {
@@ -866,6 +872,9 @@ impl Desktop {
             .bg(black())
             .text_color(white())
             .on_click(cx.listener(|app, event: &ClickEvent, window, cx| {
+                if phone::is_phone() {
+                    return app.phone_tap_book(event, window, cx);
+                }
                 if event.click_count() == 2
                     && let Some(book) = app.page_book()
                 {
@@ -893,6 +902,10 @@ impl Desktop {
                 app.show_reader_controls(cx);
             }))
             .on_scroll(cx.listener(|app, event: &ScrollEvent, window, cx| {
+                if phone::is_phone() && event.touch_phase == TouchPhase::Ended {
+                    // The next tap would only end the way that is left.
+                    window.stop_touch_momentum();
+                }
                 let Some(reader) = &mut app.reader else { return };
                 let State::Pages(book) = &mut reader.state else { return };
                 let look = &reader.look;
@@ -934,7 +947,7 @@ impl Desktop {
                 }
             }))
             .child(spread.left(book.pan.x).top(book.pan.y));
-        if !reader.controls || is_tv() {
+        if !reader.controls || is_tv() || phone::is_phone() {
             return Some(stage);
         }
         let label = page_label(&shown, count);
@@ -1000,7 +1013,7 @@ impl Desktop {
         (!cfg!(mobile)).then(|| Self::reader_control("f11", icon, label, cx))
     }
 
-    fn text_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn text_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let reader = self.reader.as_ref()?;
         let State::Text(book) = &reader.state else {
             return None;
@@ -1023,6 +1036,8 @@ impl Desktop {
             .with_dark(!matches!(reader.look.theme.as_str(), "Sepia" | "Light"));
         let style = if is_tv() {
             tv::with_names(style, reader.look.font_size)
+        } else if phone::is_phone() {
+            phone::with_names(style, reader.look.font_size)
         } else {
             style
         };
@@ -1049,6 +1064,7 @@ impl Desktop {
                 })
                 .link(|link, _| (has_browser() || !is_outside(&link.url)).then(|| link.clone()))
                 .on_link_click(move |url, _, _, cx| {
+                    let _ = app.update(cx, |app, _| app.phone_note_link());
                     if is_outside(url) {
                         let _ = app.update(cx, |app, cx| app.open_link(url, cx));
                     } else if let Some(block) = links.0.link(url) {
@@ -1061,13 +1077,16 @@ impl Desktop {
                 .justify_center()
                 .px_5()
                 .pb_4()
-                .when(index == 0 && !is_tv(), |d| d.pt_8())
+                .when(index == 0 && !is_tv() && !phone::is_phone(), |d| d.pt_8())
                 .child(div().w_full().max_w(rems(44.)).child(text))
                 .into_any_element()
         })
         .size_full();
         if is_tv() {
             return Some(self.tv_text_stage(page, paper.into(), ink, window));
+        }
+        if phone::is_phone() {
+            return Some(self.phone_text_stage(page, paper.into(), ink, window, cx));
         }
         let text = &book.book.0;
         let percent = reader.percent();
@@ -1171,6 +1190,9 @@ impl Desktop {
     pub(super) fn reader_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let reader = self.reader.as_mut()?;
         reader.report();
+        if phone::is_phone() {
+            return self.phone_reader(window, cx);
+        }
         let message = match &reader.state {
             State::Loading(0) => Some(t!("Loading book").to_owned()),
             State::Loading(size) => Some(t!("Loading book, %{size} MB", size = size)),
