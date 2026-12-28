@@ -12,7 +12,7 @@ pub(super) const OPEN_TAB: &str = "skinHeader > headerTabs sectionTabs > emby-ta
 /// Without tabs and buttons.
 const HIGH_TOP: f32 = 150.;
 /// Room for the ring around the cards at the left and upper side.
-const RING: f32 = 16.;
+pub(super) const RING: f32 = 16.;
 const LETTERS: &str = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 /// How many titles stay in memory, and how far the selection can go beyond them before others replace them.
 const KEPT: usize = 600;
@@ -433,7 +433,7 @@ impl Desktop {
         true
     }
 
-    fn tv_select_chip(&mut self, chip: usize) {
+    pub(super) fn tv_select_chip(&mut self, chip: usize) {
         self.tv.place.chip = Some(chip);
         self.tv.chips.scroll_to_item(chip);
     }
@@ -779,6 +779,7 @@ impl Desktop {
             None if self.is_grid() => {}
             None => return content,
             Some(Form::Settings | Form::Downloads | Form::SignIn) => return content,
+            Some(Form::Edit) => return self.tv_take_edit(content),
             Some(form @ (Form::Rows | Form::Title | Form::Search)) => {
                 if form == Form::Title {
                     self.tv_fill_title(&mut content);
@@ -832,6 +833,9 @@ impl Desktop {
 
     /// Whether titles are missing on the screen or close to it.
     pub(crate) fn tv_lacks_titles(&self) -> bool {
+        if matches!(self.page, Page::Images(_)) {
+            return self.tv_next_images().is_some();
+        }
         let (here, at) = (self.tv_here(), self.tv.place.at);
         // `near` has two screens.
         let close = AHEAD.max(self.tv.near.len() / 2);
@@ -840,6 +844,9 @@ impl Desktop {
 
     /// Where the part starts that comes next around the selection.
     pub(crate) fn tv_next_start(&self) -> Option<usize> {
+        if matches!(self.page, Page::Images(_)) {
+            return self.tv_next_images();
+        }
         if !self.is_grid() {
             return None;
         }
@@ -852,6 +859,9 @@ impl Desktop {
     /// Adds a part to the titles that are here.
     pub(crate) fn tv_join(&mut self, part: Content, start: usize) {
         self.tv.near = 0..0;
+        if matches!(self.page, Page::Images(_)) {
+            return self.tv_join_images(part, start);
+        }
         let Some((_, items)) = self.content.rows.first_mut() else {
             return;
         };

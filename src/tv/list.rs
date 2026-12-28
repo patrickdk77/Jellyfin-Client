@@ -60,6 +60,8 @@ pub(super) enum Kind {
     Keep,
     /// What can be done with a device or a task of the server, and all about something that has happened there.
     Server,
+    /// What the pages that change a title ask.
+    Page(edit::Ask),
 }
 
 impl Kind {
@@ -67,8 +69,19 @@ impl Kind {
     fn is_step(self) -> bool {
         matches!(
             self,
-            Self::Edit | Self::Delete | Self::Refresh | Self::Info | Self::AddTo(_) | Self::Name(_)
+            Self::Edit
+                | Self::Delete
+                | Self::Refresh
+                | Self::Info
+                | Self::AddTo(_)
+                | Self::Name(_)
+                | Self::Page(edit::Ask::Delete)
         )
+    }
+
+    /// Whether it asks for something that has to be typed.
+    pub(super) fn has_field(self) -> bool {
+        matches!(self, Self::Name(_) | Self::Page(edit::Ask::Field(_)))
     }
 
     /// Whether it is a text without lines to select.
@@ -324,6 +337,8 @@ impl Desktop {
             Kind::Program | Kind::Live | Kind::Photo(_) | Kind::Remote | Kind::Server => 0,
             // The dialog can open while the user presses OK for something else.
             Kind::Dialog => lines.len().saturating_sub(1),
+            // Below the switch.
+            Kind::Page(edit::Ask::Result) => 1,
             // The other device does not always say how loud it is.
             Kind::Volume => {
                 let now = lines.iter().position(|line| line.is_checked);
@@ -354,6 +369,7 @@ impl Desktop {
                 | Kind::Mark
                 | Kind::Keep
                 | Kind::Server
+                | Kind::Page(_)
         );
         self.tv.moved_at = is_new.then(Instant::now);
         if let Some(list) = &self.tv.list {
@@ -561,6 +577,7 @@ impl Desktop {
             Kind::Program => self.tv_program_lines(),
             Kind::Day => self.tv_day_lines(),
             Kind::Live => self.tv_live_lines(),
+            Kind::Page(ask) => self.tv_ask_lines(ask),
         }
     }
 
@@ -800,6 +817,7 @@ impl Desktop {
                 .unwrap_or_default(),
             Kind::Keep => t!("Keep the next here").into(),
             Kind::Server => self.tv_server_words()[0].clone(),
+            Kind::Page(ask) => self.tv_ask_title(ask),
         };
         let paint = self.tv.paint;
         let is_text = list.kind.is_text();
@@ -815,12 +833,17 @@ impl Desktop {
             texts => texts,
         };
         let end = match list.kind {
-            Kind::Name(_) => 14.,
-            Kind::Delete | Kind::Groups => 28.,
+            kind if kind.has_field() => 14.,
+            Kind::Delete | Kind::Groups | Kind::Page(_) => 28.,
             _ => TEXT_END,
         };
         let note = Some(note).filter(|text| !text.is_empty());
-        let strong = Some(strong).filter(|text| !text.is_empty());
+        let year = match list.kind {
+            Kind::Page(ask) => self.tv_ask_year(ask),
+            _ => None,
+        };
+        let name = strong.len();
+        let strong = Some(strong + &year.unwrap_or_default()).filter(|text| !text.is_empty());
         let room = text_room(self.tv.screen.1, lines.len());
         let strong_lines = strong.as_deref().map_or(0, text_lines).min(room - 1);
         let note_lines = note.as_deref().map_or(0, text_lines).min(room - strong_lines);
@@ -829,12 +852,17 @@ impl Desktop {
         } else {
             (note_lines + strong_lines) as f32 * TEXT_LINE + end
         };
-        let part = |text: String, lines: usize| div().line_clamp(lines).text_ellipsis().child(text);
+        let part = |text: StyledText, lines: usize| div().line_clamp(lines).text_ellipsis().child(text);
         let strong = strong.map(|text| {
-            let name = part(text, strong_lines).text_color(paint.ink);
-            name.font_weight(FontWeight::SEMIBOLD)
+            let bold = HighlightStyle {
+                // One that lets the ground shine through would mix with the color of the text after it.
+                color: Some(paint.paper.blend(paint.ink)),
+                font_weight: Some(FontWeight::SEMIBOLD),
+                ..Default::default()
+            };
+            part(StyledText::new(text).with_highlights([(0..name, bold)]), strong_lines)
         });
-        let note = note.map(|text| part(text, note_lines));
+        let note = note.map(|text| part(StyledText::new(text), note_lines));
         let note = (note_height > 0.).then(|| {
             let block = if end < TEXT_END {
                 // The lines start right below a short text.
@@ -873,7 +901,7 @@ impl Desktop {
             text.text_color(paint.dim(0.72))
         });
         let name = match list.kind {
-            Kind::Name(_) => Some(self.tv_draw_name(list.at, &lines, cx)),
+            kind if kind.has_field() => Some(self.tv_draw_name(list.at, &lines, cx)),
             _ => None,
         };
         let rows = ((self.tv.screen.1 - ABOVE - BELOW - note_height - below_height) / HEIGHT).floor();

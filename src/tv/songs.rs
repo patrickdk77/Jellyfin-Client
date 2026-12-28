@@ -458,15 +458,19 @@ impl Desktop {
 
     /// What the theme draws around the line of a song.
     fn tv_song_frame(&self, is_selected: bool) -> Style {
+        let mut frame = Style::default();
+        frame.refine(self.tv_list_item(div(), is_selected).style());
+        frame
+    }
+
+    /// Gives a line of a list the look of the theme.
+    pub(super) fn tv_list_item(&self, line: Div, is_selected: bool) -> Div {
         const LOOK: &str = "detailPageContent > childrenCollapsible verticalSection detailVerticalSection > childrenItemsContainer itemsContainer padded-right vertical-list > listItem listItem-border";
         let paint = &self.tv.paint;
-        let mut line = self.styles.look(div(), LOOK);
+        let mut line = self.styles.look(line, LOOK);
         on_page(line.text_style(), paint);
         let line = calm(line.rounded(u(16.)).border_0(), paint);
-        let mut line = button(line, paint, is_selected);
-        let mut frame = Style::default();
-        frame.refine(line.style());
-        frame
+        button(line, paint, is_selected)
     }
 
     /// The line before the first song of a disc.

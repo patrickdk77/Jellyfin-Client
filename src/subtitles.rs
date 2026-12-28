@@ -7,7 +7,47 @@ use serde_json::{Value, json};
 
 const FORMATS: &[&str] = &["srt", "vtt", "ass", "ssa", "sub"];
 
+/// What the providers of the server have in a language.
+pub(super) fn find_subtitles(client: &Client, id: &str, language: &str) -> jfc_core::api::Result<Value> {
+    let path = format!("Items/{id}/RemoteSearch/Subtitles/{language}");
+    client.request("GET", &path, &[], None)
+}
+
+/// The languages that the server knows, with their codes.
+pub(super) fn languages(cultures: &Value) -> impl Iterator<Item = (&str, &str)> {
+    let cultures = cultures.as_array().into_iter().flatten();
+    let languages = cultures.filter_map(|culture| {
+        let code = culture["ThreeLetterISOLanguageName"].as_str()?;
+        Some((code, culture["DisplayName"].as_str()?))
+    });
+    languages.filter(|(code, _)| !code.is_empty())
+}
+
 impl Desktop {
+    /// The server loads subtitles of a provider and keeps them.
+    pub(super) fn take_subtitles(&mut self, id: &str, found: &str, cx: &mut Context<Self>) {
+        let path = format!("Items/{id}/RemoteSearch/Subtitles/{found}");
+        self.subtitle_task(id, cx, move |client, _| {
+            client.request("POST", &path, &[], None).map(drop)
+        });
+    }
+
+    /// Deletes a file with subtitles from the server. Its number can be another one by now.
+    pub(super) fn delete_subtitles(&mut self, id: &str, file: String, cx: &mut Context<Self>) {
+        let item_id = id.to_owned();
+        self.subtitle_task(id, cx, move |client, item| {
+            let streams = item["MediaStreams"].as_array();
+            let index = streams
+                .into_iter()
+                .flatten()
+                .find(|stream| stream["Path"] == file.as_str())
+                .and_then(|stream| stream["Index"].as_i64())
+                .ok_or(Error::NotFound)?;
+            let path = format!("Videos/{item_id}/Subtitles/{index}");
+            client.request("DELETE", &path, &[], None).map(drop)
+        });
+    }
+
     fn subtitle_task(
         &mut self,
         id: &str,
@@ -62,18 +102,7 @@ impl Desktop {
                                 return;
                             }
                             app.content.admin_edits.remove("Delete");
-                            let (item_id, file) = (id.clone(), file.clone());
-                            app.subtitle_task(&id, cx, move |client, item| {
-                                let streams = item["MediaStreams"].as_array();
-                                let index = streams
-                                    .into_iter()
-                                    .flatten()
-                                    .find(|stream| stream["Path"] == file.as_str())
-                                    .and_then(|stream| stream["Index"].as_i64())
-                                    .ok_or(Error::NotFound)?;
-                                let path = format!("Videos/{item_id}/Subtitles/{index}");
-                                client.request("DELETE", &path, &[], None).map(drop)
-                            });
+                            app.delete_subtitles(&id, file.clone(), cx);
                         })),
                 );
             }
@@ -88,15 +117,8 @@ impl Desktop {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let mut languages = data["Cultures"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|culture| {
-                let code = culture["ThreeLetterISOLanguageName"].as_str()?;
-                Some((code.to_owned(), culture["DisplayName"].as_str()?.to_owned()))
-            })
-            .filter(|(code, _)| !code.is_empty())
+        let mut languages = languages(&data["Cultures"])
+            .map(|(code, name)| (code.to_owned(), name.to_owned()))
             .collect::<Vec<_>>();
         if !languages.iter().any(|(code, _)| *code == language) {
             languages.insert(0, (language.clone(), language.clone()));
@@ -123,8 +145,8 @@ impl Desktop {
                     ))
                     .child(
                         button("find-subtitles", t!("Search")).on_click(cx.listener(move |app, _, _, cx| {
-                            let path = format!("Items/{find_id}/RemoteSearch/Subtitles/{find_language}");
-                            app.page_task("Found", cx, move |client| client.request("GET", &path, &[], None));
+                            let (id, language) = (find_id.clone(), find_language.clone());
+                            app.page_task("Found", cx, move |client| find_subtitles(client, &id, &language));
                         })),
                     )
                     .child(
@@ -203,10 +225,7 @@ impl Desktop {
                     )
                     .child(Button::new(("download-subtitle", n)).label(t!("Download")).on_click(
                         cx.listener(move |app, _, _, cx| {
-                            let path = format!("Items/{id}/RemoteSearch/Subtitles/{subtitle_id}");
-                            app.subtitle_task(&id, cx, move |client, _| {
-                                client.request("POST", &path, &[], None).map(drop)
-                            });
+                            app.take_subtitles(&id, &subtitle_id, cx);
                         }),
                     )),
                 );

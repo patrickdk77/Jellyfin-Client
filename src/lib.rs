@@ -1328,6 +1328,7 @@ impl Desktop {
         self.scan_progress = None;
         self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.free_pictures(cx);
+        self.tv_free_small(cx);
         if self.client.is_none()
             || self.images.len() > 300
             || self
@@ -1573,6 +1574,7 @@ impl Desktop {
         self.show_next(next);
         self.requests.borrow_mut().done.clear();
         self.tv_load_season(cx);
+        self.tv_search_first(cx);
         if self.selected_source.is_none()
             && let Some(item) = &self.content.item
         {
@@ -1996,7 +1998,8 @@ gpui_kit::assets::icon_assets!(
         Square,
         CirclePlay,
         CalendarClock,
-        Activity
+        Activity,
+        Languages
     ]
 );
 

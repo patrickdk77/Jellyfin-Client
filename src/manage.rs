@@ -40,6 +40,30 @@ pub(super) struct Identify {
     images: bool,
 }
 
+/// Whether the year helps to find a title of this kind.
+pub(super) fn has_year(kind: &str) -> bool {
+    !matches!(kind, "Person" | "BoxSet")
+}
+
+/// What the providers search for. The fields are "Name", "Year" and one "id-" for each provider.
+pub(super) fn identify_query<T: AsRef<str>>(fields: impl IntoIterator<Item = (T, SharedString)>) -> Value {
+    let mut search = json!({"ProviderIds": {}});
+    for (key, value) in fields {
+        let (key, value) = (key.as_ref(), value.trim());
+        if value.is_empty() {
+            continue;
+        }
+        if let Some(id) = key.strip_prefix("id-") {
+            search["ProviderIds"][id] = value.into();
+        } else if key == "Year" {
+            search["Year"] = value.parse::<i32>().ok().into();
+        } else {
+            search["Name"] = value.into();
+        }
+    }
+    search
+}
+
 impl Desktop {
     pub(super) fn run_task<T: Send + 'static>(
         &mut self,
@@ -88,7 +112,10 @@ impl Desktop {
                     app.loading = false;
                 }
                 match result {
-                    Ok(value) if current => app.content.server_data[key] = value,
+                    Ok(value) if current => {
+                        app.content.server_data[key] = value;
+                        app.tv_saved();
+                    }
                     Ok(_) => {}
                     Err(e) => app.notice = e.to_string(),
                 }
@@ -292,6 +319,7 @@ impl Desktop {
                 };
                 self.show_dialog(Dialog::Refresh(refresh), cx);
             }
+            "Identify" if is_tv() => self.go(Page::Identify(items[0].id.clone()), cx),
             "Identify" => {
                 let item = items[0].clone();
                 let id = item.id.clone();
@@ -420,7 +448,7 @@ impl Desktop {
         let item = &identify.item;
         let mut panel = panel.child(div().text_xl().child(t!("Identify %{name}", name = item.name)));
         let mut fields = vec![("Name".to_owned(), t!("Name").to_owned(), item.name.clone())];
-        if !matches!(item.kind.as_str(), "Person" | "BoxSet") {
+        if has_year(&item.kind) {
             let year = item.production_year.map(|y| y.to_string()).unwrap_or_default();
             fields.push(("Year".into(), t!("Year").into(), year));
         }
@@ -467,20 +495,8 @@ impl Desktop {
                 if identify.searching {
                     return;
                 }
-                let mut search = json!({"ProviderIds": {}});
-                for (key, input) in &inputs {
-                    let value = input.read(cx).value().trim().to_owned();
-                    if value.is_empty() {
-                        continue;
-                    }
-                    if let Some(id) = key.strip_prefix("id-") {
-                        search["ProviderIds"][id] = value.into();
-                    } else if key == "Year" {
-                        search["Year"] = value.parse::<i32>().ok().into();
-                    } else {
-                        search["Name"] = value.into();
-                    }
-                }
+                let fields = inputs.iter().map(|(key, input)| (key.as_str(), input.read(cx).value()));
+                let search = identify_query(fields);
                 identify.searching = true;
                 identify.picked = None;
                 let id = identify.item.id.clone();
@@ -588,20 +604,50 @@ impl Desktop {
                         else {
                             return;
                         };
-                        let result = results.swap_remove(n);
-                        let page = app.page.clone();
-                        app.notice = t!("Identifying %{name}", name = item.name);
-                        app.run_task(
-                            cx,
-                            move |client| client.apply_identity(&item.id, &result, images),
-                            move |app, (), cx| {
-                                if app.page == page {
-                                    app.refresh(cx);
-                                }
-                                app.notice = t!("Identified").into();
-                            },
-                        );
+                        app.apply_identity(item.id.clone(), &item.name, results.swap_remove(n), images, cx);
                     })),
             )
+    }
+
+    /// Gives a title what a provider knows about one of the results.
+    pub(super) fn apply_identity(
+        &mut self,
+        id: String,
+        name: &str,
+        result: Value,
+        images: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.page.clone();
+        self.notice = t!("Identifying %{name}", name = name);
+        self.run_task(
+            cx,
+            move |client| client.apply_identity(&id, &result, images),
+            move |app, (), cx| {
+                if app.page == page {
+                    app.refresh(cx);
+                }
+                app.notice = t!("Identified").into();
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::identify_query;
+    use serde_json::json;
+
+    #[test]
+    fn a_search_has_only_the_fields_that_are_not_empty() {
+        let search = |fields: &[(&str, &'static str)]| {
+            identify_query(fields.iter().map(|(key, value)| (key.to_string(), (*value).into())))
+        };
+        let name = search(&[("Name", " Film "), ("Year", ""), ("id-Imdb", "  ")]);
+        assert_eq!(name, json!({"Name": "Film", "ProviderIds": {}}));
+        let number = search(&[("Name", ""), ("Year", "2019"), ("id-Imdb", "tt1")]);
+        assert_eq!(number, json!({"Year": 2019, "ProviderIds": {"Imdb": "tt1"}}));
+        // A year that is no number is left to the server.
+        assert_eq!(search(&[("Year", "soon")])["Year"], json!(null));
     }
 }

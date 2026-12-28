@@ -49,7 +49,7 @@ impl Desktop {
                 (shelf.index, shelf.start + self.tv_card(&shelves, row).0)
             }
             Form::Guide => (0, self.tv.place.at.checked_sub(self.offset)?),
-            Form::Settings | Form::Downloads | Form::SignIn => return None,
+            Form::Settings | Form::Downloads | Form::SignIn | Form::Edit => return None,
         };
         // While titles are selected, every card leads to what can be done with them.
         let is_selecting = !self.selected_items.is_empty();

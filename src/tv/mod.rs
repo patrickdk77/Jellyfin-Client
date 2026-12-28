@@ -11,6 +11,7 @@ mod card;
 mod detail;
 mod dialogs;
 mod download;
+mod edit;
 mod entry;
 mod guide;
 mod home;
@@ -130,6 +131,8 @@ pub(super) enum Form {
     Downloads,
     SignIn,
     Guide,
+    /// The pages that change a title.
+    Edit,
 }
 
 #[derive(Default)]
@@ -204,7 +207,10 @@ pub(super) struct Tv {
     /// times that a list had to ask.
     asked: Option<media::Dialog>,
     asks: usize,
-    /// The field for the name of a new playlist, and the groups of SyncPlay.
+    /// What to say when the server has saved a change, and the place of the entry then.
+    saved: Option<(&'static str, Option<usize>)>,
+    small: edit::Small,
+    /// The field for the name of a new playlist or for a search, and the groups of SyncPlay.
     name: Option<Entity<InputState>>,
     groups: Option<serde_json::Value>,
     downloads: ScrollHandle,
@@ -236,6 +242,7 @@ impl Tv {
     pub(super) fn load(&mut self) {
         self.part = None;
         self.season = None;
+        self.saved = None;
         self.first.set(None);
         self.near = 0..0;
         self.decoded.clear();
@@ -381,6 +388,7 @@ impl Desktop {
             Page::Library(..) | Page::Favorites | Page::Playlists | Page::Extras(..) => Some(Form::Grid),
             Page::LiveTv | Page::Recordings | Page::Timers(_) => Some(Form::Grid),
             Page::Guide(_) => Some(Form::Guide),
+            Page::Identify(_) | Page::Images(_) | Page::Subtitles(_) | Page::Lyrics(_) => Some(Form::Edit),
             Page::Details(_) => self.tv_opened().is_none_or(title::has_form).then_some(Form::Title),
             _ => None,
         }
@@ -413,6 +421,7 @@ impl Desktop {
                 self.tv_start_settings();
             }
             Some(Form::Downloads) => self.tv.place.spot = Spot::Lines,
+            Some(Form::Edit) => self.tv_start_edit(),
             // The page before has left the row somewhere else.
             _ => self.tv.chips.scroll_to_item(self.tv.place.chip.unwrap_or(0)),
         }
@@ -431,9 +440,9 @@ impl Desktop {
         RIGHT + CLOCK + 64. + sign
     }
 
-    /// Where the page starts. The page of a title has no icons at the side.
+    /// Where the page starts. The page of a title and the ones that change it have no icons at the side.
     fn tv_left(&self) -> f32 {
-        if self.tv_form() == Some(Form::Title) {
+        if matches!(self.tv_form(), Some(Form::Title | Form::Edit)) {
             RIGHT
         } else {
             LEFT
@@ -606,6 +615,7 @@ impl Desktop {
             Some(Form::Search) if is_above || rows == 0 => Spot::Field,
             // A group without lines gets the selection back from them.
             Some(Form::Settings | Form::Downloads) => Spot::Lines,
+            Some(Form::Edit) => Spot::Chips,
             _ => Spot::Cards,
         };
     }
@@ -628,6 +638,7 @@ impl Desktop {
             Some(Form::Search | Form::Settings | Form::SignIn) => true,
             Some(Form::Guide) => self.tv_guide_has_rows(),
             Some(Form::Downloads) => self.tv_has_downloads(),
+            Some(Form::Edit) => !self.content.server_data.is_null(),
             _ => self.content.rows.iter().any(|(_, items)| !items.is_empty()),
         }
     }
@@ -684,6 +695,7 @@ impl Desktop {
                     self.tv_come_back();
                 }
             }
+            _ if form == Form::Edit => self.tv_edit_key(key, window, cx),
             Spot::Cards if form == Form::Grid => self.tv_grid_key(key, window, cx),
             Spot::Cards if form == Form::Guide => self.tv_guide_key(key, window, cx),
             Spot::Cards => self.tv_rows_key(key, window, cx),
@@ -746,7 +758,7 @@ impl Desktop {
             self.tv.window = window.viewport_size().height / window.rem_size() * 32.;
             // A field that has the keyboard is white, like everything that is selected. The one for a name is not.
             let is_visible = (paint.accent.l - paint.fill.l).abs() > 0.3;
-            let has_name = matches!(self.tv.list.as_ref().map(|list| list.kind), Some(Kind::Name(_)));
+            let has_name = self.tv.list.as_ref().is_some_and(|list| list.kind.has_field());
             let caret = match is_visible {
                 _ if has_name => paint.ink,
                 true => paint.accent,
@@ -764,6 +776,7 @@ impl Desktop {
             (Form::Downloads, _) => self.tv_downloads(window, cx),
             (Form::Search, _) => self.tv_search(window, cx),
             (Form::Guide, _) => self.tv_guide(window, cx),
+            (Form::Edit, _) => self.tv_edit(window, cx),
             (_, Page::Home) => self.tv_home(window, cx),
             (Form::Title, _) => self.tv_title(window, cx),
             (form, _) => self.tv_library(form, window, cx),
@@ -852,8 +865,8 @@ impl Desktop {
             let place = div().absolute().right(u(RIGHT)).top(u(46.)).flex().items_center();
             place.gap(u(24.)).child(sign).child(clock).into_any_element()
         }));
-        let is_title = self.tv_form() == Some(Form::Title);
-        if self.tv.menu.is_none() && !is_title {
+        let has_icons = !matches!(self.tv_form(), Some(Form::Title | Form::Edit));
+        if self.tv.menu.is_none() && has_icons {
             let (_, height) = self.tv_size(window);
             let shown = self.tv_entries();
             let shown: Vec<_> = shown.iter().map(|entry| (&entry.name, entry.is_here)).collect();
