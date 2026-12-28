@@ -296,6 +296,9 @@ pub struct SafeAreaInsets {
     pub left: f32,
     /// Right inset in device pixels (e.g. display cutout on landscape).
     pub right: f32,
+    /// How much of the lower edge an open keyboard covers, in device pixels.
+    /// It is not a part of `bottom`.
+    pub keyboard: f32,
 }
 
 impl SafeAreaInsets {
@@ -306,6 +309,7 @@ impl SafeAreaInsets {
             bottom: self.bottom / scale_factor,
             left: self.left / scale_factor,
             right: self.right / scale_factor,
+            keyboard: self.keyboard / scale_factor,
         }
     }
 }
@@ -1122,6 +1126,7 @@ impl AndroidWindow {
             bottom: (state.height - content_bottom).max(0) as f32,
             left: content_left as f32,
             right: (state.width - content_right).max(0) as f32,
+            keyboard: 0.0,
         };
         log::info!(
             "safe_area_insets updated: top={:.0} bottom={:.0} left={:.0} right={:.0} (physical px)",
@@ -1139,15 +1144,18 @@ impl AndroidWindow {
     /// a NativeActivity spans the whole window and says nothing about the system
     /// bars, so each edge takes the larger of the two sources. `system_bars` is
     /// `(left, top, right, bottom)` in physical pixels, `None` when unknown.
+    /// `keyboard` is how much of the lower edge the keyboard covers.
     /// Fires the safe-area callback when the result changes.
     pub fn update_safe_area(
         &self,
         content_rect: (i32, i32, i32, i32),
         system_bars: Option<(i32, i32, i32, i32)>,
+        keyboard: i32,
     ) {
         let (insets, logical, changed) = {
             let mut state = self.state.lock();
-            let insets = merge_safe_area(state.width, state.height, content_rect, system_bars);
+            let mut insets = merge_safe_area(state.width, state.height, content_rect, system_bars);
+            insets.keyboard = keyboard as f32;
             let changed = insets != state.safe_area_insets;
             state.safe_area_insets = insets;
             (insets, insets.to_logical(state.scale_factor), changed)
@@ -1361,6 +1369,7 @@ fn merge_safe_area(
         bottom: (height - content_bottom).max(bar_bottom).max(0) as f32,
         left: content_left.max(bar_left).max(0) as f32,
         right: (width - content_right).max(bar_right).max(0) as f32,
+        keyboard: 0.0,
     }
 }
 
@@ -1372,6 +1381,10 @@ fn window_insets(safe_area: SafeAreaInsets) -> gpui::WindowInsets {
             right: gpui::px(safe_area.right),
             bottom: gpui::px(safe_area.bottom),
             left: gpui::px(safe_area.left),
+        },
+        ime: gpui::Edges {
+            bottom: gpui::px(safe_area.keyboard),
+            ..Default::default()
         },
         ..Default::default()
     }
@@ -2357,14 +2370,16 @@ mod tests {
         let seen_clone = seen.clone();
         w.on_safe_area_change(move |insets| seen_clone.lock().push(insets));
 
-        w.update_safe_area((0, 0, 1080, 2400), Some((0, 136, 0, 64)));
-        w.update_safe_area((0, 0, 1080, 2400), Some((0, 136, 0, 64)));
-        w.update_safe_area((0, 0, 1080, 2400), Some((0, 0, 0, 0)));
+        w.update_safe_area((0, 0, 1080, 2400), Some((0, 136, 0, 64)), 0);
+        w.update_safe_area((0, 0, 1080, 2400), Some((0, 136, 0, 64)), 0);
+        w.update_safe_area((0, 0, 1080, 2400), Some((0, 0, 0, 0)), 0);
+        w.update_safe_area((0, 0, 1080, 2400), Some((0, 0, 0, 0)), 900);
 
         let seen = seen.lock();
-        assert_eq!(seen.len(), 2);
+        assert_eq!(seen.len(), 3);
         assert_eq!((seen[0].top, seen[0].bottom), (68.0, 32.0));
         assert_eq!((seen[1].top, seen[1].bottom), (0.0, 0.0));
+        assert_eq!((seen[2].bottom, seen[2].keyboard), (0.0, 450.0));
     }
 
     #[test]

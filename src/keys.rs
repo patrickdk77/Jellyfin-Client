@@ -458,7 +458,7 @@ impl Desktop {
                 _ => return forward(window, cx),
             }
         }
-        if key == "escape" && (self.close_dialog() || self.stop_sign_in(cx)) {
+        if key == "escape" && (self.close_dialog() || self.stop_sign_in(cx) || self.phone_back(cx)) {
             cx.stop_propagation();
             return cx.notify();
         }
@@ -469,6 +469,10 @@ impl Desktop {
             && let Some(video) = &mut self.video
             && !video.is_new_press(pressed, LET_GO)
         {
+            cx.stop_propagation();
+            return;
+        }
+        if is_key && self.phone_holds(key, pressed, window, cx) {
             cx.stop_propagation();
             return;
         }

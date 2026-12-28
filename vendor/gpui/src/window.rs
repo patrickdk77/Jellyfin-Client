@@ -6951,6 +6951,11 @@ impl Window {
         self.touch_prediction_enabled = enabled;
     }
 
+    /// Ends the scroll that goes on after a finger has left the screen. The next touch would only catch it and not tap.
+    pub fn stop_touch_momentum(&mut self) {
+        self.touch_gestures.stop_momentum();
+    }
+
     /// Runs the portable gesture recognizer over a raw touch event and
     /// dispatches whatever it resolves (scroll steps, synthesized taps)
     /// through the ordinary mouse-event path.

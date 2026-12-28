@@ -250,7 +250,7 @@ The app asks Linux and macOS once, when it starts. The tables of the administrat
 ## Phones and tablets
 
 - While a video or a song plays, the app has the sound, and `src/sound.rs` decides what happens when Android gives it to another app. A call pauses the video, and it goes on after the call when the user sees it again. A title that starts during the call waits too. The video stays paused if something else has paused it meanwhile, such as the sleep timer, and in a SyncPlay group until the user presses Play. Another player pauses it for good. What the user has paused stays paused. A message only makes the sound quieter for a moment, and Android does that by itself. A theme song asks for the sound too, but only for a short time, so the music of another app goes on after it.
-- A long press on a card opens its menu, a right click with a mouse does the same. `card_menu` makes it for both and for the button with the three dots, which only appears under a mouse.
+- A long press on a card opens its menu, a right click with a mouse does the same, and so does Enter or the button of a gamepad when it is held. On a phone the menu is a sheet, see below. On a desktop `card_menu` makes it, also for the button with the three dots, which only appears under a mouse.
 - The server can send another order of a row while a menu is open. The menu knows its title by the id and `place_of` finds it again. If the title is gone, the menu does nothing. `close_menu` closes the menu when the window gets another width or a row gets another length, because gpui-component draws a menu only over the card that it was opened on.
 - A video and the theme of a title pause when the user leaves the app or the screen goes off, also when they were still loading. A video in a SyncPlay group stays paused until the user presses Play. On a phone the app counts as visible from onStart to onStop, so a video goes on under the notifications and beside another app. On a TV a lost focus pauses the video too. Music goes on, but since Android 15 the app has no network in the background, so it ends after the songs that are loaded.
 - The activity stays when the user turns the phone, and the page gets another width. `keep_place` keeps the card at its top, also on a page that the user comes back to. `close_menu` closes an open menu, and `videoSize` tells mpv the new size of the layer.
@@ -260,13 +260,32 @@ The app asks Linux and macOS once, when it starts. The tables of the administrat
 - Downloads can be on an SD card or a USB drive, in the folder that `getExternalFilesDirs` gives the app. Android deletes it with the app. While they move, the setting offers no other place.
 - Android downloads the files of the user itself, into its public folder Downloads. The token is in a header and never in the address. If the server redirects to another host, Android gets the address of that host and no header, because it would send the header along to every host. The app asks the server once for each file, so it stops at the first title when the server is out of reach. Before Android 10 this needs a permission that the app does not ask for, so the buttons are not there.
 - A link opens in the browser of the device. `has_browser` is false on most TVs, and then the app shows no links to the web and offers no sign-in with a browser. `ask_system` asks Android again each time the app becomes visible.
-- Android must not make a second activity in the same process, because the app cannot start twice. `configChanges` in the manifest names everything that would do it.
+- Android must not make a second activity in the same process, because the app cannot start twice. `configChanges` in the manifest names everything that would do it. `assetsPaths` is the change between gestures and three buttons, and the one of the system colors.
 - Nobody can put files into the folders of the app. The buttons that open a folder are only on the desktop.
 - Android has no "Passthrough" and no "Exclusive mode" in the settings. The FFmpeg in the app has no muxer for S/PDIF, so with passthrough a film would stop at its first picture. mpv's drivers for Android open the sound device in shared mode, whatever the option says.
 
-### Player of a phone
+### Pages of a phone
 
-`src/phone` draws the player of phones and tablets. Songs and all other pages still have the form of the desktop.
+`src/phone` draws the pages and the player of phones and tablets. Loading, `Page`, `Content` and the actions are the same as on the desktop.
+
+- `src/phone/frame.rs` has the frame. The five places stand at the bottom, and at the left side from a width of 600 dp on. Live TV is only there if the server has it.
+- `Frame::left` keeps the page and the history of every place. `take_view` names the pages that also keep how far they are scrolled. The guide, the schedule, the administration and the pages of plugins are not among them and start at the top again. A tap on another place shows it as the user has left it. `Desktop::go` with the first page of a place, for a key or a command of another device, opens that first page. Back on the first page of a place goes to Home, and on Home the app goes to the background.
+- A tap on the open place goes to the top of its first page. If that page is empty or had an error, the app asks the server again.
+- The places are not there until the first answer of the server says whether it has Live TV. A place that comes later would move the others under a finger.
+- `phone_page` names the pages that have a form for a phone. A form returns a `PhonePage` with its line at the top. It scrolls with `Desktop::scroll`, leaves `Screen::room` free above and `Screen::end` below. The other pages show the form of the desktop in the frame, with a line that has their name. Next to the places at the left side they end above the line of the system.
+- The line at the top moves away with the page and comes back with the first move up. It never rests half way.
+- `Screen::page` is where a page is. A page that needs its width asks `page_width`, because the window is wider.
+- `src/phone/card.rs` has the cards and the rows. A row has only the cards on the screen and three more on both sides, and rows more than 0.6 screens away have none. Home knows the height of every row from `Shelf::height`, so it knows which rows these are before it draws them.
+- Every menu, list and question is a sheet, `phone_panel` in `src/phone/sheet.rs`. The player and the pages have the same one, and `Drawer` follows the finger that pulls it down. `src/phone/dialog.rs` puts the dialogs of `media_dialog` and of plugins into it. Those without a form for a phone keep their usual one inside. A sheet with a field for text is in `phone_has_field` and leaves its fingers to gpui, because the field needs the long press. After a throw gpui goes on with the scroll, and the next tap would only end it, so a sheet calls `stop_touch_momentum`.
+- The bars above the places are in `src/phone/bars.rs`: the message, the SyncPlay group, the other device and the song. `Desktop::tell` is for a message that is no error, which goes away after 5 seconds. An error stays until a tap. An open sheet and the page of the remote control cover that place, so they have the message then. An open keyboard has it above itself, but not on a phone on its side, where only the field has room.
+- A song stops when a finger pulls its bar down. For a keyboard and a screen reader the page of the song has "Stop" too, behind the three dots, or in the queue when there are no dots.
+- A finger needs 48 x 48 dp. The lower 4 dp of a picture that plays belong to the words below it, because the words alone are not high enough.
+- The status bar and the line of the system are visible over the pages. The player, a photo, a book, the page of a song and the screensaver hide them, and a phone on its side hides the status bar. `phone_system_bars` decides that. Android tells a NativeActivity nothing when a bar or the keyboard comes or goes, so `MainActivity` listens and calls `insets_changed`.
+- The keyboard is not a part of `safe_area`. It is in `WindowInsets::ime`. A page ends above it, a sheet stands on it, and the places are not there while it is open.
+- Themes reach these pages through `Styles::look`, as on a TV. The root element has the class `layout-mobile`.
+- `NOT_ON_PHONES` in `src/settings.rs` has the settings that do nothing on a phone. The profile keeps their values.
+
+### Player of a phone
 
 - `Screen` in `src/phone/player.rs` has the place and the size of everything, in dp. A tablet has other sizes, and a screen on its side has other places. The edges that the camera and the system need come from `Window::insets`.
 - The menus, their values and what a button does are the ones of `src/player.rs`. A test fails when a button or a menu of the desktop has no place on a phone.
@@ -275,7 +294,7 @@ The app asks Linux and macOS once, when it starts. The tables of the administrat
 - On an upright phone mpv draws only the picture, `Video::stage`. The app puts it into the window and moves it up when a list opens. A video layer behind the window moves the same way.
 - mpv draws below everything else. So the app draws the words of an upright video itself, and the words above the controls. Styled text and picture subtitles stay with mpv. The size that mpv gives the words belongs to the height of the screen, so on its side it gets a factor for text, and none for pictures. The factor of a plugin comes on top of that.
 - The button that turns the screen is there only while the rotation of the phone is locked. The app asks for that once a second, because the user can change it over the video. Many tablets do not turn for an app and only give it a smaller window. `MainActivity.turn` sees that after a second and takes the turn back, and the button goes away. It is there again on a screen with another width, because a foldable phone has two.
-- The status bar and the line of the system are hidden on every page. The player leaves room for the camera and the round corners.
+- The player leaves room for the camera and the round corners.
 
 ## Player
 

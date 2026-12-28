@@ -1,6 +1,7 @@
-//! The lists of the player. They come from the lower edge, or stand at the right side when the screen lies on its side.
+//! The sheets: lists that come from the lower edge, or stand at the right side when the screen lies on its side. The
+//! player and the pages have the same ones.
 
-use super::Screen;
+use super::{Screen, touch::Finger};
 use crate::{
     Desktop,
     player::{Choice, Entry, Hidden, MORE, Stepper, Video, audio_lines, menu_face},
@@ -8,6 +9,7 @@ use crate::{
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_core::{mpv::State, queue::Repeat, session::NowPlaying};
 use jfc_text::t;
+use std::{cell::Cell, rc::Rc};
 
 /// The list with the second subtitles. It has no button of its own.
 pub(super) const SECOND: &str = "Second";
@@ -21,9 +23,58 @@ const ENTRY: f32 = 64.;
 const HANDLE: f32 = 18.;
 const HEADING: f32 = 44.;
 /// A sheet that a finger has moved so far down closes.
-pub(super) const CLOSES: f32 = 64.;
+const CLOSES: f32 = 64.;
 const GROUND: u32 = 0x1e1f22;
 const LOOK: &str = "dialogContainer > focuscontainer dialog actionSheet";
+
+/// Where an open sheet is, and how far a finger has pulled it down.
+#[derive(Default)]
+pub(super) struct Drawer {
+    /// Without what the finger has pulled.
+    pub(super) area: Rc<Cell<Bounds<Pixels>>>,
+    pub(super) pulled: Pixels,
+    /// Whether the finger that scrolls the list has begun at its start.
+    is_at_start: bool,
+    /// The finger on a part that does not scroll. In the player it is one of its own.
+    pub(super) finger: Option<Finger>,
+}
+
+impl Drawer {
+    /// Follows a finger that scrolls the list. At its start the sheet goes down with the finger. Says whether the list
+    /// has to stay where it is, and whether the sheet closes.
+    pub(super) fn scroll(&mut self, event: &ScrollEvent, list: &ScrollHandle, screen: &Screen) -> [bool; 2] {
+        let ScrollDelta::Pixels(delta) = event.delta else {
+            return [false; 2];
+        };
+        if event.touch_phase == TouchPhase::Started {
+            self.is_at_start = list.offset().y >= px(0.);
+        }
+        let is_over = matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
+        // What comes after the finger is gone only scrolls.
+        let is_at_start = if is_over {
+            std::mem::take(&mut self.is_at_start)
+        } else {
+            self.is_at_start
+        };
+        if !is_at_start || (self.pulled <= px(0.) && delta.y <= px(0.)) {
+            return [false; 2];
+        }
+        self.pulled = (self.pulled + delta.y).max(px(0.));
+        [true, is_over && self.let_go(screen)]
+    }
+
+    /// Another sheet begins where this one was.
+    pub(super) fn reset(&mut self) {
+        self.pulled = px(0.);
+        self.is_at_start = false;
+        self.finger = None;
+    }
+
+    /// The finger is gone. Says whether it has pulled far enough to close the sheet.
+    pub(super) fn let_go(&mut self, screen: &Screen) -> bool {
+        std::mem::take(&mut self.pulled) > screen.dp(CLOSES)
+    }
+}
 
 /// What stands at the right end of a line.
 enum End {
@@ -54,8 +105,8 @@ fn heading(kind: &str) -> Option<&'static str> {
     }
 }
 
-/// The entries of the queue that have to be there, when `offset` of the list is above its frame.
-fn shown(offset: Pixels, height: Pixels, line: Pixels, count: usize) -> std::ops::Range<usize> {
+/// The entries of a long list that have to be there, when `offset` of the list is above its frame.
+pub(super) fn shown(offset: Pixels, height: Pixels, line: Pixels, count: usize) -> std::ops::Range<usize> {
     let first = (offset / line).floor().max(0.) as usize;
     let last = ((offset + height) / line).ceil().max(0.) as usize;
     // Some more, so that a gamepad can go on.
@@ -260,11 +311,9 @@ impl Desktop {
         screen: &Screen,
         cx: &mut Context<Self>,
     ) -> Div {
-        let side = |side: f32| screen.dp(side);
-        let handle = div().w(side(36.)).h(side(4.)).rounded_full().bg(white().opacity(0.3));
-        let handle = div().h(side(HANDLE)).pt(side(8.)).flex().justify_center().child(handle);
-        let top = div().flex_none().child(handle);
-        let Some(name) = heading(kind) else { return top };
+        let Some(name) = heading(kind) else {
+            return div().flex_none().child(phone_handle(screen));
+        };
         let back = parent(kind).map(|parent| {
             let back = self.phone_button(screen, "sheet-back", Icon::new(IconName::ArrowLeft), 24.);
             back.on_click(cx.listener(move |app, _, window, cx| app.phone_open(parent, window, cx)))
@@ -280,23 +329,7 @@ impl Desktop {
             let button = button.when(is_on, |d| d.text_color(self.phone_bright()));
             button.on_click(cx.listener(move |app, _, _, cx| app.phone_choose(&choice, cx)))
         }));
-        let line = div().h(side(HEADING)).flex().items_center();
-        top.child(
-            line.pl(side(if back.is_some() { 4. } else { 16. }))
-                .pr(side(if buttons.is_empty() { 16. } else { 4. }))
-                .children(back)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(side(16.))
-                        .line_height(side(22.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name),
-                )
-                .children(buttons),
-        )
+        phone_head(screen, name.into(), back, buttons)
     }
 
     /// Shuffle and repeat, which are buttons above the queue.
@@ -507,25 +540,49 @@ impl Desktop {
         screen: &Screen,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let heading = self.phone_heading(video, kind, now, state, screen, cx);
+        let lines = self.phone_sheet_lines(video, kind, now, state, screen, cx);
+        let drawer = &video.phone.drawer;
+        self.phone_panel(
+            screen,
+            drawer,
+            video.phone_list(),
+            video.phone_most(screen),
+            heading,
+            lines,
+        )
+        .into_any_element()
+    }
+
+    /// The frame of a sheet. `heading` stays where it is and `lines` scroll. The sheet is not higher than `most`.
+    pub(super) fn phone_panel(
+        &self,
+        screen: &Screen,
+        drawer: &Drawer,
+        scroll: &ScrollHandle,
+        most: Pixels,
+        heading: impl IntoElement,
+        lines: Vec<AnyElement>,
+    ) -> Div {
         let side = |side: f32| screen.dp(side);
         let is_wide = !screen.is_upright() || screen.is_tablet();
         let below = match (is_wide, screen.is_tablet()) {
+            // The keyboard covers the line of the system.
+            _ if screen.keyboard > px(0.) => side(12.),
             (false, _) => screen.bottom(),
             (true, false) => side(8.).max(screen.safe.bottom),
             (true, true) => side(12.).max(screen.safe.bottom),
         };
-        let heading = self.phone_heading(video, kind, now, state, screen, cx);
-        let lines = self.phone_sheet_lines(video, kind, now, state, screen, cx);
         let list = div()
             .id("phone-list")
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(video.phone_list())
+            .track_scroll(scroll)
             .flex()
             .flex_col()
             .children(lines);
-        let place = video.phone.sheet.clone();
-        let pulled = video.phone.pulled;
+        let place = drawer.area.clone();
+        let pulled = drawer.pulled;
         let measure = canvas(
             move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| place.set(bounds - point(px(0.), pulled)),
             |_, _, _, _| (),
@@ -535,7 +592,7 @@ impl Desktop {
         panel = panel.rounded_none().rounded_tl(corners).rounded_tr(corners);
         panel
             .absolute()
-            .bottom(-pulled)
+            .bottom(screen.keyboard - pulled)
             .map(|d| match is_wide {
                 true => {
                     let edge = screen.pick(12., 24.).max(screen.safe.right);
@@ -543,15 +600,48 @@ impl Desktop {
                 }
                 false => d.left_0().right_0(),
             })
-            .max_h(video.phone_most(screen))
+            .max_h(most)
             .pb(below)
             .flex()
             .flex_col()
             .child(measure.absolute().inset_0())
             .child(heading)
             .child(list)
-            .into_any_element()
     }
+}
+
+/// The upper end of a sheet, which a finger pulls down.
+pub(super) fn phone_handle(screen: &Screen) -> Div {
+    let side = |side: f32| screen.dp(side);
+    let handle = div().w(side(36.)).h(side(4.)).rounded_full().bg(white().opacity(0.3));
+    div().h(side(HANDLE)).pt(side(8.)).flex().justify_center().child(handle)
+}
+
+/// The handle and the line with the name of the sheet.
+pub(super) fn phone_head(
+    screen: &Screen,
+    name: SharedString,
+    back: Option<Stateful<Div>>,
+    buttons: Vec<Stateful<Div>>,
+) -> Div {
+    let side = |side: f32| screen.dp(side);
+    let line = div().h(side(HEADING)).flex().items_center();
+    div().flex_none().child(phone_handle(screen)).child(
+        line.pl(side(if back.is_some() { 4. } else { 16. }))
+            .pr(side(if buttons.is_empty() { 16. } else { 4. }))
+            .children(back)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(side(16.))
+                    .line_height(side(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name),
+            )
+            .children(buttons),
+    )
 }
 
 #[cfg(test)]

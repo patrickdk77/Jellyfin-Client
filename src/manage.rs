@@ -432,7 +432,7 @@ impl Desktop {
                 })
             },
             |app, (), _| {
-                app.notice = t!("Refresh queued").into();
+                app.tell(t!("Refresh queued"));
                 app.selected_items.clear();
             },
         );

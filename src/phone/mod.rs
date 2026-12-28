@@ -1,14 +1,25 @@
 //! What a phone and a tablet draw in their own way, and what a finger does there. `docs/architecture.md` has the rules.
 
+mod account;
+mod bars;
+mod card;
 #[cfg(not(target_os = "android"))]
 mod device;
+mod dialog;
+mod frame;
+mod home;
+mod libraries;
+mod menu;
+mod parts;
 mod player;
+mod remote;
 mod sheet;
 mod touch;
 
 #[cfg(target_os = "android")]
 use crate::android as device;
 
+pub(super) use frame::{Frame, PhonePage};
 pub(super) use player::Controls;
 
 use super::*;
@@ -20,6 +31,10 @@ pub(super) fn is_phone() -> bool {
 
 /// The narrower side of a screen that has the sizes of a tablet, in dp.
 const TABLET: f32 = 600.;
+/// From this width on the places stand at the left side and not at the bottom, in dp.
+const RAIL: f32 = 600.;
+/// With less height above the keyboard there is only room for one line, in dp.
+const LOW: f32 = 220.;
 /// The five buttons on the picture need this width. In a narrower window everything gets smaller.
 const LEAST: f32 = 288.;
 
@@ -29,6 +44,10 @@ pub(super) struct Screen {
     size: Size<Pixels>,
     /// What the camera, the round corners and the bars of the system need.
     safe: Edges<Pixels>,
+    /// How much of the lower edge an open keyboard covers.
+    keyboard: Pixels,
+    /// How high the bars are that stand above the places, like the one of a song.
+    over: Pixels,
     /// How many pixels a dp has.
     unit: f32,
     rem: Pixels,
@@ -36,13 +55,23 @@ pub(super) struct Screen {
 
 impl Screen {
     pub(super) fn of(window: &Window) -> Self {
-        let size = window.viewport_size();
-        Self::new(size, window.insets().safe_area, window.rem_size())
+        let (size, insets) = (window.viewport_size(), window.insets());
+        Self {
+            keyboard: insets.ime.bottom,
+            ..Self::new(size, insets.safe_area, window.rem_size())
+        }
     }
 
     fn new(size: Size<Pixels>, safe: Edges<Pixels>, rem: Pixels) -> Self {
         let unit = (rem / px(16.)).min(size.width / px(LEAST)).max(0.1);
-        Self { size, safe, unit, rem }
+        Self {
+            size,
+            safe,
+            keyboard: px(0.),
+            over: px(0.),
+            unit,
+            rem,
+        }
     }
 
     fn dp(&self, size: f32) -> Pixels {
@@ -62,8 +91,27 @@ impl Screen {
         self.dp(if self.is_tablet() { tablet } else { phone })
     }
 
+    /// Whether the places stand at the left side, on a phone on its side and on a tablet.
+    pub(super) fn has_rail(&self) -> bool {
+        self.size.width >= self.dp(RAIL)
+    }
+
+    /// Whether the keyboard leaves almost nothing of the page, as on a phone on its side.
+    fn is_low(&self) -> bool {
+        self.size.height - self.safe.top - self.keyboard < self.dp(LOW)
+    }
+
     /// The camera can be at the left or at the right. Both sides are the same, so that the middle is in the middle.
     fn side(&self) -> Pixels {
         self.safe.left.max(self.safe.right)
+    }
+}
+
+/// How wide the page is. On a phone it stands next to the rail and keeps away from the edges that the system needs.
+pub(super) fn page_width(window: &Window) -> Pixels {
+    if is_phone() {
+        Screen::of(window).page().size.width
+    } else {
+        window.viewport_size().width
     }
 }

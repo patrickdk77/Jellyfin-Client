@@ -2,7 +2,7 @@
 
 use super::{
     Screen, device, is_phone,
-    sheet::CLOSES,
+    sheet::Drawer,
     touch::{Finger, Half, Jump, Taps},
 };
 #[cfg(any(test, target_os = "android"))]
@@ -19,11 +19,7 @@ use gpui_kit::{
 };
 use jfc_core::{api::Item, mpv::State, session::NowPlaying};
 use jfc_text::{percent, plural, t};
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 /// How long the controls stay after the last touch.
 const VISIBLE: Duration = Duration::from_secs(3);
@@ -106,13 +102,10 @@ pub(crate) struct Controls {
     turned: Option<bool>,
     is_locked: bool,
     asked: Option<Instant>,
-    /// Where the open list is, without what a finger has pulled.
-    pub(super) sheet: Rc<Cell<Bounds<Pixels>>>,
-    pub(super) pulled: Pixels,
+    /// The list that is open.
+    pub(super) drawer: Drawer,
     /// How far the statistics are scrolled.
     stats: ScrollHandle,
-    /// Whether the finger that scrolls a list has begun at its start.
-    is_at_start: bool,
     signs: Signs,
 }
 
@@ -132,7 +125,7 @@ impl Controls {
         self.finger = None;
         self.level = None;
         self.taps = Taps::default();
-        self.pulled = px(0.);
+        self.drawer.pulled = px(0.);
     }
 
     /// The finger does nothing more, but it is still down.
@@ -142,7 +135,7 @@ impl Controls {
             finger.stray();
             self.level = None;
             self.taps.cancel();
-            self.pulled = px(0.);
+            self.drawer.pulled = px(0.);
         }
     }
 
@@ -325,7 +318,7 @@ impl Video {
         let [width, height] = self.shape().map(|side| DevicePixels(side as i32));
         let mut picture = ObjectFit::Contain.get_bounds(window, size(width, height));
         if screen.is_upright() {
-            let sheet = self.phone_sheet().map(|_| self.phone.sheet.get().top());
+            let sheet = self.phone_sheet().map(|_| self.phone.drawer.area.get().top());
             let sheet = sheet.filter(|top| *top > px(0.));
             let middle = screen.middle(picture.size.height, sheet);
             picture.origin.y = middle - picture.size.height / 2.;
@@ -369,7 +362,9 @@ impl Video {
     #[cfg(target_os = "android")]
     pub(crate) fn phone_covers_right(&self, screen: &Screen) -> Pixels {
         let sheet = self.phone_sheet().filter(|_| !screen.is_upright());
-        let sheet = sheet.map(|_| self.phone.sheet.get()).filter(|sheet| !sheet.is_empty());
+        let sheet = sheet
+            .map(|_| self.phone.drawer.area.get())
+            .filter(|sheet| !sheet.is_empty());
         sheet.map_or(px(0.), |sheet| screen.size.width - sheet.left())
     }
 
@@ -393,7 +388,7 @@ impl Video {
             has_notice: self.notice.is_some(),
             is_asking: self.asking,
             jumps: self.phone.taps.jump(Instant::now()).map(|jump| jump.count),
-            sheet: self.phone.sheet.get(),
+            sheet: self.phone.drawer.area.get(),
         }
     }
 
@@ -459,7 +454,7 @@ impl Video {
     /// What is below a finger.
     fn phone_spot(&self, at: Point<Pixels>, has_button: bool, screen: &Screen) -> Spot {
         let list = self.phone_sheet().map(|kind| {
-            let sheet = self.phone.sheet.get();
+            let sheet = self.phone.drawer.area.get();
             let head = sheet.top() + Self::phone_sheet_top(kind, screen);
             match sheet.contains(&at) {
                 true if at.y > head && self.phone_list().max_offset().y > px(0.) => Spot::Lines,
@@ -474,11 +469,12 @@ impl Video {
 }
 
 impl Desktop {
-    /// Runs all the time while something plays.
-    pub(crate) fn phone_tick(&mut self, cx: &mut Context<Self>) {
+    /// Runs all the time.
+    pub(crate) fn phone_tick(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !is_phone() {
             return;
         }
+        self.phone_page_tick(window, cx);
         let Some(video) = &mut self.video else { return };
         if !video.is_on_phone() {
             video.phone_forget();
@@ -533,7 +529,7 @@ impl Desktop {
     /// Whether the button belongs to the list that is open.
     pub(crate) fn phone_has_in_list(&self, target: &ClickTarget) -> bool {
         let video = self.video.as_ref().filter(|video| video.is_on_phone());
-        video.is_some_and(|video| video.phone.sheet.get().contains(&target.bounds.center()))
+        video.is_some_and(|video| video.phone.drawer.area.get().contains(&target.bounds.center()))
     }
 
     /// Presses a button of the player.
@@ -544,7 +540,7 @@ impl Desktop {
             video.menu = None;
         }
         video.key(key, window);
-        video.phone.pulled = px(0.);
+        video.phone.drawer.pulled = px(0.);
         if key == "i" {
             video.phone.stats = ScrollHandle::new();
         }
@@ -557,7 +553,7 @@ impl Desktop {
         video.touch();
         video.stats = false;
         video.menu = Some(kind);
-        video.phone.pulled = px(0.);
+        video.phone.drawer.pulled = px(0.);
         video.phone_show_choice(&Screen::of(window));
         cx.notify();
     }
@@ -567,7 +563,7 @@ impl Desktop {
         video.touch();
         video.menu = None;
         video.stats = false;
-        video.phone.pulled = px(0.);
+        video.phone.drawer.pulled = px(0.);
         cx.notify();
     }
 
@@ -629,7 +625,7 @@ impl Desktop {
                         video.phone_slide(half, up / height);
                     }
                 }
-                Spot::Sheet => video.phone.pulled = (video.phone.pulled - up).max(px(0.)),
+                Spot::Sheet => video.phone.drawer.pulled = (video.phone.drawer.pulled - up).max(px(0.)),
                 _ => {}
             }
             video.phone.finger = Some((spot, finger));
@@ -649,7 +645,7 @@ impl Desktop {
                 }
             }
             Spot::Sheet => {
-                let closes = std::mem::take(&mut video.phone.pulled) > screen.dp(CLOSES);
+                let closes = video.phone.drawer.let_go(&screen);
                 if is_done && finger.is_tap() {
                     self.phone_click(at, window, cx);
                 } else if is_done && closes {
@@ -714,31 +710,16 @@ impl Desktop {
     fn phone_scroll(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) -> bool {
         let screen = Screen::of(window);
         let Some(video) = &mut self.video else { return false };
-        let ScrollDelta::Pixels(delta) = event.delta else {
-            return false;
-        };
         video.touch();
-        let is_first = video.phone_list().offset().y >= px(0.);
-        let phone = &mut video.phone;
-        if event.touch_phase == TouchPhase::Started {
-            phone.is_at_start = is_first;
+        let list = video.phone_list().clone();
+        let [is_taken, closes] = video.phone.drawer.scroll(event, &list, &screen);
+        if is_taken {
+            cx.notify();
         }
-        let is_over = matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
-        // What comes after the finger is gone only scrolls.
-        let is_at_start = if is_over {
-            std::mem::take(&mut phone.is_at_start)
-        } else {
-            phone.is_at_start
-        };
-        if !is_at_start || (phone.pulled <= px(0.) && delta.y <= px(0.)) {
-            return false;
-        }
-        phone.pulled = (phone.pulled + delta.y).max(px(0.));
-        cx.notify();
-        if is_over && std::mem::take(&mut phone.pulled) > screen.dp(CLOSES) {
+        if closes {
             self.phone_close(cx);
         }
-        true
+        is_taken
     }
 
     /// Takes every touch on the player, except the ones on a list that scrolls.
@@ -774,11 +755,15 @@ impl Desktop {
                     let is_taken = other.update(cx, |app, cx| {
                         let video = app.video.as_ref();
                         let sheet = video.filter(|video| video.phone_sheet().is_some());
-                        let is_on_list = sheet.is_some_and(|video| video.phone.sheet.get().contains(&event.position));
+                        let is_on_list =
+                            sheet.is_some_and(|video| video.phone.drawer.area.get().contains(&event.position));
                         is_on_list && app.phone_scroll(event, window, cx)
                     });
                     if is_taken.unwrap_or(false) {
                         cx.stop_propagation();
+                        if event.touch_phase == TouchPhase::Ended {
+                            window.stop_touch_momentum();
+                        }
                     }
                 });
             },
@@ -789,8 +774,9 @@ impl Desktop {
 
     /// The color of the theme for what is chosen.
     pub(super) fn phone_accent(&self) -> Hsla {
-        let accent = self.styles.custom_color("accent");
-        accent.unwrap_or(rgb(ACCENT)).into()
+        let accent = self.styles.custom_color("accent").map(Hsla::from);
+        let accent = accent.or_else(|| crate::tv::accent(&self.styles));
+        accent.unwrap_or(rgb(ACCENT).into())
     }
 
     /// The same for words on something dark.
@@ -908,7 +894,7 @@ impl Desktop {
         }
         // The statistics stay open while the video goes on.
         if video.menu.is_none() && !is_seeking && !video.asking {
-            let list = sheet.map(|_| phone.sheet.get()).filter(|list| !list.is_empty());
+            let list = sheet.map(|_| phone.drawer.area.get()).filter(|list| !list.is_empty());
             let beside = list.map_or([None; 2], |list| screen.beside(list, picture));
             parts.extend(self.phone_offers(video, &state, is_open, beside, screen, cx));
         }
@@ -1725,7 +1711,7 @@ mod tests {
         let mut controls = Controls::default();
         controls.finger = Some((spot, Finger::new(point(px(100.), px(300.)), false)));
         controls.level = Some(level);
-        controls.pulled = px(80.);
+        controls.drawer.pulled = px(80.);
         controls.taps.begin(Half::Left, Instant::now());
         controls.taps.end(Half::Left, Instant::now());
         controls.taps.begin(Half::Left, Instant::now());
@@ -1738,7 +1724,7 @@ mod tests {
         assert!(controls.taps.is_second());
         controls.forget();
         assert!(controls.finger.is_none() && controls.level.is_none() && !controls.taps.is_second());
-        assert_eq!(controls.pulled, px(0.));
+        assert_eq!(controls.drawer.pulled, px(0.));
         // Even the first tap is gone, so nothing opens later.
         assert!(!controls.taps.is_alone(Instant::now() + super::VISIBLE));
     }
@@ -1748,15 +1734,15 @@ mod tests {
         for spot in [Spot::Picture, Spot::Bar(7), Spot::Sheet, Spot::Beside, Spot::Question] {
             let mut controls = held(spot);
             controls.stray();
-            assert!(controls.level.is_none() && !controls.taps.is_second() && controls.pulled == px(0.));
+            assert!(controls.level.is_none() && !controls.taps.is_second() && controls.drawer.pulled == px(0.));
             let (spot, finger) = controls.finger.as_ref().unwrap();
             assert!(*spot == Spot::Picture && !finger.is_tap() && !finger.is_slide());
         }
         // A list that scrolls has its fingers for itself.
         let mut controls = Controls::default();
-        controls.pulled = px(20.);
+        controls.drawer.pulled = px(20.);
         controls.stray();
-        assert_eq!(controls.pulled, px(20.));
+        assert_eq!(controls.drawer.pulled, px(20.));
     }
 
     #[test]

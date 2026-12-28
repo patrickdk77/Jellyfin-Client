@@ -690,9 +690,7 @@ impl Desktop {
         } else {
             &item.artist_items
         };
-        // The downloads have no pages of artists.
-        let artists = artists.iter().take(3).filter(|_| !self.is_away());
-        let artists = artists.map(|artist| (&artist.id, &artist.name));
+        let artists = artists.iter().take(3).map(|artist| (&artist.id, &artist.name));
         let albums = album.into_iter().map(|album| (IconName::Disc3, album));
         let links = albums.chain(artists.map(|artist| (IconName::CircleUser, artist)));
         let links = links.filter(|(_, (id, name))| !id.is_empty() && !name.is_empty() && !is_open(id));

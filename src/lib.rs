@@ -247,6 +247,7 @@ struct Desktop {
     /// Where the selection was when a video started.
     left_at: Point<Pixels>,
     tv: tv::Tv,
+    phone: phone::Frame,
     offset: usize,
     last_played: Arc<LastPlayed>,
     selected_source: Option<String>,
@@ -521,7 +522,7 @@ impl Desktop {
                             }
                         }
                         app.tv_player_tick(window, cx);
-                        app.phone_tick(cx);
+                        app.phone_tick(window, cx);
                         app.sync_events(window, cx);
                         app.remember_window(window);
                         #[cfg(not(mobile))]
@@ -654,6 +655,7 @@ impl Desktop {
             aim_at: None,
             left_at: Default::default(),
             tv: Default::default(),
+            phone: Default::default(),
             offset: 0,
             last_played: Default::default(),
             selected_source: None,
@@ -1152,6 +1154,9 @@ impl Desktop {
         };
         // The guide has the time in its page, and it is the same one at another time.
         let is_guide = matches!((&self.page, &page), (Page::Guide(_), Page::Guide(_)));
+        if self.phone_goes_to_place(&page, cx) {
+            return;
+        }
         if page == Page::Home {
             self.history.clear()
         } else if self.page != page && !is_guide {
@@ -1175,6 +1180,9 @@ impl Desktop {
         self.close_photos(cx);
         self.close_reader(cx);
         self.tv.close();
+        if self.history.is_empty() && self.phone_leaves_place(cx) {
+            return;
+        }
         let last = self.history.pop().unwrap_or(Visited {
             page: Page::Home,
             offset: 0,
@@ -1210,6 +1218,7 @@ impl Desktop {
         let is_list = matches!(
             self.page,
             Page::Home
+                | Page::Libraries
                 | Page::Favorites
                 | Page::Playlists
                 | Page::Library(..)
@@ -1217,11 +1226,13 @@ impl Desktop {
                 | Page::Extras(..)
                 | Page::Search(_)
         );
-        let is_list = is_list || self.tv_form().is_some();
+        // On a phone it is a place that the user leaves and comes back to.
+        let is_live = phone::is_phone() && matches!(self.page, Page::LiveTv | Page::Recordings);
+        let is_list = is_list || is_live || self.tv_form().is_some();
         // They are not in the content.
         let is_settings = matches!(
             self.page,
-            Page::Settings | Page::Themes | Page::Plugins | Page::Downloads(_)
+            Page::Settings | Page::Themes | Page::Plugins | Page::Downloads(_) | Page::Account
         );
         let is_empty = self.content.rows.is_empty() && self.content.item.is_none();
         // The results of a search come one kind after the other.
@@ -1410,6 +1421,7 @@ impl Desktop {
             self.sync_home(None, cx);
         }
         if is_catalog
+            || page == Page::Account
             || (page == Page::Settings && !self.libraries.is_empty())
             || matches!(&page, Page::Search(term) if term.is_empty())
         {
@@ -1553,7 +1565,7 @@ impl Desktop {
             self.keep_home(profile);
             self.share_missing(&content, cx);
         }
-        if matches!(self.page, Page::Home | Page::Settings)
+        if matches!(self.page, Page::Home | Page::Libraries | Page::Settings)
             && let Some((_, views)) = content.rows.first()
         {
             self.libraries = views
@@ -2035,7 +2047,11 @@ gpui_kit::assets::icon_assets!(
         CirclePlay,
         CalendarClock,
         Activity,
-        Languages
+        Languages,
+        LibraryBig,
+        RadioTower,
+        ServerCog,
+        Smartphone
     ]
 );
 

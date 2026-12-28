@@ -1,0 +1,1117 @@
+//! The frame of every page: the five places, the line at the top, and what stands above the places.
+
+use super::{
+    Screen, device,
+    home::Top,
+    is_phone,
+    menu::Subject,
+    parts::{Look, words},
+    sheet::Drawer,
+};
+use crate::{
+    Desktop, Visited,
+    browse::{self, Page},
+};
+use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
+use jfc_text::{t, texts};
+use std::time::{Duration, Instant};
+
+/// The line at the top, and the bar at the bottom without what the system needs, in dp.
+const LINE: f32 = 48.;
+const TABLET_LINE: f32 = 56.;
+pub(super) const BAR: f32 = 56.;
+/// The space that the rail leaves at the left for the camera, and how wide a place is in it, in dp.
+const HOLE: f32 = 20.;
+const PLACE: f32 = 56.;
+/// The line at the top is never left half way.
+const RESTS: Duration = Duration::from_millis(250);
+const SETTLES: Duration = Duration::from_millis(160);
+/// How long a message stays that is no error, and the time for each of its letters if that is longer.
+const TOAST: Duration = Duration::from_secs(5);
+const LETTER: Duration = Duration::from_millis(80);
+/// How long Enter has to be down on a card to open its menu.
+const HOLD: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Place {
+    #[default]
+    Home,
+    Libraries,
+    Search,
+    Live,
+    Account,
+}
+
+impl Place {
+    pub(super) const ALL: [Self; 5] = [Self::Home, Self::Libraries, Self::Search, Self::Live, Self::Account];
+
+    /// The place that has this page as its first one.
+    fn of(page: &Page) -> Option<Self> {
+        match page {
+            Page::Home => Some(Self::Home),
+            Page::Libraries => Some(Self::Libraries),
+            Page::Search(_) => Some(Self::Search),
+            Page::LiveTv => Some(Self::Live),
+            Page::Account => Some(Self::Account),
+            _ => None,
+        }
+    }
+
+    fn page(self) -> Page {
+        match self {
+            Self::Home => Page::Home,
+            Self::Libraries => Page::Libraries,
+            Self::Search => Page::Search(String::new()),
+            Self::Live => Page::LiveTv,
+            Self::Account => Page::Account,
+        }
+    }
+
+    /// Its name in English, and its sign.
+    pub(super) fn face(self) -> (&'static str, IconName) {
+        match self {
+            Self::Home => (texts!("Home"), IconName::House),
+            Self::Libraries => (texts!("Libraries"), IconName::LibraryBig),
+            Self::Search => (texts!("Search"), IconName::Search),
+            Self::Live => (texts!("Live TV"), IconName::RadioTower),
+            // It has the picture of the user.
+            Self::Account => (texts!("Account"), IconName::CircleUser),
+        }
+    }
+}
+
+/// A list over the page. The ones of `media_dialog` are sheets too.
+#[derive(Clone)]
+pub(super) enum Sheet {
+    Menu(Subject),
+    /// The second step of the menu.
+    Edit(Subject),
+    Devices,
+    Groups,
+    NewGroup,
+    /// The name of a new playlist or collection, over the list of the others.
+    NewList,
+    /// What else can be done with the selected titles.
+    Chosen,
+}
+
+/// What stands at the left end of the line at the top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Lead {
+    Nothing,
+    Logo,
+    Back,
+    /// Ends the selection.
+    Close,
+}
+
+/// The one line at the top of a page.
+pub(crate) struct Line {
+    pub(super) lead: Lead,
+    pub(super) title: SharedString,
+    pub(super) second: SharedString,
+    pub(super) buttons: Vec<AnyElement>,
+    /// How much of the color of the page is behind the line and the status bar. 0 lets a picture through.
+    pub(super) ground: f32,
+}
+
+impl Line {
+    pub(super) fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            lead: Lead::Back,
+            title: title.into(),
+            second: SharedString::default(),
+            buttons: Vec::new(),
+            ground: 1.,
+        }
+    }
+}
+
+/// A page in the form of a phone. It scrolls with `Desktop::scroll`, starts below `Screen::room` and ends with
+/// `Screen::end`.
+pub(crate) struct PhonePage {
+    pub(crate) line: Option<Line>,
+    pub(crate) content: AnyElement,
+}
+
+/// A place that is not open, the way the user has left it.
+struct Left {
+    page: Visited,
+    history: Vec<Visited>,
+}
+
+/// How far the line at the top is moved away.
+#[derive(Default)]
+struct Hidden {
+    way: Pixels,
+    /// The page that this belongs to, and how far it was scrolled.
+    page: Option<Page>,
+    scrolled: Pixels,
+    moved: Option<Instant>,
+    /// From where the line goes to one of its two ends.
+    settles: Option<(Instant, Pixels)>,
+}
+
+impl Hidden {
+    /// Follows the page. The line goes away with it, and comes back with the first move up.
+    fn follow(&mut self, page: &Page, scrolled: Pixels, height: Pixels) {
+        if self.page.as_ref() != Some(page) {
+            *self = Self {
+                page: Some(page.clone()),
+                scrolled,
+                ..Default::default()
+            };
+        }
+        let way = scrolled - self.scrolled;
+        if way != px(0.) {
+            self.scrolled = scrolled;
+            self.moved = Some(Instant::now());
+            self.settles = None;
+        }
+        // At the start of the page nothing would be in its place.
+        self.way = (self.way + way).clamp(px(0.), height).min(scrolled.max(px(0.)));
+    }
+
+    /// Whether the line rests half way, so that it has to go on.
+    fn is_between(&self, height: Pixels) -> bool {
+        self.way > px(0.) && self.way < height && self.settles.is_none()
+    }
+
+    /// Moves the line to the end that is closer. Says whether it still moves.
+    fn settle(&mut self, now: Instant, height: Pixels) -> bool {
+        let Some((start, from)) = self.settles else {
+            return false;
+        };
+        let to = if from * 2. < height || self.scrolled < height {
+            px(0.)
+        } else {
+            height
+        };
+        let part = (now - start).as_secs_f32() / SETTLES.as_secs_f32();
+        self.way = from + (to - from) * part.min(1.);
+        if part >= 1. {
+            self.settles = None;
+        }
+        part < 1.
+    }
+}
+
+/// What only the pages of a phone need.
+#[derive(Default)]
+pub(crate) struct Frame {
+    place: Place,
+    /// The places that the user can come back to.
+    left: [Option<Left>; 5],
+    hidden: Hidden,
+    pub(super) sheet: Option<Sheet>,
+    /// The sheet that is drawn, by a number for its kind.
+    pub(super) drawn: usize,
+    pub(super) drawer: Drawer,
+    pub(super) list: ScrollHandle,
+    /// The bar of the song under a finger.
+    pub(super) song: Drawer,
+    /// The page with everything that the other device can do.
+    pub(super) has_remote: bool,
+    /// The field for the name of something new.
+    pub(super) field: Option<Entity<crate::InputState>>,
+    pub(super) devices: Option<Vec<serde_json::Value>>,
+    pub(super) groups: Option<Vec<serde_json::Value>>,
+    pub(super) asked_groups: Option<Instant>,
+    /// The names of the rows on Home, and the row at the top of the page.
+    pub(super) names: Vec<(String, usize)>,
+    pub(super) top: Top,
+    /// The message that is shown, since when, and whether it is no error.
+    notice: Option<(String, Instant)>,
+    good_news: String,
+    /// The bars of the system that are shown: the status bar and the line at the bottom, and whether the page is light.
+    bars: Option<[bool; 3]>,
+    /// The key that is down on a card.
+    pub(super) hold: Option<Hold>,
+}
+
+/// Enter or the button of a gamepad is down.
+pub(super) struct Hold {
+    pub(super) key: String,
+    pub(super) _timer: Task<()>,
+}
+
+impl Frame {
+    /// The pages that the user can come back to in other places.
+    pub(crate) fn visited(&mut self) -> impl Iterator<Item = &mut Visited> {
+        let left = self.left.iter_mut().flatten();
+        left.flat_map(|left| left.history.iter_mut().chain([&mut left.page]))
+    }
+
+    /// Leaves only the first page of a place that is not open.
+    fn rewind(&mut self, place: Place) {
+        if let Some(left) = &mut self.left[place as usize]
+            && !left.history.is_empty()
+        {
+            left.page = left.history.swap_remove(0);
+            left.history.clear();
+        }
+    }
+
+    /// Shows a message that is no error.
+    pub(super) fn tell(&mut self, text: String, now: Instant) {
+        self.good_news.clone_from(&text);
+        self.notice = Some((text, now));
+    }
+
+    /// Whether everybody has read this message. An error stays.
+    fn is_read(&mut self, notice: &str, now: Instant) -> bool {
+        if self.notice.as_ref().is_none_or(|(text, _)| text != notice) {
+            self.notice = Some((notice.to_owned(), now));
+        }
+        let time = TOAST.max(LETTER * notice.chars().count() as u32);
+        let is_over = self.notice.as_ref().is_some_and(|(_, at)| now - *at > time);
+        !notice.is_empty() && notice == self.good_news && is_over
+    }
+
+    /// Takes pages out of the other places that are not there any more.
+    pub(crate) fn forget(&mut self, is_gone: impl Fn(&Page) -> bool) {
+        for place in &mut self.left {
+            if let Some(left) = place {
+                left.history.retain(|visited| !is_gone(&visited.page));
+                if is_gone(&left.page.page) {
+                    match left.history.pop() {
+                        Some(last) => left.page = last,
+                        None => *place = None,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where everything is.
+impl Screen {
+    /// Where the page is. It is below the line at the top and the status bar too.
+    pub(super) fn page(&self) -> Bounds<Pixels> {
+        let left = if self.has_rail() { self.rail() } else { self.safe.left };
+        let bottom = if self.keyboard > px(0.) {
+            self.keyboard
+        } else if self.has_rail() {
+            self.over
+        } else {
+            self.bar() + self.over
+        };
+        Bounds::from_corners(
+            point(left, px(0.)),
+            point(self.size.width - self.safe.right, self.size.height - bottom),
+        )
+    }
+
+    /// The bar at the bottom with the line of the system.
+    pub(super) fn bar(&self) -> Pixels {
+        self.dp(BAR) + self.safe.bottom
+    }
+
+    /// The places at the left side. A phone on its side can have its camera there.
+    pub(super) fn rail(&self) -> Pixels {
+        if self.is_tablet() {
+            return self.dp(88.).max(self.safe.left + self.dp(76.));
+        }
+        self.hole() + self.dp(PLACE + 4.)
+    }
+
+    /// The space at the left of the rail. The words of a place are narrower than the place.
+    fn hole(&self) -> Pixels {
+        self.dp(HOLE).max(self.safe.left - self.dp(12.))
+    }
+
+    pub(super) fn line_height(&self) -> Pixels {
+        self.pick(LINE, TABLET_LINE)
+    }
+
+    /// The space above a page for the status bar and the line at the top.
+    pub(super) fn room(&self) -> Pixels {
+        self.safe.top + self.line_height()
+    }
+
+    /// The space at the end of a page.
+    pub(super) fn end(&self) -> Pixels {
+        self.dp(16.) + self.free_edge()
+    }
+
+    /// What the system needs at the lower end of a page that has nothing else there.
+    fn free_edge(&self) -> Pixels {
+        if self.has_rail() && self.over == px(0.) && self.keyboard == px(0.) {
+            self.safe.bottom
+        } else {
+            px(0.)
+        }
+    }
+}
+
+impl Desktop {
+    /// The window with everything that lies over the page now.
+    pub(super) fn phone_screen(&self, window: &Window) -> Screen {
+        let mut screen = Screen::of(window);
+        if screen.keyboard == px(0.) {
+            let bars = self.phone_bars_above(&screen);
+            let height = bars.iter().fold(px(0.), |sum, (_, height)| sum + screen.dp(*height));
+            let below = if screen.has_rail() && !bars.is_empty() {
+                screen.safe.bottom
+            } else {
+                px(0.)
+            };
+            screen.over = height + below;
+        }
+        screen
+    }
+
+    fn phone_places(&self) -> Vec<Place> {
+        let places = Place::ALL.into_iter();
+        places
+            .filter(|place| *place != Place::Live || self.phone_has_live())
+            .collect()
+    }
+
+    /// The places come with the first answer of the server. One that comes later would move the others under a finger.
+    fn phone_places_shown(&self) -> Vec<Place> {
+        let is_known = !self.libraries.is_empty() || !self.home.libraries.is_empty();
+        if self.loading && !is_known && self.policy.enable_live_tv_access {
+            return Vec::new();
+        }
+        self.phone_places()
+    }
+
+    /// The space above the pages that have no form for a phone yet.
+    pub(crate) fn phone_room(&self, window: &Window) -> Pixels {
+        if self.is_on_phone() {
+            Screen::of(window).room()
+        } else {
+            px(0.)
+        }
+    }
+
+    /// Opens a place instead of a page, if the page is the first one of a place. Says whether it was.
+    pub(crate) fn phone_goes_to_place(&mut self, page: &Page, cx: &mut Context<Self>) -> bool {
+        if !is_phone() {
+            return false;
+        }
+        if self.client.is_none() {
+            // The next account starts with nothing of this one.
+            self.phone = Frame {
+                bars: self.phone.bars,
+                ..Default::default()
+            };
+            return false;
+        }
+        let place = Place::of(page).filter(|place| self.phone_places().contains(place));
+        let Some(place) = place.filter(|place| *place != self.phone.place || self.page != *page) else {
+            return false;
+        };
+        if place == self.phone.place {
+            self.history.clear();
+            self.phone_begin(page.clone(), cx);
+        } else {
+            self.phone.rewind(place);
+            self.phone_enter(place, cx);
+        }
+        true
+    }
+
+    /// Starts the open place again with its first page.
+    fn phone_begin(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.offset = 0;
+        self.reload(cx);
+        self.show_word(cx);
+    }
+
+    /// Opens another place, the way the user has left it.
+    fn phone_enter(&mut self, place: Place, cx: &mut Context<Self>) {
+        self.phone_close_all();
+        let view = self.take_view();
+        let page = Visited {
+            page: self.page.clone(),
+            offset: self.offset,
+            view,
+        };
+        let history = std::mem::take(&mut self.history);
+        self.phone.left[self.phone.place as usize] = Some(Left { page, history });
+        self.phone.place = place;
+        self.phone.hidden = Hidden::default();
+        match self.phone.left[place as usize].take() {
+            Some(Left { page, history }) => {
+                self.history = history;
+                self.phone_come_back(page, cx);
+            }
+            None => self.phone_begin(place.page(), cx),
+        }
+    }
+
+    /// Shows a page again.
+    fn phone_come_back(&mut self, last: Visited, cx: &mut Context<Self>) {
+        self.history.push(last);
+        self.back(cx);
+    }
+
+    /// A tap on a place. The one that is open goes to its first page, or to the top of it.
+    pub(super) fn phone_tap(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.phone_close_all();
+        if place != self.phone.place {
+            self.phone_enter(place, cx);
+        } else if self.history.is_empty() {
+            if self.phone_is_missing() {
+                self.refresh(cx);
+            }
+            let x = self.scroll.offset().x;
+            self.scroll.set_offset(point(x, px(0.)));
+        } else {
+            let first = self.history.swap_remove(0);
+            self.history.clear();
+            self.phone_come_back(first, cx);
+            self.scroll.set_offset(Point::default());
+        }
+        let word = matches!(&self.page, Page::Search(word) if word.is_empty());
+        if word || (place == Place::Search && self.history.is_empty()) {
+            self.search.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether the open page has nothing to show, or not all of it because of an error.
+    fn phone_is_missing(&self) -> bool {
+        let is_empty = self.content.rows.is_empty() && self.content.item.is_none();
+        !self.loading && self.page != Page::Account && (is_empty || self.tv.has_failed)
+    }
+
+    /// Closes everything that lies over the page.
+    fn phone_close_all(&mut self) {
+        self.phone.sheet = None;
+        self.phone.has_remote = false;
+        self.media_dialog = None;
+        self.selected_items.clear();
+    }
+
+    /// Closes the page of the remote control or the sheet that is on top. Says whether there was one.
+    pub(crate) fn phone_close_sheet(&mut self) -> bool {
+        if self.is_covered() {
+            return false;
+        }
+        match self.phone.sheet.take() {
+            // The other lists are still behind it.
+            Some(_) => true,
+            None if self.media_dialog.is_none() => std::mem::take(&mut self.phone.has_remote),
+            None => false,
+        }
+    }
+
+    /// What Back does when nothing lies over the page. False if the app goes to the background.
+    pub(crate) fn phone_back(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.is_on_phone() || self.is_covered() {
+            return false;
+        }
+        if !self.selected_items.is_empty() {
+            self.selected_items.clear();
+        } else if !self.history.is_empty() {
+            self.back(cx);
+        } else if !self.phone_leaves_place(cx) {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Goes from the first page of a place to Home, which the user has left somewhere.
+    pub(crate) fn phone_leaves_place(&mut self, cx: &mut Context<Self>) -> bool {
+        let is_away = self.is_on_phone() && self.phone.place != Place::Home;
+        if is_away {
+            self.phone_enter(Place::Home, cx);
+        }
+        is_away
+    }
+
+    /// Shows the bars of the system over the pages. A video, a photo and a book have the whole screen.
+    pub(super) fn phone_system_bars(&mut self, window: &Window) {
+        let screen = Screen::of(window);
+        let is_free = !self.is_covered() && self.screensaver_view(window).is_none();
+        let has_status = is_free && (!screen.has_rail() || screen.is_tablet());
+        let bars = [has_status, is_free, self.phone_look().is_light()];
+        if self.phone.bars.replace(bars) != Some(bars) {
+            device::show_bars(bars);
+        }
+    }
+
+    /// What the pages need all the time.
+    pub(super) fn phone_page_tick(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.phone_system_bars(window);
+        self.phone_follow_title();
+        self.phone_ask_groups(cx);
+        if self.target.is_none() {
+            self.phone.has_remote = false;
+        }
+        if self.is_covered() {
+            // Another device can start a video while a sheet is open. After the video its list would be old.
+            self.phone.sheet = None;
+        }
+        if !self.video.as_ref().is_some_and(|video| video.minimized) {
+            // The song can end while a finger moves its bar.
+            self.phone.song.reset();
+        }
+        let height = Screen::of(window).line_height();
+        let hidden = &mut self.phone.hidden;
+        if hidden.is_between(height) && hidden.moved.is_none_or(|at| at.elapsed() > RESTS) {
+            hidden.settles = Some((Instant::now(), hidden.way));
+            cx.notify();
+        }
+        self.phone_follow_notice(cx);
+    }
+
+    /// Takes a message away that nobody has to answer.
+    fn phone_follow_notice(&mut self, cx: &mut Context<Self>) {
+        if self.phone.is_read(&self.notice, Instant::now()) {
+            self.notice.clear();
+            cx.notify();
+        }
+    }
+
+    /// The page in the form of a phone. `None` for a page that has none yet.
+    pub(crate) fn phone_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<PhonePage> {
+        if !self.is_on_phone() {
+            return None;
+        }
+        let screen = &self.phone_screen(window);
+        match self.page {
+            Page::Home => Some(self.phone_home(screen, window, cx)),
+            Page::Libraries => Some(self.phone_libraries(screen, window, cx)),
+            Page::Account => Some(self.phone_account(screen, cx)),
+            _ => None,
+        }
+    }
+
+    /// The name of a page without a form for a phone.
+    fn phone_title(&self) -> SharedString {
+        let name = |value: &serde_json::Value| value["Item"]["Name"].as_str().unwrap_or_default().to_owned();
+        match &self.page {
+            Page::Favorites => t!("Favorites").into(),
+            Page::Playlists => t!("Playlists").into(),
+            Page::Search(_) => t!("Search").into(),
+            Page::LiveTv => t!("Live TV").into(),
+            Page::Guide(_) => t!("Guide").into(),
+            Page::Recordings => t!("Recordings").into(),
+            Page::Timers(_) => t!("Schedule").into(),
+            Page::Settings => t!("Settings").into(),
+            Page::Downloads(_) => t!("Downloads").into(),
+            Page::Themes => t!("Themes").into(),
+            Page::Plugins => t!("Plugins").into(),
+            Page::SyncPlay => "SyncPlay".into(),
+            Page::Admin(_) => t!("Administration").into(),
+            Page::Extras(_, group) => browse::row_title(group).into(),
+            Page::Library(_, name, _) | Page::Editor(_, name) => name.clone().into(),
+            Page::Metadata(_) | Page::Identify(_) | Page::Images(_) | Page::Subtitles(_) | Page::Lyrics(_) => {
+                name(&self.content.server_data).into()
+            }
+            Page::Custom(route) => {
+                let page = self.plugins.pages().find(|(_, other)| other == route);
+                page.map(|(name, _)| name.to_owned()).unwrap_or_default().into()
+            }
+            // It has its name below.
+            Page::Details(_) | Page::Home | Page::Libraries | Page::Account => SharedString::default(),
+        }
+    }
+
+    /// Whether a page without a form for a phone scrolls below the line at the top.
+    fn phone_moves_line(&self) -> bool {
+        matches!(
+            self.page,
+            Page::Favorites
+                | Page::Playlists
+                | Page::Library(..)
+                | Page::Details(_)
+                | Page::Extras(..)
+                | Page::Search(_)
+                | Page::LiveTv
+                | Page::Recordings
+        )
+    }
+
+    /// Puts the page into the frame. `line` is `None` for a page without a form for a phone.
+    pub(crate) fn phone_frame(
+        &mut self,
+        page: Div,
+        line: Option<Option<Line>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let screen = &self.phone_screen(window);
+        let look = self.phone_look();
+        let has_form = line.is_some();
+        let mut line = line.unwrap_or_else(|| {
+            let is_first = self.history.is_empty();
+            let lead = if is_first { Lead::Nothing } else { Lead::Back };
+            Some(Line {
+                lead,
+                ..Line::new(self.phone_title())
+            })
+        });
+        if !self.selected_items.is_empty() {
+            line = Some(self.phone_choice_line(screen, cx));
+        }
+        let area = screen.page();
+        let moves = has_form || self.phone_moves_line();
+        let hidden = &mut self.phone.hidden;
+        if moves {
+            hidden.follow(&self.page, -self.scroll.offset().y, screen.line_height());
+            if hidden.settle(Instant::now(), screen.line_height()) {
+                window.request_animation_frame();
+            }
+        } else {
+            *hidden = Hidden::default();
+        }
+        let way = hidden.way;
+        let page = page
+            .absolute()
+            .left(area.left())
+            .top(area.top())
+            .w(area.size.width)
+            .h(area.size.height)
+            .when(!moves, |d| d.pt(screen.room()))
+            .when(!has_form, |d| d.pb(screen.free_edge()));
+        let ground = line.as_ref().map_or(1., |line| line.ground);
+        let veil = div().absolute().left(area.left()).right_0().top_0().h(screen.safe.top);
+        let veil = veil.opacity(ground).child(self.phone_ground(area.origin, screen));
+        let line = line.map(|line| self.phone_top_line(line, way, &look, screen, window, cx));
+        let mut frame = div().relative().flex_1().min_h_0().overflow_hidden().child(page);
+        frame = frame.children(line).child(veil);
+        if screen.has_rail() {
+            frame = frame.child(self.phone_rail(&look, screen, cx));
+        }
+        let above = div().absolute().left(area.left()).right(screen.safe.right);
+        if screen.keyboard > px(0.) {
+            let message = self.phone_page_message(screen, cx);
+            return frame.child(above.bottom(screen.keyboard).children(message));
+        }
+        let bars = self.phone_above(&look, screen, cx);
+        if screen.has_rail() {
+            frame.child(above.bottom_0().pb(screen.safe.bottom).child(bars))
+        } else {
+            let bottom = div().absolute().left_0().right_0().bottom_0().child(bars);
+            let places = if self.selected_items.is_empty() {
+                self.phone_bar(&look, screen, cx)
+            } else {
+                self.phone_choice_bar(&look, screen, cx)
+            };
+            frame.child(bottom.child(places))
+        }
+    }
+
+    /// The line at the top, moved up by `way`.
+    fn phone_top_line(
+        &mut self,
+        line: Line,
+        way: Pixels,
+        look: &Look,
+        screen: &Screen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let side = |side: f32| screen.dp(side);
+        let area = screen.page();
+        let is_tablet = screen.is_tablet();
+        let Line {
+            lead,
+            title,
+            second,
+            buttons,
+            ground,
+        } = line;
+        let edge = if is_tablet { 12. } else { 4. };
+        let button = |id: &'static str, name: &'static str, icon: IconName| {
+            let button = self.phone_button(screen, id, Icon::new(icon), 24.);
+            button.role(Role::Button).aria_label(name)
+        };
+        let first = match lead {
+            Lead::Nothing => div().w(side(screen.margin())).into_any_element(),
+            Lead::Logo => {
+                let logo = img(crate::ui::logo(side(28.), window, cx)).size(side(28.));
+                let logo = div()
+                    .pl(side(screen.margin()))
+                    .pr(side(if is_tablet { 12. } else { 10. }))
+                    .child(logo);
+                logo.into_any_element()
+            }
+            Lead::Back => {
+                let back = button("back", t!("Back"), IconName::ArrowLeft).ml(side(edge - 4.).max(px(0.)));
+                back.on_click(cx.listener(|app, _, _, cx| {
+                    app.phone_back(cx);
+                }))
+                .into_any_element()
+            }
+            Lead::Close => {
+                let close = button("clear", t!("Clear"), IconName::Close).ml(side(edge - 4.).max(px(0.)));
+                close
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.selected_items.clear();
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+        };
+        let size = match (lead, is_tablet) {
+            (Lead::Logo, false) => 18.,
+            (Lead::Logo, true) | (_, false) => 20.,
+            (_, true) => 22.,
+        };
+        let names = div()
+            .flex_1()
+            .min_w_0()
+            .child(words(side(size), 1.35).font_weight(FontWeight::SEMIBOLD).child(title))
+            .children((!second.is_empty()).then(|| words(side(12.), 1.35).text_color(look.low()).child(second)));
+        div()
+            .absolute()
+            .left(area.left())
+            .w(area.size.width)
+            .top(screen.safe.top - way)
+            .h(screen.line_height())
+            .pr(side(edge))
+            .flex()
+            .items_center()
+            .when(ground > 0., |d| {
+                let behind = self.phone_ground(point(area.left(), screen.safe.top - way), screen);
+                d.occlude().child(behind.opacity(ground))
+            })
+            .child(div().relative().flex_none().child(first))
+            .child(names)
+            .children(buttons)
+            .into_any_element()
+    }
+
+    /// The five places next to each other at the bottom.
+    fn phone_bar(&self, look: &Look, screen: &Screen, cx: &mut Context<Self>) -> Div {
+        let places = self.phone_places_shown().into_iter();
+        let places = places.map(|place| self.phone_place(place, look, 11., screen, cx).flex_1());
+        let top = screen.size.height - screen.bar();
+        div()
+            .relative()
+            .min_h(screen.bar())
+            .pb(screen.safe.bottom)
+            .child(self.phone_floor(point(px(0.), top), look, screen))
+            .border_t(px(1.))
+            .border_color(look.ink.opacity(0.07))
+            .flex()
+            .children(places)
+    }
+
+    /// The same places at the left side.
+    fn phone_rail(&self, look: &Look, screen: &Screen, cx: &mut Context<Self>) -> Div {
+        let side = |side: f32| screen.dp(side);
+        let is_tablet = screen.is_tablet();
+        let size = if is_tablet { 12. } else { 11. };
+        let places = self.phone_places_shown().into_iter();
+        let places = places.map(|place| self.phone_place(place, look, size, screen, cx).flex_none().w_full());
+        let rail = div().absolute().left_0().top_0().bottom_0().w(screen.rail());
+        let rail = rail.occlude().flex().flex_col();
+        let rail = rail.child(self.phone_floor(Point::default(), look, screen));
+        let rail = if is_tablet {
+            let left = (screen.safe.left).max(side(4.));
+            rail.pl(left)
+                .pr(side(4.))
+                .pt(screen.safe.top + side(28.))
+                .gap(side(16.))
+        } else {
+            rail.pl(screen.hole()).pr(side(4.)).justify_center().gap(side(4.))
+        };
+        rail.children(places)
+    }
+
+    fn phone_place(
+        &self,
+        place: Place,
+        look: &Look,
+        size: f32,
+        screen: &Screen,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let side = |side: f32| screen.dp(side);
+        let is_on = place == self.phone.place;
+        let (name, icon) = place.face();
+        let color = if is_on { look.sign() } else { look.ink.opacity(0.7) };
+        let sign = match place {
+            Place::Account => {
+                let ring = div().p(side(2.)).rounded_full().border(side(2.));
+                let ring = ring.border_color(if is_on { look.sign() } else { transparent_black() });
+                ring.m(side(-4.)).child(self.phone_face(side(23.)))
+            }
+            _ => div().text_color(color).child(Icon::new(icon).size(side(23.))),
+        };
+        let weight = if is_on {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        };
+        let ink = if is_on { look.ink } else { look.ink.opacity(0.72) };
+        div()
+            .id(name)
+            .role(Role::Tab)
+            .aria_label(t(name))
+            .aria_selected(is_on)
+            .relative()
+            .min_w_0()
+            .h(side(BAR))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(side(3.))
+            .cursor_pointer()
+            .child(sign)
+            .child(
+                words(side(size), 1.35)
+                    .max_w_full()
+                    .font_weight(weight)
+                    .text_color(ink)
+                    .child(t(name)),
+            )
+            .on_click(cx.listener(move |app, _, window, cx| app.phone_tap(place, window, cx)))
+    }
+
+    /// The menu of a card also opens when Enter or the button of a gamepad is held on it.
+    pub(crate) fn phone_holds(
+        &mut self,
+        key: &str,
+        pressed: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.phone.hold.as_ref().is_some_and(|hold| hold.key == pressed) {
+            // The system repeats the key.
+            return true;
+        }
+        self.phone.hold = None;
+        let is_free = self.is_on_phone() && !self.is_covered() && self.phone.sheet.is_none();
+        if key != "enter" || !is_free || self.media_dialog.is_some() || !self.steering() {
+            return false;
+        }
+        let Some(target) = self.current(window) else {
+            return false;
+        };
+        // Without the focus nobody hears that the key is up.
+        if window.focused(cx).is_none() {
+            self.focus.focus(window, cx);
+        }
+        let at = target.visible.center();
+        let timer = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(HOLD).await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.phone.hold.take().is_some() {
+                    // What a right click opens there.
+                    let (button, modifiers, click_count) = (MouseButton::Right, Modifiers::default(), 1);
+                    let down = MouseDownEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count,
+                        first_mouse: false,
+                    };
+                    let up = MouseUpEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count,
+                    };
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+                    });
+                }
+            });
+        });
+        self.phone.hold = Some(Hold {
+            key: pressed.to_owned(),
+            _timer: timer,
+        });
+        true
+    }
+
+    /// The key is up again. A short press opens what is selected.
+    pub(crate) fn phone_let_go(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.phone.hold.take_if(|hold| hold.key == key).is_some() {
+            self.click(window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Frame, Hidden, Left, Place, SETTLES};
+    use crate::phone::Screen;
+    use crate::{Visited, browse::Page};
+    use gpui_kit::{Edges, Pixels, px, size};
+    use std::time::{Duration, Instant};
+
+    const HEIGHT: Pixels = px(48.);
+
+    fn screen(width: f32, height: f32, safe: [f32; 4]) -> Screen {
+        let [top, right, bottom, left] = safe.map(px);
+        let safe = Edges {
+            top,
+            right,
+            bottom,
+            left,
+        };
+        Screen::new(size(px(width), px(height)), safe, px(16.))
+    }
+
+    #[test]
+    fn every_place_starts_with_its_own_page() {
+        for place in Place::ALL {
+            assert_eq!(Place::of(&place.page()), Some(place));
+        }
+        assert_eq!(Place::of(&Page::Search("harbor".into())), Some(Place::Search));
+        for page in [Page::Favorites, Page::Settings, Page::Details("a".into())] {
+            assert_eq!(Place::of(&page), None);
+        }
+    }
+
+    fn visited(page: &Page) -> Visited {
+        Visited {
+            page: page.clone(),
+            offset: 0,
+            view: None,
+        }
+    }
+
+    fn left(page: &Page, history: &[&Page]) -> Left {
+        Left {
+            page: visited(page),
+            history: history.iter().map(|page| visited(page)).collect(),
+        }
+    }
+
+    #[test]
+    fn a_command_for_a_place_opens_its_first_page() {
+        let film = Page::Details("film".into());
+        let mut frame = Frame::default();
+        frame.left[Place::Home as usize] = Some(left(&film, &[&Page::Home, &Page::Favorites]));
+        frame.left[Place::Libraries as usize] = Some(left(&Page::Libraries, &[]));
+        for place in [Place::Home, Place::Libraries, Place::Search] {
+            frame.rewind(place);
+            let first = frame.left[place as usize].as_ref().map(|left| &left.page.page);
+            assert_eq!(first, (place != Place::Search).then_some(&place.page()));
+        }
+        assert_eq!(frame.visited().count(), 2);
+    }
+
+    #[test]
+    fn a_message_has_its_whole_time_also_when_it_comes_again() {
+        let start = Instant::now();
+        let after = |seconds: f32| start + Duration::from_secs_f32(seconds);
+        let mut frame = Frame::default();
+        let text = "Added to playlist";
+        frame.tell(text.into(), start);
+        assert!(!frame.is_read(text, after(4.5)));
+        frame.tell(text.into(), after(4.5));
+        assert!(!frame.is_read(text, after(9.)));
+        assert!(frame.is_read(text, after(10.)));
+        // An error stays, and so does nothing.
+        assert!(!frame.is_read("No network", after(20.)) && !frame.is_read("No network", after(99.)));
+        assert!(!frame.is_read("", after(200.)) && !frame.is_read("", after(300.)));
+    }
+
+    #[test]
+    fn a_title_that_is_gone_leaves_every_place() {
+        let [film, other] = ["film", "other"].map(|id| Page::Details(id.into()));
+        let mut frame = Frame::default();
+        frame.left[1] = Some(left(&film, &[&Page::Libraries, &film, &other]));
+        frame.left[2] = Some(left(&film, &[]));
+        frame.forget(|page| *page == film);
+        // The place goes back to the page before, and one without such a page starts again.
+        let left = frame.left[1].as_ref().unwrap();
+        assert!(left.page.page == other && left.history.len() == 1);
+        assert!(frame.left[2].is_none());
+        assert_eq!(frame.visited().count(), 2);
+    }
+
+    #[test]
+    fn the_places_and_the_page_share_the_screen() {
+        let upright = screen(360., 780., [32., 0., 20., 0.]);
+        assert!(!upright.has_rail());
+        assert_eq!(
+            (upright.page().size, upright.room()),
+            (size(px(360.), px(704.)), px(80.))
+        );
+        assert_eq!(upright.end(), px(16.));
+        let on_its_side = screen(780., 360., [0., 0., 20., 32.]);
+        assert_eq!((on_its_side.rail(), on_its_side.room()), (px(80.), px(48.)));
+        assert_eq!(on_its_side.page().size, size(px(700.), px(360.)));
+        assert_eq!((on_its_side.free_edge(), on_its_side.end()), (px(20.), px(36.)));
+        // Something above the lower edge has the space for the system itself, and so has the keyboard.
+        let busy = Screen {
+            over: px(78.),
+            ..on_its_side
+        };
+        let typing = Screen {
+            keyboard: px(200.),
+            ..on_its_side
+        };
+        assert_eq!([upright, busy, typing].map(|screen| screen.free_edge()), [px(0.); 3]);
+        // The camera of another phone needs more, and with three buttons the page ends before them.
+        let other = screen(780., 360., [0., 48., 0., 45.]);
+        assert_eq!((other.rail(), other.page().right()), (px(93.), px(732.)));
+        let tablet = screen(800., 1280., [28., 0., 20., 0.]);
+        assert_eq!((tablet.rail(), tablet.room()), (px(88.), px(84.)));
+        assert!(tablet.has_rail() && !screen(400., 1280., [0.; 4]).has_rail());
+    }
+
+    #[test]
+    fn a_page_ends_above_the_keyboard() {
+        for (width, height) in [(360., 780.), (780., 360.)] {
+            let mut screen = screen(width, height, [32., 0., 20., 0.]);
+            assert!(!screen.is_low());
+            screen.keyboard = px(200.);
+            assert_eq!(screen.page().bottom(), px(height - 200.));
+            assert_eq!(screen.is_low(), width > height);
+        }
+    }
+
+    fn scroll(hidden: &mut Hidden, to: &[f32]) -> Pixels {
+        for to in to {
+            hidden.follow(&Page::Home, px(*to), HEIGHT);
+        }
+        hidden.way
+    }
+
+    #[test]
+    fn the_line_goes_with_the_page_and_comes_back_with_the_first_move_up() {
+        let mut hidden = Hidden::default();
+        assert_eq!(scroll(&mut hidden, &[0., 20.]), px(20.));
+        assert_eq!(scroll(&mut hidden, &[400., 900.]), HEIGHT);
+        assert_eq!(scroll(&mut hidden, &[890.]), px(38.));
+        assert_eq!(scroll(&mut hidden, &[700.]), px(0.));
+        // At the start of the page it is always there, also when the page is pulled down.
+        assert_eq!(scroll(&mut hidden, &[900., 20.]), px(0.));
+        assert_eq!(scroll(&mut hidden, &[-30., 0.]), px(0.));
+        // Another page that is scrolled already starts with it.
+        scroll(&mut hidden, &[500.]);
+        hidden.follow(&Page::Favorites, px(800.), HEIGHT);
+        assert_eq!(hidden.way, px(0.));
+    }
+
+    #[test]
+    fn the_line_does_not_stay_half_way() {
+        for (from, to) in [(10., 0.), (40., 48.)] {
+            let mut hidden = Hidden::default();
+            scroll(&mut hidden, &[500., 500. + from]);
+            assert!(hidden.is_between(HEIGHT));
+            let start = Instant::now();
+            hidden.settles = Some((start, hidden.way));
+            assert!(hidden.settle(start + SETTLES / 2, HEIGHT));
+            assert!(!hidden.settle(start + SETTLES, HEIGHT));
+            assert_eq!(hidden.way, px(to));
+            assert!(!hidden.is_between(HEIGHT));
+        }
+        // There is nothing behind it so close to the start.
+        let mut hidden = Hidden::default();
+        scroll(&mut hidden, &[0., 40.]);
+        let start = Instant::now();
+        hidden.settles = Some((start, hidden.way));
+        hidden.settle(start + SETTLES, HEIGHT);
+        assert_eq!(hidden.way, px(0.));
+    }
+}

@@ -555,6 +555,7 @@ impl Desktop {
         // The next press is a new one, however soon it comes.
         self.tv.held = None;
         self.tv_let_go(key, window, cx);
+        self.phone_let_go(key, window, cx);
         if let Some(video) = &mut self.video {
             video.release(key);
         }

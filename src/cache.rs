@@ -39,7 +39,10 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The lists that are shown from the disk at once, while the server is asked for them again.
 pub fn keeps(page: &Page) -> bool {
-    matches!(page, Page::Home | Page::Library(..) | Page::Favorites | Page::Playlists)
+    matches!(
+        page,
+        Page::Home | Page::Libraries | Page::Library(..) | Page::Favorites | Page::Playlists
+    )
 }
 
 fn page_path(dir: &Path, page: &Page, offset: usize) -> PathBuf {

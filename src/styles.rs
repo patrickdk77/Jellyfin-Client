@@ -1,4 +1,7 @@
-use super::{Desktop, is_tv};
+use super::{
+    Desktop, is_tv,
+    phone::{self, is_phone},
+};
 use gpui_kit::{
     component::{
         color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect},
@@ -252,7 +255,7 @@ impl Styles {
             let root = walker.enter(
                 &css::ElementInfo {
                     tag: "html",
-                    classes: &[if is_tv() { "layout-tv" } else { "layout-desktop" }, "size-large"],
+                    classes: &[form(), "size-large"],
                     ..Default::default()
                 },
                 css::SiblingInfo::ONLY,
@@ -507,8 +510,9 @@ impl Styles {
         let loaded = self.themes.styles();
         let settings = self.store.get();
         let enabled = &settings.themes.enabled;
-        let compact = self.env.width < 800.;
-        let stacked = self.env.width < 580.;
+        let width = phone::page_width(window) / px(self.scale);
+        let compact = width < 800.;
+        let stacked = width < 580.;
         let mut menu = div()
             .id("catalog")
             .track_scroll(&self.list)
@@ -820,6 +824,15 @@ impl Styles {
             .into_any_element()
     }
 }
+/// The class by which a theme tells a TV, a phone and a desktop apart.
+fn form() -> &'static str {
+    match (is_tv(), is_phone()) {
+        (true, _) => "layout-tv",
+        (_, true) => "layout-mobile",
+        _ => "layout-desktop",
+    }
+}
+
 fn layout<T: Styled>(mut el: T, s: &css::ComputedStyle, scale: f32) -> T {
     use css::Align;
     let length = |value: css::Length| -> Option<DefiniteLength> {

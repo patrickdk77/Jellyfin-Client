@@ -17,3 +17,5 @@ pub(super) fn is_rotation_locked() -> bool {
 }
 
 pub(super) fn turn(_: Option<bool>) {}
+
+pub(super) fn show_bars(_: [bool; 3]) {}

@@ -517,6 +517,20 @@ pub(super) fn turn(is_upright: Option<bool>) {
     call(jni_str!("turn"), jni_sig!("(I)V"), &orientation);
 }
 
+/// Shows the status bar and the line of the system at the bottom, each on its own, with dark signs over a light page.
+pub(super) fn show_bars(bars: [bool; 3]) {
+    call(jni_str!("showBars"), jni_sig!("(ZZZ)V"), &bars.map(JValue::Bool));
+}
+
+/// A bar of the system or the keyboard has come or gone.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Java_io_github_thororen1234_jellyfin_MainActivity_insetsChanged(
+    _env: *mut c_void,
+    _class: *mut c_void,
+) {
+    jni::insets_changed();
+}
+
 /// Android made the surface of the video layer, or takes it away when this returns.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn Java_io_github_thororen1234_jellyfin_MainActivity_videoSurface(

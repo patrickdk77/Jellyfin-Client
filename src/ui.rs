@@ -16,7 +16,7 @@ use gpui_kit::assets::IconName;
 
 /// How far outside the window cards are built, in rems.
 const NEARBY: f32 = 19.;
-const SHORTCUTS: &[(&str, IconName, Placement)] = &[
+pub(super) const SHORTCUTS: &[(&str, IconName, Placement)] = &[
     (texts!("Home"), IconName::House, Placement::Text),
     (texts!("Favorites"), IconName::Star, Placement::Text),
     (texts!("Playlists"), IconName::ListMusic, Placement::Menu),
@@ -113,7 +113,10 @@ fn more_style(cx: &App) -> ButtonCustomVariant {
 
 /// The menu scrolls if the window is too low for it, like a phone on its side.
 fn fitted(menu: PopupMenu, window: &Window) -> PopupMenu {
-    menu.scrollable(true).max_h(window.viewport_size().height - px(16.))
+    // The bars of the system and the camera are over the edges of the window.
+    let safe_area = window.insets().safe_area;
+    let height = window.viewport_size().height - safe_area.top - safe_area.bottom;
+    menu.scrollable(true).max_h(height - px(16.))
 }
 
 /// The card at the top of the page, by its row and its place there, and how much of it is hidden.
@@ -194,8 +197,9 @@ fn icon(id: &'static str, glyph: &'static str) -> Stateful<Div> {
         .bg(transparent_black())
 }
 
-fn brand(window: &mut Window, cx: &mut App, name: &str) -> Div {
-    let side = (f32::from(window.rem_size()) * 2.25 * window.scale_factor()).round() as i32;
+/// The logo of the app with this side.
+pub(super) fn logo(side: Pixels, window: &mut Window, cx: &mut App) -> Arc<RenderImage> {
+    let side = (f32::from(side) * window.scale_factor()).round() as i32;
     let logo = window.use_keyed_state(("brand", side as usize), cx, move |_, cx| {
         let renderer = cx.svg_renderer();
         let svg = renderer
@@ -205,12 +209,17 @@ fn brand(window: &mut Window, cx: &mut App, name: &str) -> Div {
             .render_parsed(&svg, SvgSize::ExactSize(size(DevicePixels(side), DevicePixels(side))))
             .expect("Kasafin icon")
     });
+    logo.read(cx).clone()
+}
+
+fn brand(window: &mut Window, cx: &mut App, name: &str) -> Div {
+    let logo = logo(window.rem_size() * 2.25, window, cx);
     div()
         .flex()
         .items_center()
         .gap_2()
         .min_w_0()
-        .child(img(logo.read(cx).clone()).size_9().flex_shrink_0())
+        .child(img(logo).size_9().flex_shrink_0())
         .child(div().min_w_0().truncate().child(name.to_owned()))
         .text_lg()
         .font_weight(FontWeight::SEMIBOLD)
@@ -266,6 +275,9 @@ impl Desktop {
         if is_tv() {
             // The keyboard belongs to a field of the page before.
             self.focus.focus(window, cx);
+        }
+        if self.phone_shortcut(label, cx) {
+            return;
         }
         match label {
             "Home" => self.go(Page::Home, cx),
@@ -770,6 +782,25 @@ impl Desktop {
         }
     }
 
+    /// Plays a title of the page at once, from where the user has stopped if the settings say so.
+    pub(super) fn quick_play(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut titles = self.content.rows.iter().flat_map(|(_, items)| items);
+        let Some(media) = titles.find(|item| item.id == id).cloned() else {
+            return;
+        };
+        let settings = self.store.get();
+        let start = if settings.ui.resume_quick_play {
+            settings.playback.resume_from(media.resume_position().max(0.))
+        } else {
+            0.
+        };
+        let options = PlayOptions {
+            start,
+            ..Default::default()
+        };
+        self.play_queue(vec![media], options, window, cx);
+    }
+
     pub(super) fn picture(&mut self, item: &Item, wide: bool, card: Option<(usize, usize, &mut Context<Self>)>) -> Div {
         let mut frame = div()
             .relative()
@@ -827,30 +858,7 @@ impl Desktop {
                             })
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 cx.stop_propagation();
-                                if let Some(media) = app
-                                    .content
-                                    .rows
-                                    .iter()
-                                    .flat_map(|(_, items)| items)
-                                    .find(|i| i.id == id)
-                                    .cloned()
-                                {
-                                    let playback = &app.store.get().playback;
-                                    let start = if resume {
-                                        playback.resume_from(media.resume_position())
-                                    } else {
-                                        0.
-                                    };
-                                    app.play_queue(
-                                        vec![media],
-                                        PlayOptions {
-                                            start,
-                                            ..Default::default()
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }
+                                app.quick_play(&id, window, cx);
                             })),
                     ),
                 );
@@ -1401,7 +1409,7 @@ impl Desktop {
         let video = selected.map_or_else(|| item.video(), |source| source.video());
         meta.extend(video.and_then(best_quality).map(str::to_owned));
         let scale = window.rem_size() / px(16.);
-        let width = f32::from(window.viewport_size().width) / scale;
+        let width = f32::from(phone::page_width(window)) / scale;
         let classic = ui.classic_details && matches!(item.kind.as_str(), "Movie" | "Series");
         let centered =
             !classic && self.styles.elegant && matches!(item.kind.as_str(), "Movie" | "Series" | "Episode" | "Season");
@@ -2086,6 +2094,7 @@ impl Desktop {
             .track_scroll(&self.scroll)
             .restrict_scroll_to_axis()
             .px(margin(window.rem_size() * 2., TV_SIDE))
+            .pt(self.phone_room(window))
             .pb_8();
         if let Page::Library(_, _, options) = &self.page {
             let tab = options.tab();
@@ -2303,6 +2312,7 @@ impl Desktop {
                     div()
                         .id("alphabet")
                         .mr(margin(px(0.), TV_SIDE))
+                        .pt(self.phone_room(window))
                         .w_12()
                         .h_full()
                         .flex_shrink_0()
@@ -2436,11 +2446,7 @@ impl Desktop {
         if self.content.is_from_disk {
             order.retain(|(_, (_, items))| !items.is_empty());
         } else if self.page == Page::Home {
-            let place = |name: &str| {
-                let name = if name.starts_with("Latest ") { "Latest" } else { name };
-                let section = browse::HOME_SECTIONS.iter().find(|(_, label)| *label == name)?.0;
-                settings.ui.home_sections.iter().position(|s| s == section)
-            };
+            let place = |name: &str| browse::home_place(name, &settings.ui.home_sections);
             order.retain(|(_, (name, _))| place(name).is_some());
             order.sort_by_key(|(_, (name, _))| place(name));
         }
@@ -2491,7 +2497,7 @@ impl Desktop {
             let scale = window.rem_size() / px(16.);
             let hidden = (margin(px(32.) * scale, TV_SIDE) - px(32.) * scale) * 2.;
             let hidden = f32::from(hidden + index_bar.as_ref().map_or(px(0.), |_| margin(px(0.), TV_SIDE))) / scale;
-            let area = f32::from(window.viewport_size().width) / scale - if index_bar.is_some() { 112. } else { 64. };
+            let area = f32::from(phone::page_width(window)) / scale - if index_bar.is_some() { 112. } else { 64. };
             let area = area - hidden - if is_tv() { tv::INSIDE * 16. } else { 0. };
             let list = match &self.page {
                 Page::Library(_, _, options) => options.list,
@@ -2782,7 +2788,9 @@ impl Desktop {
                     }));
                 let card = self.styles.apply(card, path);
                 // A finger cannot point at the buttons on the card, so a long press opens the menu.
-                cards.push(if Self::has_card_menu(item) {
+                cards.push(if Self::has_card_menu(item) && self.is_on_phone() {
+                    self.phone_card_menu(card, (index, n), cx).into_any_element()
+                } else if Self::has_card_menu(item) {
                     let app = cx.weak_entity();
                     card.context_menu(move |menu, window, cx| {
                         Self::card_menu(fitted(menu, window), &app, (index, n), true, cx)
@@ -2969,7 +2977,8 @@ impl Render for Desktop {
                 .when_some(self.styles.custom_color("background"), |d, c| d.bg(c))
                 .when_some(self.styles.custom_color("text"), |d, c| d.text_color(c));
             let is_framed = is_tv() && self.client.is_some();
-            if self.client.is_some() && !is_framed {
+            let is_on_phone = self.is_on_phone();
+            if self.client.is_some() && !is_framed && !is_on_phone {
                 let width = window.viewport_size().width / window.rem_size() * 16.;
                 let compact = width < 830.;
                 let settings = self.store.get();
@@ -3318,6 +3327,7 @@ impl Render for Desktop {
             if let Some(group) = &self.group
                 && self.page != Page::SyncPlay
                 && !is_framed
+                && !is_on_phone
             {
                 root = root.child(
                     div().flex().justify_center().child(
@@ -3327,8 +3337,17 @@ impl Render for Desktop {
                 );
             }
             root = root.children(self.away_strip(window, cx).filter(|_| !is_framed));
-            root = root.children(self.media_bar(cx));
-            if !self.notice.is_empty() && !is_tv() {
+            if !is_on_phone {
+                root = root.children(self.media_bar(cx));
+            }
+            if phone::is_phone() && !is_on_phone {
+                // The bars of the system and the keyboard are over the page to sign in.
+                let insets = window.insets();
+                let safe = insets.safe_area;
+                let bottom = safe.bottom.max(insets.ime.bottom);
+                root = root.pt(safe.top).pr(safe.right).pb(bottom).pl(safe.left);
+            }
+            if !self.notice.is_empty() && !is_tv() && !is_on_phone {
                 root = root.child(
                     div()
                         .id("notice")
@@ -3349,8 +3368,12 @@ impl Render for Desktop {
             }
             let tv_page = self.tv_page(window, cx);
             let is_old = is_framed && tv_page.is_none();
+            let mut phone_line = None;
             let content = if let Some(page) = tv_page {
                 page
+            } else if let Some(page) = self.phone_page(window, cx) {
+                phone_line = Some(page.line);
+                page.content
             } else if let Some(name) = &self.signing_in {
                 let stop = cx.listener(|app, _, _, cx| {
                     app.stop_sign_in(cx);
@@ -3549,7 +3572,7 @@ impl Render for Desktop {
             } else {
                 use SettingsSection::*;
                 let in_settings = self.page == Page::Settings;
-                let narrow = window.viewport_size().width / window.rem_size() < 43.;
+                let narrow = phone::page_width(window) / window.rem_size() < 43.;
                 let sidebar_width = if in_settings && !narrow { 12. } else { 0. };
                 // Those pages keep 24 or more to the edge themselves, a library keeps the whole margin.
                 let mut rest = margin(window.rem_size() * 1.5, TV_SIDE) - window.rem_size() * 1.5;
@@ -4035,7 +4058,11 @@ impl Render for Desktop {
                         (Themes, texts!("Themes")),
                         (Plugins, texts!("Plugins")),
                         (Keys, super::keys::KEYS),
-                    ] {
+                    ]
+                    .into_iter()
+                    // A phone has no header.
+                    .filter(|(section, _)| *section != Header || !phone::is_phone())
+                    {
                         nav = nav.child(
                             button(("section", section as usize), t(label))
                                 .flex_shrink_0()
@@ -4087,20 +4114,30 @@ impl Render for Desktop {
             if is_framed {
                 page = page.relative().children(self.tv_frame(window, cx));
             }
-            root = root.child(page);
+            root = if is_on_phone {
+                root.child(self.phone_frame(page, phone_line, window, cx))
+            } else {
+                root.child(page)
+            };
         }
-        // A TV has them next to the clock and in the menu.
-        let small = self.video.as_ref().filter(|v| v.minimized && !is_tv());
-        let bar = small.map(|v| v.bar(window, cx));
-        let target = (!is_tv() && !self.watching()).then(|| self.target_bar(window, cx));
+        // A TV has them next to the clock and in the menu, and on a phone they stand above the places.
+        let has_bars = !is_tv() && !self.is_on_phone();
+        let bar = self.video.as_ref().filter(|v| v.minimized && has_bars);
+        let bar = bar.map(|v| v.bar(window, cx));
+        let is_shown = has_bars && !self.watching();
+        let target = is_shown.then(|| self.target_bar(window, cx)).flatten();
         let root = root
             .children(bar)
-            .children(target.flatten())
+            .children(target)
             .children(self.photo_view(window, cx))
             .children(self.reader_view(window, cx))
             .children(self.media_overlay(window, cx))
             // On a page of a TV it is a list at the side.
-            .children(self.plugins.dialog(cx).filter(|_| !is_tv() || self.tv_is_covered()));
+            .children(
+                self.plugins
+                    .dialog(cx)
+                    .filter(|_| !self.is_on_phone() && (!is_tv() || self.tv_is_covered())),
+            );
         let root = root.child(self.ring(cx));
         // The keyboard opens after this frame, and here the field is known.
         #[cfg(target_os = "android")]

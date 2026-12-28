@@ -20,7 +20,7 @@ impl Desktop {
         if !choose(&self.store.get().ui, cx) {
             return;
         }
-        for visited in &mut self.history {
+        for visited in self.history.iter_mut().chain(self.phone.visited()) {
             visited.view = None;
         }
         self.search.update(cx, |field, cx| {

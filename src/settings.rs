@@ -9,6 +9,10 @@ use std::{borrow::Cow, rc::Rc};
 
 type Change = dyn Fn(&mut Settings);
 
+/// The pages of a phone have their own sizes and forms, so these do nothing there. The profile keeps their values for
+/// the desktop.
+pub(super) const NOT_ON_PHONES: [&str; 4] = ["Cards per row", "Movie and show layout", "Episode layout", "Actions"];
+
 pub(super) struct Choice {
     pub(super) name: String,
     pub(super) is_on: bool,
@@ -965,7 +969,13 @@ impl Desktop {
             places: &places,
             is_moving: self.downloads.moving.is_some(),
         };
-        of(section, &known)
+        let mut groups = of(section, &known);
+        if phone::is_phone() {
+            for group in &mut groups {
+                group.settings.retain(|setting| !NOT_ON_PHONES.contains(&setting.name));
+            }
+        }
+        groups
     }
 
     pub(super) fn change_setting(&mut self, change: &Change) {
@@ -975,7 +985,30 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Known, Settings, SettingsSection, browse, of};
+    use super::{Known, NOT_ON_PHONES, Settings, SettingsSection, browse, of};
+
+    #[test]
+    fn what_a_phone_leaves_out_is_a_setting() {
+        let settings = Settings::default();
+        let known = Known {
+            settings: &settings,
+            audio_devices: &[],
+            monitors: Vec::new(),
+            libraries: &[],
+            places: &[],
+            is_moving: false,
+        };
+        let sections = [SettingsSection::Details, SettingsSection::Media];
+        let groups = sections.into_iter().flat_map(|section| of(section, &known));
+        let names: Vec<_> = groups
+            .flat_map(|group| group.settings)
+            .map(|setting| setting.name)
+            .collect();
+        for name in NOT_ON_PHONES {
+            assert!(names.contains(&name), "{name}");
+        }
+        assert!(names.len() > NOT_ON_PHONES.len());
+    }
 
     #[test]
     fn languages_have_the_order_of_their_names() {

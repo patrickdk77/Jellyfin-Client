@@ -33,6 +33,17 @@ pub(super) struct Download {
     cancel: Arc<AtomicBool>,
 }
 
+impl Download {
+    /// How far it is.
+    pub(super) fn text(&self) -> String {
+        self.progress.clone()
+    }
+
+    pub(super) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Drop for Download {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -83,7 +94,7 @@ pub(super) fn filter_choices(
         .collect()
 }
 
-fn media_fields(data: &serde_json::Value) -> Vec<(&'static str, String)> {
+pub(super) fn media_fields(data: &serde_json::Value) -> Vec<(&'static str, String)> {
     let mut fields = Vec::new();
     for (key, label) in [
         ("Container", texts!("Container")),
@@ -517,7 +528,7 @@ impl Desktop {
                     url.query_pairs_mut().append_pair("mediaSourceId", source);
                 }
                 cx.write_to_clipboard(ClipboardItem::new_string(url.into()));
-                self.notice = t!("Stream URL copied. Sign-in required.").into();
+                self.tell(t!("Stream URL copied. Sign-in required."));
                 cx.notify();
             }
             return;
@@ -628,10 +639,11 @@ impl Desktop {
                         let failed = t!("%{count} failed", count = errors.len());
                         summary.push_str(&format!(" · {failed} · {first}"));
                     }
+                    let is_whole = errors.is_empty() && unreachable.is_none();
                     if let Some(e) = unreachable {
                         summary.insert_str(0, &format!("{e} "));
                     }
-                    Ok(summary)
+                    Ok((summary, is_whole))
                 });
                 while let Ok(progress) = rx.recv_async().await {
                     let _ = this.update(cx, |app, cx| {
@@ -643,11 +655,15 @@ impl Desktop {
                         }
                     });
                 }
-                let message = task.await.unwrap_or_else(|e| e);
+                let (message, is_whole) = task.await.unwrap_or_else(|e| (e, false));
                 let _ = this.update(cx, |app, cx| {
                     if app.client.is_some() && Arc::ptr_eq(&app.cache_dir, &profile) {
                         app.download = None;
-                        app.notice = message;
+                        if is_whole {
+                            app.tell(message);
+                        } else {
+                            app.notice = message;
+                        }
                         cx.notify();
                     }
                 });
@@ -873,10 +889,10 @@ impl Desktop {
                 (_, None) => client.create_collection(&name, &ids),
             },
             move |app, (), _| {
-                app.notice = match kind {
-                    "playlist" => t!("Added to playlist").into(),
-                    _ => t!("Added to collection").into(),
-                };
+                app.tell(match kind {
+                    "playlist" => t!("Added to playlist"),
+                    _ => t!("Added to collection"),
+                });
                 app.selected_items.clear();
             },
         );
@@ -894,7 +910,9 @@ impl Desktop {
             move |app, (deleted, message), cx| {
                 let gone = |page: &Page| matches!(page, Page::Details(id) if deleted.contains(id));
                 app.history.retain(|visited| !gone(&visited.page));
-                let views = app.history.iter_mut().filter_map(|visited| visited.view.as_mut());
+                app.phone.forget(gone);
+                let visited = app.history.iter_mut().chain(app.phone.visited());
+                let views = visited.filter_map(|visited| visited.view.as_mut());
                 views.for_each(|view| view.content.remove(&deleted));
                 app.change_rows(|content| content.remove(&deleted));
                 app.forget_photos(&deleted, cx);
@@ -903,13 +921,20 @@ impl Desktop {
                 } else if app.page == page {
                     app.refresh(cx);
                 }
-                app.notice = message;
+                if deleted.is_empty() {
+                    app.notice = message;
+                } else {
+                    app.tell(message);
+                }
             },
         );
     }
 
     /// Closes the dialog that is on top, if there is one.
     pub(super) fn close_dialog(&mut self) -> bool {
+        if !self.plugins.has_dialog() && self.phone_close_sheet() {
+            return true;
+        }
         // On a page of a TV the one of a plugin is a list at the side, which has keys of its own.
         let is_list = is_tv() && !self.tv_is_covered();
         if self.plugins.has_dialog() && !is_list {
@@ -925,8 +950,29 @@ impl Desktop {
         self.tv_aim_again();
     }
 
-    pub(super) fn media_overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        let mut panel = div()
+    /// Adds the titles of the open dialog to a playlist or a collection, or makes a new one with this name.
+    pub(super) fn add_to_open_list(&mut self, id: Option<String>, name: String, cx: &mut Context<Self>) {
+        if id.is_none() && name.is_empty() {
+            return;
+        }
+        if let Some(Dialog::Lists(kind, ids, _)) = self.media_dialog.take() {
+            self.add_to_list(kind, id, name, ids, cx);
+        }
+    }
+
+    /// Deletes the titles that the open dialog asks about.
+    pub(super) fn delete_chosen(&mut self, cx: &mut Context<Self>) {
+        if let Some(Dialog::Delete(items)) = self.media_dialog.take() {
+            self.delete_items(items, cx);
+        }
+    }
+
+    /// The dialog that is open, over the page.
+    pub(super) fn media_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.is_on_phone() {
+            return self.phone_overlay(window, cx);
+        }
+        let panel = div()
             .id("media-dialog")
             .w(rems(32.))
             .max_w_full()
@@ -938,6 +984,26 @@ impl Desktop {
             .rounded_lg()
             .bg(rgb(0x222326))
             .p_5();
+        let panel = self.media_panel(panel, window, cx)?;
+        let overlay = div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000099))
+            .child(panel);
+        Some(overlay.into_any_element())
+    }
+
+    /// Puts everything that the open dialog has into the `panel`.
+    pub(super) fn media_panel(
+        &self,
+        mut panel: Stateful<Div>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let is_asking = matches!(self.media_dialog, Some(Dialog::Delete(_) | Dialog::Ask(_)));
         let mut close = None;
         match self.media_dialog.as_ref()? {
@@ -1079,13 +1145,7 @@ impl Desktop {
                             .flex_shrink_0()
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 let name = input.read(cx).value().trim().to_owned();
-                                if id.is_none() && name.is_empty() {
-                                    return;
-                                }
-                                let Some(Dialog::Lists(_, ids, _)) = app.media_dialog.take() else {
-                                    return;
-                                };
-                                app.add_to_list(kind, id.clone(), name, ids, cx);
+                                app.add_to_open_list(id.clone(), name, cx);
                             })),
                     );
                 }
@@ -1102,12 +1162,7 @@ impl Desktop {
                     button("delete-items", t!("Delete"))
                         .flex_shrink_0()
                         .bg(rgb(0x8f2d2d))
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            let Some(Dialog::Delete(items)) = app.media_dialog.take() else {
-                                return;
-                            };
-                            app.delete_items(items, cx);
-                        })),
+                        .on_click(cx.listener(|app, _, _, cx| app.delete_chosen(cx))),
                 );
             }
             Dialog::Download(wanted) => panel = self.download_dialog(wanted, panel, window, cx),
@@ -1178,17 +1233,7 @@ impl Desktop {
                     cx.notify();
                 })),
         );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x00000099))
-                .child(panel),
-        )
+        Some(panel)
     }
 }
 

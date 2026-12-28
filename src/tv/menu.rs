@@ -51,7 +51,7 @@ impl Entry {
     }
 }
 
-pub(super) fn library_icon(kind: &str) -> IconName {
+pub(crate) fn library_icon(kind: &str) -> IconName {
     match kind {
         "movies" => IconName::Clapperboard,
         "tvshows" => IconName::Tv,

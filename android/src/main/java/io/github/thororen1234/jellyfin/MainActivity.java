@@ -5,6 +5,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
+import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Region;
 import android.media.AudioAttributes;
@@ -40,12 +41,31 @@ public class MainActivity extends GpuiInputActivity {
     /** The screen that does not turn has this width. The other one of a foldable phone can. */
     private volatile int stuckWidth;
     private final Runnable checkTurn = this::checkTurn;
+    private static final int NO_BARS = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+    /** What the window shows of the bars of the system. A phone shows them over its pages. */
+    private int bars = NO_BARS;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         // NativeActivity asks for a format without alpha, which would hide the video behind the window.
         getWindow().setFormat(PixelFormat.TRANSLUCENT);
+        // The page is behind the bars of the system and leaves room for them.
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowManager.LayoutParams window = getWindow().getAttributes();
+            window.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(window);
+        }
+        // Android tells a NativeActivity nothing about a bar that comes or goes.
+        getWindow().getDecorView().setOnApplyWindowInsetsListener((view, insets) -> {
+            insetsChanged();
+            return view.onApplyWindowInsets(insets);
+        });
     }
 
     @Override
@@ -55,6 +75,8 @@ public class MainActivity extends GpuiInputActivity {
     }
 
     private static native void configurationChanged();
+
+    private static native void insetsChanged();
 
     /** {@code shift} is how far the middle of the video is below the one of the window. */
     public void showVideo(int width, int height, int shift) {
@@ -186,9 +208,18 @@ public class MainActivity extends GpuiInputActivity {
     @Override
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (focused) getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        if (focused) getWindow().getDecorView().setSystemUiVisibility(bars);
+    }
+
+    /** Shows the status bar and the line at the bottom. Over a light page their signs are dark. */
+    public void showBars(boolean status, boolean line, boolean isLight) {
+        int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        int shown = NO_BARS & ~(status ? View.SYSTEM_UI_FLAG_FULLSCREEN : 0)
+                & ~(line ? View.SYSTEM_UI_FLAG_HIDE_NAVIGATION : 0) | (isLight ? light : 0);
+        runOnUiThread(() -> {
+            bars = shown;
+            getWindow().getDecorView().setSystemUiVisibility(bars);
+        });
     }
 
     /** The brightness that the user has set in the system. */

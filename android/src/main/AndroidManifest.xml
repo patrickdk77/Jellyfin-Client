@@ -19,7 +19,7 @@
         android:icon="@mipmap/ic_launcher" android:banner="@drawable/banner" android:allowBackup="false" android:usesCleartextTraffic="true"
         android:enableOnBackInvokedCallback="false" android:localeConfig="@xml/locales_config">
         <activity android:name=".MainActivity" android:exported="true"
-            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|smallestScreenSize|screenLayout|uiMode|density|locale|layoutDirection|fontScale|fontWeightAdjustment"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|smallestScreenSize|screenLayout|uiMode|density|locale|layoutDirection|fontScale|fontWeightAdjustment|assetsPaths"
             android:windowSoftInputMode="adjustResize">
             <meta-data android:name="android.app.lib_name" android:value="jellyfin_client" />
             <!-- Without this, Android 16 does not turn a tablet for the player. -->

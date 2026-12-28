@@ -178,10 +178,13 @@ impl Element for Anchored {
             self.offset,
         );
 
-        let limits = Bounds {
-            origin: Point::default(),
-            size: window.viewport_size(),
-        };
+        // The bars of the system and the camera are over the edges of the window.
+        let safe_area = window.insets().safe_area;
+        let viewport = window.viewport_size();
+        let limits = Bounds::from_corners(
+            point(safe_area.left, safe_area.top),
+            point(viewport.width - safe_area.right, viewport.height - safe_area.bottom),
+        );
 
         if let Placement::Attached { target, mut corner } = self.placement {
             // Compare against the window edges, not the snap margin, so an element that

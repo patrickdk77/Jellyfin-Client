@@ -1134,9 +1134,10 @@ pub(crate) fn query_display_refresh_rates() -> Option<(f32, f32)> {
 }
 
 /// System-bar and display-cutout insets of the Activity window, in physical
-/// pixels as `(left, top, right, bottom)`. `None` when the decor view has no
-/// root insets yet or a JNI call fails.
-fn query_system_bar_insets() -> Option<(i32, i32, i32, i32)> {
+/// pixels as `(left, top, right, bottom)`, and how much of the lower edge the
+/// keyboard covers. `None` when the decor view has no root insets yet or a JNI
+/// call fails.
+fn query_system_bar_insets() -> Option<((i32, i32, i32, i32), i32)> {
     with_env(|env| {
         let activity_obj = activity(env)?;
         macro_rules! object {
@@ -1161,6 +1162,40 @@ fn query_system_bar_insets() -> Option<(i32, i32, i32, i32)> {
             "getRootWindowInsets",
             "()Landroid/view/WindowInsets;"
         );
+        if AndroidApp::sdk_version() >= 30 {
+            // WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+            const BARS_AND_CUTOUT: i32 = 0b111 | 0b1000_0000;
+            // WindowInsets.Type.ime()
+            const KEYBOARD: i32 = 0b1000;
+            let mut ask = |types: i32| {
+                let edges = env
+                    .call_method(
+                        &insets,
+                        jni::jni_str!("getInsets"),
+                        jni::jni_sig!("(I)Landroid/graphics/Insets;"),
+                        &[JValue::Int(types)],
+                    )
+                    .and_then(|v| v.l())
+                    .and_then(|edges| {
+                        let mut edge = |name: &jni::strings::JNIStr| {
+                            env.get_field(&edges, name, jni::jni_sig!("I"))
+                                .and_then(|v| v.i())
+                        };
+                        Ok((
+                            edge(jni::jni_str!("left"))?,
+                            edge(jni::jni_str!("top"))?,
+                            edge(jni::jni_str!("right"))?,
+                            edge(jni::jni_str!("bottom"))?,
+                        ))
+                    });
+                edges.map_err(|e| {
+                    env.exception_clear();
+                    e.to_string()
+                })
+            };
+            let bars = ask(BARS_AND_CUTOUT)?;
+            return Ok((bars, ask(KEYBOARD)?.3));
+        }
         macro_rules! edge {
             ($name:literal) => {
                 env.call_method(&insets, jni::jni_str!($name), jni::jni_sig!("()I"), &[])
@@ -1171,23 +1206,36 @@ fn query_system_bar_insets() -> Option<(i32, i32, i32, i32)> {
                     })?
             };
         }
-        Ok((
+        // The keyboard counts here too. It is what goes beyond the bar.
+        let bottom = edge!("getSystemWindowInsetBottom");
+        let bar = bottom.min(edge!("getStableInsetBottom"));
+        let bars = (
             edge!("getSystemWindowInsetLeft"),
             edge!("getSystemWindowInsetTop"),
             edge!("getSystemWindowInsetRight"),
-            edge!("getSystemWindowInsetBottom"),
-        ))
+            bar,
+        );
+        Ok((bars, if bottom > bar { bottom } else { 0 }))
     })
     .ok()
+}
+
+/// Asks for the insets again. Android does not tell a NativeActivity when a bar of the
+/// system or the keyboard comes or goes over a window that keeps its size, so the
+/// activity has to do it.
+pub fn insets_changed() {
+    WINDOW_RESIZED_PENDING.store(true, Ordering::Relaxed);
+    super::frame_source::wake();
 }
 
 /// Recompute the window's safe area from the content rect and the system bars.
 fn refresh_safe_area(app: &AndroidApp, win: &super::window::AndroidWindow) {
     let cr = app.content_rect();
-    win.update_safe_area(
-        (cr.left, cr.top, cr.right, cr.bottom),
-        query_system_bar_insets(),
-    );
+    let (bars, keyboard) = query_system_bar_insets().unzip();
+    let keyboard = keyboard.unwrap_or(0);
+    // The content ends above an open keyboard too, which is no bar.
+    let bottom = if keyboard > 0 { i32::MAX } else { cr.bottom };
+    win.update_safe_area((cr.left, cr.top, cr.right, bottom), bars, keyboard);
 }
 
 /// Pause all platform views when the app goes to background.

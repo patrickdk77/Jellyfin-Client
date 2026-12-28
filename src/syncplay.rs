@@ -70,7 +70,13 @@ fn millis(v: &Value) -> Option<i64> {
 }
 
 impl Group {
-    fn connect(client: Client, name: String, id: Option<String>) -> Self {
+    /// The others in the group.
+    pub fn people(&self, me: &str) -> String {
+        let people = self.participants.split(", ").filter(|name| *name != me);
+        people.collect::<Vec<_>>().join(", ")
+    }
+
+    pub(super) fn connect(client: Client, name: String, id: Option<String>) -> Self {
         let (tx, rx) = flume::unbounded::<(&'static str, Value)>();
         let (send, updates) = flume::unbounded();
         let control = Control {
