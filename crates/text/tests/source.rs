@@ -35,6 +35,7 @@ const NOT_FOR_USERS: &[&str] = &[
     "Shuffle library",
     "Sign in to use the library",
     "Unsupported request",
+    "bytes ",
     "entry {n}",
     "gamepad ",
     "html ",

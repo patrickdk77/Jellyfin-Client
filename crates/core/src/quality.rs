@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::api::{MediaSource, MediaStream};
 use jfc_text::{number, t};
 
@@ -17,7 +19,7 @@ const CLASSES: [(i32, i32, &str); 9] = [
 const STEPS: [u64; 7] = [60, 40, 24, 16, 8, 3, 1];
 
 /// The most that a video may need, in Mbps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quality(u64);
 
 impl Quality {

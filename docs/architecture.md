@@ -116,6 +116,24 @@ A desktop, a phone and a TV search the same way. The code is in `src/tv/search.r
 - `Desktop::ask` asks before the app signs out or resets the keys. Enter, OK and Escape give the answer that changes nothing. A TV asks with a list at the side.
 - While the app signs in with what it has saved, it shows only the name of the server and "Cancel". A wrong password stays in its field. When the user picks another server or changes the address, `leave_server` empties the field and stops what still runs for the server before.
 
+## Titles on the disk
+
+`crates/core/src/offline` loads films, episodes, songs and their pictures, so that they play without the server. No page uses it yet.
+
+- Every account has its own folder, and every title one in it, with its files and `title.json`. The file of a title has the ending `.part` until it is whole, and `title.json` is there before its first byte. So the app can end at any point, and the next start sees from the files what is missing.
+- The store deletes only files with names that it gives itself, see `is_ours`. A folder goes when nothing else is in it. Everything else there belongs to the user, and the store does not follow links. Before the files of a title go, `title.json` gets the name `removed.json`, so that the next start can finish a removal.
+- `Inner` has what the pages ask for, and nobody writes a file while its lock is held. Who changes the files of a title calls `reserve` first, so two changes come one after the other and the last one is on the disk.
+- One window of the app looks after the downloads. It locks a file in `offline/` in the folder of the settings. Another window shows and plays the titles, keeps marks, and refuses every other change. When the first one ends, it reads the folder again and takes its place. A second lock in the folder of the downloads is held while a title loads, for two computers that use the same folder. Android has no such locks, but only one process either.
+- One thread loads one title after the other. `WaitsFor` says why nothing loads. After a lost connection it tries again after 1, 2, 4, 8, 15 and then every 60 seconds.
+- A title fails only if the server itself says so. Before that, and before an unexpected answer changes a file, the store asks for the id of the server. A proxy that says 404 while Jellyfin starts, or the sign-in page of a hotel, has another answer to that, and the queue waits. The server can also have come back right after the bad answer, so the store asks a second time before it believes one. An error like 500 gets five tries in about three minutes. A conversion that needs more than 60 seconds for a piece gets five too.
+- If the folder of the downloads is gone, the queue stops and no title fails. The store does not make that folder again, because it was on a disk that is not there.
+- An original goes on with `Range`. If its date or its length has changed on the server, it starts again, with its tracks and pictures. The disk has to have every 64 MB before the next ones come. After a start of the app the last 64 MB of an unfinished file load again, because a power cut can leave garbage there.
+- A conversion uses the same HLS list as the player. The list names every piece before the server makes the first one, so a conversion can go on with the piece that is missing. The first piece after a break has up to 9 seconds of sound from before its start. That is why the piece before it is asked for again and thrown away. If the sound of a film is longer than its pictures, the server has no last piece and sends one from before instead. `first_picture` finds it by its time, and it is left out.
+- 1 GB of the disk always stays free. A disk with FAT32 takes no file over 4 GB, and such a title fails with that reason.
+- A show with `keep` has its next episodes here. `refill` takes away the ones that were watched since they came, on any device, and adds new ones.
+- What the user watches without the server waits in `offline/` in the folder of the settings, with the time and with what the server had said before. `send_marks` asks the server for each title. If another device was there later, by the clock of the server, its position counts. The server notes the time when a title starts, and the store when it ends. So if a film runs on the TV from 18:00 to 20:00 and somebody watches a minute of it here at 18:36, the position from here wins.
+- `title.json` has no token and no address with one.
+
 ## Playback never waits for JavaScript
 
 - mpv decodes on its own threads. On Windows it renders into its own window, with the gpui window transparent above it to draw the controls. On Linux, macOS and Android it renders frames that gpui draws.

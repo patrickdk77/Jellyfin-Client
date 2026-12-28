@@ -3,6 +3,7 @@ mod ech;
 mod endpoints;
 pub use admin::AdminEditor;
 mod models;
+mod offline;
 mod relay;
 mod socket;
 
@@ -13,7 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
-use jfc_text::t;
+use jfc_text::{t, texts};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use ureq::Agent;
@@ -25,12 +26,15 @@ use url::Url;
 pub use endpoints::*;
 pub(crate) use models::lenient;
 pub use models::*;
+pub(crate) use offline::Part;
+pub use offline::ResumeRules;
 pub use relay::Relay;
 pub use socket::*;
 
 pub(crate) const USER_AGENT: &str = "kasafin";
 const MAX_REDIRECTS: usize = 5;
 const MAX_BODY: u64 = 128 << 20;
+const TOO_LATE: &str = texts!("it took too long to answer");
 
 #[expect(deprecated)]
 pub(crate) static CRYPTO: LazyLock<Arc<rustls::crypto::CryptoProvider>> =
@@ -139,6 +143,26 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    /// Whether the server is not there. A proxy in front of it says so with a number of its own, and Jellyfin sends 503
+    /// while it starts.
+    pub fn is_away(&self) -> bool {
+        matches!(
+            self,
+            Self::Unreachable { .. }
+                | Self::Server {
+                    status: 502..=504 | 520..=530,
+                    ..
+                }
+        )
+    }
+
+    /// Whether an answer did not come in time.
+    pub(crate) fn is_late(&self) -> bool {
+        matches!(self, Self::Unreachable { reason, .. } if reason == t(TOO_LATE))
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -187,15 +211,17 @@ impl fmt::Debug for Client {
     }
 }
 
-fn agent() -> Agent {
+/// `silence` is how long a connection may be without a byte.
+fn agent(silence: Option<Duration>) -> Agent {
     let config = Agent::config_builder()
         .user_agent(USER_AGENT)
         .tls_config(tls_config())
         .http_status_as_error(false)
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(6)))
-        .timeout_recv_response(Some(Duration::from_secs(60)))
+        .timeout_recv_response(Some(silence.unwrap_or(Duration::from_secs(60))))
         .timeout_recv_body(Some(Duration::from_secs(120)))
+        .timeout_per_read(silence)
         .build();
     Agent::with_parts(config, ech::EchConnector::default(), DefaultResolver::default())
 }
@@ -252,7 +278,7 @@ impl Client {
                 collections: ArcSwapOption::empty(),
                 editing: Mutex::new(()),
             }),
-            agent: agent(),
+            agent: agent(None),
             is_closed: Default::default(),
         }
     }
@@ -261,7 +287,7 @@ impl Client {
     pub fn apart(&self) -> Self {
         Self {
             inner: self.inner.clone(),
-            agent: agent(),
+            agent: agent(None),
             is_closed: Default::default(),
         }
     }
@@ -429,7 +455,7 @@ impl Client {
         result.map_err(|error| Error::Unreachable {
             host: host_of(url),
             reason: match error {
-                ureq::Error::Timeout(_) => t!("it took too long to answer").to_owned(),
+                ureq::Error::Timeout(_) => t(TOO_LATE).to_owned(),
                 ureq::Error::HostNotFound => t!("the address does not exist").to_owned(),
                 ureq::Error::ConnectionFailed => t!("the connection was refused").to_owned(),
                 other => other.to_string().trim_end_matches('.').to_owned(),
