@@ -1560,8 +1560,8 @@ impl Desktop {
             self.opened(item, cx);
         }
         // A list does not know the trailers.
-        let has_trailer = |content: &Content| content.item.as_ref().map(Self::has_trailer);
-        if has_trailer(&self.content) == Some(false) && has_trailer(&content) == Some(true) {
+        let has_trailer = |item: Option<&Item>| item.map(Self::has_trailer);
+        if has_trailer(self.tv_opened()) == Some(false) && has_trailer(content.item.as_ref()) == Some(true) {
             self.trailer_came = Some(Instant::now());
         }
         let next = self.tv_next().map(|next| next.id.clone());
