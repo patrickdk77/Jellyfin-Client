@@ -3502,12 +3502,16 @@ impl Render for Desktop {
                                 )
                                 .on_click(cx.listener(|app, _, window, cx| app.login(None, false, window, cx))),
                         )
-                        .child(
+                        .child(if self.loading {
+                            button("stop-sign-in", t!("Cancel")).on_click(cx.listener(|app, _, _, cx| {
+                                app.stop_sign_in(cx);
+                            }))
+                        } else {
                             button("quick", t!("Quick Connect")).on_click(cx.listener(|app, _, window, cx| {
                                 app.quick_browser = false;
                                 app.login(None, true, window, cx)
-                            })),
-                        )
+                            }))
+                        })
                         .when(has_browser(), |form| {
                             form.child(button("browser", t!("Sign In with Browser")).on_click(cx.listener(
                                 |app, _, window, cx| {
