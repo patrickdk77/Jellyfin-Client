@@ -282,7 +282,13 @@ impl Desktop {
             episodes.retain(|episode| episode.season_id.as_ref() == Some(&id));
         }
         let (season, asked) = (id.clone(), Instant::now());
-        let task = cx.background_spawn(async move { browse::season_episodes(&client, &series, &season) });
+        let offline = self.away_store();
+        let task = cx.background_spawn(async move {
+            match offline {
+                Some(offline) => Ok(offline::season_episodes(&offline, &series, &season)),
+                None => browse::season_episodes(&client, &series, &season),
+            }
+        });
         let task = cx.spawn(async move |this, cx| {
             let episodes = task.await;
             let _ = this.update(cx, |app, cx| {
@@ -725,7 +731,7 @@ impl Desktop {
             }
         };
         let is_chosen = self.selected_items.iter().any(|chosen| chosen.id == item.id);
-        let actions = Self::media_actions(item, is_chosen, true);
+        let actions = self.available(Self::media_actions(item, is_chosen, true));
         let has_next = self.tv_next().is_some();
         let actions: Vec<_> = actions
             .into_iter()

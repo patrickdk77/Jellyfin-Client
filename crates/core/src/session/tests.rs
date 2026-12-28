@@ -125,13 +125,43 @@ fn setup_with(answer: impl Fn(&str, &str) -> String + Send + 'static) -> Setup {
 }
 
 fn setup_after(last: Arc<LastPlayed>, answer: impl Fn(&str, &str) -> String + Send + 'static) -> Setup {
+    setup_here(last, &[], answer).0
+}
+
+/// The last ones of the show are on the disk.
+fn setup_here(
+    last: Arc<LastPlayed>,
+    here: &[&str],
+    answer: impl Fn(&str, &str) -> String + Send + 'static,
+) -> (Setup, Client, Offline) {
     let (base, log) = fake_server(answer);
     let dir = tempfile::tempdir().unwrap();
+    for (n, id) in here.iter().enumerate() {
+        let title = dir.path().join("downloads/server/u1").join(id);
+        std::fs::create_dir_all(&title).unwrap();
+        std::fs::write(title.join("file.mkv"), "whole").unwrap();
+        let item = json!({
+            "Id": id, "Type": "Episode", "MediaType": "Video", "SeriesId": "show", "IndexNumber": n, "RunTimeTicks": 6_000_000_000u64
+        });
+        let streams = json!([
+            { "Type": "Video", "Index": 0 }, { "Type": "Audio", "Index": 1 },
+            { "Type": "Subtitle", "Index": 3, "Codec": "subrip", "IsExternal": true }
+        ]);
+        let notes = json!({
+            "item": item, "source": { "Id": "s", "MediaStreams": streams }, "state": "Done", "file": "file.mkv", "length": 5,
+            "subtitles": [{ "index": 3, "file": "subtitles-0.srt" }],
+            "segments": [{ "Type": "Intro", "StartTicks": 0, "EndTicks": 200_000_000 }]
+        });
+        std::fs::write(title.join("title.json"), notes.to_string()).unwrap();
+    }
+    let offline = Offline::open(&dir.path().join("downloads"), dir.path(), "server", "u1").unwrap();
+    let client = signed_in(&base);
     let store = Store::open_at(dir.path().to_owned()).unwrap();
     let player = Arc::new(FakePlayer::default());
-    let session = PlaybackSession::new(signed_in(&base), store.clone(), player.clone(), last);
+    let session = PlaybackSession::new(client.clone(), store.clone(), player.clone(), last);
+    session.use_downloads((!here.is_empty()).then(|| offline.watch()));
     let (events, changes) = (session.events(), session.events());
-    Setup {
+    let setup = Setup {
         session,
         player,
         log,
@@ -140,7 +170,8 @@ fn setup_after(last: Arc<LastPlayed>, answer: impl Fn(&str, &str) -> String + Se
         loading: Cell::new(false),
         store,
         _dir: dir,
-    }
+    };
+    (setup, client, offline)
 }
 
 fn episode(id: &str) -> Item {
@@ -1590,5 +1621,244 @@ fn normalization_uses_the_chosen_gain() {
         s.session.play(vec![song.clone()], 0, PlayOptions::default());
         until("song", || s.loads() > before);
         assert_eq!(s.player.loads.lock().unwrap().last().unwrap().gain, gain);
+    }
+}
+
+#[test]
+fn a_title_that_is_here_plays_from_the_disk() {
+    let (s, client, offline) = setup_here(Default::default(), &["e1"], answer);
+    client.set_away(false);
+    let options = PlayOptions {
+        subtitle_stream_index: Some(3),
+        ..Default::default()
+    };
+    s.session.play(vec![episode("e1")], 0, options);
+    until("the file is open", || s.loads() == 1);
+    let load = s.player.loads.lock().unwrap()[0].clone();
+    assert!(
+        load.url.ends_with("file.mkv") && std::path::Path::new(&load.url).is_file(),
+        "{}",
+        load.url
+    );
+    assert!(load.subtitle_files[0].selected && load.subtitle_files[0].url.ends_with("subtitles-0.srt"));
+    until("the skip times of the disk", || {
+        s.player
+            .segments
+            .lock()
+            .unwrap()
+            .first()
+            .is_some_and(|segment| segment.end == 20.)
+    });
+    s.player.emit(Event::Started { id: 1 });
+    // The server is there, so it knows what plays and has the position.
+    until("start", || s.sent("/Sessions/Playing ").len() == 1);
+    s.player.state.lock().unwrap().position = 300.;
+    s.session.stop();
+    until("stop", || s.sent("/Sessions/Playing/Stopped").len() == 1);
+    until("no mark is left", || offline.marks().is_empty());
+    assert_eq!(offline.title("e1").unwrap().item.resume_position(), 300.);
+    assert!(s.sent("/PlaybackInfo").is_empty());
+}
+
+/// The stick is pulled out in the middle. mpv plays what it has in memory and says that the file is over.
+#[test]
+fn a_file_that_is_gone_is_not_watched_to_its_end() {
+    let (s, _, offline) = setup_here(Default::default(), &["e0", "e1"], answer);
+    let play = || {
+        s.session
+            .play(vec![episode("e0"), episode("e1")], 0, PlayOptions::default());
+        let loads = s.loads();
+        until("the file is open", || s.loads() > loads);
+        let id = s.player.state.lock().unwrap().id;
+        s.player.emit(Event::Started { id });
+        s.player.state.lock().unwrap().position = 40.;
+        s.player.emit(Event::Paused(false));
+        id
+    };
+    let id = play();
+    until("the position", || {
+        offline.title("e0").unwrap().item.resume_position() == 40.
+    });
+    let file = offline.media("e0").unwrap().file;
+    let away = file.with_extension("away");
+    std::fs::rename(&file, &away).unwrap();
+    s.player.emit(Event::Ended { id });
+    until("the message", || {
+        s.events
+            .try_iter()
+            .any(|event| matches!(event, SessionEvent::Failed { message, .. } if message.contains("drive")))
+    });
+    until("it has ended", || s.session.now_playing().is_none());
+    let data = offline.title("e0").unwrap().item.user_data.clone();
+    assert_eq!((data.played, s.loads()), (false, 1));
+    assert_eq!(offline.title("e0").unwrap().item.resume_position(), 40.);
+    // The length of a file can be wrong. When it can be read, its end is its end.
+    std::fs::rename(&away, &file).unwrap();
+    let id = play();
+    s.player.emit(Event::Ended { id });
+    until("the next episode", || {
+        s.session.now_playing().is_some_and(|now| now.item.id == "e1")
+    });
+}
+
+/// Somebody changes the folder of the downloads while something from the server plays.
+#[test]
+fn only_a_title_that_plays_from_the_disk_holds_the_downloads() {
+    let (s, _, offline) = setup_here(Default::default(), &["e1"], answer);
+    s.session.play(vec![episode("e0")], 0, PlayOptions::default());
+    until("the stream is open", || s.loads() == 1 && !s.now().is_on_disk);
+    let dir = s.store.dir().to_owned();
+    let open = || Offline::open(&dir.join("downloads"), &dir, "server", "u1").unwrap();
+    let closing = offline.close();
+    closing.wait(Duration::from_secs(5));
+    let offline = open();
+    // It is not a second window.
+    offline.set_limit(None);
+    offline.remove(&["other".to_owned()]).unwrap();
+    // The session goes on with the new ones, and holds them until the server has the last position.
+    s.session.use_downloads(Some(offline.watch()));
+    s.session.play(vec![episode("e1")], 0, PlayOptions::default());
+    until("the file is open", || s.loads() == 2 && s.now().is_on_disk);
+    let watch = offline.watch();
+    drop(offline);
+    assert!(watch.store().is_some());
+    s.session.stop();
+    until("it lets go", || watch.store().is_none());
+}
+
+#[test]
+fn a_file_after_an_hdr_stream_tells_the_player_about_its_colors() {
+    let (s, _, _offline) = setup_here(Default::default(), &["e0", "e1"], answer);
+    for (n, transfer) in [None, Some("pq"), Some("bt.1886")].into_iter().enumerate() {
+        s.player.state.lock().unwrap().transfer = transfer.map(str::to_owned);
+        s.session.play(vec![episode("e1")], 0, PlayOptions::default());
+        until("the file is open", || s.loads() == n + 1);
+        let load = s.player.loads.lock().unwrap()[n].clone();
+        assert_eq!(load.has_other_colors, transfer == Some("pq"), "{transfer:?}");
+    }
+}
+
+#[test]
+fn what_is_watched_without_the_server_reaches_it_later() {
+    let with_marks = |line: &str, text: &str| {
+        if line.contains("/System/Info/Public") {
+            return reply("200 OK", "{}").replacen("\r\n", "\r\nDate: Fri, 25 Dec 2026 05:54:36 GMT\r\n", 1);
+        }
+        if line.contains("/UserItems/") {
+            return reply("200 OK", r#"{"ItemId":"e1"}"#);
+        }
+        answer(line, text)
+    };
+    let (s, client, offline) = setup_here(Default::default(), &["e0", "e1", "e2"], with_marks);
+    client.set_away(true);
+    s.session.play(vec![episode("e1")], 0, PlayOptions::default());
+    until("the file is open", || s.loads() == 1);
+    // Its neighbors are the ones on the disk.
+    until("the next episode", || {
+        s.session.up_next().is_some_and(|item| item.id == "e2")
+    });
+    assert_eq!(s.session.queue().entries().len(), 3);
+    s.player.emit(Event::Started { id: 1 });
+    s.player.state.lock().unwrap().position = 200.;
+    s.player.emit(Event::Paused(true));
+    until("the position", || {
+        offline.title("e1").unwrap().item.resume_position() == 200.
+    });
+    // The server is back in the middle of the episode, and nothing stops.
+    client.set_away(false);
+    s.player.state.lock().unwrap().position = 300.;
+    s.player.emit(Event::Paused(false));
+    until("the mark is sent", || !s.sent("/UserItems/e1/UserData").is_empty());
+    until("the position goes on", || {
+        !s.sent("/Sessions/Playing/Progress").is_empty()
+    });
+    assert_eq!(s.loads(), 1);
+}
+
+#[test]
+fn another_quality_comes_from_the_server() {
+    let (s, _, _offline) = setup_here(Default::default(), &["e1"], answer);
+    s.session.play(vec![episode("e1")], 0, PlayOptions::default());
+    until("the file is open", || s.loads() == 1);
+    s.player.emit(Event::Started { id: 1 });
+    let step = s.step("3 Mbps");
+    assert!(step.is_some());
+    s.session.select_quality(step);
+    until("the stream", || s.loads() == 2);
+    assert!(s.player.loads.lock().unwrap()[1].url.starts_with("http://"));
+    assert!(!s.now().is_on_disk);
+    // The way back needs no server.
+    s.session.select_quality(None);
+    until("the file again", || s.loads() == 3);
+    assert!(s.now().is_on_disk);
+}
+
+/// Another version is only on the server, at the speed that the user has chosen.
+#[test]
+fn the_version_on_the_disk_does_not_break_the_chosen_quality() {
+    let (s, _, _offline) = setup_here(Default::default(), &["e1"], answer);
+    let mut item = episode("e1");
+    item.media_sources = ["s", "alternate"]
+        .map(|id| MediaSource {
+            id: id.into(),
+            ..Default::default()
+        })
+        .into();
+    s.session.play(vec![item], 0, PlayOptions::default());
+    until("the file is open", || s.loads() == 1);
+    s.player.emit(Event::Started { id: 1 });
+    s.session.select_quality(s.step("3 Mbps"));
+    until("the stream", || s.loads() == 2);
+    s.session.select_version("alternate".into());
+    until("another version", || s.loads() == 3);
+    s.session.select_version("s".into());
+    until("the file again", || s.loads() == 4 && s.now().is_on_disk);
+    let said = s
+        .events
+        .try_iter()
+        .find(|event| matches!(event, SessionEvent::Notice(_)));
+    assert!(said.is_none(), "{said:?}");
+}
+
+/// The server goes away while a title that is also here plays from there, because the user has chosen another quality.
+#[test]
+fn a_stream_without_its_server_goes_on_from_the_disk() {
+    for is_known in [false, true] {
+        let is_gone = Arc::new(AtomicBool::new(false));
+        let gone = is_gone.clone();
+        let (s, client, _offline) = setup_here(Default::default(), &["e1"], move |line, text| {
+            if gone.load(Ordering::Relaxed) {
+                reply("502 Bad Gateway", "")
+            } else {
+                answer(line, text)
+            }
+        });
+        s.session.play(vec![episode("e1")], 0, PlayOptions::default());
+        until("the file is open", || s.loads() == 1);
+        s.player.emit(Event::Started { id: 1 });
+        s.session.select_quality(s.step("3 Mbps"));
+        until("the stream", || s.loads() == 2);
+        s.player.emit(Event::Started { id: 2 });
+        s.player.state.lock().unwrap().position = 30.;
+        is_gone.store(true, Ordering::Relaxed);
+        client.set_away(is_known);
+        s.player.emit(Event::Failed {
+            id: 2,
+            message: "gone".into(),
+        });
+        until("the file", || s.loads() == 3);
+        let load = s.player.loads.lock().unwrap()[2].clone();
+        assert!(s.now().is_on_disk && load.start == 30., "{is_known}: {}", load.url);
+        // A file that does not play either is not tried for ever.
+        s.player.emit(Event::Failed {
+            id: 3,
+            message: "broken".into(),
+        });
+        until("the end", || {
+            s.events
+                .try_iter()
+                .any(|event| matches!(event, SessionEvent::Failed { .. }))
+        });
+        assert_eq!(s.loads(), 3);
     }
 }

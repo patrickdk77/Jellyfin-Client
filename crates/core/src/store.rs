@@ -551,6 +551,25 @@ pub fn data_dir() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(ErrorKind::NotFound, missing))
 }
 
+/// Where the downloads are if the user has not chosen a folder. It is not the one of the settings, which some networks
+/// copy to every computer of the user.
+pub fn download_dir() -> io::Result<PathBuf> {
+    let has_own = env::var_os("JELLYFIN_CLIENT_DIR").is_some_and(|dir| !dir.is_empty());
+    let home = |inside: &str| env::var_os("HOME").map(|home| Path::new(&home).join(inside));
+    let base = match has_own {
+        true => None,
+        false if cfg!(windows) => env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        false if cfg!(target_os = "macos") => home("Library/Application Support"),
+        false if cfg!(target_os = "linux") => {
+            let data = env::var_os("XDG_DATA_HOME").filter(|dir| !dir.is_empty());
+            data.map(PathBuf::from).or_else(|| home(".local/share"))
+        }
+        false => None,
+    };
+    let dir = base.map_or_else(data_dir, |base| Ok(base.join("jellyfin-client")))?;
+    Ok(dir.join("downloads"))
+}
+
 pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut temp = path.as_os_str().to_owned();

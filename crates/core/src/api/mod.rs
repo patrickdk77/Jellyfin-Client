@@ -9,6 +9,7 @@ mod socket;
 
 use std::fmt;
 use std::net::UdpSocket;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -194,13 +195,20 @@ struct Inner {
     collections: ArcSwapOption<CollectionIndex>,
     // An edit reads the whole object and sends it back. Two at once would undo each other.
     editing: Mutex<()>,
+    is_away: AtomicBool,
+    disk: ArcSwapOption<Disk>,
 }
+
+/// Where a picture is on the disk, by its address on the server.
+type Disk = Box<dyn Fn(&Url) -> Option<PathBuf> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
     agent: Agent,
     is_closed: Arc<AtomicBool>,
+    /// Asks the server although it was away.
+    is_probe: bool,
 }
 
 impl fmt::Debug for Client {
@@ -277,9 +285,12 @@ impl Client {
                 session: ArcSwapOption::empty(),
                 collections: ArcSwapOption::empty(),
                 editing: Mutex::new(()),
+                is_away: AtomicBool::new(false),
+                disk: ArcSwapOption::empty(),
             }),
             agent: agent(None),
             is_closed: Default::default(),
+            is_probe: false,
         }
     }
 
@@ -289,7 +300,37 @@ impl Client {
             inner: self.inner.clone(),
             agent: agent(None),
             is_closed: Default::default(),
+            is_probe: false,
         }
+    }
+
+    /// Like `apart`, but its requests go out also while the server is away.
+    pub fn probe(&self) -> Self {
+        Self {
+            is_probe: true,
+            ..self.apart()
+        }
+    }
+
+    /// The server does not answer. Until it does, every request fails at once, so that nothing waits for the time limit.
+    pub fn set_away(&self, is_away: bool) {
+        self.inner.is_away.store(is_away, Ordering::Release);
+    }
+
+    pub fn is_away(&self) -> bool {
+        self.inner.is_away.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn no_answer(&self) -> Error {
+        Error::Unreachable {
+            host: host_of(self.base_url()),
+            reason: t!("it does not answer").to_owned(),
+        }
+    }
+
+    /// `fetch` takes these files when the server does not answer.
+    pub(crate) fn set_disk(&self, disk: Disk) {
+        self.inner.disk.store(Some(Arc::new(disk)));
     }
 
     /// Ends the requests of this client and its clones. One that still connects fails when the server has answered or
@@ -419,6 +460,9 @@ impl Client {
         auth: bool,
         relayed: Option<&str>,
     ) -> Result<Response<ureq::Body>> {
+        if self.is_away() && !self.is_probe {
+            return Err(self.no_answer());
+        }
         let mut request = Request::builder()
             .method(method)
             .uri(url.as_str())
@@ -489,8 +533,15 @@ impl Client {
 
     pub fn fetch(&self, url: &str) -> Result<Vec<u8>> {
         let url = Url::parse(url).map_err(|_| Error::InvalidAddress(url.to_owned()))?;
-        let (_, mut response) = self.follow(&Method::GET, url, None, true, None)?;
-        check(&mut response)?;
+        let answer = self.follow(&Method::GET, url.clone(), None, true, None);
+        let answer = answer.and_then(|(_, mut response)| check(&mut response).map(|()| response));
+        if answer.as_ref().is_err_and(Error::is_away)
+            && let Some(file) = self.inner.disk.load().as_ref().and_then(|disk| disk(&url))
+            && let Ok(bytes) = std::fs::read(file)
+        {
+            return Ok(bytes);
+        }
+        let mut response = answer?;
         let bytes = response
             .body_mut()
             .with_config()

@@ -151,7 +151,7 @@ impl Desktop {
             })
         };
         let is_chosen = self.selected_items.iter().any(|chosen| chosen.id == item.id);
-        let actions = Self::media_actions(item, is_chosen, false).into_iter();
+        let actions = self.available(Self::media_actions(item, is_chosen, false)).into_iter();
         let (playing, others): (Vec<_>, Vec<_>) = actions.partition(|(name, _)| name.starts_with("Play"));
         let manage = self.manage_actions(std::slice::from_ref(item), true).into_iter();
         let (inside, manage): (Vec<_>, Vec<_>) = manage.partition(|(name, _)| *name == "Remove from collection");
@@ -185,7 +185,8 @@ impl Desktop {
 
     /// What can be done with an entry of the open playlist.
     fn tv_entry_lines(&self, (row, n): (usize, usize), item: &Item) -> Vec<Line> {
-        let playlist = self.content.item.as_ref().filter(|open| open.kind == "Playlist");
+        let playlist = self.content.item.as_ref();
+        let playlist = playlist.filter(|open| open.kind == "Playlist" && !self.is_away());
         let Some((playlist, entry)) = playlist.zip(item.playlist_item_id.as_ref()) else {
             return Vec::new();
         };

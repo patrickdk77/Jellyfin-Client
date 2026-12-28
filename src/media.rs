@@ -399,6 +399,13 @@ impl Desktop {
         actions.into_iter().filter(|(label, _)| is_offered(label)).collect()
     }
 
+    /// Without the server only what the downloads can do is left.
+    pub(super) fn available(&self, mut actions: Vec<(&'static str, IconName)>) -> Vec<(&'static str, IconName)> {
+        const HERE: [&str; 4] = ["Play", "Play All", "Play all from here", "Media Info"];
+        actions.retain(|(label, _)| !self.is_away() || HERE.contains(label));
+        actions
+    }
+
     /// Runs an entry of `media_actions`.
     pub(super) fn run_action(
         &mut self,
@@ -623,7 +630,11 @@ impl Desktop {
         };
         let generation = self.generation.clone();
         let start = generation.load(Ordering::Relaxed);
+        let offline = self.away_store();
         let task = cx.background_spawn(async move {
+            if let Some(offline) = &offline {
+                return offline::queue(offline, label, items, details).ok_or_else(|| t(offline::NOT_HERE).to_owned());
+            }
             match label {
                 "Instant Mix" => {
                     let mix = client.instant_mix(&id, 50).map_err(|e| e.to_string())?;

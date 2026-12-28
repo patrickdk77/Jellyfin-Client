@@ -233,6 +233,7 @@ impl Desktop {
         self.client = self.client.take().map(|client| client.apart());
         self.stop_loading();
         (self.loader, self.finder) = (None, None);
+        self.ask_server(cx);
         self.live_miss(WAIT);
         cx.notify();
     }
@@ -249,7 +250,13 @@ impl Desktop {
         self.live.due.is_some() || self.request.as_ref().is_some_and(|request| !request.is_ready())
     }
 
-    fn live_miss(&mut self, wait: Duration) {
+    /// The server is back. The last refresh failed at once, so nothing has to wait for it.
+    pub(super) fn live_again(&mut self) {
+        self.live.refreshed = None;
+        self.live_miss(Duration::ZERO);
+    }
+
+    pub(super) fn live_miss(&mut self, wait: Duration) {
         if lists_titles(&self.page) {
             self.live.ask(Some(Instant::now() + wait));
         }
@@ -268,6 +275,7 @@ impl Desktop {
     pub(super) fn live_event(&mut self, event: SocketEvent) {
         match event {
             SocketEvent::Connected => {
+                self.meet_again();
                 if self.live.connect(Instant::now()) {
                     self.live_miss(Duration::ZERO);
                 }
@@ -289,6 +297,7 @@ impl Desktop {
 
     fn live_marks(&mut self, marks: Vec<UserData>) {
         let is_own = self.live.is_own(&marks);
+        self.keep_marks(&marks);
         self.set_marks(marks);
         let item = self.content.item.as_ref().or(self.tv.known.as_ref());
         if !is_own && lists_by_marks(&self.page, item, &self.content) {

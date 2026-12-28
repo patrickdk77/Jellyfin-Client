@@ -408,6 +408,7 @@ impl Desktop {
                 self.close_screensaver(window, cx);
             }
             match event {
+                SocketEvent::SignedOut if self.doubts_server(cx) => break,
                 SocketEvent::SignedOut => {
                     self.shortcut("Select Server", window, cx);
                     self.notice = t!("Session expired").into();

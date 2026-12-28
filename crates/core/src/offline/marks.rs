@@ -24,7 +24,7 @@ pub struct Mark {
     pub position: Option<i64>,
     pub played: Option<bool>,
     pub favorite: Option<bool>,
-    plays: i64,
+    pub(super) plays: i64,
     /// When the position or the watched mark has changed, by the clock of this device.
     at: Option<Timestamp>,
 }
@@ -77,7 +77,8 @@ impl Mark {
         let was_marked = state.played
             && !self.base.played
             && self.played != Some(true)
-            && state.last_played == self.base.last_played;
+            // After a title has played here, ours is the time of the last position, and the server has that of the start.
+            && state.last_played <= self.base.last_played;
         let position = self.position.unwrap_or(state.position);
         let played = self.played.unwrap_or(state.played);
         // The clock of this device can have been wrong when the title was played, and right again now.

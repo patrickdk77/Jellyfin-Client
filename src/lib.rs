@@ -20,6 +20,7 @@ mod lyrics;
 mod manage;
 mod media;
 mod metadata;
+mod offline;
 mod on_now;
 mod phone;
 mod photos;
@@ -190,6 +191,7 @@ struct Desktop {
     selected_items: Vec<Item>,
     media_dialog: Option<media::Dialog>,
     download: Option<media::Download>,
+    downloads: offline::Downloads,
     video: Option<Video>,
     photos: Option<photos::Photos>,
     reader: Option<reader::Reader>,
@@ -461,6 +463,7 @@ impl Desktop {
                         Plugins::tick(app, window, cx);
                         app.live_tick(window, cx);
                         app.follow_watched(cx);
+                        app.offline_tick(window, cx);
                         app.remote_events(window, cx);
                         app.target_events(window, cx);
                         let current = jiff::Timestamp::now().as_second() / 60;
@@ -587,6 +590,7 @@ impl Desktop {
             selected_items: Vec::new(),
             media_dialog: None,
             download: None,
+            downloads: Default::default(),
             video: None,
             photos: None,
             reader: None,
@@ -886,17 +890,27 @@ impl Desktop {
         let (codes, receiver) = flume::bounded(1);
         self.quick_code = quick.then(String::new);
         self.quick_url = None;
+        let (store, closing) = (self.store.clone(), self.downloads.closing.take());
         let task = cx.background_spawn(async move {
             if let Some(server) = saved {
                 let client = Client::new(&server.address, &settings.device_id)?;
                 client.set_device_name(&settings.device_name);
-                let user = client.restore(Session {
+                let session = Session {
                     user_id: server.user_id.clone(),
                     user_name: server.user_name.clone(),
                     token: server.token.0.clone(),
-                })?;
-                let avatar = client.user_image_url(&user);
-                return jfc_core::api::Result::Ok((client, server, avatar, user.policy));
+                };
+                let answer = client.restore(session.clone());
+                let offline = offline::open(&store, &server, closing);
+                let user = match (answer, &offline) {
+                    (Err(error), Some(here)) if here.has_lost(&client, &error) => {
+                        client.set_session(Some(session));
+                        client.set_away(true);
+                        here.account().user
+                    }
+                    (answer, _) => answer?,
+                };
+                return jfc_core::api::Result::Ok((client, server, user, offline));
             }
             let (client, info) = Client::connect(&address, &settings.device_id)?;
             client.set_device_name(&settings.device_name);
@@ -928,17 +942,17 @@ impl Desktop {
             } else {
                 client.login(&user, &password)?
             };
-            let avatar = client.user_image_url(&user);
             let session = client.session().unwrap();
             let server = Server {
                 id: info.id,
                 name: info.server_name,
                 address: client.base_url().to_string(),
-                user_id: user.id,
-                user_name: user.name,
+                user_id: user.id.clone(),
+                user_name: user.name.clone(),
                 token: Secret(session.token.clone()),
             };
-            Ok((client, server, avatar, user.policy))
+            let offline = offline::open(&store, &server, closing);
+            Ok((client, server, user, offline))
         });
         self.request = Some(cx.spawn_in(window, async move |this, cx| {
             if let Ok((url, code)) = receiver.recv_async().await {
@@ -958,10 +972,11 @@ impl Desktop {
                 app.signing_in = None;
                 app.loading = false;
                 match result {
-                    Ok((client, server, avatar, policy)) => {
+                    Ok((client, server, user, offline)) => {
                         app.password.update(cx, |input, cx| input.set_value("", window, cx));
-                        app.policy = policy;
-                        app.avatar = avatar;
+                        app.avatar = client.user_image_url(&user);
+                        app.policy = user.policy;
+                        app.open_downloads(&client, offline, client.is_away());
                         app.saving_profile = false;
                         app.cache_dir = Arc::new(cache::directory(
                             app.store.dir(),
@@ -983,6 +998,7 @@ impl Desktop {
                         app.live.sign_in();
                         app.client = Some(client);
                         app.go(Page::Home, cx);
+                        app.meet_downloads(cx);
                     }
                     Err(jfc_core::api::Error::Unauthorized) if is_typed => {
                         app.notice = t!("The name or the password is wrong.").into();
@@ -1362,29 +1378,36 @@ impl Desktop {
         let reported = self.reported.clone();
         let serial = self.home_sync.is_none().then_some(self.home_serial);
         let asked = Instant::now();
+        let offline = self.away_store();
+        let downloads = self.downloads.store.as_ref().map(|store| store.watch());
         self.live.load();
         self.loading = !is_shown;
         let (tx, rx) = flume::unbounded();
         std::thread::spawn(move || {
-            let snapshot = if is_known {
+            let snapshot = if is_known || offline.is_some() {
                 None
             } else {
                 cache::page(&dir, &page, offset)
             };
             let cached = is_known || snapshot.is_some();
             if let Some(content) = snapshot
-                && tx.send((Ok(content), false)).is_err()
+                && tx.send((Ok(content), false, false)).is_err()
             {
                 return;
             }
             if let Some(reported) = reported {
                 let _ = reported.recv_timeout(REPORT_WAIT);
             }
+            let here = offline.and_then(|offline| offline::page(&offline, &page, &settings.ui.home_sections));
+            if let Some(content) = here {
+                let _ = tx.send((Ok(content), true, false));
+                return;
+            }
             let result = page.load(&client, offset, &settings.ui, |content| {
                 if cached {
                     !tx.is_disconnected()
                 } else {
-                    tx.send((Ok(content.clone()), false)).is_ok()
+                    tx.send((Ok(content.clone()), false, false)).is_ok()
                 }
             });
             if tx.is_disconnected() {
@@ -1396,10 +1419,13 @@ impl Desktop {
             {
                 cache::save_page(&dir, &page, offset, content);
             }
-            let _ = tx.send((result, true));
+            let store = downloads.and_then(|downloads| downloads.store());
+            let has_lost = |error| store.is_some_and(|store| store.has_lost(&client, error));
+            let is_lost = result.as_ref().err().is_some_and(has_lost);
+            let _ = tx.send((result, true, is_lost));
         });
         self.request = Some(cx.spawn(async move |this, cx| {
-            while let Ok((result, done)) = rx.recv_async().await {
+            while let Ok((result, done, is_lost)) = rx.recv_async().await {
                 if this
                     .update(cx, |app, cx| {
                         app.loading = !done && !cache::keeps(&app.page) && !is_shown;
@@ -1424,6 +1450,7 @@ impl Desktop {
                                     app.library_scan(false, cx);
                                 }
                             }
+                            Err(_) if is_lost && app.goes_on_here(cx) => return,
                             Err(e) => {
                                 app.tv.has_failed = true;
                                 if app.tv_has_old_results() {
@@ -1498,7 +1525,7 @@ impl Desktop {
         if self.selected_source.is_none()
             && let Some(item) = &self.content.item
         {
-            self.selected_source = self.last_played.version(item);
+            self.selected_source = self.version_here(&item.id).or_else(|| self.last_played.version(item));
         }
     }
 
@@ -1559,7 +1586,7 @@ impl Desktop {
             }
             self.settings = settings;
             self.settings_changed = Some(Instant::now());
-        } else if self.settings_changed.is_some_and(|at| at.elapsed() >= SETTINGS_DELAY) {
+        } else if self.settings_changed.is_some_and(|at| at.elapsed() >= SETTINGS_DELAY) && !self.is_away() {
             self.settings_changed = None;
             self.send_settings(cx);
         }
@@ -1803,10 +1830,9 @@ impl Desktop {
         }
         self.focus.focus(window, cx);
         let last = self.last_played.clone();
-        self.video
-            .as_mut()
-            .unwrap()
-            .play_queue(client, last, items, index, options);
+        let video = self.video.as_mut().unwrap();
+        video.use_downloads(self.downloads.watch());
+        video.play_queue(client, last, items, index, options);
         cx.notify();
     }
 }
@@ -1878,6 +1904,7 @@ gpui_kit::assets::icon_assets!(
         AArrowDown,
         AArrowUp,
         Film,
+        CloudOff,
         Ellipsis,
         Repeat,
         Repeat1

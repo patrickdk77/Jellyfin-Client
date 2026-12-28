@@ -2,6 +2,7 @@
 //! what the user wants, and the files say what is there, so the app can end at any point.
 
 mod marks;
+mod play;
 mod room;
 mod transfer;
 
@@ -24,6 +25,8 @@ use crate::quality::{self, Quality};
 use crate::store::write_atomic;
 
 pub use marks::Mark;
+pub(crate) use play::Step;
+pub use play::{Closing, Watch};
 pub use room::free_room;
 pub use transfer::Progress;
 
