@@ -329,7 +329,7 @@ impl Desktop {
         };
         let rows = self.content.rows.iter().enumerate();
         let rows = rows.filter(|(_, (_, items))| !items.is_empty());
-        if !is_home {
+        if !is_home || self.content.is_from_disk {
             return rows.map(shelf).collect();
         }
         let settings = self.store.get();
@@ -639,6 +639,11 @@ impl Desktop {
         let place = &self.tv.place;
         let is_selecting = self.tv_selects(Spot::Cards);
         let title = |title: &str, x: f32, y: f32, width: f32| {
+            let name = if self.content.is_from_disk {
+                known(title)
+            } else {
+                browse::row_title(title)
+            };
             let title = div()
                 .absolute()
                 .left(u(x))
@@ -648,7 +653,7 @@ impl Desktop {
                 .text_size(u(32.))
                 .line_height(u(44.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(browse::row_title(title));
+                .child(name);
             marked(self.styles.look(
 
                 title,

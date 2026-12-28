@@ -16,6 +16,7 @@ use jfc_core::mpv::{SubtitleArea, SubtitlePicture};
 use jfc_core::{
     api::{Client, Item, MediaSource, MediaStream, SessionInfo, TranscodingInfo, TrickplayInfo, TrickplayTile},
     mpv::{Event as MpvEvent, Player, PlayerOptions},
+    offline::Watch,
     quality::{self, Quality},
     queue::Repeat,
     session::{LastPlayed, NO_SUBTITLE, NowPlaying, PlayOptions, PlaybackSession, SessionEvent},
@@ -374,6 +375,8 @@ pub struct Video {
     adjusting_volume: bool,
     pub player: Arc<Player>,
     pub session: Option<PlaybackSession>,
+    /// The downloads, for what the player shows of a title that is here.
+    downloads: Option<Watch>,
     events: Option<flume::Receiver<SessionEvent>>,
     playback: flume::Receiver<MpvEvent>,
     pub error: Option<String>,
@@ -606,6 +609,7 @@ impl Video {
             playback: player.events(),
             player,
             session: None,
+            downloads: None,
             events: None,
             error: None,
             versions: HashMap::new(),
@@ -666,6 +670,13 @@ impl Video {
         })
     }
 
+    pub fn use_downloads(&mut self, downloads: Option<Watch>) {
+        if let Some(session) = &self.session {
+            session.use_downloads(downloads.clone());
+        }
+        self.downloads = downloads;
+    }
+
     pub fn play_queue(
         &mut self,
         client: Client,
@@ -677,6 +688,7 @@ impl Video {
         let session = self
             .session
             .get_or_insert_with(|| PlaybackSession::new(client, self.store.clone(), self.player.clone(), last));
+        session.use_downloads(self.downloads.clone());
         self.events = Some(session.events());
         let playback = &self.store.get().playback;
         self.player.apply_settings(playback);
@@ -903,6 +915,10 @@ impl Video {
                             let (tx, rx) = flume::bounded(1);
                             self.track_request = Some(rx);
                             let cache = cache.clone();
+                            let here = self
+                                .downloads
+                                .as_ref()
+                                .and_then(|downloads| downloads.store()?.title(&item.id));
                             cx.background_spawn(async move {
                                 let url = super::browse::artwork(
                                     &client,
@@ -919,7 +935,11 @@ impl Video {
                                         path
                                     }
                                 };
-                                let lyrics = if item.has_lyrics || item.kind == "Audio" {
+                                let known = here.map(|title| title.lyrics.clone());
+                                let known = known.filter(|lyrics| !lyrics.lyrics.is_empty());
+                                let lyrics = if let Some(known) = known {
+                                    known
+                                } else if item.has_lyrics || item.kind == "Audio" {
                                     client.lyrics(&item.id).unwrap_or_default()
                                 } else {
                                     Default::default()
@@ -4473,6 +4493,7 @@ mod tests {
                 second_subtitle_index: NO_SUBTITLE,
                 external_subtitles: Vec::new(),
                 fell_back: false,
+                is_on_disk: false,
             };
             fits_direct(&now)
         };
@@ -4505,6 +4526,7 @@ mod tests {
                 second_subtitle_index: NO_SUBTITLE,
                 external_subtitles: Vec::new(),
                 fell_back: false,
+                is_on_disk: false,
             };
             ["no", "auto", "yes"].map(|mode| deinterlace(&now, mode))
         };
@@ -4568,6 +4590,7 @@ mod tests {
                 second_subtitle_index: NO_SUBTITLE,
                 external_subtitles: Vec::new(),
                 fell_back: false,
+                is_on_disk: false,
             };
             disc_shape(&now, video)
         };
@@ -4650,6 +4673,7 @@ mod tests {
             second_subtitle_index: NO_SUBTITLE,
             external_subtitles: Vec::new(),
             fell_back: false,
+            is_on_disk: false,
         };
         let state = jfc_core::mpv::State {
             tracks: Arc::new(
@@ -4717,6 +4741,7 @@ mod tests {
                 })
                 .into(),
             fell_back: false,
+            is_on_disk: false,
         };
         let state = jfc_core::mpv::State {
             tracks: Arc::new(

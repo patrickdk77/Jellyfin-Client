@@ -459,6 +459,8 @@ pub struct Content {
     pub lost: Vec<Lost>,
     /// The open season of a show on a TV, and its episodes. Only a refresh brings them.
     pub season: Option<(String, Vec<Item>)>,
+    /// The rows of Home are from the downloads. They stay until the server has sent others.
+    pub is_from_disk: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

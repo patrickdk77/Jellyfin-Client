@@ -554,6 +554,41 @@ fn errors_are_told_apart() {
     ));
 }
 
+/// A proxy, a network that wants a sign-in first and the router of another network all answer in place of the server.
+#[test]
+fn an_answer_that_is_not_from_the_server_means_that_it_is_away() {
+    let page = |line: &str| line.contains("/System/").then(|| reply("200 OK", "<html>"));
+    let own = |line: &str| line.contains("/System/").then(|| reply("200 OK", r#"{"Id":"s"}"#));
+    let has_lost = |status: &'static str, info: fn(&str) -> Option<String>| {
+        let (base, _) = fake_server(move |line, _| info(line).unwrap_or_else(|| reply(status, "<html>")));
+        let client = signed_in(&base);
+        let error = client.me().unwrap_err();
+        // The app can have taken the server for away already.
+        client.set_away(true);
+        client.has_lost(&error, "s")
+    };
+    for status in ["502 Bad Gateway", "503 Starting", "504 Timeout", "522 Timed Out"] {
+        assert!(has_lost(status, own) && has_lost(status, page), "{status}");
+    }
+    for status in [
+        "200 OK",
+        "401 Unauthorized",
+        "403 Forbidden",
+        "404 Not Found",
+        "511 Sign In",
+    ] {
+        assert!(!has_lost(status, own) && has_lost(status, page), "{status}");
+    }
+    // One answer took too long, and the server is there.
+    let (base, _) = fake_server(move |line, _| own(line).unwrap());
+    let late = Error::Unreachable {
+        host: "h".into(),
+        reason: t(TOO_LATE).into(),
+    };
+    let client = signed_in(&base);
+    assert!(!client.has_lost(&late, "s") && client.has_lost(&late, "other"));
+}
+
 #[test]
 fn connect_checks_that_it_is_jellyfin() {
     let (base, _) = fake_server(|_, _| reply("200 OK", "<html>"));

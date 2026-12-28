@@ -118,7 +118,7 @@ A desktop, a phone and a TV search the same way. The code is in `src/tv/search.r
 
 ## Titles on the disk
 
-`crates/core/src/offline` loads films, episodes, songs and their pictures, so that they play without the server. No page uses it yet.
+`crates/core/src/offline` loads films, episodes, songs and their pictures, so that they play without the server.
 
 - Every account has its own folder, and every title one in it, with its files and `title.json`. The file of a title has the ending `.part` until it is whole, and `title.json` is there before its first byte. So the app can end at any point, and the next start sees from the files what is missing.
 - The store deletes only files with names that it gives itself, see `is_ours`. A folder goes when nothing else is in it. Everything else there belongs to the user, and the store does not follow links. Before the files of a title go, `title.json` gets the name `removed.json`, so that the next start can finish a removal.
@@ -133,6 +133,16 @@ A desktop, a phone and a TV search the same way. The code is in `src/tv/search.r
 - A show with `keep` has its next episodes here. `refill` takes away the ones that were watched since they came, on any device, and adds new ones.
 - What the user watches without the server waits in `offline/` in the folder of the settings, with the time and with what the server had said before. `send_marks` asks the server for each title. If another device was there later, by the clock of the server, its position counts. The server notes the time when a title starts, and the store when it ends. So if a film runs on the TV from 18:00 to 20:00 and somebody watches a minute of it here at 18:36, the position from here wins.
 - `title.json` has no token and no address with one.
+
+`src/offline.rs` shows them and sends the marks.
+
+- If the server is not there and the account has downloads, the app goes on with those, at the start or later. `Offline::has_lost` decides it for the start, the pages and the marks. A proxy says it with 502 to 504 or 520 to 530. After most other errors the app first asks for the id of the server, because the sign-in page of a hotel or the router of another network can have answered. A server that took too long for one page is still there. `Desktop::is_away` says what the app thinks now. `Client::set_away` makes every request fail at once, because otherwise each page would wait for the time limit. The app asks after 10, 30 and then every 60 seconds with `Client::probe`, and at once when its live connection is there again. When the server is back, the marks go out before the pages load. At the start Home does not wait for them, and loads again when they have arrived. A mark that the server refuses and a disk that is gone do not keep the app without the server, see `Offline::meet`.
+- `offline::page` makes Home and the pages of titles from the store. `Client::fetch` takes the pictures from it when the server does not answer. Menus have only what works without the server.
+- `PlaybackSession` plays the file if the title is here, unless the user wants another version, quality or track that only the server has. A SyncPlay group always plays from the server. If the file does not play, the server converts the title. If the server goes away while a stream plays and the title is here, the session goes on with the file.
+- The session holds the downloads only while one of them plays, and follows them with a `Watch` otherwise. So the user can move them to another folder while music from the server plays.
+- mpv takes a read error for the end of a file. If a file ends early and its disk cannot be read, the title does not count as watched, and nothing else plays, see `is_cut_off`.
+- For a title that plays from the disk, `Offline::follow` writes the position first and then tells the server like for a stream. If the server has it, the note goes. So a server that comes and goes during a film loses nothing.
+- Two parts of the app must not have the downloads of an account open. `Closing::wait` waits until a video has let go of them.
 
 ## Playback never waits for JavaScript
 

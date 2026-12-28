@@ -244,6 +244,7 @@ impl Desktop {
                 self.target = None;
                 self.plugins.session(None);
                 self.send_settings(cx);
+                self.close_downloads();
                 let logout = label == "Sign Out";
                 let sync = self.home_sync.take();
                 if let Some(client) = self.client.take() {
@@ -430,17 +431,25 @@ impl Desktop {
 
     pub(super) fn change_flag(&mut self, id: String, favorite: bool, value: bool, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
+        if self.is_away() && self.mark_here(&id, favorite, value, cx) {
+            return;
+        }
         let target = id.clone();
         let profile = self.cache_dir.clone();
+        let downloads = self.downloads.watch();
         let task = cx.background_spawn(async move {
-            if favorite {
+            let result = if favorite {
                 client.set_favorite(&target, value)
             } else {
                 client.set_played(&target, value)
-            }
+            };
+            let store = downloads.and_then(|downloads| downloads.store());
+            let has_lost = |error| store.is_some_and(|store| store.has_lost(&client, error));
+            let is_lost = result.as_ref().err().is_some_and(has_lost);
+            (result, is_lost)
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (result, is_lost) = task.await;
             let _ = this.update(cx, |app, cx| {
                 if app.client.is_none() || !Arc::ptr_eq(&profile, &app.cache_dir) {
                     return;
@@ -461,6 +470,7 @@ impl Desktop {
                             app.refresh(cx);
                         }
                     }
+                    Err(_) if is_lost && app.lose_server() && app.mark_here(&id, favorite, value, cx) => {}
                     Err(e) => app.notice = e.to_string(),
                 }
                 cx.notify();
@@ -554,7 +564,7 @@ impl Desktop {
             return menu;
         };
         let is_selected = this.selected_items.iter().any(|m| m.id == item.id);
-        let offered = Self::media_actions(item, is_selected, false);
+        let offered = this.available(Self::media_actions(item, is_selected, false));
         let mut menu = Self::media_menu(menu, app.clone(), &item.id, Some(at), &offered);
         if with_marks {
             menu = menu.separator();
@@ -588,7 +598,8 @@ impl Desktop {
         }
         let manage = this.manage_actions(std::slice::from_ref(item), true);
         menu = Self::manage_menu(menu, app.clone(), &item.id, Some(at), &manage);
-        let playlist = this.content.item.as_ref().filter(|open| open.kind == "Playlist");
+        let playlist = this.content.item.as_ref();
+        let playlist = playlist.filter(|open| open.kind == "Playlist" && !this.is_away());
         let Some((playlist, entry)) = playlist.zip(item.playlist_item_id.as_ref()) else {
             return menu;
         };
@@ -1365,7 +1376,7 @@ impl Desktop {
                 selectors.push(Self::selector_line(t(label)).child(list));
             }
         }
-        if matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio") {
+        if matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio") && !self.is_away() {
             let media = item.clone();
             actions = actions.child(
                 start_here(
@@ -1471,7 +1482,7 @@ impl Desktop {
         }
         let app = cx.weak_entity();
         let is_selected = self.selected_items.iter().any(|m| m.id == item.id);
-        let offered = Self::media_actions(&item, is_selected, true);
+        let offered = self.available(Self::media_actions(&item, is_selected, true));
         let manage = self.manage_actions(std::slice::from_ref(&item), false);
         let title = item.id.clone();
         actions = actions.child(
@@ -2175,7 +2186,7 @@ impl Desktop {
                 cast = cast.child(
                     div()
                         .id(("person", index))
-                        .when(!person_id.is_empty(), |d| {
+                        .when(!person_id.is_empty() && !self.is_away(), |d| {
                             d.cursor_pointer()
                                 .hover(|d| d.text_color(white()))
                                 .on_click(cx.listener(move |app, _, _, cx| app.open(person_id.clone(), cx)))
@@ -2214,7 +2225,9 @@ impl Desktop {
         let previous_rows = self.shelves.len();
         self.shelves.resize_with(rows.len(), ScrollHandle::new);
         let mut order: Vec<_> = rows.iter().enumerate().collect();
-        if self.page == Page::Home {
+        if self.content.is_from_disk {
+            order.retain(|(_, (_, items))| !items.is_empty());
+        } else if self.page == Page::Home {
             let place = |name: &str| {
                 let name = if name.starts_with("Latest ") { "Latest" } else { name };
                 let section = browse::HOME_SECTIONS.iter().find(|(_, label)| *label == name)?.0;
@@ -2241,7 +2254,7 @@ impl Desktop {
                 view = view.children(cast_section.take());
             }
             let home = self.page == Page::Home;
-            let library = home && index == 0;
+            let library = home && index == 0 && !self.content.is_from_disk;
             let season_row =
                 name.starts_with("More from ") && self.content.item.as_ref().is_some_and(|item| item.kind == "Episode");
             let live = self.page == Page::LiveTv || (home && name == "On Now");
@@ -2505,6 +2518,7 @@ impl Desktop {
             let title = match &self.page {
                 Page::Library(_, _, options) if options.tab == 0 => name.clone(),
                 Page::Search(_) => known(name),
+                _ if self.content.is_from_disk => known(name),
                 _ => browse::row_title(name),
             };
             let mut heading = div().id(("heading", index)).mt_5().flex().items_center().child(
@@ -2684,6 +2698,13 @@ impl Render for Desktop {
                 let shortcuts: Vec<_> = SHORTCUTS
                     .iter()
                     .map(|&(label, glyph, default)| (label, glyph, placement(&settings.ui, label, default)))
+                    .filter_map(|entry| {
+                        if self.is_away() {
+                            offline::shortcut(entry.0, entry.1)
+                        } else {
+                            Some(entry)
+                        }
+                    })
                     .collect();
                 let right_count = shortcuts
                     .iter()
@@ -3001,6 +3022,7 @@ impl Render for Desktop {
                     ),
                 );
             }
+            root = root.children(self.away_strip(window, cx).filter(|_| !is_framed));
             root = root.children(self.media_bar(cx));
             if !self.notice.is_empty() && !is_tv() {
                 root = root.child(

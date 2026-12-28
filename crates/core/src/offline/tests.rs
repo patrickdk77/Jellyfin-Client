@@ -10,6 +10,8 @@ use super::*;
 use crate::api::UserData;
 use crate::api::tests::{TOKEN, fake_server, reply, signed_in};
 
+mod play;
+
 const FILM: &str = "0123456789abcdefghijklmnopqrstuvwxyz";
 const DATE: &str = "Fri, 25 Dec 2026 05:54:36 GMT";
 /// So small that a film has a few of them.
@@ -1585,6 +1587,13 @@ fn marks_from_two_devices() {
     ] {
         assert_eq!(mark(500, false).settle(&server, ahead, latest), expected, "{server:?}");
     }
+    // The title has played from the disk with the server there, which keeps the time of the start.
+    let mark_after = marks::Mark::test(&data(100, false, Some(20)), 500, false, &time(25));
+    assert_eq!(mark_after.settle(&data(0, true, Some(10)), ahead, latest), None);
+    assert_eq!(
+        mark_after.settle(&data(100, false, Some(10)), ahead, latest),
+        Some(ours.clone())
+    );
     let watched = mark(0, true).settle(&data(0, true, Some(10)), ahead, latest).unwrap();
     assert_eq!(
         (&watched["Played"], &watched["LastPlayedDate"]),

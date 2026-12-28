@@ -1,4 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -13,6 +16,7 @@ use crate::api::{
     TICKS_PER_SECOND,
 };
 use crate::mpv::{Event, Load, Player, State, SubtitleFile, TrackChoice};
+use crate::offline::{Media, Offline, Step, Title, Watch};
 use crate::quality::{self, Quality, same_version};
 use crate::queue::{Entry, Queue, Repeat};
 use crate::skip::{self, Segment, SkipMode};
@@ -138,6 +142,8 @@ pub struct NowPlaying {
     pub second_subtitle_index: i32,
     pub external_subtitles: Vec<ExternalSubtitle>,
     pub fell_back: bool,
+    /// It plays from a file of the downloads.
+    pub is_on_disk: bool,
 }
 
 #[derive(Default)]
@@ -296,6 +302,8 @@ enum Report {
     Start(PlaybackReport),
     Progress(PlaybackReport),
     Stopped(PlaybackReport),
+    /// About a title that plays from the disk.
+    OnDisk(Offline, Step, Box<Item>, PlaybackReport),
     StopTranscode(String),
     CloseLiveStream(String),
 }
@@ -307,6 +315,7 @@ struct Shared {
     only_original: AtomicBool,
     stop_after_current: AtomicBool,
     listeners: Mutex<Vec<Sender<SessionEvent>>>,
+    downloads: Mutex<Option<Watch>>,
 }
 
 impl Shared {
@@ -317,6 +326,11 @@ impl Shared {
     fn emit(&self, event: &SessionEvent) {
         let mut listeners = self.listeners.lock().unwrap_or_else(PoisonError::into_inner);
         listeners.retain(|listener| listener.send(event.clone()).is_ok());
+    }
+
+    fn downloads(&self) -> Option<Offline> {
+        let downloads = self.downloads.lock().unwrap_or_else(PoisonError::into_inner);
+        downloads.as_ref()?.store()
     }
 }
 
@@ -332,10 +346,16 @@ impl PlaybackSession {
         let shared = Arc::<Shared>::default();
         let (commands, received) = flume::unbounded();
         let (reports, outgoing) = flume::unbounded();
-        let reporting = client.clone();
+        // A stream can go on while the app takes the server for away.
+        let (reporting, on_disk) = (client.probe(), client.clone());
         let reporter = thread::spawn(move || {
             while let Ok(report) = outgoing.recv() {
                 let _ = match report {
+                    Report::OnDisk(_, Step::Position, ..) if !outgoing.is_empty() => Ok(()),
+                    Report::OnDisk(offline, step, item, report) => {
+                        offline.follow(&on_disk, &item, step, &report);
+                        Ok(())
+                    }
                     Report::Start(report) => reporting.report_start(&report),
                     Report::Progress(_) if !outgoing.is_empty() => Ok(()),
                     Report::Progress(report) => reporting.report_progress(&report),
@@ -354,8 +374,10 @@ impl PlaybackSession {
         });
         let worker = Worker {
             events: backend.events(),
-            relay: client.open_relay().ok(),
+            relay: client.probe().open_relay().ok(),
             client,
+            from_server: None,
+            broken: None,
             store,
             backend,
             shared: shared.clone(),
@@ -387,6 +409,12 @@ impl PlaybackSession {
             .unwrap_or_else(PoisonError::into_inner)
             .push(sender);
         receiver
+    }
+
+    /// What is in these downloads plays from there. Only a title that does holds them, so they can close at any time.
+    pub fn use_downloads(&self, downloads: Option<Watch>) {
+        let known = &self.shared.downloads;
+        *known.lock().unwrap_or_else(PoisonError::into_inner) = downloads;
     }
 
     pub fn now_playing(&self) -> Option<Arc<NowPlaying>> {
@@ -517,6 +545,8 @@ struct Current {
     server_segments: Vec<Segment>,
     plugin_segments: BTreeMap<String, Vec<Segment>>,
     before_switch: Option<Choice>,
+    /// The downloads, if it plays from there.
+    offline: Option<Offline>,
 }
 
 impl Current {
@@ -539,10 +569,15 @@ struct Choice {
     options: PlayOptions,
     quality: Option<Quality>,
     forced: bool,
+    from_server: Option<String>,
 }
 
 struct Worker {
     client: Client,
+    /// The title that the user wants from the server in another version or quality than the one on the disk.
+    from_server: Option<String>,
+    /// The title whose file on the disk does not play.
+    broken: Option<String>,
     relay: Option<Relay>,
     store: Store,
     backend: Arc<dyn Backend>,
@@ -621,6 +656,7 @@ impl Worker {
                 mut options,
             } => {
                 self.intros.clear();
+                self.broken = None;
                 let picked = items.get(index).zip(options.media_source_id.take());
                 self.picked = picked.map(|(item, id)| (item.id.clone(), id)).into_iter().collect();
                 if let Some((item, subtitle)) = items.get(index).zip(options.subtitle_stream_index) {
@@ -727,6 +763,8 @@ impl Worker {
                 let Some(source) = sources.find(|s| s.id == id && id != now.source.id) else {
                     return;
                 };
+                let here = self.on_disk(&now.item.id).filter(|title| title.source.id == id);
+                let from_server = here.is_none().then(|| now.item.id.clone());
                 let options = PlayOptions {
                     audio_stream_index: same_track(&now.source, source, "Audio", now.audio_stream_index),
                     subtitle_stream_index: match now.subtitle_stream_index {
@@ -736,7 +774,7 @@ impl Worker {
                     media_source_id: Some(id),
                     ..Default::default()
                 };
-                self.switch(&options, self.quality, false);
+                self.switch_to(&options, self.quality, false, from_server);
             }
             Command::Quality(quality) => {
                 let Some(current) = &self.current else { return };
@@ -744,8 +782,12 @@ impl Worker {
                     // The server can have ignored the one that is on.
                     self.quality = quality;
                 } else {
+                    let here = self.on_disk(&current.now.item.id);
+                    let here =
+                        here.filter(|title| title.quality == quality && title.source.id == current.now.source.id);
+                    let from_server = here.is_none().then(|| current.now.item.id.clone());
                     let (options, forced) = self.resume_options();
-                    self.switch(&options, quality, forced);
+                    self.switch_to(&options, quality, forced, from_server);
                 }
             }
             Command::PluginSegments {
@@ -770,7 +812,7 @@ impl Worker {
                 if std::mem::replace(&mut current.started, true) {
                     self.progress();
                 } else {
-                    let _ = self.reports.send(Report::Start(self.report(false)));
+                    self.send_report(Step::Start, false);
                     self.next_report = Instant::now() + REPORT_INTERVAL;
                 }
             }
@@ -789,8 +831,24 @@ impl Worker {
                 let item = &current.now.item;
                 let episode = item.kind == "Episode";
                 let state = self.backend.state();
-                let duration = state.duration.filter(|_| state.id == id);
-                current.position = duration.or(item.duration()).unwrap_or(current.position);
+                let duration = state.duration.filter(|_| state.id == id).or(item.duration());
+                let position = if state.id == id {
+                    state.position
+                } else {
+                    current.position
+                };
+                let file = current.offline.as_ref().and_then(|offline| offline.media(&item.id));
+                if let Some((file, duration)) = file.zip(duration)
+                    && is_cut_off(&file.file, position, duration)
+                {
+                    let item = item.clone();
+                    self.finish(true);
+                    return self.fail(
+                        item,
+                        t!("The file of this download is not there any more. Is the drive connected?").to_owned(),
+                    );
+                }
+                current.position = duration.unwrap_or(current.position);
                 self.finish(false);
                 let auto_play = self.store.get().playback.auto_play_next;
                 let stop = self.shared.stop_after_current.swap(false, Ordering::Relaxed);
@@ -811,20 +869,28 @@ impl Worker {
                     ));
                     let (latest, _) = self.resume_options();
                     self.quality = before.quality;
+                    self.from_server = before.from_server;
                     let options = PlayOptions {
                         start: latest.start,
                         paused: latest.paused,
                         ..before.options
                     };
                     self.reopen(&options, before.forced);
-                } else if current.now.fell_back {
+                } else if current.now.fell_back || (current.now.is_on_disk && self.client.is_away()) {
                     let item = current.now.item.clone();
+                    if !current.now.is_on_disk && self.files_on_disk(&item).is_some() {
+                        // The server cannot give more than what is here.
+                        let (options, _) = self.resume_options();
+                        self.from_server = None;
+                        return self.start(options, false);
+                    }
                     self.finish(true);
                     self.fail(
                         item,
                         t!("The player could not play this: %{message}.", message = message),
                     );
                 } else {
+                    self.broken = current.now.is_on_disk.then(|| current.now.item.id.clone());
                     let (options, _) = self.resume_options();
                     self.start(options, true);
                 }
@@ -937,17 +1003,33 @@ impl Worker {
     fn progress(&mut self) {
         self.next_report = Instant::now() + REPORT_INTERVAL;
         if self.current.as_ref().is_some_and(|current| current.started) {
-            let _ = self.reports.send(Report::Progress(self.report(false)));
+            self.send_report(Step::Position, false);
         }
     }
 
-    fn finish(&mut self, failed: bool) {
+    fn send_report(&self, step: Step, failed: bool) {
+        let Some(current) = &self.current else { return };
         let report = self.report(failed);
+        if current.now.is_on_disk {
+            if let Some(offline) = current.offline.clone() {
+                let item = Box::new(current.now.item.clone());
+                let _ = self.reports.send(Report::OnDisk(offline, step, item, report));
+            }
+            return;
+        }
+        let _ = self.reports.send(match step {
+            Step::Start => Report::Start(report),
+            Step::Position => Report::Progress(report),
+            Step::End => Report::Stopped(report),
+        });
+    }
+
+    fn finish(&mut self, failed: bool) {
+        if self.current.as_ref().is_some_and(|current| current.started) {
+            self.send_report(Step::End, failed);
+        }
         let Some(current) = self.current.take() else { return };
         self.shared.now.store(None);
-        if current.started {
-            let _ = self.reports.send(Report::Stopped(report));
-        }
         self.close_stream(&current);
     }
 
@@ -980,7 +1062,7 @@ impl Worker {
     fn subtitle_track(&self, current: &Current, index: i32) -> Option<TrackChoice> {
         let now = &current.now;
         let file = now.external_subtitles.iter().find(|s| s.index == index);
-        let url = file.and_then(|file| self.relay.as_ref()?.url(&file.url));
+        let url = file.and_then(|file| self.address(&file.url, now.is_on_disk));
         let state = self.backend.state();
         let loaded = state
             .tracks
@@ -992,6 +1074,14 @@ impl Worker {
             None if current.direct => embedded_track(&now.source, "Subtitle", index),
             None => None,
         }
+    }
+
+    /// What mpv opens. It gets a file by its path and the rest through the relay.
+    fn address(&self, url: &str, is_on_disk: bool) -> Option<String> {
+        if is_on_disk {
+            return Some(url.to_owned());
+        }
+        self.relay.as_ref()?.url(url)
     }
 
     /// An external file has a track only some time after the video is open, so this is called again when tracks appear.
@@ -1010,19 +1100,37 @@ impl Worker {
         }
     }
 
+    /// The title on the disk that plays instead of the one of the server.
+    fn on_disk(&self, id: &str) -> Option<Arc<Title>> {
+        let offline = self.shared.downloads()?;
+        offline.media(id).and_then(|_| offline.title(id))
+    }
+
     fn switch(&mut self, options: &PlayOptions, quality: Option<Quality>, forced: bool) {
+        self.switch_to(options, quality, forced, self.from_server.clone());
+    }
+
+    fn switch_to(
+        &mut self,
+        options: &PlayOptions,
+        quality: Option<Quality>,
+        forced: bool,
+        from_server: Option<String>,
+    ) {
         let Some(entry) = self.current.as_ref().map(Current::entry) else {
             return;
         };
         let old_quality = std::mem::replace(&mut self.quality, quality);
+        let old_choice = std::mem::replace(&mut self.from_server, from_server);
         let (now, mut load) = match self.open(&entry, options, forced) {
             Ok(opened) => opened,
             Err(error) => {
                 self.quality = old_quality;
+                self.from_server = old_choice;
                 return self.notice(t!("Could not switch. %{error}", error = error));
             }
         };
-        if let Some(quality) = quality.filter(|_| now.quality.is_none()) {
+        if let Some(quality) = quality.filter(|_| now.quality.is_none() && !now.is_on_disk) {
             self.quality = None;
             self.notice(t!(
                 "The server sent the original video instead of %{quality}.",
@@ -1036,6 +1144,7 @@ impl Worker {
             options: old,
             quality: old_quality,
             forced: old_forced,
+            from_server: old_choice,
         });
         self.replace(now, load, Some(before));
     }
@@ -1153,6 +1262,7 @@ impl Worker {
             server_segments: Vec::new(),
             plugin_segments: BTreeMap::new(),
             before_switch: None,
+            offline: self.shared.downloads().filter(|_| now.is_on_disk),
         });
         self.shared.now.store(Some(now.clone()));
         self.shared.emit(&SessionEvent::Playing(now.clone()));
@@ -1162,6 +1272,8 @@ impl Worker {
         }
         let modes = self.store.get().playback.skip.clone();
         let (client, extras) = (self.client.clone(), self.extras.0.clone());
+        let known = self.shared.clone();
+        let here = self.on_disk(&item.id).filter(|_| now.is_on_disk);
         let intros = &self.intros;
         let is_edge = self.shared.queue(|queue| {
             let is_first = queue.before().all(|entry| intros.contains(&entry.item.id));
@@ -1169,11 +1281,19 @@ impl Worker {
         });
         thread::spawn(move || {
             if item.media_type == "Video" && modes.values().any(|mode| *mode != SkipMode::Off) {
-                let segments = skip::from_server(&client.segments(&item.id).unwrap_or_default(), &modes);
+                let known = here
+                    .map(|title| title.segments.clone())
+                    .filter(|known| !known.is_empty());
+                let segments = known.unwrap_or_else(|| client.segments(&item.id).unwrap_or_default());
+                let segments = skip::from_server(&segments, &modes);
                 let _ = extras.send(Extra::Segments { id, segments });
             }
             if let Some(series) = item.series_id.as_deref().filter(|_| is_edge && item.kind == "Episode") {
-                let episodes = client.episodes(series, None).unwrap_or_default();
+                let on_disk = |_| {
+                    let offline = known.downloads();
+                    offline.map(|offline| offline.episodes(series)).unwrap_or_default()
+                };
+                let episodes = client.episodes(series, None).unwrap_or_else(on_disk);
                 let (previous, next) = neighbors(episodes, &item.id);
                 let _ = extras.send(Extra::Neighbors {
                     id,
@@ -1186,6 +1306,11 @@ impl Worker {
 
     fn open_or_convert(&self, entry: &Entry, options: &PlayOptions, forced: bool) -> api::Result<(NowPlaying, Load)> {
         self.open(entry, options, forced).or_else(|error| match error {
+            // The one on the disk has to do.
+            error if error.is_away() && options.sync_entry.is_none() => {
+                let here = self.files_on_disk(&entry.item).ok_or(error);
+                here.map(|(title, media)| self.open_file(entry, options, &title, media))
+            }
             api::Error::NotFound | api::Error::Server { .. } | api::Error::Refused(_) if !forced => {
                 self.open(entry, options, true)
             }
@@ -1193,7 +1318,95 @@ impl Worker {
         })
     }
 
+    /// The title on the disk, if it is what the user wants. Without the server it has to do.
+    fn choose_on_disk(&self, item: &Item, options: &PlayOptions) -> Option<(Arc<Title>, Media)> {
+        let is_away = self.client.is_away();
+        let is_refused = options.sync_entry.is_some() || (self.from_server.as_ref() == Some(&item.id) && !is_away);
+        let (title, media) = self.files_on_disk(item).filter(|_| !is_refused)?;
+        let picked = options.media_source_id.as_ref().or(self.picked.get(&item.id));
+        let source = title.version();
+        let has = |index: i32| index == NO_SUBTITLE || source.media_streams.iter().any(|s| s.index == index);
+        let is_wanted = picked.is_none_or(|id| *id == source.id)
+            && options.audio_stream_index.is_none_or(has)
+            && options.subtitle_stream_index.is_none_or(has);
+        (is_wanted || is_away).then_some((title, media))
+    }
+
+    fn files_on_disk(&self, item: &Item) -> Option<(Arc<Title>, Media)> {
+        let offline = self
+            .shared
+            .downloads()
+            .filter(|_| self.broken.as_ref() != Some(&item.id))?;
+        let media = offline.media(&item.id).filter(|media| media.file.is_file())?;
+        Some((offline.title(&item.id)?, media))
+    }
+
+    fn open_file(&self, entry: &Entry, options: &PlayOptions, title: &Title, media: Media) -> (NowPlaying, Load) {
+        let playback = &self.store.get().playback;
+        let mut item = entry.item.clone();
+        let source = title.version();
+        if item.media_sources.is_empty() {
+            item.media_sources = vec![source.clone()];
+        }
+        let streams = &source.media_streams;
+        let has = |index: &i32| *index == NO_SUBTITLE || streams.iter().any(|s| s.index == *index);
+        let (audio, subtitle) = self.last.tracks(
+            &item,
+            &source,
+            playback,
+            options.audio_stream_index.filter(has),
+            options.subtitle_stream_index.filter(has),
+        );
+        let is_file = |index| streams.iter().any(|s| s.index == index && s.is_external);
+        let files = media.subtitles.into_iter().filter(|(file, _)| is_file(file.index));
+        let external_subtitles: Vec<_> = files
+            .map(|(file, path)| ExternalSubtitle {
+                index: file.index,
+                url: path.to_string_lossy().into_owned(),
+                title: file.title,
+                language: file.language,
+            })
+            .collect();
+        let shown = self.backend.state().transfer.clone();
+        // Nobody knows the colors of a conversion.
+        let is_other = |shown: String| title.quality.is_some() || has_other_colors(&shown, &source);
+        let load = Load {
+            url: media.file.to_string_lossy().into_owned(),
+            start: options.start,
+            gain: gain(&item, playback),
+            paused: options.paused,
+            audio: audio
+                .and_then(|index| embedded_track(&source, "Audio", index))
+                .unwrap_or(TrackChoice::Auto),
+            subtitle: embedded_track(&source, "Subtitle", subtitle).unwrap_or(TrackChoice::Off),
+            subtitle_files: subtitle_files(&external_subtitles, subtitle, |url| Some(url.to_owned())),
+            has_other_colors: shown.is_some_and(is_other),
+            ..Default::default()
+        };
+        let mut now = NowPlaying {
+            sync_entry: None,
+            entry_id: entry.id,
+            item,
+            source,
+            quality: title.quality,
+            method: PlayMethod::DirectPlay,
+            play_session_id: String::new(),
+            audio_stream_index: audio,
+            subtitle_stream_index: subtitle,
+            second_subtitle_index: NO_SUBTITLE,
+            external_subtitles,
+            fell_back: false,
+            is_on_disk: true,
+        };
+        now.second_subtitle_index = self.last.second_subtitle(&now, playback.remember_subtitles);
+        (now, load)
+    }
+
     fn open(&self, entry: &Entry, options: &PlayOptions, forced: bool) -> api::Result<(NowPlaying, Load)> {
+        let here = self.choose_on_disk(&entry.item, options).filter(|_| !forced);
+        if let Some((title, media)) = here {
+            return Ok(self.open_file(entry, options, &title, media));
+        }
         let settings = self.store.get();
         let playback = &settings.playback;
         let mut item = entry.item.clone();
@@ -1284,31 +1497,18 @@ impl Worker {
                     .any(|s| s.index == file.index && s.is_external)
             });
         }
-        let subtitle_files = external_subtitles
-            .iter()
-            .map(|file| SubtitleFile {
-                url: relay(&file.url).unwrap_or_default(),
-                title: file.title.clone(),
-                language: file.language.clone(),
-                selected: file.index == subtitle,
-            })
-            .collect();
+        let subtitle_files = subtitle_files(&external_subtitles, subtitle, relay);
         let audio_track = audio
             .filter(|_| direct)
             .and_then(|index| embedded_track(&source, "Audio", index));
         let subtitle_track = embedded_track(&source, "Subtitle", subtitle).filter(|_| direct);
-        let track_gain = item.raw["NormalizationGain"].as_f64();
-        let gain = match playback.normalization {
-            Normalization::Off => None,
-            Normalization::Track => track_gain,
-            Normalization::Album => item.raw["AlbumNormalizationGain"].as_f64().or(track_gain),
-        };
+        let gain = gain(&item, playback);
         let shown = self.backend.state().transfer.clone();
         let load = Load {
             url,
             headers: Vec::new(),
             start: options.start,
-            gain: gain.unwrap_or_default(),
+            gain,
             paused: options.paused,
             audio: audio_track.unwrap_or(TrackChoice::Auto),
             subtitle: subtitle_track.unwrap_or(TrackChoice::Off),
@@ -1335,10 +1535,51 @@ impl Worker {
             second_subtitle_index: NO_SUBTITLE,
             external_subtitles,
             fell_back: forced,
+            is_on_disk: false,
         };
         now.second_subtitle_index = self.last.second_subtitle(&now, playback.remember_subtitles);
         Ok((now, load))
     }
+}
+
+/// Whether a file of the downloads has ended before its time because its disk is gone. mpv takes a read error for the end.
+fn is_cut_off(file: &Path, position: f64, duration: f64) -> bool {
+    // The length of some files is not exact.
+    if position > duration - 10. {
+        return false;
+    }
+    // Between here and the end nobody has read yet, so the answer comes from the disk.
+    let read = || {
+        let mut file = File::open(file)?;
+        let part = (position / duration + 1.) / 2.;
+        file.seek(SeekFrom::Start((file.metadata()?.len() as f64 * part) as u64))?;
+        file.read_exact(&mut [0])
+    };
+    read().is_err()
+}
+
+fn gain(item: &Item, playback: &Playback) -> f64 {
+    let track = item.raw["NormalizationGain"].as_f64();
+    let gain = match playback.normalization {
+        Normalization::Off => None,
+        Normalization::Track => track,
+        Normalization::Album => item.raw["AlbumNormalizationGain"].as_f64().or(track),
+    };
+    gain.unwrap_or_default()
+}
+
+fn subtitle_files(
+    files: &[ExternalSubtitle],
+    chosen: i32,
+    address: impl Fn(&str) -> Option<String>,
+) -> Vec<SubtitleFile> {
+    let files = files.iter().map(|file| SubtitleFile {
+        url: address(&file.url).unwrap_or_default(),
+        title: file.title.clone(),
+        language: file.language.clone(),
+        selected: file.index == chosen,
+    });
+    files.collect()
 }
 
 fn embedded_track(source: &MediaSource, kind: &str, index: i32) -> Option<TrackChoice> {

@@ -58,6 +58,7 @@ impl Client {
             inner: self.inner.clone(),
             agent: agent(Some(silence)),
             is_closed: Default::default(),
+            is_probe: false,
         }
     }
 
@@ -66,9 +67,30 @@ impl Client {
     pub fn is_server(&self, id: &str) -> bool {
         let quick = Self {
             agent: agent(Some(Duration::from_secs(10))),
+            is_probe: true,
             ..self.clone()
         };
         quick.public_info().is_ok_and(|info| info.id == id)
+    }
+
+    /// Who is signed in, if the server with this id says so. Something else can be at its address and refuse everybody, like
+    /// the router of another network.
+    pub fn me_at(&self, id: &str) -> Result<User> {
+        self.me().map_err(|error| match error {
+            Error::Unauthorized if !self.is_server(id) => self.no_answer(),
+            error => error,
+        })
+    }
+
+    /// Whether an error means that the server with this id is not there. Something else can have answered in its place, like
+    /// the sign-in page of a network, so most errors count only if the server does not say its id. An answer that takes too
+    /// long is no sign of it either.
+    pub fn has_lost(&self, error: &Error, id: &str) -> bool {
+        match error {
+            Error::InvalidAddress(_) | Error::Refused(_) => false,
+            error if error.is_away() && !error.is_late() => true,
+            _ => !self.is_server(id),
+        }
     }
 
     /// The original file of a version, from `start` on, or from its beginning if the server has no such part.
