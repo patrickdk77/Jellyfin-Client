@@ -466,7 +466,7 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
-        if is_tv() && self.tv_key(key, window, cx) {
+        if is_tv() && ((is_key && self.tv_holds(key, pressed, window, cx)) || self.tv_key(key, window, cx)) {
             cx.stop_propagation();
             cx.notify();
             return;

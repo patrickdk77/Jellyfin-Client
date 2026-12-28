@@ -698,7 +698,7 @@ impl Desktop {
             cx.spawn_in(window, async move |this, cx| {
                 while let Ok((key, is_down)) = pressed.recv_async().await {
                     if !is_down {
-                        let _ = this.update(cx, |app, _| app.tv_release(key));
+                        let _ = cx.update(|window, cx| this.update(cx, |app, cx| app.tv_release(key, window, cx)));
                         continue;
                     }
                     let shown = cx.update(|window, cx| {
@@ -1211,7 +1211,7 @@ impl Desktop {
                             cx.notify();
                         }
                         Ok(()) if matches!(app.page, Page::Editor(..) | Page::Metadata(_)) => app.back(cx),
-                        Ok(()) => app.reload(cx),
+                        Ok(()) => app.refresh(cx),
                         Err(e) => {
                             app.notice = e.to_string();
                             cx.notify();

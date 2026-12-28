@@ -711,7 +711,7 @@ impl Desktop {
 
     fn tv_keys_lines(&self) -> Vec<Entry> {
         let keys = &self.store.get().ui.keys;
-        let mut lines = vec![];
+        let mut lines = vec![Entry::note("Hold OK on a title to open its menu.", false)];
         lines.extend(keys::ACTIONS.iter().map(|(name, _)| {
             let shown = if self.binding == Some(*name) {
                 "Press a button to add or remove it".to_owned()
