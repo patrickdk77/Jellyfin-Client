@@ -10,6 +10,7 @@ use super::*;
 use crate::api::UserData;
 use crate::api::tests::{TOKEN, fake_server, reply, signed_in};
 
+mod place;
 mod play;
 
 const FILM: &str = "0123456789abcdefghijklmnopqrstuvwxyz";

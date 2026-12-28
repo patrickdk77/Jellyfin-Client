@@ -55,7 +55,7 @@ A setting belongs to the user, so it lives in the Jellyfin profile on the server
 | Jellyfin has a field | User configuration | Audio and subtitle language, subtitle mode, libraries left out of Recently Added |
 | Jellyfin Web has a key | Display preferences `usersettings`, client `emby` | `homesection0` to `homesection9`, `skipBackLength`, `skipForwardLength` |
 | Only this app has it | Display preferences `usersettings`, client `Jellyfin Client` | Subtitle style, header buttons, episode captions, sorting and filters of each library |
-| It depends on the computer | `settings.json` only | Language, device name, window, tray, scale, audio device, decoder, cache size, bitrate limit |
+| It depends on the computer | `settings.json` only | Language, device name, window, tray, scale, audio device, decoder, cache size, bitrate limit, folder of the downloads |
 
 The server says 10 seconds for `skipBackLength` when the user has never chosen it. The app takes 10 only if its own object has `seek_backward` too, and 30 otherwise. It writes both when the user changes the setting.
 
@@ -143,6 +143,17 @@ A desktop, a phone and a TV search the same way. The code is in `src/tv/search.r
 - mpv takes a read error for the end of a file. If a file ends early and its disk cannot be read, the title does not count as watched, and nothing else plays, see `is_cut_off`.
 - For a title that plays from the disk, `Offline::follow` writes the position first and then tells the server like for a stream. If the server has it, the note goes. So a server that comes and goes during a film loses nothing.
 - Two parts of the app must not have the downloads of an account open. `Closing::wait` waits until a video has let go of them.
+
+`src/downloads.rs` has what the user sees of them, and `src/downloads/desktop.rs` draws it for a desktop and a phone.
+
+- The pages never ask the disk while they draw, because it can be slow. `Desktop::look` collects an `Overview` on another thread when something has changed: the mark of every title, the room, and the lines of the page.
+- `Wanted` is what the dialog asks for, `Act` what can be done with a download, `Mark` how a title is marked. A button in the row of a title is only there while it has a mark.
+- `refill` runs when a video has ended, when the next title plays, when the server has sent marks, and when the server is back. The episode that plays stays, see `set_playing`.
+- If the user removes an episode that is not watched, or a season, `keep` ends for that show, because the next `refill` would load it again. A show with `keep` is always on the page, also without an episode, so that its switch is somewhere.
+- `change_downloads` takes what a button asks for. Another thread does it, one change after the other, because the disk can be slow and the page has to go on drawing.
+- `move_all` moves the downloads into another folder, title by title. It takes only what the store has made. A title that cannot move stays, and the others go on. A title that is whole here replaces one that has only begun over there.
+- `download_folders_before` in the settings has every folder that can still have some of them. One leaves the list when all of it has moved. The start opens the downloads without a move, and `begin_downloads` goes on with it when Home is there. If a folder of the list is on a disk that is not connected, the rest moves when it is back.
+- If the folder that the user has chosen is not there, `Downloads::gone` has its name. The app does not write anything there, and looks every 10 seconds whether it is back. Only the moment in which the user chooses a folder makes a new one.
 
 ## Playback never waits for JavaScript
 

@@ -39,6 +39,10 @@ pub(super) enum Kind {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Question {
     SignOut,
+    /// There are downloads, which can stay or go.
+    SignOutWith,
+    /// All downloads go.
+    Downloads,
     Keys,
     /// The settings of the plugin that is open.
     Plugin,
@@ -53,6 +57,8 @@ impl Question {
     pub(crate) fn words(self) -> [&'static str; 3] {
         match self {
             Self::SignOut => [t!("Sign out?"), t!("Stay signed in"), t!("Sign out")],
+            Self::SignOutWith => [t!("Sign out?"), t!("Stay signed in"), t(downloads::KEEP)],
+            Self::Downloads => [t!("Remove all downloads?"), t!("Keep them"), t!("Remove everything")],
             Self::Keys => [t!("Reset keys?"), t!("Keep my keys"), t!("Reset keys")],
             Self::Plugin => [t!("Reset settings?"), t!("Keep my settings"), t!("Reset settings")],
             Self::Recording { is_series: false } => [
@@ -67,6 +73,8 @@ impl Question {
     pub(crate) fn agree(self, app: &mut Desktop, window: &mut Window, cx: &mut Context<Desktop>) {
         match self {
             Self::SignOut => app.shortcut("Sign Out", window, cx),
+            Self::SignOutWith => app.sign_out(false, window, cx),
+            Self::Downloads => app.remove_all_downloads(),
             Self::Keys => app.store.update(|s| s.ui.keys.clear()),
             Self::Plugin => app.tv_reset_plugin(window, cx),
             Self::Recording { is_series } => app.tv_cancel_timer(is_series, cx),

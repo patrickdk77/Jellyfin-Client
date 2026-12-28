@@ -33,6 +33,8 @@ pub enum Page {
     Themes,
     Plugins,
     Settings,
+    /// Everything that is on this device, or the titles of one show, album or playlist.
+    Downloads(Option<String>),
     Custom(String),
 }
 
@@ -1118,6 +1120,7 @@ impl Page {
             Self::Themes => "themes",
             Self::Plugins => "plugins",
             Self::Settings => "settings",
+            Self::Downloads(_) => "downloads",
             Self::Custom(route) => route,
         }
     }

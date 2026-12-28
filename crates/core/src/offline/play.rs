@@ -5,6 +5,7 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use url::Url;
 
 use super::{Account, End, Offline, Shared, State, Title};
@@ -81,6 +82,33 @@ impl Offline {
             .collect();
         episodes.sort_by_key(|item| (item.parent_index_number, item.index_number));
         episodes
+    }
+
+    /// How much of a title is here, in percent.
+    pub fn part_here(&self, title: &Title) -> f64 {
+        let dir = self.shared.dir.join(&title.item.id);
+        let part = std::fs::metadata(dir.join(super::part_name(&title.file)));
+        let here = part.map_or(0, |part| part.len()) as f64;
+        let all = title.expected_size().filter(|size| *size > 0);
+        all.map_or(0., |all| (here / all as f64 * 100.).min(100.))
+    }
+
+    /// The title that plays, which `refill` leaves alone.
+    pub fn set_playing(&self, id: Option<&str>) {
+        self.shared.lock().playing = id.map(str::to_owned);
+    }
+
+    /// Since when the server does not know what was watched here.
+    pub fn waits_since(&self) -> Option<Timestamp> {
+        self.shared.lock().marks.values().filter_map(|mark| mark.at).min()
+    }
+
+    /// Waits until nobody else holds the downloads, like a video that sends its last position.
+    pub fn wait_alone(&self, most: Duration) {
+        let end = Instant::now() + most;
+        while Arc::strong_count(&self._end) > 1 && Instant::now() < end {
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// A show, a season or an album with the marks that wait for the server.

@@ -15,6 +15,7 @@ use jfc_text::t;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
+use crate::quality::Quality;
 use crate::skip::SkipMode;
 
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -79,7 +80,7 @@ pub const APP_SETTINGS: [&str; 38] = [
     "screensaver_library",
 ];
 /// Settings that stay on this computer.
-pub const LOCAL_SETTINGS: [&str; 31] = [
+pub const LOCAL_SETTINGS: [&str; 36] = [
     "device_id",
     "device_name",
     "language",
@@ -103,6 +104,11 @@ pub const LOCAL_SETTINGS: [&str; 31] = [
     "muted",
     "use_mpv_config",
     "discord_presence",
+    "download_folder",
+    "download_folders_before",
+    "download_limit",
+    "download_quality",
+    "downloads_stopped",
     "auto_scale",
     "scale",
     "media_columns",
@@ -244,6 +250,15 @@ pub struct Playback {
     pub seek_forward: f64,
     pub use_mpv_config: bool,
     pub discord_presence: bool,
+    /// The folder of the downloads. Empty is `download_dir()`.
+    pub download_folder: String,
+    /// The folders that they have to move out of, the last one at the end. One stays here until everything in it has moved.
+    pub download_folders_before: Vec<String>,
+    /// The most that they may take, in bytes.
+    pub download_limit: Option<u64>,
+    /// What the dialog suggests. None is the original.
+    pub download_quality: Option<Quality>,
+    pub downloads_stopped: bool,
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -297,6 +312,11 @@ impl Default for Playback {
             seek_forward: 30.0,
             use_mpv_config: false,
             discord_presence: false,
+            download_folder: String::new(),
+            download_folders_before: Vec::new(),
+            download_limit: None,
+            download_quality: None,
+            downloads_stopped: false,
             other: Map::new(),
         }
     }

@@ -6,6 +6,7 @@ mod browse;
 mod cache;
 #[cfg(windows)]
 mod display;
+mod downloads;
 mod egg;
 #[cfg(not(mobile))]
 mod gamepad;
@@ -152,6 +153,7 @@ enum SettingsSection {
     Profile,
     #[default]
     Playback,
+    Downloads,
     Header,
     Details,
     Media,
@@ -901,8 +903,8 @@ impl Desktop {
                     token: server.token.0.clone(),
                 };
                 let answer = client.restore(session.clone());
-                let offline = offline::open(&store, &server, closing);
-                let user = match (answer, &offline) {
+                let offline = offline::open(&store, &server, closing, offline::Moves::Later, &|_, _| {});
+                let user = match (answer, offline.store()) {
                     (Err(error), Some(here)) if here.has_lost(&client, &error) => {
                         client.set_session(Some(session));
                         client.set_away(true);
@@ -951,7 +953,7 @@ impl Desktop {
                 user_name: user.name.clone(),
                 token: Secret(session.token.clone()),
             };
-            let offline = offline::open(&store, &server, closing);
+            let offline = offline::open(&store, &server, closing, offline::Moves::Later, &|_, _| {});
             Ok((client, server, user, offline))
         });
         self.request = Some(cx.spawn_in(window, async move |this, cx| {
@@ -998,7 +1000,7 @@ impl Desktop {
                         app.live.sign_in();
                         app.client = Some(client);
                         app.go(Page::Home, cx);
-                        app.meet_downloads(cx);
+                        app.begin_downloads(cx);
                     }
                     Err(jfc_core::api::Error::Unauthorized) if is_typed => {
                         app.notice = t!("The name or the password is wrong.").into();
@@ -1188,7 +1190,10 @@ impl Desktop {
         );
         let is_list = is_list || self.tv_form().is_some();
         // They are not in the content.
-        let is_settings = matches!(self.page, Page::Settings | Page::Themes | Page::Plugins);
+        let is_settings = matches!(
+            self.page,
+            Page::Settings | Page::Themes | Page::Plugins | Page::Downloads(_)
+        );
         let is_empty = self.content.rows.is_empty() && self.content.item.is_none();
         // The results of a search come one kind after the other.
         let is_loading = self.loading && !matches!(self.page, Page::Search(_));
@@ -1351,6 +1356,10 @@ impl Desktop {
         let Some(client) = self.client.clone() else { return };
         if let Page::Custom(route) = &page {
             self.plugins.render_page(route);
+            return;
+        }
+        if matches!(page, Page::Downloads(_)) {
+            self.look_at_downloads();
             return;
         }
         let is_catalog = matches!(page, Page::Themes | Page::Plugins);
@@ -1577,6 +1586,9 @@ impl Desktop {
         if !Arc::ptr_eq(&settings, &self.settings) {
             self.follow_language(window, cx);
             follow_monitor(window, &settings);
+            if let Some(store) = &self.downloads.store {
+                store.set_limit(settings.playback.download_limit);
+            }
             let lines = settings.ui.episode_format.clone();
             let lines = lines.unwrap_or(browse::EPISODE_PRESETS[0].1.map(str::to_owned));
             for (input, line) in self.episode_lines.iter().zip(lines) {
@@ -1907,7 +1919,15 @@ gpui_kit::assets::icon_assets!(
         CloudOff,
         Ellipsis,
         Repeat,
-        Repeat1
+        Repeat1,
+        EllipsisVertical,
+        ArrowDownToLine,
+        ArrowUpToLine,
+        Clock,
+        TriangleAlert,
+        Unplug,
+        X,
+        Play
     ]
 );
 

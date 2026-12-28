@@ -3,8 +3,12 @@ use super::*;
 use gpui_kit::{assets::IconName, component::Icon};
 use jfc_core::{
     api::{Error, User, UserPolicy},
-    offline::{Closing, Offline, State, Watch},
-    store::Placement,
+    offline::{Closing, Offline, State, WaitsFor, Watch, has_downloads, move_all},
+    store::{Placement, Playback},
+};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
 };
 
 /// From one question to the server to the next while it does not answer.
@@ -23,6 +27,48 @@ pub(super) struct Downloads {
     away: Option<Away>,
     /// The ones of the account before.
     pub(super) closing: Option<Closing>,
+    pub(super) overview: downloads::Overview,
+    /// What the page shows.
+    pub(super) shown: Option<downloads::Shown>,
+    looking: Option<Task<()>>,
+    looked: Option<Instant>,
+    /// Something has changed that the overview does not have yet.
+    is_new: bool,
+    /// The folder is not there, like one on a disk that is not connected.
+    pub(super) gone: Option<PathBuf>,
+    /// How far they are on the way to another folder.
+    pub(super) moving: Option<String>,
+    opening: Option<Task<()>>,
+    /// The next episodes of the shows have to be looked after.
+    is_behind: bool,
+    /// The title that played at the last look.
+    played: Option<String>,
+    /// Signing out deletes them.
+    is_deleted: bool,
+    /// Folders from before that are not there. When one is back, the rest of the downloads comes along.
+    missing: Vec<PathBuf>,
+    /// Some are still in another folder.
+    has_rest: bool,
+    /// What the user has asked for, in its order. The disk can be slow, so the page does not wait for it.
+    changes: Vec<Change>,
+    changing: Option<Task<()>>,
+    /// One of the changes is about the next episodes of a show.
+    is_about_shows: bool,
+}
+
+/// Changes the downloads, and can have something to say to the user afterwards.
+type Change = Box<dyn FnOnce(&Offline) -> std::io::Result<Option<String>> + Send>;
+
+/// The downloads as `open` has found them.
+#[derive(Default)]
+pub(super) struct Opened {
+    store: Option<Offline>,
+    gone: Option<PathBuf>,
+    problem: Option<String>,
+    /// Folders from before that are not there. Some downloads can still be in them.
+    missing: Vec<PathBuf>,
+    /// Some are still in another folder.
+    has_rest: bool,
 }
 
 /// The server does not answer.
@@ -72,18 +118,152 @@ fn away_policy() -> UserPolicy {
     }
 }
 
-/// The entries of the header that work without the server.
-pub(super) fn shortcut(label: &'static str, glyph: IconName) -> Option<(&'static str, IconName, Placement)> {
-    matches!(label, "Home" | "Settings").then_some((label, glyph, Placement::Text))
+/// The entries of the header without the server.
+pub(super) const SHORTCUTS: [(&str, IconName, Placement); 3] = [
+    (texts!("Home"), IconName::House, Placement::Text),
+    (texts!("Downloads"), IconName::Download, Placement::Text),
+    (texts!("Settings"), IconName::Settings, Placement::Text),
+];
+
+/// The folder of the app in one that the user has chosen, so that its files do not lie between those of the user.
+fn own_folder(picked: PathBuf) -> PathBuf {
+    const NAME: &str = "Kasafin";
+    if picked.file_name().is_some_and(|name| name == NAME) {
+        picked
+    } else {
+        picked.join(NAME)
+    }
+}
+
+impl Opened {
+    pub(super) fn store(&self) -> Option<&Offline> {
+        self.store.as_ref()
+    }
+}
+
+/// The folder of the downloads, as the user wants it.
+fn folder(settings: &Settings) -> Option<PathBuf> {
+    match settings.playback.download_folder.as_str() {
+        "" => jfc_core::store::download_dir().ok(),
+        dir => Some(dir.into()),
+    }
+}
+
+/// Takes another folder for the downloads, or the one of the app if `dir` is empty. They still have to move out of the
+/// one before, and out of others where some have stayed.
+pub(super) fn choose_folder(settings: &mut Settings, dir: String) {
+    let path = |settings: &Settings| folder(settings).map(|dir| dir.to_string_lossy().into_owned());
+    let old = path(settings);
+    settings.playback.download_folder = dir;
+    let new = path(settings);
+    let before = &mut settings.playback.download_folders_before;
+    before.retain(|dir| Some(dir) != old.as_ref());
+    before.extend(old);
+    before.retain(|dir| Some(dir) != new.as_ref());
+}
+
+/// What happens with downloads that are still in a folder from before.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Moves {
+    /// They wait until the first page is there, because it can take very long.
+    Later,
+    Now,
+    /// The user has just chosen another folder.
+    Chosen,
 }
 
 /// Opens the downloads of an account. The last ones have to be closed before, because both would write the same files.
-pub(super) fn open(store: &Store, server: &Server, before: Option<Closing>) -> Option<Offline> {
+/// `told` hears how far they are on the way to another folder.
+pub(super) fn open(
+    store: &Store,
+    server: &Server,
+    before: Option<Closing>,
+    moves: Moves,
+    told: &dyn Fn(usize, usize),
+) -> Opened {
     if let Some(before) = before {
         before.wait(REPORT_WAIT);
     }
-    let dir = jfc_core::store::download_dir().ok()?;
-    Offline::open(&dir, store.dir(), &server.id, &server.user_id).ok()
+    let settings = store.get();
+    let Some(mut dir) = folder(&settings) else {
+        return Opened::default();
+    };
+    // The app makes its own folder. One that the user has chosen can be on a disk that is not connected.
+    let is_missing = |dir: &Path| !settings.playback.download_folder.is_empty() && !dir.is_dir();
+    // The last one has the most.
+    let old = settings
+        .playback
+        .download_folders_before
+        .iter()
+        .rev()
+        .map(PathBuf::from);
+    let (old, missing): (Vec<_>, Vec<_>) = old.partition(|old| old.is_dir());
+    let mut opened = Opened {
+        missing,
+        ..Default::default()
+    };
+    if is_missing(&dir) {
+        // They stay where they are until it is back.
+    } else if moves == Moves::Later {
+        opened.has_rest = !old.is_empty();
+        if !has_downloads(&dir) {
+            dir = old.into_iter().find(|old| has_downloads(old)).unwrap_or(dir);
+        }
+    } else {
+        if !old.is_empty() {
+            // The app can end at any point from here on, and the next start has to know all folders.
+            let _ = store.flush();
+        }
+        for old in old {
+            let Err(error) = move_all(&old, &dir, store.dir(), told) else {
+                store.update(|s| forget_folder(&mut s.playback, &old));
+                continue;
+            };
+            let text = match error.kind() {
+                ErrorKind::StorageFull => {
+                    t!("There is not enough room for your downloads. They stay where they are.")
+                }
+                // Another window can be about to move them when this one starts.
+                ErrorKind::ResourceBusy if moves == Moves::Chosen => {
+                    t!("Another window of the app uses your downloads. They stay where they are.")
+                }
+                _ => "",
+            };
+            if !text.is_empty() && !has_downloads(&dir) {
+                store.update(|s| {
+                    let is_own = jfc_core::store::download_dir().is_ok_and(|own| own == old);
+                    forget_folder(&mut s.playback, &old);
+                    s.playback.download_folder = if is_own {
+                        String::new()
+                    } else {
+                        old.to_string_lossy().into_owned()
+                    };
+                });
+                return Opened {
+                    problem: Some(text.to_owned()),
+                    ..open(store, server, None, Moves::Now, told)
+                };
+            }
+            opened.problem.get_or_insert_with(|| {
+                t!(
+                    "Not all downloads could be moved: %{error}. The next start of the app goes on.",
+                    error = error
+                )
+            });
+        }
+    }
+    opened.store = Offline::open(&dir, store.dir(), &server.id, &server.user_id).ok();
+    if let Some(offline) = &opened.store {
+        offline.set_limit(settings.playback.download_limit);
+        offline.stop_all(settings.playback.downloads_stopped);
+    }
+    opened.gone = is_missing(&dir).then_some(dir);
+    opened
+}
+
+/// Nothing is in this folder any more.
+fn forget_folder(playback: &mut Playback, old: &Path) {
+    playback.download_folders_before.retain(|dir| Path::new(dir) != old);
 }
 
 fn here(store: &Offline) -> Vec<Item> {
@@ -373,15 +553,27 @@ impl Desktop {
     }
 
     /// Somebody has signed in, or would have if the server had answered.
-    pub(super) fn open_downloads(&mut self, client: &Client, store: Option<Offline>, is_away: bool) {
+    pub(super) fn open_downloads(&mut self, client: &Client, opened: Opened, is_away: bool) {
         self.downloads = Downloads {
-            store,
+            store: opened.store,
+            gone: opened.gone,
             away: is_away.then(|| Away::new(Instant::now())),
-            closing: None,
+            missing: opened.missing,
+            has_rest: opened.has_rest,
+            is_new: true,
+            is_behind: true,
+            ..Default::default()
         };
+        if let Some(video) = &mut self.video {
+            video.use_downloads(self.downloads.watch());
+        }
+        if let Some(problem) = opened.problem {
+            self.notice = problem;
+        }
         if let Some(store) = &self.downloads.store {
             store.show_pictures(client);
-            store.connect((!is_away).then_some(client));
+            let may_load = !is_away && self.downloads.gone.is_none();
+            store.connect(may_load.then_some(client));
         }
         if is_away {
             self.policy = away_policy();
@@ -394,8 +586,32 @@ impl Desktop {
         self.downloads.closing = store.map(Offline::close);
     }
 
-    /// Tells the server what was watched here, and asks what was watched elsewhere. Home does not wait for that.
-    pub(super) fn meet_downloads(&mut self, cx: &mut Context<Self>) {
+    /// The same for somebody who signs out. What the server does not know yet goes first. The result is what is left to
+    /// do before the session ends.
+    pub(super) fn leave_downloads(&mut self) -> impl FnOnce(&Client) + Send + 'static {
+        let (deletes, store) = (self.downloads.is_deleted, self.downloads.store.clone());
+        self.close_downloads();
+        move |client| {
+            let Some(store) = store else { return };
+            store.wait_alone(REPORT_WAIT);
+            let _ = store.send_marks(client);
+            if deletes {
+                let _ = store.clear();
+            }
+        }
+    }
+
+    /// What waits until the first page is there: the rest of a move, and what was watched here and elsewhere.
+    pub(super) fn begin_downloads(&mut self, cx: &mut Context<Self>) {
+        if self.downloads.has_rest {
+            self.reopen_downloads(Moves::Now, cx);
+        } else {
+            self.meet_downloads(cx);
+        }
+    }
+
+    /// Tells the server what was watched here, and asks what was watched elsewhere.
+    fn meet_downloads(&mut self, cx: &mut Context<Self>) {
         let Some((client, store)) = self.client.clone().zip(self.downloads.store.clone()) else {
             return;
         };
@@ -470,15 +686,21 @@ impl Desktop {
 
     /// Asks the server whether it is back.
     pub(super) fn ask_server(&mut self, cx: &mut Context<Self>) {
-        let Some((client, store)) = self.client.clone().zip(self.away_store()) else {
-            return;
-        };
+        let Some(client) = self.client.clone() else { return };
+        let (store, settings) = (self.downloads.store.clone(), self.store.get());
         let Some(away) = &mut self.downloads.away else { return };
         if away.asking.is_some() {
             return;
         }
         let account = self.cache_dir.clone();
-        let task = cx.background_spawn(async move { store.meet(&client.probe()) });
+        let task = cx.background_spawn(async move {
+            let client = client.probe();
+            match store {
+                Some(store) => store.meet(&client),
+                // They are on the way to another folder.
+                None => client.me_at(settings.active().map_or("", |server| &server.id)),
+            }
+        });
         away.asking = Some(cx.spawn(async move |this, cx| {
             let answer = task.await;
             let _ = this.update(cx, |app, cx| {
@@ -505,9 +727,10 @@ impl Desktop {
         self.downloads.away = None;
         let Some(client) = &self.client else { return };
         client.set_away(false);
-        if let Some(store) = &self.downloads.store {
+        if let Some(store) = self.downloads.store.as_ref().filter(|_| self.downloads.gone.is_none()) {
             store.connect(Some(client));
         }
+        self.downloads.is_behind = true;
         self.avatar = client.user_image_url(&user);
         self.policy = user.policy;
         // A new connection tells the server what this device can do.
@@ -518,6 +741,7 @@ impl Desktop {
     }
 
     pub(super) fn offline_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_downloads(cx);
         let Some(away) = &self.downloads.away else { return };
         if away.is_refused {
             self.shortcut("Select Server", window, cx);
@@ -546,16 +770,285 @@ impl Desktop {
     }
 
     /// Keeps what the server has said about titles that are here, for the time without it.
-    pub(super) fn keep_marks(&self, marks: &[UserData]) {
-        let Some(store) = self.downloads.store.as_ref().filter(|_| !self.is_away()) else {
+    pub(super) fn keep_marks(&mut self, marks: &[UserData]) {
+        let Some(store) = self.downloads.store.clone().filter(|_| !self.is_away()) else {
             return;
         };
         let is_known = |mark: &UserData| store.title(&mark.item_id).is_some() || store.parent(&mark.item_id).is_some();
         let marks: Vec<_> = marks.iter().filter(|mark| is_known(mark)).cloned().collect();
         if !marks.is_empty() {
-            let store = store.clone();
+            self.downloads.is_behind = true;
             std::thread::spawn(move || store.heard(&marks));
         }
+    }
+
+    /// Looks at the downloads again when something has changed, and after the next episodes.
+    fn follow_downloads(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.downloads.store.clone() else {
+            return;
+        };
+        if self.downloads.changing.is_none() && !self.downloads.changes.is_empty() {
+            self.do_changes(store.clone(), cx);
+        }
+        self.downloads.is_new |= store.changes().try_recv().is_ok();
+        let is_due = |at: &Instant| at.elapsed() >= AGAIN[0];
+        // A disk can be pulled out and put back at any time.
+        let is_chosen = !self.store.get().playback.download_folder.is_empty();
+        let can_change = is_chosen || !self.downloads.missing.is_empty();
+        if can_change && self.downloads.looked.as_ref().is_none_or(is_due) {
+            self.downloads.is_new = true;
+        }
+        if self.downloads.is_new && self.downloads.looking.is_none() {
+            self.look(store.clone(), cx);
+        }
+        let playing = self
+            .video
+            .as_ref()
+            .and_then(|video| video.session.as_ref()?.now_playing());
+        let playing = playing.map(|now| now.item.id.clone());
+        if playing != self.downloads.played {
+            store.set_playing(playing.as_deref());
+            self.downloads.played = playing.clone();
+            self.downloads.is_behind = true;
+        }
+        let is_free = !self.is_away() && self.downloads.gone.is_none();
+        if self.downloads.is_behind
+            && is_free
+            && let Some(client) = self.client.clone()
+        {
+            // While a title loads, the one before is still the last one that the user has seen.
+            let is_between = self.video.is_some() && playing.is_none();
+            self.downloads.is_behind = is_between;
+            if !is_between && store.parents().iter().any(|parent| parent.keep.is_some()) {
+                std::thread::spawn(move || store.refill(&client));
+            }
+        }
+    }
+
+    /// Changes the downloads for the user, in the order in which he asks for it.
+    pub(super) fn change_downloads(
+        &mut self,
+        is_about_shows: bool,
+        change: impl FnOnce(&Offline) -> std::io::Result<Option<String>> + Send + 'static,
+    ) {
+        self.downloads.changes.push(Box::new(change));
+        self.downloads.is_about_shows |= is_about_shows;
+    }
+
+    fn do_changes(&mut self, store: Offline, cx: &mut Context<Self>) {
+        let changes = std::mem::take(&mut self.downloads.changes);
+        let is_about_shows = std::mem::take(&mut self.downloads.is_about_shows);
+        let task = cx.background_spawn(async move {
+            let results = changes.into_iter().map(|change| change(&store));
+            results.collect::<Vec<_>>()
+        });
+        self.downloads.changing = Some(cx.spawn(async move |this, cx| {
+            let results = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.downloads.changing = None;
+                for result in results {
+                    match result {
+                        Ok(None) => {}
+                        Ok(Some(text)) => app.notice = text,
+                        Err(error) => app.notice = error.to_string(),
+                    }
+                }
+                app.downloads.is_new = true;
+                app.downloads.is_behind |= is_about_shows;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Asks the disk what is there. That can take a while, so it is not done while the app draws.
+    fn look(&mut self, store: Offline, cx: &mut Context<Self>) {
+        let Some(dir) = folder(&self.store.get()) else { return };
+        self.downloads.is_new = false;
+        self.downloads.looked = Some(Instant::now());
+        let open = match &self.page {
+            Page::Downloads(open) => Some(open.clone()),
+            _ => None,
+        };
+        let is_chosen = !self.store.get().playback.download_folder.is_empty();
+        let missing = self.downloads.missing.clone();
+        let task = cx.background_spawn(async move {
+            let overview = downloads::Overview::of(&store, &dir);
+            let shown = open.map(|open| downloads::Shown::of(&store, &overview, open));
+            let is_gone = is_chosen && !dir.is_dir();
+            let is_more = missing.iter().any(|dir| dir.is_dir());
+            (overview, shown, is_gone.then_some(dir), is_more)
+        });
+        self.downloads.looking = Some(cx.spawn(async move |this, cx| {
+            let (overview, shown, gone, is_more) = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.downloads.looking = None;
+                app.downloads.overview = overview;
+                app.downloads.shown = shown;
+                let is_back = app.downloads.gone.is_some() || is_more && !app.plays_download();
+                if gone.is_none() && is_back {
+                    return app.reopen_downloads(Moves::Now, cx);
+                }
+                if gone.is_some() && app.downloads.gone.is_none() {
+                    // Nothing may be written where the disk was.
+                    if let Some(store) = &app.downloads.store {
+                        store.connect(None);
+                    }
+                    app.downloads.gone = gone;
+                }
+                if !app.is_covered() {
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub(super) fn look_at_downloads(&mut self) {
+        self.downloads.is_new = true;
+    }
+
+    pub(super) fn look_after_episodes(&mut self) {
+        self.downloads.is_behind = true;
+    }
+
+    pub(super) fn download_dir(&self) -> Option<PathBuf> {
+        folder(&self.store.get())
+    }
+
+    /// Whether a file of the downloads plays.
+    fn plays_download(&self) -> bool {
+        let session = self.video.as_ref().and_then(|video| video.session.as_ref());
+        session.is_some_and(|session| session.now_playing().is_some_and(|now| now.is_on_disk))
+    }
+
+    /// Closes the downloads and opens them again, in another folder or because their disk is back.
+    pub(super) fn reopen_downloads(&mut self, moves: Moves, cx: &mut Context<Self>) {
+        let settings = self.store.get();
+        let (Some(server), Some(client)) = (settings.active().cloned(), self.client.clone()) else {
+            return;
+        };
+        if self.downloads.moving.is_some() {
+            return;
+        }
+        let is_away = self.is_away();
+        // A video holds the file that it plays, and some systems do not let go of it.
+        if let Some(session) = self.video.as_ref().and_then(|video| video.session.as_ref())
+            && self.plays_download()
+        {
+            session.stop();
+        }
+        let away = self.downloads.away.take();
+        self.close_downloads();
+        self.downloads.away = away;
+        self.downloads.moving = Some(t!("Opening your downloads").to_owned());
+        let (store, closing, account) = (
+            self.store.clone(),
+            self.downloads.closing.take(),
+            self.cache_dir.clone(),
+        );
+        let (steps, done) = flume::unbounded();
+        let task = cx.background_spawn(async move {
+            let told = |done: usize, all: usize| {
+                let _ = steps.send(t!(
+                    "Moving your downloads, %{done} of %{all} are done",
+                    done = done,
+                    all = all
+                ));
+            };
+            open(&store, &server, closing, moves, &told)
+        });
+        self.downloads.opening = Some(cx.spawn(async move |this, cx| {
+            while let Ok(text) = done.recv_async().await {
+                let _ = this.update(cx, |app, cx| {
+                    app.downloads.moving = Some(text);
+                    cx.notify();
+                });
+            }
+            let opened = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.client.is_none() || !Arc::ptr_eq(&account, &app.cache_dir) {
+                    return;
+                }
+                app.open_downloads(&client, opened, is_away && app.is_away());
+                app.meet_downloads(cx);
+                if app.is_away() {
+                    // The page has only what was here before.
+                    app.refresh(cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Lets the user choose a folder. The downloads move there.
+    pub(super) fn choose_download_folder(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t!("Keep downloads here").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = match picker.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                Ok(Ok(None)) => None,
+                _ => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.notice = t!("Could not open the folder picker").into();
+                        cx.notify();
+                    });
+                    None
+                }
+            };
+            let Some(picked) = picked else { return };
+            let _ = this.update(cx, |app, cx| app.move_downloads(Some(own_folder(picked)), cx));
+        })
+        .detach();
+    }
+
+    /// Moves the downloads into another folder, or back into the one of the app.
+    pub(super) fn move_downloads(&mut self, dir: Option<PathBuf>, cx: &mut Context<Self>) {
+        let dir = dir.map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default();
+        if self.store.get().playback.download_folder == dir || self.downloads.moving.is_some() {
+            return;
+        }
+        if !dir.is_empty()
+            && let Err(error) = std::fs::create_dir_all(&dir)
+        {
+            self.notice = t!("The app cannot use this folder: %{error}.", error = error);
+            return cx.notify();
+        }
+        self.store.update(|s| choose_folder(s, dir));
+        self.reopen_downloads(Moves::Chosen, cx);
+    }
+
+    /// Signs out, and keeps the downloads for the next time or deletes them.
+    pub(super) fn sign_out(&mut self, deletes: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.downloads.store.as_ref();
+        if deletes && store.is_some_and(|store| store.waits_for() == WaitsFor::OtherWindow) {
+            self.notice = t!("Another window of the app looks after the downloads. Delete them there.").into();
+            return cx.notify();
+        }
+        if deletes && self.downloads.gone.is_some() {
+            self.notice = t!("The folder with your downloads is not there, so the app cannot delete them. Connect its disk first, or keep them.").into();
+            return cx.notify();
+        }
+        self.downloads.is_deleted = deletes;
+        self.shortcut("Sign Out", window, cx);
+    }
+
+    /// Asks before the user signs out. With downloads there is more to decide.
+    pub(super) fn ask_to_sign_out(&mut self) {
+        let has_downloads = self
+            .downloads
+            .store
+            .as_ref()
+            .is_some_and(|store| !store.titles().is_empty());
+        self.ask(if has_downloads {
+            tv::Question::SignOutWith
+        } else {
+            tv::Question::SignOut
+        });
     }
 
     /// Marks a title here, to tell the server later. False if it is not here.
@@ -585,7 +1078,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Away, Duration, Instant, Item, next_up};
+    use super::{Away, Duration, Instant, Item, Moves, Server, Settings, Store, choose_folder, next_up, open};
 
     fn episode(id: &str, season: i32, number: i32, played: bool) -> Item {
         serde_json::from_value(serde_json::json!({
@@ -609,6 +1102,67 @@ mod tests {
         assert_eq!(next(&show).as_deref(), Some("a"));
         show[1].user_data.played = true;
         assert_eq!(next(&show), None);
+    }
+
+    #[test]
+    fn no_folder_with_downloads_is_forgotten() {
+        let mut settings = Settings::default();
+        let mut choose = |dir: &str| {
+            choose_folder(&mut settings, dir.to_owned());
+            settings.playback.download_folders_before.clone()
+        };
+        let own = choose("/stick");
+        assert_eq!(own.len(), 1);
+        assert_eq!(choose("/videos"), [&own[0], "/stick"]);
+        assert_eq!(choose("/stick"), [&own[0], "/videos"]);
+        // Back to the one of the app.
+        assert_eq!(choose(""), ["/videos", "/stick"]);
+    }
+
+    #[test]
+    fn downloads_come_along_from_every_folder_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let put = |folder: &str, id: &str| {
+            let title = dir.path().join(folder).join("server/user").join(id);
+            std::fs::create_dir_all(&title).unwrap();
+            std::fs::write(title.join("title.json"), "{}").unwrap();
+        };
+        let store = Store::open_at(dir.path().join("settings")).unwrap();
+        store.update(|s| {
+            s.playback.download_folder = place("new");
+            s.playback.download_folders_before = vec![place("old"), place("stick")];
+        });
+        std::fs::create_dir(dir.path().join("new")).unwrap();
+        put("old", "a");
+        let server = Server {
+            id: "server".into(),
+            user_id: "user".into(),
+            ..Default::default()
+        };
+        let titles = |moves: Moves| {
+            let opened = open(&store, &server, None, moves, &|_, _| {});
+            let offline = opened.store.unwrap();
+            let ids: Vec<_> = offline.titles().iter().map(|title| title.item.id.clone()).collect();
+            offline.close().wait(Duration::from_secs(5));
+            (ids.len(), opened.has_rest, opened.missing.len())
+        };
+        // The start does not wait for a move, and shows what is there.
+        assert_eq!(titles(Moves::Later), (1, true, 1));
+        assert!(dir.path().join("old/server/user/a").exists());
+        assert_eq!(titles(Moves::Now), (1, false, 1));
+        assert_eq!(store.get().playback.download_folders_before, [place("stick")]);
+        put("stick", "b");
+        assert_eq!(titles(Moves::Now), (2, false, 0));
+        assert!(store.get().playback.download_folders_before.is_empty());
+        // The disk with the new folder is not there. Nothing may come up in its place.
+        store.update(|s| {
+            s.playback.download_folder = place("gone");
+            s.playback.download_folders_before = vec![place("new")];
+        });
+        assert_eq!(titles(Moves::Now), (0, false, 0));
+        assert!(!dir.path().join("gone").exists() && dir.path().join("new/server/user/a").exists());
+        assert_eq!(store.get().playback.download_folders_before, [place("new")]);
     }
 
     #[test]

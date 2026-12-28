@@ -23,6 +23,10 @@ const STEPS: [u64; 7] = [60, 40, 24, 16, 8, 3, 1];
 pub struct Quality(u64);
 
 impl Quality {
+    pub fn all() -> impl Iterator<Item = Self> + Clone {
+        STEPS.into_iter().map(Self)
+    }
+
     pub fn max_bitrate(self, limit: Option<u64>) -> u64 {
         let bits = self.0 * 1_000_000;
         limit.map_or(bits, |limit| limit.min(bits))
@@ -40,8 +44,9 @@ pub(crate) fn steps(source: &MediaSource, limit: Option<u64>, chosen: Option<Qua
     }
     let most = source.bitrate.map(|bits| bits as u64).into_iter().chain(limit).min();
     let is_less = |step: &Quality| most.is_none_or(|most| step.max_bitrate(None) < most);
-    let steps = STEPS.into_iter().map(Quality);
-    steps.filter(|step| is_less(step) || chosen == Some(*step)).collect()
+    Quality::all()
+        .filter(|step| is_less(step) || chosen == Some(*step))
+        .collect()
 }
 
 fn fits(source: &MediaSource, limit: Option<u64>) -> bool {

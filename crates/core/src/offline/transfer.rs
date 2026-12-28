@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Inner, LOCK, Parent, Pieces, RESERVE, Shared, State, SubtitleOnDisk, TITLE, Title, WaitsFor, absent, folder,
-    is_plain, is_taken, lock_file, part_name, write,
+    is_full, is_plain, is_taken, lock_file, part_name, write,
 };
 use crate::api::{Client, Error, ImageKind, ImageOptions, Item, Part, PlaybackRequest};
 use crate::store::write_atomic;
@@ -98,10 +98,6 @@ impl From<io::Error> for End {
     fn from(error: io::Error) -> Self {
         Self::Disk(error)
     }
-}
-
-fn is_full(error: &io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
 }
 
 /// Whether the disk cannot hold a file that has got as large as `size`. Windows says that the disk is full then.
