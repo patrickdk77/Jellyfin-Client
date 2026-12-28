@@ -57,6 +57,7 @@ pub(super) fn date(date: Date, format: &str) -> String {
 /// Words that the server sends and the app shows: states, what a person did, and its reasons for transcoding.
 const SERVER_WORDS: &[&str] = texts!(&[
     "Active",
+    "Aborted",
     "Actor",
     "AlbumArtist",
     "Anamorphic video not supported",
@@ -92,6 +93,7 @@ const SERVER_WORDS: &[&str] = texts!(&[
     "Ended",
     "Engineer",
     "Error",
+    "Failed",
     "GuestStar",
     "Idle",
     "Illustrator",

@@ -256,7 +256,9 @@ impl Desktop {
         }
         match label {
             "Home" => self.go(Page::Home, cx),
-            "Admin Panel" if self.policy.is_administrator => self.go(Page::Admin("Overview"), cx),
+            "Admin Panel" if self.policy.is_administrator => {
+                self.go(Page::Admin(if is_tv() { "Sessions" } else { "Overview" }), cx);
+            }
             "SyncPlay" if self.policy.sync_play_access != "None" => self.go(Page::SyncPlay, cx),
             "Live TV" if self.policy.enable_live_tv_access => self.go(live_page(), cx),
             "Favorites" => self.go(Page::Favorites, cx),

@@ -6,6 +6,7 @@ use jfc_core::api::{ImageKind, ImageOptions};
 use std::ops::Range;
 
 mod actions;
+mod admin;
 mod card;
 mod detail;
 mod dialogs;
@@ -207,6 +208,8 @@ pub(super) struct Tv {
     name: Option<Entity<InputState>>,
     groups: Option<serde_json::Value>,
     downloads: ScrollHandle,
+    /// The line of the administration whose list is open.
+    subject: String,
     /// The height of the window. The page can have less.
     window: f32,
     /// The rows of results that have all their titles.
@@ -372,6 +375,7 @@ impl Desktop {
             Page::Home => Some(Form::Rows),
             Page::Search(_) => Some(Form::Search),
             Page::Settings | Page::Themes | Page::Plugins => Some(Form::Settings),
+            Page::Admin(section) if admin::place(section).is_some() => Some(Form::Settings),
             Page::Downloads(_) => Some(Form::Downloads),
             Page::Library(_, _, options) if matches!(options.tab(), "Suggestions" | "Upcoming") => Some(Form::Rows),
             Page::Library(..) | Page::Favorites | Page::Playlists | Page::Extras(..) => Some(Form::Grid),

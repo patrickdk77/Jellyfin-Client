@@ -108,6 +108,16 @@ impl Live {
         self.due.is_some_and(|due| due <= now) && self.refreshed.is_none_or(|last| now - last >= APART)
     }
 
+    /// Asks for a page that shows what the server does at the moment, which it sends no message about: soon after the page
+    /// was loaded, because an order needs a moment, and from then on again and again.
+    fn grow_old(&mut self, now: Instant) {
+        let last = self.refreshed.max(self.loaded);
+        let age = if self.loaded > self.refreshed { WAIT } else { APART };
+        if self.due.is_none() && last.is_some_and(|last| now - last >= age) {
+            (self.due, self.refreshed) = (Some(now), None);
+        }
+    }
+
     fn is_own(&mut self, marks: &[UserData]) -> bool {
         // The server sends the title and the one above it.
         let is_it = |(id, at): &mut (String, Instant)| {
@@ -182,7 +192,7 @@ fn lists_by_marks(page: &Page, item: Option<&Item>, content: &Content) -> bool {
 fn lists_titles(page: &Page) -> bool {
     match page {
         Page::Search(term) => !term.is_empty(),
-        page if lists_recordings(page) => true,
+        page if lists_recordings(page) || shows_server(page) => true,
         page => matches!(
             page,
             Page::Home
@@ -204,6 +214,11 @@ fn lists_recordings(page: &Page) -> bool {
     is_tv() && matches!(page, Page::Guide(_) | Page::Timers(_))
 }
 
+/// The administration has nothing to edit on a TV.
+fn shows_server(page: &Page) -> bool {
+    is_tv() && matches!(page, Page::Admin(_))
+}
+
 /// The titles of the pages that the user can go back to.
 fn kept_titles(history: &mut [Visited]) -> impl Iterator<Item = &mut Item> {
     let views = history.iter_mut().filter_map(|visited| visited.view.as_mut());
@@ -214,6 +229,9 @@ impl Desktop {
     pub(super) fn live_tick(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.live.slept(SystemTime::now()) {
             self.live_return(cx);
+        }
+        if shows_server(&self.page) && self.screensaver_view(window).is_none() {
+            self.live.grow_old(Instant::now());
         }
         if self.live.is_due(Instant::now()) && !self.live_is_busy(window) {
             self.refresh_quietly(window, cx);
@@ -365,6 +383,12 @@ impl Desktop {
             let answer = task.await;
             let _ = this.update_in(cx, |app, window, cx| {
                 let Some((content, start)) = answer else {
+                    if shows_server(&app.page) {
+                        // What the devices did a while ago says nothing any more.
+                        app.tv.has_failed = true;
+                        app.content.server_data = serde_json::Value::Null;
+                        cx.notify();
+                    }
                     return app.live.fail(Instant::now());
                 };
                 if has_menu(window) || app.tv_has_left(&content, start, at) {
@@ -593,6 +617,32 @@ mod tests {
         };
         assert!(lists_by_marks(&library(|_| {}), None, &shows));
         assert!(!lists_by_marks(&Page::Settings, None, &shows));
+    }
+
+    #[test]
+    fn a_page_about_the_server_is_asked_for_again_and_again() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut live = Live::default();
+        live.grow_old(at(100));
+        assert!(!live.is_due(at(100)), "nothing was loaded yet");
+        live.start(at(0));
+        live.loaded = Some(at(5));
+        live.grow_old(at(6));
+        assert!(!live.is_due(at(6)));
+        // Soon after an order the server knows what has come of it.
+        live.grow_old(at(7));
+        assert!(live.is_due(at(7)));
+        live.start(at(7));
+        live.grow_old(at(16));
+        assert!(!live.is_due(at(16)));
+        live.grow_old(at(17));
+        assert!(live.is_due(at(17)));
+        // Without an answer the next try has its own time.
+        live.start(at(17));
+        live.fail(at(18));
+        live.grow_old(at(27));
+        assert!(!live.is_due(at(27)) && live.is_due(at(28)));
     }
 
     #[test]
