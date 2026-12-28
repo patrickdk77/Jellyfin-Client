@@ -93,13 +93,38 @@ impl Sound {
         self.state = state;
         step
     }
+
+    /// The step of a theme song, and whether it is over because another app plays now. It plays only while the user
+    /// sees its page.
+    pub(super) fn theme_step(
+        &mut self,
+        news: Option<News>,
+        (plays, is_paused): (bool, bool),
+        is_visible: bool,
+    ) -> (Option<Step>, bool) {
+        let was_lent = self.is_lent();
+        let step = self.step(news, plays, is_visible);
+        if self.state == State::Waiting(News::Back) && !is_visible {
+            // The other apps wait for it, and the song goes on without it when the user comes back.
+            self.state = State::Free;
+            return (Some(Step::GiveBack), false);
+        }
+        let is_over = was_lent && step == Some(Step::GiveBack);
+        let step = step.or(match is_visible {
+            _ if self.is_lent() => None,
+            true if is_paused => Some(Step::GoOn),
+            false if !is_paused => Some(Step::Pause),
+            _ => None,
+        });
+        (step, is_over)
+    }
 }
 
 #[cfg(mobile)]
 impl Drop for Sound {
     fn drop(&mut self) {
         if self.state != State::Free {
-            super::mobile::take_sound(false);
+            super::mobile::take_sound(false, false);
         }
     }
 }
@@ -227,6 +252,52 @@ mod tests {
         let mut sound = Sound::default();
         sound.stay_paused();
         assert_eq!(sound.step(None, false, true), None);
+    }
+
+    #[test]
+    fn a_theme_song_asks_for_the_sound_and_ends_when_another_app_plays() {
+        let start = || {
+            let mut sound = Sound::default();
+            assert_eq!(sound.theme_step(None, (false, false), true), (None, false));
+            assert_eq!(sound.theme_step(None, (true, false), true), (Some(Step::Take), false));
+            assert_eq!(sound.theme_step(None, (true, false), true), (None, false));
+            sound
+        };
+        let mut sound = start();
+        assert_eq!(
+            sound.theme_step(Some(News::Gone), (true, false), true),
+            (Some(Step::Pause), false)
+        );
+        assert_eq!(
+            sound.theme_step(None, (false, true), true),
+            (Some(Step::GiveBack), true)
+        );
+        // After a call it goes on.
+        let mut sound = start();
+        sound.theme_step(Some(News::Lent), (true, false), true);
+        assert_eq!(sound.theme_step(None, (false, true), true), (None, false));
+        assert_eq!(sound.theme_step(Some(News::Back), (false, true), true), (None, false));
+        assert_eq!(sound.theme_step(None, (false, true), true), (Some(Step::GoOn), false));
+        // It does not keep the sound for an app that nobody sees any more.
+        let mut sound = start();
+        sound.theme_step(Some(News::Lent), (true, false), true);
+        assert_eq!(sound.theme_step(None, (false, true), false), (None, false));
+        assert_eq!(
+            sound.theme_step(Some(News::Back), (false, true), false),
+            (Some(Step::GiveBack), false)
+        );
+        assert_eq!(sound.theme_step(None, (false, true), false), (None, false));
+        assert_eq!(sound.theme_step(None, (false, true), true), (Some(Step::GoOn), false));
+        // The user leaves the app and comes back.
+        let mut sound = start();
+        assert_eq!(sound.theme_step(None, (true, false), false), (Some(Step::Pause), false));
+        assert_eq!(
+            sound.theme_step(None, (false, true), false),
+            (Some(Step::GiveBack), false)
+        );
+        assert_eq!(sound.theme_step(None, (false, true), false), (None, false));
+        assert_eq!(sound.theme_step(None, (false, true), true), (Some(Step::GoOn), false));
+        assert_eq!(sound.theme_step(None, (true, false), true), (Some(Step::Take), false));
     }
 
     #[test]

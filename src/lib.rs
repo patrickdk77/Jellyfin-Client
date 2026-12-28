@@ -175,6 +175,11 @@ struct ThemeMedia {
     player: Player,
     picture: Option<SoftwareVideo>,
     frame: Option<Arc<RenderImage>>,
+    #[cfg(mobile)]
+    sound: sound::Sound,
+    /// Another app plays now. It stays here, so that a refresh of the page does not start it again.
+    #[cfg(mobile)]
+    is_over: bool,
     _relay: Relay,
 }
 
@@ -1776,6 +1781,10 @@ impl Desktop {
                 player,
                 picture,
                 frame: None,
+                #[cfg(mobile)]
+                sound: Default::default(),
+                #[cfg(mobile)]
+                is_over: false,
                 _relay: relay,
             }))
         });
@@ -1802,8 +1811,30 @@ impl Desktop {
     fn theme_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(theme) = &mut self.theme else { return };
         let state = theme.player.state();
-        if cfg!(mobile) && state.paused == window.is_visible() {
-            theme.player.set_paused(!window.is_visible());
+        #[cfg(mobile)]
+        {
+            use sound::Step;
+            if theme.is_over {
+                return;
+            }
+            let is_heard = !state.muted && state.tracks.iter().any(|track| track.kind == "audio");
+            let plays = state.loaded && !state.ended && !state.paused && is_heard;
+            let news = mobile::sound_news();
+            let (step, is_over) = theme.sound.theme_step(news, (plays, state.paused), window.is_visible());
+            match step {
+                Some(Step::Take) => mobile::take_sound(true, true),
+                Some(Step::GiveBack) => mobile::take_sound(false, true),
+                Some(Step::Pause) => theme.player.set_paused(true),
+                Some(Step::GoOn) => theme.player.set_paused(false),
+                None => {}
+            }
+            if is_over {
+                (theme.is_over, theme.picture) = (true, None);
+                if let Some(frame) = theme.frame.take() {
+                    cx.drop_image(frame, None);
+                }
+                return cx.notify();
+            }
         }
         let Some(picture) = &mut theme.picture else { return };
         if state.ended {

@@ -1159,8 +1159,8 @@ impl Video {
                 .plays(state.loaded && !state.ended, state.paused, state.muted);
             let may_play = self.track.is_some() || window.is_visible();
             match self.sound.step(mobile::sound_news(), plays, may_play) {
-                Some(Step::Take) => mobile::take_sound(true),
-                Some(Step::GiveBack) => mobile::take_sound(false),
+                Some(Step::Take) => mobile::take_sound(true, false),
+                Some(Step::GiveBack) => mobile::take_sound(false, false),
                 Some(Step::Pause) => self.player.set_paused(true),
                 // The group has gone on without this video. "Play" gets its place from the server.
                 Some(Step::GoOn) if self.sync.is_some() => self.sound.stay_paused(),
