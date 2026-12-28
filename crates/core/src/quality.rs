@@ -12,46 +12,33 @@ const CLASSES: [(i32, i32, &str); 9] = [
     (8192, 4320, "8K"),
 ];
 
-const STEPS: [Quality; 4] = [
-    step("4K", 3840, 2160, 50_000_000),
-    step("1080p", 1920, 1080, 10_000_000),
-    step("720p", 1280, 720, 6_000_000),
-    step("480p", 854, 480, 3_000_000),
-];
+/// In Mbps. How large the picture is at each speed is up to the server.
+const STEPS: [u64; 7] = [60, 40, 24, 16, 8, 3, 1];
 
+/// The most that a video may need, in Mbps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Quality {
-    pub name: &'static str,
-    pub width: i32,
-    pub height: i32,
-    pub bitrate: u64,
-}
-
-const fn step(name: &'static str, width: i32, height: i32, bitrate: u64) -> Quality {
-    Quality {
-        name,
-        width,
-        height,
-        bitrate,
-    }
-}
+pub struct Quality(u64);
 
 impl Quality {
     pub fn max_bitrate(self, limit: Option<u64>) -> u64 {
-        limit.map_or(self.bitrate, |limit| limit.min(self.bitrate))
+        let bits = self.0 * 1_000_000;
+        limit.map_or(bits, |limit| limit.min(bits))
     }
 
-    pub fn label(self, limit: Option<u64>) -> String {
-        format!("{}, {}", self.name, bitrate(self.max_bitrate(limit) as f64))
+    pub fn label(self) -> String {
+        format!("{} Mbps", self.0)
     }
 }
 
-pub(crate) fn steps(source: &MediaSource, chosen: Option<Quality>) -> Vec<Quality> {
-    let size = source.video().and_then(stream_class);
-    STEPS
-        .into_iter()
-        .filter(|step| class(step.width, step.height) < size || chosen == Some(*step))
-        .collect()
+/// The steps that need less than the video and the limit in the settings, and the one that is on.
+pub(crate) fn steps(source: &MediaSource, limit: Option<u64>, chosen: Option<Quality>) -> Vec<Quality> {
+    if source.video().is_none() {
+        return Vec::new();
+    }
+    let most = source.bitrate.map(|bits| bits as u64).into_iter().chain(limit).min();
+    let is_less = |step: &Quality| most.is_none_or(|most| step.max_bitrate(None) < most);
+    let steps = STEPS.into_iter().map(Quality);
+    steps.filter(|step| is_less(step) || chosen == Some(*step)).collect()
 }
 
 fn fits(source: &MediaSource, limit: Option<u64>) -> bool {
