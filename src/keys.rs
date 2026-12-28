@@ -1,4 +1,4 @@
-use super::*;
+use super::{player::LET_GO, *};
 use gpui_kit::component::WindowExt;
 use std::collections::BTreeMap;
 
@@ -352,7 +352,7 @@ impl Desktop {
             Some("Back") => "escape",
             Some(name) => {
                 cx.stop_propagation();
-                self.run(name, window, cx);
+                self.run(name, pressed, is_key, window, cx);
                 cx.notify();
                 return;
             }
@@ -392,7 +392,7 @@ impl Desktop {
             && key == "enter"
             && self.watching()
             && let Some(video) = &mut self.video
-            && !video.is_new_press(pressed)
+            && !video.is_new_press(pressed, LET_GO)
         {
             cx.stop_propagation();
             return;
@@ -413,6 +413,13 @@ impl Desktop {
                     video.key("back", window);
                 }
                 "enter" => video.confirm(window),
+                "left" | "right" if !is_key => {
+                    self.plugins.key(&Keystroke {
+                        key: key.to_owned(),
+                        ..Default::default()
+                    });
+                    self.seek_by_key(key, key == "left", false);
+                }
                 "up" | "down" => {
                     video.active = std::time::Instant::now();
                     video.controls_visible = true;
@@ -489,9 +496,10 @@ impl Desktop {
                 .current(window)
                 .is_some_and(|t| t.bounds.size.width > window.viewport_size().width * 0.9);
         match key {
-            "left" | "right" | "enter" if on_seek_bar => {
+            "left" | "right" if on_seek_bar => self.seek_by_key(key, key == "left", is_key),
+            "enter" if on_seek_bar => {
                 if let Some(video) = &mut self.video {
-                    video.key(if key == "enter" { "space" } else { key }, window);
+                    video.key("space", window);
                 }
             }
             "up" | "down" | "left" | "right" => self.step(key, window, cx),
@@ -508,7 +516,7 @@ impl Desktop {
         cx.notify();
     }
 
-    fn run(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn run(&mut self, name: &str, pressed: &str, is_key: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.photos.is_some()
             && let Some(key) = match name {
                 "Play or pause" => Some("space"),
@@ -537,6 +545,10 @@ impl Desktop {
         let Some(video) = &mut self.video else {
             return self.shortcut(name, window, cx);
         };
+        // The desktop sends these only once.
+        if is_key && matches!(name, "Rewind" | "Fast forward") {
+            return self.seek_by_key(pressed, name == "Rewind", true);
+        }
         video.key(
             match name {
                 "Play or pause" => "space",

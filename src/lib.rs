@@ -400,9 +400,11 @@ impl Desktop {
                         let current = jiff::Timestamp::now().as_second() / 60;
                         if current != minute {
                             minute = current;
-                            if !app.watching()
-                                && (is_tv() || app.content.item.is_some() || matches!(app.page, Page::Guide(_)))
-                            {
+                            let shows_time = match app.video.as_ref().filter(|video| !video.minimized) {
+                                Some(video) => video.controls_visible,
+                                None => is_tv() || app.content.item.is_some() || matches!(app.page, Page::Guide(_)),
+                            };
+                            if shows_time {
                                 cx.notify();
                             }
                         }
@@ -415,7 +417,7 @@ impl Desktop {
                                 cx.notify();
                             } else {
                                 app.aimed = app.left_at;
-                                app.live.watched(video.osd.item.as_ref().map(|item| item.id.clone()));
+                                app.live.watched(video.item.as_ref().map(|item| item.id.clone()));
                                 app.refresh(cx);
                                 if let Page::Details(id) = &app.page {
                                     app.selected_source = video.versions.remove(id);
@@ -1578,6 +1580,15 @@ impl Desktop {
 
     fn watching(&self) -> bool {
         self.video.as_ref().is_some_and(|v| !v.minimized)
+    }
+
+    /// Moves in the video, farther the longer the key is down. A gamepad on the desktop does not say when it is let go.
+    fn seek_by_key(&mut self, key: &str, is_back: bool, has_release: bool) {
+        if let Some(video) = &mut self.video {
+            video.touch();
+            video.hold(key, is_back, has_release);
+        }
+        self.tv_show_position();
     }
 
     fn play_queue(&mut self, items: Vec<Item>, options: PlayOptions, window: &mut Window, cx: &mut Context<Self>) {

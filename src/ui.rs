@@ -8,7 +8,9 @@ use gpui_kit::component::{
     switch::Switch,
 };
 use jfc_core::api::{ImageKind, ImageOptions};
+use jfc_core::quality::version_labels;
 use jfc_core::store::{EpisodeArtwork, OriginalTitle, Placement};
+use player::{LET_GO, chosen_track, track_lines};
 
 use gpui_kit::assets::IconName;
 
@@ -900,11 +902,7 @@ impl Desktop {
             .find(|(v, _)| *v == current)
             .map(|(_, s)| s.clone())
             .unwrap_or_default();
-        let row = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().min_w_24().flex_shrink_0().text_sm().opacity(0.8).child(label));
+        let row = Self::selector_line(label);
         if choices.len() == 1 {
             return row.child(div().min_w_0().truncate().child(name));
         }
@@ -924,33 +922,65 @@ impl Desktop {
         select: impl Fn(&mut Desktop, T) + Clone + 'static,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let name = choices
-            .iter()
-            .find(|(v, _)| *v == current)
-            .map(|(_, s)| s.clone())
-            .unwrap_or_default();
+        let name = choices.iter().find(|(value, _)| *value == current);
+        let name = name.map(|(_, name)| name.clone()).unwrap_or_default();
+        let choices = choices.into_iter().map(|(value, name)| (value, name, String::new()));
+        Self::noted_dropdown(id, name, choices.collect(), current, select, cx)
+    }
+
+    /// A list with the `name` of what is chosen. Every line has a note at its right side.
+    fn noted_dropdown<T: Clone + PartialEq + 'static>(
+        id: String,
+        name: String,
+        choices: Vec<(T, String, String)>,
+        current: T,
+        select: impl Fn(&mut Desktop, T) + Clone + 'static,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let app = cx.weak_entity();
         Button::new(id)
             .label(name)
             .max_w(rems(31.))
             .min_w_0()
             .dropdown_caret(true)
-            .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.scrollable(true);
-                for (value, label) in &choices {
+            .dropdown_menu(move |menu, window, _| {
+                let rem = window.rem_size();
+                let widest = (rem * 31.25).min(window.viewport_size().width - rem);
+                let mut menu = menu.scrollable(true).max_w(widest);
+                for (value, label, note) in &choices {
                     let (app, select) = (app.clone(), select.clone());
                     let value = value.clone();
-                    menu = menu.item(PopupMenuItem::new(label.clone()).checked(value == current).on_click(
-                        move |_, _, cx| {
-                            let _ = app.update(cx, |app, cx| {
-                                select(app, value.clone());
-                                cx.notify();
-                            });
-                        },
-                    ));
+                    let item = if note.is_empty() {
+                        PopupMenuItem::new(label.clone())
+                    } else {
+                        let (left, right) = (SharedString::from(label.clone()), SharedString::from(note.clone()));
+                        let line = move |_: &mut Window, _: &mut App| {
+                            let name = div().flex_1().min_w_0().truncate().child(left.clone());
+                            let note = div().flex_none().max_w(relative(0.5)).truncate();
+                            let note = note.opacity(0.72).child(right.clone());
+                            // Without a limit the line gets as long as the text. The menu needs some room of its own.
+                            let line = div().w_full().max_w(widest - rem * 3.).flex().gap_4();
+                            line.child(name).child(note)
+                        };
+                        PopupMenuItem::element(line).accessibility_label(format!("{label}, {note}"))
+                    };
+                    menu = menu.item(item.checked(value == current).on_click(move |_, _, cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            select(app, value.clone());
+                            cx.notify();
+                        });
+                    }));
                 }
                 menu
             })
+    }
+
+    fn selector_line(label: &'static str) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().min_w_24().flex_shrink_0().text_sm().opacity(0.8).child(label))
     }
 
     fn setting(setting: settings::Setting, cx: &Context<Self>) -> Div {
@@ -1195,31 +1225,22 @@ impl Desktop {
             if versions.len() > 1
                 && let Some(selected) = selected
             {
-                let choices = versions
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| {
-                        let label =
-                            if s.name.trim().is_empty() || versions.iter().any(|v| v.id != s.id && v.name == s.name) {
-                                format!("Version {} {}", i + 1, s.container)
-                            } else {
-                                s.name.clone()
-                            };
-                        (s.id.clone(), label)
-                    })
+                let labels = version_labels(&item.media_sources).into_iter().zip(&item.media_sources);
+                let labels = labels.filter(|(_, source)| !source.id.is_empty());
+                let choices: Vec<_> = labels
+                    .map(|(label, source)| (source.id.clone(), label, source.name.clone()))
                     .collect();
-                selectors.push(Self::media_selector(
-                    "Video",
-                    choices,
-                    selected.id.clone(),
-                    Self::select_version,
-                    cx,
-                ));
+                let name = choices.iter().find(|(id, ..)| *id == selected.id);
+                let name = name.map(|(_, label, _)| label.clone()).unwrap_or_default();
+                let open = selected.id.clone();
+                let select = Self::select_version;
+                let list = Self::noted_dropdown("selector-Video".into(), name, choices, open, select, cx);
+                selectors.push(Self::selector_line("Video").child(list));
             } else if let Some(video) = streams.iter().find(|s| s.kind == "Video") {
-                let name = video
-                    .display_title
-                    .clone()
-                    .unwrap_or_else(|| video.codec.to_uppercase());
+                let label = selected.filter(|source| source.video().is_some());
+                let label = label.and_then(|source| version_labels(std::slice::from_ref(source)).pop());
+                let label = label.or_else(|| video.display_title.clone());
+                let name = label.unwrap_or_else(|| video.codec.to_uppercase());
                 selectors.push(Self::media_selector("Video", vec![((), name)], (), |_, _| {}, cx));
             }
             for (kind, label) in [("Audio", "Audio"), ("Subtitle", "Subtitles")] {
@@ -1227,25 +1248,35 @@ impl Desktop {
                 if !streams.iter().any(|s| s.kind == kind) {
                     continue;
                 }
-                let choices = Self::track_choices(streams, kind);
+                let choices = track_lines(streams, kind);
                 let current = if audio {
                     self.selected_audio
                 } else {
                     self.selected_subtitle
                 };
-                selectors.push(Self::media_selector(
-                    label,
-                    choices,
+                let name = chosen_track(streams, kind, current).or_else(|| {
+                    let chosen = choices.iter().find(|(index, ..)| *index == current);
+                    chosen.map(|(_, name, _)| name.clone())
+                });
+                let choices = choices
+                    .into_iter()
+                    .map(|(index, name, kind)| (index, name, kind.to_owned()));
+                let select = move |app: &mut Self, index| {
+                    if audio {
+                        app.selected_audio = index;
+                    } else {
+                        app.selected_subtitle = index;
+                    }
+                };
+                let list = Self::noted_dropdown(
+                    format!("selector-{label}"),
+                    name.unwrap_or_default(),
+                    choices.collect(),
                     current,
-                    move |app, index| {
-                        if audio {
-                            app.selected_audio = index;
-                        } else {
-                            app.selected_subtitle = index;
-                        }
-                    },
+                    select,
                     cx,
-                ));
+                );
+                selectors.push(Self::selector_line(label).child(list));
             }
         }
         if matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio") {
@@ -2423,8 +2454,9 @@ impl Render for Desktop {
                 }
                 if let Some(video) = app.video.as_mut().filter(|v| !v.minimized) {
                     match event.keystroke.key.as_str() {
-                        key @ ("i" | "enter" | "space") if event.is_held || !video.is_new_press(key) => {}
+                        key @ ("i" | "enter" | "space") if event.is_held || !video.is_new_press(key, LET_GO) => {}
                         "enter" | "space" => video.confirm(window),
+                        key @ ("left" | "right" | "j" | "l") => app.seek_by_key(key, matches!(key, "left" | "j"), true),
                         key => video.key(key, window),
                     }
                     cx.stop_propagation();

@@ -11,7 +11,7 @@ use jfc_core::mpv::{DmaBuf, Error, GpuVideo};
 #[cfg(target_os = "android")]
 use jfc_core::mpv::{SubtitleArea, SubtitlePicture};
 use jfc_core::{
-    api::{Client, Item, MediaStream, SessionInfo, TranscodingInfo, TrickplayInfo, TrickplayTile},
+    api::{Client, Item, MediaSource, MediaStream, SessionInfo, TranscodingInfo, TrickplayInfo, TrickplayTile},
     mpv::{Event as MpvEvent, Player, PlayerOptions},
     quality::{self, Quality},
     queue::Repeat,
@@ -168,14 +168,20 @@ pub(super) const SUBTITLE_SIZES: [(f64, &str); 8] = [
 const ANSWER_LIFETIME: Duration = Duration::from_secs(5);
 const NOTICE_LIFETIME: Duration = Duration::from_secs(8);
 /// How long the app waits for the next press of a key before it moves the video, while the key is down and after it.
-const WAIT: [Duration; 2] = [Duration::from_millis(600), Duration::from_millis(250)];
+const WAIT: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(250)];
+/// A key that is down for longer than this moves the position on by itself.
+const TAP: Duration = Duration::from_millis(300);
+/// How often a gamepad on the desktop sends an arrow that is held. Nothing says when it is let go.
+pub(super) const REPEAT_EVERY: Duration = Duration::from_millis(120);
+/// How much later a repeat can come.
+const LATE: Duration = Duration::from_millis(80);
 /// The video does not have to be exactly where the user wanted it to be.
 const CLOSE: f64 = 3.;
 const LOST: Duration = Duration::from_secs(10);
 /// A press that comes so soon after a change belongs to what was there before.
 pub(super) const QUICK: Duration = Duration::from_millis(700);
 /// A key that has not come again for so long was let go while the app could not see it.
-const LET_GO: Duration = Duration::from_millis(1200);
+pub(super) const LET_GO: Duration = Duration::from_millis(1200);
 
 /// A phone or a tablet, and not a TV.
 fn is_phone() -> bool {
@@ -246,25 +252,55 @@ pub(super) struct Target {
     pub(super) position: f64,
     pressed: Instant,
     pub(super) is_down: bool,
+    /// Whether a key moves it. The preview picture follows it then.
+    is_aimed: bool,
     sent: Option<Instant>,
 }
 
 /// A key that is down. Not every system says that a key only comes again because it is held.
 struct Held {
     key: String,
+    pressed: Instant,
     /// When it came the last time.
     seen: Instant,
+    /// How long it is down after that, if nothing says that it was let go.
+    lasts: Duration,
+    /// Where the first press has moved the position, and whether the key goes back.
+    from: Option<(f64, bool)>,
 }
 
 impl Held {
+    fn new(key: &str, now: Instant, lasts: Duration) -> Self {
+        Self {
+            key: key.to_owned(),
+            pressed: now,
+            seen: now,
+            lasts,
+            from: None,
+        }
+    }
+
     /// Whether this press is still the same one.
-    fn is_same(&self, key: &str, now: Instant) -> bool {
-        self.key == key && now - self.seen < LET_GO
+    fn comes_again(&mut self, key: &str, now: Instant) -> bool {
+        let is_same = self.key == key && now - self.seen < self.lasts + LATE;
+        if is_same {
+            self.seen = now;
+        }
+        is_same
+    }
+
+    /// How far the key has moved the position by itself.
+    fn way(&self, now: Instant, total: f64) -> f64 {
+        let end = now.min(self.seen + self.lasts);
+        reach((end - self.pressed).saturating_sub(TAP).as_secs_f64(), total)
     }
 }
 
 pub struct Video {
     pub sync: Option<super::syncplay::Control>,
+    /// What is opened or played.
+    pub(super) item: Option<Item>,
+    /// The same for a song.
     pub(super) track: Option<Item>,
     pub(super) track_info: TrackInfo,
     track_request: Option<flume::Receiver<TrackInfo>>,
@@ -313,6 +349,8 @@ pub struct Video {
     pub(super) stats: bool,
     server_stats: Option<ServerStats>,
     pub(super) seek_hover: Option<f32>,
+    /// Whether `seek_hover` follows a key and not the pointer.
+    is_aiming: bool,
     pub(super) preview: Option<TrickplayTile>,
     sheet: Option<(String, Option<Arc<Image>>)>,
     sheet_request: Option<flume::Receiver<(String, Option<Arc<Image>>)>>,
@@ -332,6 +370,7 @@ pub struct Video {
     unattended: u32,
     pub(super) asking: bool,
     pub(super) menu: Option<&'static str>,
+    menu_scroll: ScrollHandle,
     fit: &'static str,
     /// The size that mpv draws in, in pixels, while picture subtitles need the shape of the disc.
     output: Option<Size<i32>>,
@@ -487,6 +526,7 @@ impl Video {
             volume,
             adjusting_volume: false,
             sync: None,
+            item: None,
             track: None,
             track_info: Default::default(),
             track_request: None,
@@ -525,6 +565,7 @@ impl Video {
             stats: false,
             server_stats: None,
             seek_hover: None,
+            is_aiming: false,
             preview: None,
             sheet: None,
             sheet_request: None,
@@ -541,6 +582,7 @@ impl Video {
             unattended: 0,
             asking: false,
             menu: None,
+            menu_scroll: ScrollHandle::new(),
             fit: "Auto",
             output: None,
             subtitles_on_bars: false,
@@ -735,7 +777,7 @@ impl Video {
                 match event {
                     SessionEvent::Loading(item) => {
                         self.title = item.name.clone();
-                        self.osd.item = Some(item.clone());
+                        self.item = Some(item.clone());
                         self.track_request = None;
                         self.track_info.replace(Default::default(), cx);
                         self.track = (item.media_type == "Audio").then(|| item.clone());
@@ -1225,6 +1267,13 @@ impl Video {
         if !visible {
             self.seek_hover = None;
         }
+        let aimed = self.target.as_ref().filter(|target| target.is_aimed);
+        let aimed = aimed.zip(self.osd_total(&self.player.state()));
+        let aimed = aimed.map(|(target, total)| (target.position / total) as f32);
+        if self.is_aiming || aimed.is_some() {
+            self.seek_hover = aimed;
+            self.is_aiming = aimed.is_some();
+        }
         let height = window.viewport_size().height;
         let [above, below, hint] = self.bars.get();
         let covered = if visible && self.track.is_none() && !below.is_empty() {
@@ -1285,24 +1334,17 @@ impl Video {
         state.duration.filter(|total| state.loaded && *total > 0.)
     }
 
-    /// Goes back or forward. `repeats` is there while the key is down.
-    pub(super) fn osd_seek(&mut self, key: &str, repeats: Option<usize>) {
+    /// Goes back or forward by as much as the settings say.
+    fn osd_seek(&mut self, is_back: bool, is_down: bool) {
         let state = self.player.state();
         let playback = &self.store.get().playback;
-        let total = self.osd_total(&state);
-        // The button moves as far as it says.
-        let far = |own: f64| {
-            repeats
-                .zip(total)
-                .map_or(own, |(repeats, total)| step(own, total, repeats))
-        };
-        let by = if key == "left" {
-            -far(playback.seek_back)
+        let by = if is_back {
+            -playback.seek_back
         } else {
-            far(playback.seek_forward)
+            playback.seek_forward
         };
-        match total {
-            Some(total) => self.osd_go(moved(self.osd_position(&state), by, total), repeats.is_some()),
+        match self.osd_total(&state) {
+            Some(total) => self.osd_go(moved(self.osd_position(&state), by, total), is_down),
             // A channel without an end has no seek bar.
             None if self.sync.is_some() => self.seek(state.position + by),
             None => self.player.seek_by(by),
@@ -1317,6 +1359,7 @@ impl Video {
             position,
             pressed: Instant::now(),
             is_down,
+            is_aimed: is_down,
             sent: None,
         });
     }
@@ -1344,6 +1387,7 @@ impl Video {
         if old.is_some() {
             cx.notify();
         }
+        self.follow_key(state, cx);
         let is_due = |target: &Target| target.pressed.elapsed() >= WAIT[usize::from(!target.is_down)];
         if self.target.as_ref().is_some_and(is_due) {
             self.osd_send();
@@ -1528,6 +1572,32 @@ impl Video {
         }
     }
 
+    /// Scrolls the menu that opens to what is on.
+    fn show_choice(&mut self, state: &jfc_core::mpv::State) {
+        self.menu_scroll = ScrollHandle::new();
+        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        let Some((kind, now)) = self.menu.zip(now) else { return };
+        let mut choices = self.choices(kind, &now, state).into_iter();
+        let above = self
+            .steppers(kind, &now)
+            .into_iter()
+            .filter(|is_there| *is_there)
+            .count();
+        let at = choices.position(|entry| entry.is_on && !entry.choice.is_switch());
+        // The first lines can be seen without that.
+        if let Some(at) = at.map(|at| at + above).filter(|at| *at > 4) {
+            // The entries before it show that the list goes on there.
+            self.menu_scroll.scroll_to_top_of_item(at - 2);
+        }
+    }
+
+    /// Whether a menu begins with a line for the delay, and with one for the size.
+    fn steppers(&self, kind: &str, now: &NowPlaying) -> [bool; 2] {
+        let is_shown = kind == "Subtitle" && now.subtitle_stream_index != NO_SUBTITLE;
+        let has_size = kind == "Subtitle" && self.has_subtitle_size(now);
+        [kind == "Audio" || is_shown, has_size]
+    }
+
     /// Remembers that somebody is there.
     pub(super) fn touch(&mut self) {
         self.active = Instant::now();
@@ -1536,20 +1606,55 @@ impl Video {
     }
 
     /// Whether a key was pressed, and does not only come again while it is down.
-    pub(super) fn is_new_press(&mut self, key: &str) -> bool {
+    pub(super) fn is_new_press(&mut self, key: &str, lasts: Duration) -> bool {
         let now = Instant::now();
-        let held = Held {
-            key: key.to_owned(),
-            seen: now,
+        let is_new = !self.held.as_mut().is_some_and(|held| held.comes_again(key, now));
+        if is_new {
+            self.held = Some(Held::new(key, now, lasts));
+        }
+        is_new
+    }
+
+    /// A key that goes back or forward is down. The first press moves its own distance, and `follow_key` goes on.
+    pub(super) fn hold(&mut self, key: &str, is_back: bool, has_release: bool) {
+        if self.is_new_press(key, if has_release { LET_GO } else { REPEAT_EVERY }) {
+            self.osd_seek(is_back, true);
+            let from = self.target.as_ref().map(|target| (target.position, is_back));
+            if let Some(held) = &mut self.held {
+                held.from = from;
+            }
+        }
+    }
+
+    /// Moves the position while a key is down. The pace depends on the time only, because every system repeats a key at
+    /// another speed.
+    fn follow_key(&mut self, state: &jfc_core::mpv::State, cx: &mut Context<super::Desktop>) {
+        let total = self.osd_total(state);
+        let target = self
+            .target
+            .as_mut()
+            .filter(|target| target.is_down && target.sent.is_none());
+        let Some(((held, target), total)) = self.held.as_ref().zip(target).zip(total) else {
+            return;
         };
-        let before = self.held.replace(held);
-        !before.is_some_and(|before| before.is_same(key, now))
+        let now = Instant::now();
+        let way = held.way(now, total);
+        let Some((from, is_back)) = held.from.filter(|_| way > 0.) else {
+            return;
+        };
+        let position = moved(from, if is_back { -way } else { way }, total);
+        target.pressed = now.min(held.seen + held.lasts);
+        if target.position != position {
+            target.position = position;
+            cx.notify();
+        }
     }
 
     /// A key was let go.
     pub(super) fn release(&mut self, key: &str) {
-        self.held.take_if(|held| held.key == key);
-        if let Some(target) = self.target.as_mut().filter(|_| matches!(key, "left" | "right")) {
+        let held = self.held.take_if(|held| held.key == key);
+        let is_seek = held.is_some_and(|held| held.from.is_some());
+        if let Some(target) = self.target.as_mut().filter(|_| is_seek) {
             target.is_down = false;
         }
     }
@@ -1629,12 +1734,13 @@ impl Video {
             "m" => self.player.set_muted(!state.muted),
             "up" => self.player.set_volume(state.volume + 5.),
             "down" => self.player.set_volume(state.volume - 5.),
-            "left" | "j" => self.osd_seek("left", None),
-            "right" | "l" => self.osd_seek("right", None),
+            "left" | "j" => self.osd_seek(true, false),
+            "right" | "l" => self.osd_seek(false, false),
             "Version" | "Quality" | "Audio" | "Subtitle" | "Chapters" | "Speed" | "Queue" | "Aspect" | "Sleep"
             | MORE => {
                 let mut menus = MENUS.into_iter().chain([MORE]);
                 self.menu = menus.find(|v| *v == key && self.menu != Some(*v));
+                self.show_choice(&state);
             }
             "skip" => {
                 self.target = None;
@@ -1724,9 +1830,13 @@ fn fit_buttons(
     buttons.into_iter().partition(stays)
 }
 
-/// How far one press moves the position: farther the longer the key is held, and not as far in a short video.
-fn step(own: f64, total: f64, repeats: usize) -> f64 {
-    own.min(total / 10.) * (1. + repeats as f64 / 20.)
+/// How far a key moves the position after `held` seconds: a minute of the video in a second at first, twice as fast with
+/// every further second, and never more than a tenth of the video in a second.
+fn reach(held: f64, total: f64) -> f64 {
+    let most = total / 10.;
+    let first = most.min(60.);
+    let growing = held.min((most / first).log2());
+    first * (growing.exp2() - 1.) / std::f64::consts::LN_2 + most * (held - growing)
 }
 
 /// The position after a press. The end is not in reach, because the video would be over.
@@ -2270,6 +2380,76 @@ pub(super) fn timestamp(seconds: f64) -> String {
     }
 }
 
+/// The tracks as the lists show them. Behind the name of a subtitle is its kind, so the codec is not in the name.
+pub(super) fn track_lines(streams: &[MediaStream], kind: &str) -> Vec<(Option<i32>, String, &'static str)> {
+    let choices = super::Desktop::track_choices(streams, kind);
+    let short = |(index, title): &(Option<i32>, String)| {
+        let mut subtitles = streams.iter().filter(|stream| stream.kind == "Subtitle");
+        let Some(stream) = subtitles.find(|stream| Some(stream.index) == *index) else {
+            return (*index, title.clone(), "");
+        };
+        let parts = title.split(" - ");
+        let parts = parts.filter(|part| !part.eq_ignore_ascii_case(&stream.codec));
+        let is_text = stream.is_text_subtitle_stream;
+        let value = if is_text { "Text" } else { "Picture" };
+        (*index, parts.collect::<Vec<_>>().join(", "), value)
+    };
+    let lines: Vec<_> = choices.iter().map(short).collect();
+    let is_clear = |(_, name, value): &(Option<i32>, String, &str)| {
+        let same = lines.iter().filter(|(_, other, kind)| other == name && kind == value);
+        !name.is_empty() && same.count() == 1
+    };
+    let names = lines.iter().zip(&choices);
+    let names = names.map(|(line, (_, title))| if is_clear(line) { &line.1 } else { title });
+    lines
+        .iter()
+        .zip(names)
+        .map(|((index, _, value), name)| (*index, name.clone(), *value))
+        .collect()
+}
+
+/// The name of the chapter as the video has it.
+pub(super) fn chapter_name(chapters: &[(f64, String)], position: f64) -> Option<String> {
+    let (_, name) = chapters.iter().rfind(|(start, _)| *start <= position)?;
+    Some(name.replace('\n', " "))
+}
+
+/// "Chapter 7, The Second Lamp", or only the name if it has the number already.
+pub(super) fn chapter_label(chapters: &[(f64, String)], position: f64) -> Option<String> {
+    let at = chapters.iter().rposition(|(start, _)| *start <= position)?;
+    let name = chapters[at].1.replace('\n', " ");
+    let number = (at + 1).to_string();
+    let mut words = name.split(|letter: char| !letter.is_alphanumeric());
+    let has_number = words.any(|word| word == number);
+    Some(if has_number {
+        name
+    } else {
+        format!("Chapter {number}, {name}")
+    })
+}
+
+/// "Normal", or the number of a size that is not in the list.
+pub(super) fn size_label(size: f64) -> String {
+    let known = SUBTITLE_SIZES.iter().find(|(other, _)| *other == size);
+    known.map_or_else(|| size.to_string(), |(_, name)| (*name).to_owned())
+}
+
+/// "S3 E1, The Ferry"
+pub(super) fn episode_title(item: &Item) -> String {
+    let words = [super::tv::episode_number(item), Some(item.name.clone())];
+    words.into_iter().flatten().collect::<Vec<_>>().join(", ")
+}
+
+/// What is on a channel. The item is as old as the list that the user opened it from, so the program can be over.
+fn program_name(channel: &Item, now: jiff::Timestamp) -> Option<String> {
+    let program = channel.current_program.as_ref()?;
+    let end = program
+        .end_date
+        .as_ref()
+        .and_then(|end| end.parse::<jiff::Timestamp>().ok());
+    end.is_none_or(|end| end > now).then(|| program.name.clone())
+}
+
 /// A line behind the three dots. Its `key` opens a menu or does something at once.
 pub(super) struct Hidden {
     pub(super) key: &'static str,
@@ -2279,7 +2459,7 @@ pub(super) struct Hidden {
 }
 
 /// "English 5.1"
-pub(super) fn track_name(stream: &MediaStream) -> String {
+fn track_name(stream: &MediaStream) -> String {
     let title = stream.display_title.as_ref().or(stream.title.as_ref());
     let name = title.and_then(|title| title.split(" - ").next());
     let name = name.or(stream.language.as_deref()).unwrap_or(&stream.codec);
@@ -2291,6 +2471,18 @@ pub(super) fn track_name(stream: &MediaStream) -> String {
         Some(layout) => format!("{name} {layout}"),
         None => name.to_owned(),
     }
+}
+
+/// What a button says about the track that is chosen. For a subtitle it is the name from the list, because the forced ones
+/// have the same language.
+pub(super) fn chosen_track(streams: &[MediaStream], kind: &str, index: Option<i32>) -> Option<String> {
+    if kind == "Audio" {
+        // The streams of a channel can all have the same index.
+        let mut streams = streams.iter().filter(|stream| stream.kind == kind);
+        return streams.find(|stream| Some(stream.index) == index).map(track_name);
+    }
+    let mut lines = track_lines(streams, kind).into_iter();
+    lines.find(|(other, ..)| *other == index).map(|(_, name, _)| name)
 }
 
 /// What can be chosen in the menus.
@@ -2321,7 +2513,68 @@ pub(super) struct Listed {
     pub(super) has_next: bool,
 }
 
+/// An entry of a menu. The `value` stands at its right side.
+pub(super) struct Entry {
+    pub(super) choice: Choice,
+    pub(super) name: SharedString,
+    pub(super) value: SharedString,
+    pub(super) is_on: bool,
+}
+
+impl Entry {
+    fn new(choice: Choice, name: impl Into<SharedString>, value: impl Into<SharedString>, is_on: bool) -> Self {
+        let (name, value) = (name.into(), value.into());
+        Self {
+            choice,
+            name,
+            value,
+            is_on,
+        }
+    }
+}
+
+impl Choice {
+    /// Whether it turns something on or off. The menu stays open then.
+    pub(super) fn is_switch(&self) -> bool {
+        matches!(self, Self::Shuffle | Self::Repeat | Self::NightMode)
+    }
+}
+
 impl Video {
+    /// A channel goes on after the part that is here.
+    pub(super) fn osd_is_live(&self) -> bool {
+        self.item.as_ref().is_some_and(|item| item.kind == "TvChannel")
+    }
+
+    /// The two lines at the top.
+    pub(super) fn osd_words(&self) -> [String; 2] {
+        let Some(item) = &self.item else {
+            return [self.title.clone(), String::new()];
+        };
+        if item.kind != "Episode" {
+            let program = program_name(item, jiff::Timestamp::now());
+            return [item.name.clone(), program.unwrap_or_default()];
+        }
+        [
+            item.series_name.clone().unwrap_or_else(|| item.name.clone()),
+            episode_title(item),
+        ]
+    }
+
+    /// The time of day, and when this ends.
+    pub(super) fn osd_clock(&self, state: &jfc_core::mpv::State) -> [String; 2] {
+        let now = jiff::Zoned::now();
+        let format = super::tv::clock_format();
+        let left = self
+            .osd_total(state)
+            .filter(|_| self.track.is_none() && !self.osd_is_live());
+        let end = left.and_then(|total| {
+            let left = (total - self.osd_position(state)) / state.rate.max(0.1);
+            super::browse::end_time_as(format, &now, left, 0.)
+        });
+        [now.strftime(format).to_string(), end.unwrap_or_default()]
+    }
+
     pub(super) fn listed(&self) -> &Listed {
         self.listed.get_or_init(|| {
             let queue = self.session.as_ref().map(PlaybackSession::queue).unwrap_or_default();
@@ -2397,18 +2650,12 @@ impl Video {
     pub(super) fn menu_value(&self, kind: &str, now: &NowPlaying, state: &jfc_core::mpv::State) -> String {
         let chosen = || {
             let mut choices = self.choices(kind, now, state).into_iter();
-            choices.find(|(.., is_on)| *is_on).map(|(_, name, _)| name)
+            choices.find(|entry| entry.is_on).map(|entry| entry.name.to_string())
         };
-        let track = |index: Option<i32>| {
-            let streams = now.source.media_streams.iter();
-            // The streams of a channel can all have the same index.
-            let mut streams = streams.filter(|stream| stream.kind == kind);
-            streams.find(|stream| Some(stream.index) == index).map(track_name)
-        };
+        let streams = &now.source.media_streams;
         let value = match kind {
-            "Audio" => track(now.audio_stream_index),
-            "Subtitle" if now.subtitle_stream_index == NO_SUBTITLE => Some("Off".into()),
-            "Subtitle" => track(Some(now.subtitle_stream_index)),
+            "Audio" => chosen_track(streams, kind, now.audio_stream_index),
+            "Subtitle" => chosen_track(streams, kind, Some(now.subtitle_stream_index)),
             "Queue" => {
                 let entries = &self.listed().entries;
                 let at = entries.iter().position(|(id, ..)| *id == now.entry_id);
@@ -2448,117 +2695,129 @@ impl Video {
         menus.chain(others.filter(|line| !shown.contains(&line.key))).collect()
     }
 
-    /// The entries of a menu, with the name and whether it is the one that is on.
-    pub(super) fn choices(
-        &self,
-        kind: &str,
-        now: &NowPlaying,
-        state: &jfc_core::mpv::State,
-    ) -> Vec<(Choice, String, bool)> {
-        let mut choices = Vec::new();
+    /// The entries of a menu.
+    pub(super) fn choices(&self, kind: &str, now: &NowPlaying, state: &jfc_core::mpv::State) -> Vec<Entry> {
+        let entry = |choice: Choice, name: String, is_on: bool| Entry::new(choice, name, "", is_on);
+        let on = |is_on: bool| if is_on { "On" } else { "Off" };
         match kind {
             "Version" if self.sync.is_none() => {
                 let sources = &now.item.media_sources;
-                for (label, source) in quality::version_labels(sources).into_iter().zip(sources) {
-                    choices.push((Choice::Version(source.id.clone()), label, source.id == now.source.id));
-                }
+                let labels = quality::version_labels(sources).into_iter().zip(sources);
+                let version = |(label, source): (String, &MediaSource)| {
+                    let choice = Choice::Version(source.id.clone());
+                    Entry::new(choice, label, source.name.clone(), source.id == now.source.id)
+                };
+                labels.map(version).collect()
             }
             "Quality" if self.sync.is_none() => {
-                choices.push((Choice::Quality(None), self.original_label(now), now.quality.is_none()));
+                let first = entry(Choice::Quality(None), self.original_label(now), now.quality.is_none());
                 let limit = self.store.get().playback.max_bitrate;
-                for step in self.session.as_ref().unwrap().qualities(limit) {
-                    let selected = now.quality == Some(step);
-                    choices.push((Choice::Quality(Some(step)), step.label(), selected));
-                }
+                let steps = self.session.as_ref().unwrap().qualities(limit).into_iter();
+                let steps =
+                    steps.map(|step| entry(Choice::Quality(Some(step)), step.label(), now.quality == Some(step)));
+                std::iter::once(first).chain(steps).collect()
             }
             "Speed" => {
-                for rate in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {
-                    choices.push((
-                        Choice::Speed(rate),
-                        format!("{rate}×"),
-                        (state.rate - rate).abs() < 0.001,
-                    ));
-                }
+                let speed = |rate: f64| {
+                    let is_on = (state.rate - rate).abs() < 0.001;
+                    entry(Choice::Speed(rate), format!("{rate}×"), is_on)
+                };
+                [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2., 2.5, 3.].map(speed).into()
             }
             "Sleep" => {
-                choices.push((Choice::Sleep(None), "Off".into(), self.sleep.is_none()));
+                let mut choices = Vec::new();
+                if let Some(Sleep::At(_)) = self.sleep {
+                    // No other line stands for a timer that runs. This one changes nothing.
+                    let left = self.sleep_label().unwrap_or_default();
+                    choices.push(entry(Choice::Sleep(self.sleep), left, true));
+                }
+                choices.push(entry(Choice::Sleep(None), "Off".into(), self.sleep.is_none()));
                 if state.duration.is_some() {
                     let end = Some(Sleep::End);
-                    choices.push((Choice::Sleep(end), "When this ends".into(), self.sleep == end));
+                    choices.push(entry(Choice::Sleep(end), "When this ends".into(), self.sleep == end));
                 }
                 let now = Instant::now();
-                for minutes in [15, 30, 45, 60, 90, 120] {
+                let after = |minutes: u64| {
                     let at = Sleep::At(now + Duration::from_secs(minutes * 60));
-                    choices.push((Choice::Sleep(Some(at)), format!("{minutes} minutes"), false));
-                }
+                    entry(Choice::Sleep(Some(at)), format!("{minutes} minutes"), false)
+                };
+                choices.extend([15, 30, 45, 60, 90, 120].map(after));
+                choices
             }
-            "Aspect" => {
-                for fit in ["Auto", "Cover", "Fill"] {
-                    choices.push((Choice::Fit(fit), fit.into(), self.fit == fit));
-                }
-            }
+            "Aspect" => ["Auto", "Cover", "Fill"]
+                .map(|fit| entry(Choice::Fit(fit), fit.into(), self.fit == fit))
+                .into(),
             "Chapters" => {
                 let chapters = self.chapters();
-                let current = chapters.iter().rposition(|(t, _)| *t <= state.position);
-                for (i, (time, name)) in chapters.into_iter().enumerate() {
-                    choices.push((
-                        Choice::Seek(time),
-                        format!("{}   {name}", timestamp(time)),
-                        current == Some(i),
-                    ));
-                }
+                let current = chapters.iter().rposition(|(start, _)| *start <= state.position);
+                let chapter = |(n, (start, name)): (usize, (f64, String))| {
+                    let name = name.replace('\n', " ");
+                    Entry::new(Choice::Seek(start), name, timestamp(start), current == Some(n))
+                };
+                chapters.into_iter().enumerate().map(chapter).collect()
             }
             "Queue" => {
+                // It can have hundreds of entries.
                 let queue = self.listed();
-                choices.push((Choice::Shuffle, "Shuffle".into(), queue.is_shuffled));
-                choices.push((
-                    Choice::Repeat,
-                    format!("Repeat: {:?}", queue.repeat),
-                    queue.repeat != Repeat::Off,
-                ));
-                for (id, name, _) in &queue.entries {
-                    choices.push((Choice::Queue(*id), name.to_string(), *id == now.entry_id));
-                }
+                let repeat = format!("{:?}", queue.repeat);
+                let is_on = queue.repeat != Repeat::Off;
+                let mut choices = vec![
+                    Entry::new(Choice::Shuffle, "Shuffle", on(queue.is_shuffled), queue.is_shuffled),
+                    Entry::new(Choice::Repeat, "Repeat", repeat, is_on),
+                ];
+                choices.extend(queue.entries.iter().map(|(id, name, number)| {
+                    let number = number.clone().unwrap_or_default();
+                    Entry::new(Choice::Queue(*id), name.clone(), number, *id == now.entry_id)
+                }));
+                choices
             }
-            _ => {
-                let selected = if kind == "Audio" {
-                    now.audio_stream_index
-                } else {
-                    Some(now.subtitle_stream_index)
-                };
-                if kind == "Subtitle" {
-                    choices.push((
-                        Choice::Subtitle(NO_SUBTITLE),
-                        "Off".into(),
-                        selected == Some(NO_SUBTITLE),
-                    ));
-                } else {
-                    let on = self.store.get().playback.audio_night_mode;
-                    choices.push((Choice::NightMode, "Night mode".into(), on));
-                }
-                let title = |stream: &MediaStream| {
-                    let title = stream.display_title.clone().or_else(|| stream.title.clone());
-                    title.unwrap_or_else(|| format!("{} {}", stream.language.as_deref().unwrap_or(kind), stream.index))
-                };
-                for stream in now.source.media_streams.iter().filter(|s| s.kind == kind) {
-                    let choice = if kind == "Audio" {
-                        Choice::Audio(stream.index)
-                    } else {
-                        Choice::Subtitle(stream.index)
-                    };
-                    choices.push((choice, title(stream), selected == Some(stream.index)));
-                }
-                if kind == "Subtitle" && now.second_subtitles().next().is_some() {
-                    let shown = now.second_subtitle_index;
-                    choices.push((Choice::SecondSubtitle(NO_SUBTITLE), "Off".into(), shown == NO_SUBTITLE));
-                    for stream in now.second_subtitles() {
-                        let choice = Choice::SecondSubtitle(stream.index);
-                        choices.push((choice, title(stream), shown == stream.index));
-                    }
-                }
+            "Audio" => {
+                let is_on = self.store.get().playback.audio_night_mode;
+                let night = Entry::new(Choice::NightMode, "Night mode", on(is_on), is_on);
+                let tracks = track_lines(&now.source.media_streams, kind).into_iter();
+                let tracks = tracks.filter_map(|(index, name, value)| {
+                    let index = index?;
+                    let is_on = now.audio_stream_index == Some(index);
+                    Some(Entry::new(Choice::Audio(index), name, value, is_on))
+                });
+                std::iter::once(night).chain(tracks).collect()
             }
+            "Subtitle" => {
+                let tracks = track_lines(&now.source.media_streams, kind);
+                let first = tracks.iter().filter_map(|(index, name, value)| {
+                    let index = (*index)?;
+                    let is_on = now.subtitle_stream_index == index;
+                    Some(Entry::new(Choice::Subtitle(index), name.clone(), *value, is_on))
+                });
+                let others: Vec<_> = now.second_subtitles().map(|stream| stream.index).collect();
+                let is_second = |index: i32| index == NO_SUBTITLE || others.contains(&index);
+                let second = tracks.iter().filter_map(|(index, name, value)| {
+                    let index = index.filter(|index| !others.is_empty() && is_second(*index))?;
+                    let is_on = now.second_subtitle_index == index;
+                    Some(Entry::new(Choice::SecondSubtitle(index), name.clone(), *value, is_on))
+                });
+                first.chain(second).collect()
+            }
+            _ => Vec::new(),
         }
-        choices
+    }
+
+    /// Whether another size changes the subtitles of this title. Styled text and pictures have their own, and so does
+    /// everything if a file of mpv decides.
+    pub(super) fn has_subtitle_size(&self, now: &NowPlaying) -> bool {
+        let playback = &self.store.get().playback;
+        let is_plain = |codec: &str| playback.subtitle_style.override_styled || !matches!(codec, "ass" | "ssa");
+        let mut subtitles = now
+            .source
+            .media_streams
+            .iter()
+            .filter(|stream| stream.kind == "Subtitle");
+        !playback.use_mpv_config && subtitles.any(|s| s.is_text_subtitle_stream && is_plain(&s.codec))
+    }
+
+    pub(super) fn set_subtitle_size(&self, size: f64) {
+        self.store.update(|s| s.playback.subtitle_style.size = size);
+        self.player.set_subtitle_size(size);
     }
 
     pub(super) fn choose(&mut self, choice: &Choice) {
@@ -2595,7 +2854,7 @@ impl Video {
             }),
         }
         self.listed.take();
-        if !matches!(choice, Choice::Shuffle | Choice::Repeat | Choice::NightMode) {
+        if !choice.is_switch() {
             self.menu = None;
         }
         self.active = Instant::now();
@@ -2732,7 +2991,7 @@ impl Video {
 
     fn row(&self, now: Option<&NowPlaying>, state: &jfc_core::mpv::State, window: &Window) -> Row {
         let width = window.viewport_size().width / window.rem_size() - 1.5;
-        let is_episode = self.osd.item.as_ref().is_some_and(|item| item.kind == "Episode");
+        let is_episode = self.item.as_ref().is_some_and(|item| item.kind == "Episode");
         let steps = places(&self.osd_steps(now, state), is_episode);
         let times = times_width(self.osd_position(state), state.duration.unwrap_or_default());
         // The dots stay as long as their list is open.
@@ -2784,6 +3043,14 @@ impl Video {
                 let quality = now.map(|now| format!("{name}: {}", self.quality_label(now)));
                 (icon, quality.unwrap_or_else(|| name.into()))
             }
+            "Audio" | "Subtitle" => {
+                let track = now.map(|now| self.menu_value(key, now, state));
+                let track = track.filter(|track| !track.is_empty());
+                (
+                    icon,
+                    track.map_or_else(|| name.into(), |track| format!("{name}: {track}")),
+                )
+            }
             _ => (icon, name.to_owned()),
         };
         self.button(key, icon, label, cx)
@@ -2793,6 +3060,38 @@ impl Video {
         let slider = Slider::new(&self.volume).accessibility_label("Volume");
         let number = format!("{:.0}%", state.volume);
         [div().w_24().child(slider), div().w_12().text_center().child(number)]
+    }
+
+    /// A line of a menu with a value that goes up and down. The three `steps` are the value before, the one that a click
+    /// on the number sets, and the one after it.
+    fn stepper(
+        label: &'static str,
+        value: String,
+        steps: [Option<f64>; 3],
+        cx: &mut Context<super::Desktop>,
+        set: impl Fn(&Self, f64) + Copy + 'static,
+    ) -> Div {
+        let value = div().w_16().text_center().child(value).into_any_element();
+        let icon = |icon| Icon::new(icon).size_4().into_any_element();
+        let pieces = [icon(IconName::Minus), value, icon(IconName::Plus)];
+        let pieces = pieces.into_iter().zip(steps).enumerate().map(|(n, (piece, step))| {
+            let piece = div().id((label, n)).px_2().py_2().rounded_md().child(piece);
+            let Some(step) = step else {
+                // At the end of the list there is nothing more to choose.
+                return if n == 1 { piece } else { piece.invisible() };
+            };
+            let piece = piece.cursor_pointer().hover(|s| s.bg(rgba(0xffffff20)));
+            piece.on_click(cx.listener(move |app, _, _, cx| {
+                if let Some(video) = app.video.as_mut() {
+                    set(video, step);
+                    video.active = Instant::now();
+                    cx.notify();
+                }
+            }))
+        });
+        let line = div().flex_none().flex().items_center().gap_1().pl_3();
+        line.child(div().flex_1().child(label))
+            .children(pieces.collect::<Vec<_>>())
     }
 
     /// The lines behind the three dots, for what is not in the `row`.
@@ -2838,15 +3137,9 @@ impl Video {
                 }))
                 .into_any_element()
         };
-        let volume = is_known("m", is_phone()).then(|| {
-            let volume = div().flex().items_center().gap_1().pl_3().py_2();
-            let volume = volume.child(div().flex_1().child("Volume"));
-            volume.children(self.volume(state)).into_any_element()
-        });
         // The line for the sound stays while the list is open.
         let row: Vec<_> = row.iter().copied().filter(|key| *key != "m").collect();
-        let lines = self.hidden(&row, now, state).into_iter().map(line);
-        volume.into_iter().chain(lines).collect()
+        self.hidden(&row, now, state).into_iter().map(line).collect()
     }
 
     fn seek_bar(
@@ -2868,12 +3161,19 @@ impl Video {
         let gap = rem * 0.1875;
         let chapters = Some(self.chapters()).filter(|chapters| total > 0. && chapters.len() > 1);
         let chapters = chapters.unwrap_or_default();
+        // The whole name of the chapter, in more than one line if the window is narrower.
         let chapter = |time: f64, window: &Window| {
-            let (_, name) = chapters.iter().rfind(|(start, _)| *start <= time)?;
-            let name = SharedString::from(name.replace('\n', " "));
+            // The video does not always stop exactly at the start of a chapter.
+            let name = SharedString::from(chapter_name(&chapters, time + 0.05)?);
             let run = window.text_style().to_run(name.len());
             let line = window.text_system().shape_line(name.clone(), rem * 0.875, &[run], None);
-            Some((name, (line.width + rem).min(rem * 24.)))
+            let long = line.width + rem;
+            let name = div()
+                .px_2()
+                .text_center()
+                .when(long <= width, |d| d.whitespace_nowrap())
+                .child(name);
+            Some((name, long.min(width)))
         };
         let is_free = self.track.is_none() && self.menu.is_none() && self.skip.is_none() && self.next.is_none();
         let playing = chapter(position, window).filter(|_| is_free && self.seek_hover.is_none());
@@ -2915,10 +3215,7 @@ impl Video {
                         .bottom_7()
                         .left((x - label * 0.5).clamp(px(0.), (width - label).max(px(0.))))
                         .w(label)
-                        .px_2()
                         .py_1()
-                        .truncate()
-                        .text_center()
                         .rounded_md()
                         .bg(rgba(0x090b10ee))
                         .child(name)
@@ -2939,33 +3236,44 @@ impl Video {
                 let frame = self.preview_picture(rem * 16., window, cx);
                 let hovered = chapter(total * f64::from(ratio), window);
                 let label = hovered.as_ref().map_or(px(0.), |(_, label)| *label);
-                let bubble = if frame.is_some() {
-                    rem * 16.
-                } else {
-                    label.max(rem * 5.5)
-                };
+                let bubble = label.max(if frame.is_some() { rem * 16. } else { rem * 5.5 });
+                let has_time = !self.is_aiming;
                 let x = width * ratio;
+                let left = (x - bubble * 0.5).clamp(px(0.), (width - bubble).max(px(0.)));
+                let ground = rgba(0x090b10ee);
+                let frame = frame.map(|frame| {
+                    // A long name takes more room than the picture, which stays above the position.
+                    let room = (bubble - rem * 16.).max(px(0.));
+                    let before = (x - left - rem * 8.).clamp(px(0.), room);
+                    div().ml(before).w(rem * 16.).bg(ground).child(frame)
+                });
+                let words = div()
+                    .bg(ground)
+                    .text_center()
+                    .children(hovered.map(|(name, _)| name.pt_1().when(!has_time, |d| d.pb_1())))
+                    // The time of the position is below the bar already.
+                    .when(has_time, |d| {
+                        d.child(div().py_1().child(timestamp(total * f64::from(ratio))))
+                    });
                 d.child(
                     div()
                         .absolute()
                         .size(dot)
                         .left((x - dot * 0.5).clamp(px(0.), (width - dot).max(px(0.))))
                         .rounded_full()
-                        .bg(white()),
+                        // The position is where the key moves it.
+                        .when(has_time, |d| d.bg(white())),
                 )
                 .child(
                     div()
                         .absolute()
                         .bottom_7()
-                        .left((x - bubble * 0.5).clamp(px(0.), (width - bubble).max(px(0.))))
+                        .left(left)
                         .w(bubble)
                         .overflow_hidden()
-                        .text_center()
                         .rounded_md()
-                        .bg(rgba(0x090b10ee))
                         .children(frame)
-                        .children(hovered.map(|(name, _)| div().px_2().pt_1().truncate().child(name)))
-                        .child(div().py_1().child(timestamp(total * f64::from(ratio))))
+                        .child(words)
                         .child(self.bar_area(2)),
                 )
             })
@@ -3214,6 +3522,15 @@ impl Video {
         let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
         let row = self.controls_visible.then(|| self.row(now.as_deref(), &state, window));
         if let Some(row) = &row {
+            // The page of a song has its names already, but in a high window it has no room for them next to the lyrics.
+            let view_size = window.viewport_size();
+            let is_cut = !self.track_info.lyrics.lyrics.is_empty() && view_size.height > view_size.width;
+            let [title, detail] = if self.track.is_some() && !is_cut {
+                Default::default()
+            } else {
+                self.osd_words()
+            };
+            let [time, end] = self.osd_clock(&state);
             view = view.child(
                 div()
                     .flex()
@@ -3223,7 +3540,15 @@ impl Video {
                     .bg(rgba(0x090b10cc))
                     .child(self.bar_area(0))
                     .child(self.button("back", IconName::ArrowLeft, "Back", cx))
-                    .child(div().flex_1().truncate().text_lg().child(self.title.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_lg().child(title))
+                            .when(!detail.is_empty(), |d| {
+                                d.child(div().truncate().opacity(0.72).child(detail))
+                            }),
+                    )
                     .when(state.width > 0 && !row.has_dots, |d| {
                         let label = format!("Decoder: {}", self.decoder_label(&state));
                         d.child(self.button("decoder", IconName::Cpu, label, cx))
@@ -3231,7 +3556,14 @@ impl Video {
                     .when(!row.has_dots, |d| {
                         d.child(self.button("i", IconName::ChartColumn, "Stats for Nerds (I)", cx))
                     })
-                    .child(self.status(&state)),
+                    .child(self.status(&state))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_right()
+                            .child(div().text_lg().child(time))
+                            .when(!end.is_empty(), |d| d.child(div().opacity(0.72).child(end))),
+                    ),
             );
         }
         let mut screen = div().id("screen").flex_1().min_h_0();
@@ -3253,6 +3585,11 @@ impl Video {
             if let Some(title) = &track.album {
                 album = album.child(div().opacity(0.7).child(title.clone()));
             }
+            let chapters = self.chapters();
+            let chapter = chapter_label(&chapters, self.osd_position(&state)).filter(|_| chapters.len() > 1);
+            let most = window.viewport_size().width - window.rem_size() * 3.;
+            let chapter = chapter.map(|chapter| div().max_w(most).text_center().opacity(0.7).child(chapter));
+            album = album.children(chapter);
             screen = screen
                 .flex()
                 .items_center()
@@ -3335,10 +3672,6 @@ impl Video {
         }
         if let Some(next) = &self.next {
             let left = (state.duration.unwrap_or_default() - state.position).max(0.);
-            let title = match (next.parent_index_number, next.index_number) {
-                (Some(season), Some(episode)) => format!("S{season:02}E{episode:02} - {}", next.name),
-                _ => next.name.clone(),
-            };
             view = view.child(
                 div().flex().justify_end().p_4().child(
                     div()
@@ -3350,7 +3683,7 @@ impl Video {
                         .flex_col()
                         .gap_2()
                         .child(div().opacity(0.8).child(format!("Next episode in {left:.0}s")))
-                        .child(div().truncate().text_lg().child(title))
+                        .child(div().truncate().text_lg().child(episode_title(next)))
                         .child(
                             div()
                                 .flex()
@@ -3419,7 +3752,7 @@ impl Video {
                 .id("playback-stats")
                 .absolute()
                 .right_4()
-                .top(rems(4.5))
+                .top(rems(5.))
                 .w(rems(34.))
                 .max_w_full()
                 .max_h((window.viewport_size().height - window.rem_size() * 10.).max(px(80.)))
@@ -3468,81 +3801,68 @@ impl Video {
         if let Some(kind) = self.menu
             && let Some(now) = &now
         {
-            let choices = if kind == MORE {
-                Vec::new()
-            } else {
-                self.choices(kind, now, &state)
-            };
-            let second = choices
-                .iter()
-                .position(|(choice, ..)| matches!(choice, Choice::SecondSubtitle(_)));
-            let mut menu = div()
+            let mut list = div()
                 .id(SharedString::from(format!("player-{kind}")))
-                .w(rems(21.875))
-                .max_w_full()
+                .min_h_0()
                 .max_h(rems(15.625))
                 .overflow_y_scroll()
+                .track_scroll(&self.menu_scroll);
+            let mut menu = div()
+                .w(rems(21.875))
+                .max_w_full()
                 .p_2()
                 .rounded_lg()
-                .bg(rgba(0x0c1017f5));
+                .bg(rgba(0x0c1017f5))
+                .flex()
+                .flex_col();
             if kind == MORE {
-                menu = menu.children(self.dots(&row.buttons, now, &state, cx));
-            } else if choices.is_empty() {
-                menu = menu.child(format!("No {} available", kind.to_lowercase()));
+                if is_known("m", is_phone()) {
+                    let volume = div().flex().items_center().gap_1().pl_3().py_2();
+                    let volume = volume.child(div().flex_1().child("Volume"));
+                    menu = menu.child(volume.children(self.volume(&state)));
+                }
+                list = list.children(self.dots(&row.buttons, now, &state, cx));
             }
-            if kind == "Audio" || (kind == "Subtitle" && now.subtitle_stream_index != NO_SUBTITLE) {
-                let delay = if kind == "Audio" {
+            // These are in the part that scrolls, because a gamepad only gets to the lines there.
+            let [has_delay, has_size] = self.steppers(kind, now);
+            if has_delay {
+                let is_audio = kind == "Audio";
+                let delay = if is_audio {
                     state.audio_delay
                 } else {
                     state.subtitle_delay
                 };
-                menu = menu.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .pl_3()
-                        .child(div().flex_1().child("Delay"))
-                        .children(
-                            [
-                                ("earlier", Some(IconName::Minus), delay - 0.05),
-                                ("reset", None, 0.),
-                                ("later", Some(IconName::Plus), delay + 0.05),
-                            ]
-                            .map(|(id, icon, target)| {
-                                div()
-                                    .id(id)
-                                    .px_2()
-                                    .py_2()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgba(0xffffff20)))
-                                    .child(match icon {
-                                        Some(icon) => Icon::new(icon).size_4().into_any_element(),
-                                        None => div()
-                                            .w_16()
-                                            .text_center()
-                                            .child(format!("{} ms", (delay * 1000.).round() as i64))
-                                            .into_any_element(),
-                                    })
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        if let Some(video) = app.video.as_mut() {
-                                            if kind == "Audio" {
-                                                video.player.set_audio_delay(target)
-                                            } else {
-                                                video.player.set_subtitle_delay(target)
-                                            }
-                                            video.active = Instant::now();
-                                            cx.notify();
-                                        }
-                                    }))
-                            }),
-                        ),
-                );
+                let value = format!("{} ms", (delay * 1000.).round() as i64);
+                let steps = [Some(delay - 0.05), Some(0.), Some(delay + 0.05)];
+                list = list.child(Self::stepper("Delay", value, steps, cx, move |video, delay| {
+                    if is_audio {
+                        video.player.set_audio_delay(delay)
+                    } else {
+                        video.player.set_subtitle_delay(delay)
+                    }
+                }));
             }
-            for (index, (choice, label, selected)) in choices.into_iter().enumerate() {
+            if has_size {
+                let size = self.store.get().playback.subtitle_style.size;
+                let mut sizes = SUBTITLE_SIZES.iter().map(|(size, _)| *size);
+                let steps = [
+                    sizes.clone().rfind(|other| *other < size),
+                    None,
+                    sizes.find(|other| *other > size),
+                ];
+                list = list.child(Self::stepper("Size", size_label(size), steps, cx, |video, size| {
+                    video.set_subtitle_size(size);
+                }));
+            }
+            let choices = self.choices(kind, now, &state);
+            if choices.is_empty() && kind != MORE {
+                list = list.child(format!("No {} available", kind.to_lowercase()));
+            }
+            let is_second = |entry: &Entry| matches!(entry.choice, Choice::SecondSubtitle(_));
+            let second = choices.iter().position(is_second);
+            for (index, entry) in choices.into_iter().enumerate() {
                 if Some(index) == second {
-                    menu = menu.child(
+                    list = list.child(
                         div()
                             .px_3()
                             .pt_3()
@@ -3552,16 +3872,29 @@ impl Video {
                             .child("Second subtitle, at the top"),
                     );
                 }
-                menu = menu.child(
+                let Entry {
+                    choice,
+                    name,
+                    value,
+                    is_on,
+                } = entry;
+                let value = (!value.is_empty()).then(|| {
+                    let value = div().flex_none().max_w(relative(0.5)).truncate().child(value);
+                    value.when(!is_on, |d| d.opacity(0.72))
+                });
+                list = list.child(
                     div()
                         .id(("track", index as u32))
+                        .flex()
+                        .gap_3()
                         .rounded_md()
                         .px_3()
                         .py_2()
                         .cursor_pointer()
-                        .when(selected, |s| s.text_color(rgb(0x00a4dc)))
+                        .when(is_on, |s| s.text_color(rgb(0x00a4dc)))
                         .hover(|s| s.bg(rgba(0xffffff20)))
-                        .child(label)
+                        .child(div().flex_1().min_w_0().child(name))
+                        .children(value)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(video) = this.video.as_mut() {
                                 video.choose(&choice);
@@ -3570,6 +3903,7 @@ impl Video {
                         })),
                 );
             }
+            menu = menu.child(list);
             view = view.child(div().min_h_0().flex().justify_end().px_4().child(menu));
         }
         let line = || div().flex().items_center();
@@ -3617,8 +3951,8 @@ impl Video {
 #[cfg(test)]
 mod tests {
     use super::{
-        ANSWER_LIFETIME, Arc, Instant, NO_SUBTITLE, NowPlaying, ServerStats, Value, disc_area, disc_shape, fits_direct,
-        json, playback_stats, size, without_opacity,
+        ANSWER_LIFETIME, Arc, Instant, MediaStream, NO_SUBTITLE, NowPlaying, ServerStats, Value, chapter_label,
+        disc_area, disc_shape, fits_direct, json, playback_stats, size, track_lines, track_name, without_opacity,
     };
 
     #[test]
@@ -3973,14 +4307,11 @@ mod tests {
     fn a_held_key_is_one_press() {
         let start = Instant::now();
         let after = |ms: u64| start + super::Duration::from_millis(ms);
-        let held = super::Held {
-            key: "enter".into(),
-            seen: start,
-        };
-        assert!(held.is_same("enter", after(660)));
-        assert!(!held.is_same("space", after(30)));
+        let mut held = super::Held::new("enter", start, super::LET_GO);
+        assert!(!held.comes_again("space", after(30)));
+        assert!(held.comes_again("enter", after(660)) && held.comes_again("enter", after(690)));
         // The window can lose the focus before the key is let go.
-        assert!(!held.is_same("enter", after(1300)));
+        assert!(!held.comes_again("enter", after(2000)));
     }
 
     #[test]
@@ -4002,27 +4333,176 @@ mod tests {
     }
 
     #[test]
-    fn a_held_key_gets_through_every_video() {
-        let presses = |total: f64| {
-            let mut position = 0.;
-            let presses = (0..1000).take_while(|repeats| {
-                let before = position;
-                position = super::moved(position, super::step(30., total, *repeats), total);
-                position > before
-            });
-            (presses.count(), position)
+    fn chapters_have_a_number_and_a_name() {
+        let chapters = [
+            (0., "The Coast"),
+            (60., "Chapter 2"),
+            (120., "2\nLamps"),
+            (180., "Part 4: Fog"),
+        ];
+        let chapters = chapters.map(|(start, name)| (start, name.to_owned()));
+        let label = |position| chapter_label(&chapters, position);
+        assert_eq!(label(59.).unwrap(), "Chapter 1, The Coast");
+        assert_eq!(label(60.).unwrap(), "Chapter 2");
+        assert_eq!(label(179.).unwrap(), "Chapter 3, 2 Lamps");
+        assert_eq!(label(500.).unwrap(), "Part 4: Fog");
+        assert_eq!(chapter_label(&chapters[1..], 10.), None);
+        // Above the seek bar.
+        let name = |position| super::chapter_name(&chapters, position);
+        assert_eq!(name(59.).unwrap(), "The Coast");
+        assert_eq!(name(179.).unwrap(), "2 Lamps");
+        assert_eq!(super::chapter_name(&chapters[1..], 10.), None);
+        // Right after a jump to a chapter the video is not always past its start.
+        let real = [(0., "One".to_owned()), (300.3003, "Two".to_owned())];
+        assert_eq!(super::chapter_name(&real, 300.3 + 0.05).unwrap(), "Two");
+    }
+
+    #[test]
+    fn tracks_have_short_names() {
+        let name = |stream: Value| track_name(&serde_json::from_value::<MediaStream>(stream).unwrap());
+        let title = "English - Dolby Digital - 5.1 - Default";
+        let audio = json!({"Type": "Audio", "DisplayTitle": title, "ChannelLayout": "5.1"});
+        assert_eq!(name(audio), "English 5.1");
+        let side = json!({"Type": "Audio", "DisplayTitle": "French - DTS", "ChannelLayout": "5.1(side)"});
+        assert_eq!(name(side), "French 5.1");
+        let plain = json!({"Type": "Audio", "Codec": "aac", "ChannelLayout": "stereo"});
+        assert_eq!(name(plain), "aac stereo");
+        let text = json!({"Type": "Subtitle", "DisplayTitle": "German - SUBRIP"});
+        assert_eq!(name(text), "German");
+    }
+
+    #[test]
+    fn lists_say_what_kind_a_subtitle_is() {
+        let subtitle = |index: i32, title: &str, codec: &str, is_text: bool| json!({"Type": "Subtitle", "Index": index, "DisplayTitle": title, "Codec": codec, "IsTextSubtitleStream": is_text});
+        let streams = json!([
+            {"Type": "Audio", "Index": 1, "DisplayTitle": "English - AAC - Stereo", "Codec": "aac"},
+            subtitle(2, "English - Default - SUBRIP", "subrip", true),
+            subtitle(3, "Japanese - PGSSUB", "pgssub", false),
+            subtitle(4, "French - SUBRIP", "subrip", true),
+            subtitle(5, "French - ASS", "ass", true),
+            subtitle(6, "SUBRIP", "subrip", true),
+        ]);
+        let streams: Vec<MediaStream> = serde_json::from_value(streams).unwrap();
+        let lines = track_lines(&streams, "Subtitle");
+        let lines: Vec<_> = lines.iter().map(|(_, name, value)| (name.as_str(), *value)).collect();
+        let expected = [
+            ("Auto", ""),
+            ("Off", ""),
+            ("English, Default", "Text"),
+            ("Japanese", "Picture"),
+            // Without the codec nobody could tell these two apart.
+            ("French - SUBRIP", "Text"),
+            ("French - ASS", "Text"),
+            ("SUBRIP", "Text"),
+        ];
+        assert_eq!(lines, expected);
+        assert_eq!(track_lines(&streams, "Audio")[1].1, "English - AAC - Stereo");
+    }
+
+    #[test]
+    fn an_episode_has_its_number_in_front() {
+        let title = |item: Value| super::episode_title(&serde_json::from_value(item).unwrap());
+        let episode = json!({"Name": "The Ferry", "Type": "Episode", "ParentIndexNumber": 3, "IndexNumber": 1});
+        assert_eq!(title(episode), "S3 E1, The Ferry");
+        assert_eq!(title(json!({"Name": "The Ferry", "Type": "Episode"})), "The Ferry");
+    }
+
+    #[test]
+    fn a_held_key_moves_as_fast_on_every_system() {
+        let start = Instant::now();
+        let after = |ms: u64| start + super::Duration::from_millis(ms);
+        // How far a key goes that comes again after `wait` and then `every` so many milliseconds.
+        let way = |wait: usize, every: usize, held_for: u64, total: f64| {
+            let mut held = super::Held::new("right", start, super::LET_GO);
+            for ms in (wait as u64..=held_for).step_by(every) {
+                assert!(held.comes_again("right", after(ms)));
+            }
+            held.way(after(held_for), total)
         };
-        assert_eq!(presses(20.), (9, 19.5));
-        let (film, end) = presses(7200.);
-        assert!((60..100).contains(&film), "{film}");
-        assert_eq!(end, 7195.);
-        let (long, _) = presses(12. * 3600.);
-        assert!((150..250).contains(&long), "{long}");
+        let film = 7200.;
+        for (held_for, expected) in [(200, 0.), (1000, 54.), (2000, 195.), (5000, 1755.)] {
+            for (wait, every) in [(250, 30), (500, 30), (400, 50), (500, 100), (660, 100)] {
+                let way = way(wait, every, held_for, film);
+                assert!(
+                    (way - expected).abs() < 1.,
+                    "{way} after {held_for} ms, every {every} ms"
+                );
+            }
+        }
+        // Nobody has to hold a key for longer than this to get to the end.
+        let seconds = |total: f64| (0..).find(|n| way(500, 50, n * 100, total) >= total).unwrap() / 10;
+        assert_eq!([180., 1800., 7200., 14400.].map(seconds), [10, 11, 12, 13]);
+        // The pace has a limit, and grows without a jump.
+        for total in [20., 180., 1800., 14400.] {
+            let steps: Vec<_> = (0..150).map(|n| way(500, 50, n * 100, total)).collect();
+            let steps: Vec<_> = steps.windows(2).map(|pair| pair[1] - pair[0]).collect();
+            assert!(steps.iter().all(|step| *step <= total / 100. + 1e-6), "{total}");
+            assert!(steps[4..].is_sorted_by(|a, b| *a <= b + 1e-6), "{total}");
+        }
+    }
+
+    #[test]
+    fn an_arrow_of_a_gamepad_stops_by_itself() {
+        let start = Instant::now();
+        let after = |ms: u64| start + super::Duration::from_millis(ms);
+        let mut held = super::Held::new("right", start, super::REPEAT_EVERY);
+        // Two single presses, or the first repeat.
+        assert!(!held.comes_again("right", after(400)));
+        let mut held = super::Held::new("right", start, super::REPEAT_EVERY);
+        for ms in (125..=2000).step_by(125) {
+            assert!(held.comes_again("right", after(ms)));
+        }
+        let end = held.way(after(2120), 7200.);
+        assert!((195. ..230.).contains(&end), "{end}");
+        assert_eq!(held.way(after(5000), 7200.), end);
+        assert!(!held.comes_again("right", after(2250)));
+    }
+
+    #[test]
+    fn a_program_is_shown_until_it_ends() {
+        let channel = |end: Value| {
+            serde_json::from_value(
+                json!({"Name": "One", "Type": "TvChannel", "CurrentProgram": {"Name": "Evening News", "EndDate": end}}),
+            )
+            .unwrap()
+        };
+        let at = |time: &str| time.parse().unwrap();
+        let news = channel(json!("2030-01-01T18:30:00.0000000Z"));
+        let name = |time: &str| super::program_name(&news, at(time));
+        assert_eq!(name("2030-01-01T18:29:59Z").unwrap(), "Evening News");
+        assert_eq!(name("2030-01-01T18:30:00Z"), None);
+        let endless = channel(Value::Null);
+        assert!(super::program_name(&endless, at("2030-01-01T18:30:00Z")).is_some());
+    }
+
+    #[test]
+    fn a_button_says_which_subtitle_is_on() {
+        let subtitle = |index: i32, title: &str| json!({"Type": "Subtitle", "Index": index, "DisplayTitle": title, "Codec": "subrip", "IsTextSubtitleStream": true});
+        let streams = json!([
+            {"Type": "Audio", "Index": 1, "DisplayTitle": "English - AAC - Stereo", "ChannelLayout": "stereo"},
+            subtitle(2, "English - SUBRIP"),
+            subtitle(3, "English - Forced - SUBRIP"),
+            subtitle(4, "English - Hearing Impaired - SUBRIP"),
+        ]);
+        let streams: Vec<MediaStream> = serde_json::from_value(streams).unwrap();
+        let name = |index: i32| super::chosen_track(&streams, "Subtitle", Some(index)).unwrap();
+        let names = [NO_SUBTITLE, 2, 3, 4].map(name);
+        assert_eq!(
+            names,
+            ["Off", "English", "English, Forced", "English, Hearing Impaired"]
+        );
+        assert_eq!(
+            super::chosen_track(&streams, "Audio", Some(1)).unwrap(),
+            "English stereo"
+        );
+        assert_eq!(super::chosen_track(&streams, "Audio", None), None);
     }
 
     #[test]
     fn a_press_does_not_end_the_video() {
         assert_eq!(super::moved(100., 30., 7200.), 130.);
+        // In a short video it is as far as in a long one.
+        assert_eq!(super::moved(10., 30., 60.), 40.);
         assert_eq!(super::moved(5., -10., 7200.), 0.);
         assert_eq!(super::moved(7190., 30., 7200.), 7195.);
         // A press to the right never goes back.

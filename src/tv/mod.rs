@@ -43,7 +43,7 @@ fn u(pixels: f32) -> Rems {
     rems(pixels / 32.)
 }
 
-fn clock_format() -> &'static str {
+pub(super) fn clock_format() -> &'static str {
     if has_24_hours() { "%H:%M" } else { "%-I:%M %p" }
 }
 

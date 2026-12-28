@@ -6,9 +6,8 @@ use super::{
     list::Line,
     *,
 };
-use crate::player::{jump_icon, track_name};
+use crate::player::{chosen_track, jump_icon, track_lines};
 use jfc_core::{
-    api::MediaStream,
     quality::{format_label, version_labels},
     session::NO_SUBTITLE,
 };
@@ -118,34 +117,6 @@ pub(crate) fn next_episode(client: &Client, item: &Item) -> jfc_core::api::Resul
     }
     let series = item.series_id.as_deref().unwrap_or_default();
     Ok(next_in(&browse::season_episodes(client, series, &item.id)?).cloned())
-}
-
-/// The tracks as the lists show them. Behind the name of a subtitle is its kind, so the codec is not in the name.
-pub(super) fn track_lines(streams: &[MediaStream], kind: &str) -> Vec<(Option<i32>, String, &'static str)> {
-    let choices = Desktop::track_choices(streams, kind);
-    let short = |(index, title): &(Option<i32>, String)| {
-        let mut subtitles = streams.iter().filter(|stream| stream.kind == "Subtitle");
-        let Some(stream) = subtitles.find(|stream| Some(stream.index) == *index) else {
-            return (*index, title.clone(), "");
-        };
-        let parts = title.split(" - ");
-        let parts = parts.filter(|part| !part.eq_ignore_ascii_case(&stream.codec));
-        let is_text = stream.is_text_subtitle_stream;
-        let value = if is_text { "Text" } else { "Picture" };
-        (*index, parts.collect::<Vec<_>>().join(", "), value)
-    };
-    let lines: Vec<_> = choices.iter().map(short).collect();
-    let is_clear = |(_, name, value): &(Option<i32>, String, &str)| {
-        let same = lines.iter().filter(|(_, other, kind)| other == name && kind == value);
-        !name.is_empty() && same.count() == 1
-    };
-    let names = lines.iter().zip(&choices);
-    let names = names.map(|(line, (_, title))| if is_clear(line) { &line.1 } else { title });
-    lines
-        .iter()
-        .zip(names)
-        .map(|((index, _, value), name)| (*index, name.clone(), *value))
-        .collect()
 }
 
 /// Where the words stand on the page. The buttons follow them at once, so that a title without a plot leaves no
@@ -414,7 +385,6 @@ impl Desktop {
             return Vec::new();
         };
         let streams = self.opened_streams(item);
-        let find = |index: Option<i32>| streams.iter().find(|stream| Some(stream.index) == index);
         let (audio, subtitle) = self.tv_usual_tracks(item);
         let piece = |icon, name| Piece::new(Some((icon, 28.)), name);
         let mut tracks = Vec::new();
@@ -431,11 +401,12 @@ impl Desktop {
             tracks.push((Kind::Version, piece(IconName::Layers, name)));
         }
         if streams.iter().any(|stream| stream.kind == "Audio") {
-            let name = find(audio).map_or_else(|| "Audio".into(), track_name);
+            let name = chosen_track(streams, "Audio", audio).unwrap_or_else(|| "Audio".into());
             tracks.push((Kind::Audio, piece(IconName::AudioLines, name)));
         }
         if streams.iter().any(|stream| stream.kind == "Subtitle") {
-            let name = find(Some(subtitle)).map_or_else(|| "Subtitles off".into(), track_name);
+            let name = chosen_track(streams, "Subtitle", Some(subtitle)).filter(|_| subtitle != NO_SUBTITLE);
+            let name = name.unwrap_or_else(|| "Subtitles off".into());
             tracks.push((Kind::Subtitles, piece(IconName::Captions, name)));
         }
         tracks
@@ -1245,10 +1216,9 @@ impl Desktop {
 mod tests {
     use super::{
         BUTTON, LINE, ORDER, PLOT_LINE, Press, SIMILAR, Words, first_press, has_form, has_place, next_in, space,
-        track_lines, track_name,
     };
-    use jfc_core::api::{Item, MediaStream};
-    use serde_json::{Value, json};
+    use jfc_core::api::Item;
+    use serde_json::json;
 
     fn episodes(states: &[(bool, i64)]) -> Vec<Item> {
         let episode = |(n, (played, position)): (usize, &(bool, i64))| {
@@ -1319,48 +1289,6 @@ mod tests {
             let rows = space.height + LINE[usize::from(is_show)] + BUTTON;
             assert!(rows + 180. < screen.1, "{screen:?} {is_show}");
         }
-    }
-
-    #[test]
-    fn tracks_have_short_names() {
-        let name = |stream: Value| track_name(&serde_json::from_value::<MediaStream>(stream).unwrap());
-        let title = "English - Dolby Digital - 5.1 - Default";
-        let audio = json!({"Type": "Audio", "DisplayTitle": title, "ChannelLayout": "5.1"});
-        assert_eq!(name(audio), "English 5.1");
-        let side = json!({"Type": "Audio", "DisplayTitle": "French - DTS", "ChannelLayout": "5.1(side)"});
-        assert_eq!(name(side), "French 5.1");
-        let plain = json!({"Type": "Audio", "Codec": "aac", "ChannelLayout": "stereo"});
-        assert_eq!(name(plain), "aac stereo");
-        let text = json!({"Type": "Subtitle", "DisplayTitle": "German - SUBRIP"});
-        assert_eq!(name(text), "German");
-    }
-
-    #[test]
-    fn lists_say_what_kind_a_subtitle_is() {
-        let subtitle = |index: i32, title: &str, codec: &str, is_text: bool| json!({"Type": "Subtitle", "Index": index, "DisplayTitle": title, "Codec": codec, "IsTextSubtitleStream": is_text});
-        let streams = json!([
-            {"Type": "Audio", "Index": 1, "DisplayTitle": "English - AAC - Stereo", "Codec": "aac"},
-            subtitle(2, "English - Default - SUBRIP", "subrip", true),
-            subtitle(3, "Japanese - PGSSUB", "pgssub", false),
-            subtitle(4, "French - SUBRIP", "subrip", true),
-            subtitle(5, "French - ASS", "ass", true),
-            subtitle(6, "SUBRIP", "subrip", true),
-        ]);
-        let streams: Vec<MediaStream> = serde_json::from_value(streams).unwrap();
-        let lines = track_lines(&streams, "Subtitle");
-        let lines: Vec<_> = lines.iter().map(|(_, name, value)| (name.as_str(), *value)).collect();
-        let expected = [
-            ("Auto", ""),
-            ("Off", ""),
-            ("English, Default", "Text"),
-            ("Japanese", "Picture"),
-            // Without the codec nobody could tell these two apart.
-            ("French - SUBRIP", "Text"),
-            ("French - ASS", "Text"),
-            ("SUBRIP", "Text"),
-        ];
-        assert_eq!(lines, expected);
-        assert_eq!(track_lines(&streams, "Audio")[1].1, "English - AAC - Stereo");
     }
 
     #[test]
