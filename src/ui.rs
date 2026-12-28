@@ -94,6 +94,32 @@ pub(super) struct TopCard {
     offset: Pixels,
 }
 
+/// "4K HDR", or nothing if the video is neither.
+fn best_quality(video: &jfc_core::api::MediaStream) -> Option<&'static str> {
+    let size = video.width.zip(video.height);
+    let is_4k = size.is_some_and(|(width, height)| tv::is_4k(width, height));
+    match (is_4k, video.video_range.as_deref() == Some("HDR")) {
+        (true, true) => Some("4K HDR"),
+        (true, false) => Some("4K"),
+        (false, true) => Some("HDR"),
+        (false, false) => None,
+    }
+}
+
+/// Whether the row "Episodes" on the page of a show has the `next` one.
+fn has_season(rows: &[(String, Vec<Item>)], next: Option<&String>) -> bool {
+    let is_next = |episode: &Item| Some(&episode.id) == next;
+    let mut rows = rows.iter().filter(|(name, _)| name == "Episodes");
+    rows.any(|(_, episodes)| next.is_none() || episodes.iter().any(is_next))
+}
+
+/// Whether a card of a row that scrolls is behind the next screen, or more than its width before this one. `view` is
+/// the place of the row, `offset` how far it is scrolled, and `screen` how wide the window is.
+fn is_far(card: Bounds<Pixels>, offset: Pixels, view: Bounds<Pixels>, screen: Pixels) -> bool {
+    let left = card.left() + offset;
+    left > view.left() + screen * 2. || left + card.size.width * 2. < view.left()
+}
+
 /// None if something else is at the top.
 fn top_card(cards: &[Bounds<Pixels>], top: Pixels) -> Option<(usize, f32)> {
     let n = cards.iter().position(|card| card.bottom() > top)?;
@@ -431,6 +457,19 @@ impl Desktop {
             .ok()
     }
 
+    /// Whether the page of a title has a button for its trailers.
+    pub(super) fn has_trailer(item: &Item) -> bool {
+        let is_on_web = has_browser() && browse::web_trailers(item).next().is_some();
+        item.kind == "Movie" && (item.local_trailer_count > 0 || is_on_web)
+    }
+
+    /// Whether the buttons of the title have just made room for the trailer. A click then was meant for what stood there
+    /// before.
+    fn has_moved_buttons(&self) -> bool {
+        const TIME: Duration = Duration::from_millis(500);
+        self.trailer_came.is_some_and(|at| at.elapsed() < TIME)
+    }
+
     pub(super) fn change_flag(&mut self, id: String, favorite: bool, value: bool, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         if self.is_away() && self.mark_here(&id, favorite, value, cx) {
@@ -462,14 +501,16 @@ impl Desktop {
                             item_id: id.clone(),
                             ..data
                         }]);
-                        if !favorite
-                            && app
-                                .content
-                                .item
-                                .as_ref()
-                                .is_some_and(|i| i.id == id && matches!(i.kind.as_str(), "Season" | "Series"))
-                        {
-                            app.refresh(cx);
+                        let opened = app
+                            .tv_opened()
+                            .filter(|item| matches!(item.kind.as_str(), "Season" | "Series"));
+                        if let Some(is_opened) = opened.map(|item| item.id == id).filter(|_| !favorite) {
+                            if is_opened && !app.loading {
+                                app.refresh(cx);
+                            } else {
+                                // Another episode can come next.
+                                app.live_soon();
+                            }
                         }
                     }
                     Err(_) if is_lost && app.lose_server() && app.mark_here(&id, favorite, value, cx) => {}
@@ -1216,6 +1257,8 @@ impl Desktop {
     }
 
     fn details(&mut self, item: Item, window: &Window, cx: &mut Context<Self>) -> Div {
+        // Until the server answers this is only what the list knew.
+        let is_here = self.content.item.is_some();
         let settings = self.store.get();
         let ui = &settings.ui;
         let episode = item.kind == "Episode";
@@ -1248,7 +1291,7 @@ impl Desktop {
                 .or_else(|| item.duration())
         {
             if show("Runtime") {
-                meta.push(t!("%{minutes} min", minutes = (duration / 60.).round() as u64))
+                meta.push(tv::length(duration))
             }
             if !item.is_folder
                 && show("Ends at")
@@ -1263,11 +1306,16 @@ impl Desktop {
         {
             meta.push(format!("★ {}", number(score, 1)))
         }
+        let video = selected.map_or_else(|| item.video(), |source| source.video());
+        meta.extend(video.and_then(best_quality).map(str::to_owned));
         let scale = window.rem_size() / px(16.);
         let width = f32::from(window.viewport_size().width) / scale;
         let classic = ui.classic_details && matches!(item.kind.as_str(), "Movie" | "Series");
         let centered =
             !classic && self.styles.elegant && matches!(item.kind.as_str(), "Movie" | "Series" | "Episode" | "Season");
+        let has_poster = classic || (!centered && window.viewport_size().width > px(720.) * scale);
+        // The poster has the number.
+        meta.extend(tv::unwatched(&item).filter(|_| !has_poster && Self::watched(&item).0.is_some()));
         let mut actions = div()
             .flex()
             .flex_wrap()
@@ -1348,18 +1396,30 @@ impl Desktop {
                     continue;
                 }
                 let choices = track_lines(streams, kind);
-                let current = if audio {
-                    self.selected_audio
+                let (current, other) = if audio {
+                    (self.selected_audio, self.selected_subtitle)
                 } else {
-                    self.selected_subtitle
+                    (self.selected_subtitle, self.selected_audio)
                 };
-                let name = chosen_track(streams, kind, current).or_else(|| {
+                // What plays with this choice. Without the tracks of the version nobody knows.
+                let has_tracks = selected.is_some_and(|source| !source.media_streams.is_empty());
+                let plays = |choice| {
+                    let index = if audio {
+                        self.tracks_with(&item, choice, other).0
+                    } else {
+                        Some(self.tracks_with(&item, other, choice).1)
+                    };
+                    chosen_track(streams, kind, index).filter(|_| has_tracks)
+                };
+                let name = plays(current).or_else(|| {
                     let chosen = choices.iter().find(|(index, ..)| *index == current);
                     chosen.map(|(_, name, _)| name.clone())
                 });
-                let choices = choices
-                    .into_iter()
-                    .map(|(index, name, kind)| (index, name, kind.to_owned()));
+                let auto = plays(None).unwrap_or_default();
+                let choices = choices.into_iter().map(|(index, name, kind)| match index {
+                    Some(_) => (index, name, kind.to_owned()),
+                    None => (index, name, auto.clone()),
+                });
                 let select = move |app: &mut Self, index| {
                     if audio {
                         app.selected_audio = index;
@@ -1428,10 +1488,48 @@ impl Desktop {
                 app.open_photos(vec![media.clone()], &media.id, false, window, cx)
             })));
         }
-        if matches!(
-            item.kind.as_str(),
-            "Series" | "Season" | "Playlist" | "MusicAlbum" | "PhotoAlbum"
-        ) {
+        if matches!(item.kind.as_str(), "Series" | "Season") {
+            let label = tv::play_label(&item, self.tv_to_play());
+            // The other buttons must not move when the server says which episode it is, so there is always room for a
+            // long name.
+            let room = div().h_0().whitespace_nowrap().invisible();
+            let room = room.child(t!("Resume %{episode}", episode = "S88 E88"));
+            let control = if ui.action_icons {
+                div()
+                    .id("play-next")
+                    .h_10()
+                    .pl(rems(0.95))
+                    .pr(rems(1.15))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgba(0xffffff30)))
+                    // An upright phone has no room for the others next to it.
+                    .when(width < 420., |d| d.w_full())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(rems(0.55))
+                            .child(Icon::new(IconName::Play).size_5())
+                            .child(label),
+                    )
+                    .child(room.pl(rems(1.8)))
+            } else {
+                let control = button("play-next", label).flex_col().child(room);
+                control.when(centered, |d| d.rounded_full())
+            };
+            let media = item.clone();
+            let control = self.styles.accent(control.bg(rgb(0x007da5)).text_color(white()));
+            actions = actions.child(
+                start_here(control, true)
+                    .on_click(cx.listener(move |app, _, window, cx| app.play_next(media.clone(), window, cx))),
+            );
+        }
+        if matches!(item.kind.as_str(), "Playlist" | "MusicAlbum" | "PhotoAlbum" | "BoxSet") {
             let label = texts!("Play All");
             let media = item.clone();
             let play = start_here(action(label, IconName::Play, label), true);
@@ -1439,6 +1537,15 @@ impl Desktop {
                 actions.child(play.on_click(cx.listener(move |app, _, window, cx| {
                     app.media_action(label, vec![media.clone()], true, window, cx)
                 })));
+        }
+        if Self::has_trailer(&item) {
+            let media = item.clone();
+            let trailer = start_here(action(texts!("Trailer"), IconName::Film, texts!("Trailer")), false);
+            actions = actions.child(trailer.on_click(cx.listener(move |app, _, window, cx| {
+                if !app.has_moved_buttons() {
+                    app.play_trailer(media.clone(), window, cx);
+                }
+            })));
         }
         for (favorite, active, label, icon, tip) in [
             (
@@ -1478,7 +1585,9 @@ impl Desktop {
                         b.text_color(rgb(if favorite { 0xffcf57 } else { 0x00b4ed }))
                     })
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        app.change_flag(id.clone(), favorite, !active, cx);
+                        if !app.has_moved_buttons() {
+                            app.change_flag(id.clone(), favorite, !active, cx);
+                        }
                     })),
             );
         }
@@ -1604,7 +1713,7 @@ impl Desktop {
                     .h(px(poster * 1.5 * scale))
                     .child(self.picture(&item, false, None)),
             );
-        } else if !centered && window.viewport_size().width > px(720.) * scale {
+        } else if has_poster {
             hero = hero.child(
                 div()
                     .flex_shrink_0()
@@ -1690,7 +1799,7 @@ impl Desktop {
                     d.child(div().mt_4().font_weight(FontWeight::MEDIUM).child(t.clone()))
                 })
             })
-            .when(show("Description"), |d| {
+            .when(is_here && show("Description"), |d| {
                 let overview = item.overview.as_deref().map(str::trim).filter(|text| !text.is_empty());
                 d.when(episode || overview.is_some(), |d| {
                     d.child(
@@ -1705,7 +1814,7 @@ impl Desktop {
                     )
                 })
             })
-            .child(self.plugins.slot("details", Some(&item), cx));
+            .children(is_here.then(|| self.plugins.slot("details", Some(&item), cx)));
         if show("Provider links") && has_browser() {
             let mut links = div()
                 .mt_2()
@@ -1733,7 +1842,7 @@ impl Desktop {
         }
         let mut credits = div().flex().flex_col().gap_1().text_sm().mt_3();
         for (label, values) in Self::credits(&item) {
-            if !values.is_empty() && show(label) {
+            if is_here && !values.is_empty() && show(label) {
                 credits = credits.child(
                     div()
                         .flex()
@@ -1765,7 +1874,7 @@ impl Desktop {
         }
     }
 
-    /// Opens what is behind a card.
+    /// Opens what is behind a card. Its page shows what the list knows about the title until the server answers.
     pub(super) fn open_card(&mut self, row: usize, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((name, items)) = self.content.rows.get(row) else {
             return;
@@ -1813,7 +1922,18 @@ impl Desktop {
         } else if item.kind == "Photo" {
             self.open_photos(items.clone(), &id, false, window, cx)
         } else {
-            self.open(id, cx)
+            let is_other = match item.kind.as_str() {
+                "Extras" | "RemoteTrailer" => true,
+                // A list does not say whether the app can read it. On a TV the page needs to know that it is a book.
+                "Book" => !is_tv(),
+                _ => false,
+            };
+            let mut known = (!is_other).then(|| item.clone());
+            if let Some(item) = &mut known {
+                item.overview = item.overview.take().map(browse::overview_text);
+            }
+            self.open(id, cx);
+            self.tv.known = known;
         }
     }
 
@@ -2153,7 +2273,7 @@ impl Desktop {
                     .child(div().flex_1().child(Input::new(&self.search))),
             );
         }
-        if let Some(item) = self.content.item.clone() {
+        if let Some(item) = self.tv_opened().cloned() {
             view = view.child(self.details(item, window, cx))
         }
         let mut cast_section = None;
@@ -2221,6 +2341,7 @@ impl Desktop {
                     .child(cast),
             );
         }
+        let next = self.tv_next().map(|next| next.id.clone());
         let rows = std::mem::take(&mut self.content.rows);
         let settings = self.store.get();
         let first = self.scroll.children_count().saturating_sub(self.live.drawn.len());
@@ -2249,6 +2370,10 @@ impl Desktop {
             Page::Library(_, _, options) => options.tab(),
             _ => "",
         };
+        // The season on the page of a show has the next episode too.
+        let is_show = self.content.item.as_ref().is_some_and(|item| item.kind == "Series");
+        let has_season = is_show && has_season(&rows, next.as_ref());
+        order.retain(|(_, (name, _))| !has_season || name != "Next Up");
         for (index, (name, items)) in order {
             let recommendations =
                 matches!(name.as_str(), "More Like This" | "Collections") && self.content.item.is_some();
@@ -2258,8 +2383,9 @@ impl Desktop {
             }
             let home = self.page == Page::Home;
             let library = home && index == 0 && !self.content.is_from_disk;
-            let season_row =
-                name.starts_with("More from ") && self.content.item.as_ref().is_some_and(|item| item.kind == "Episode");
+            let season_row = (is_show && name == "Episodes")
+                || (name.starts_with("More from ")
+                    && self.content.item.as_ref().is_some_and(|item| item.kind == "Episode"));
             let live = self.page == Page::LiveTv || (home && name == "On Now");
             let wide = live
                 || library
@@ -2271,6 +2397,7 @@ impl Desktop {
                     "Continue Watching" | "Next Up" | "Episodes" | "Extras" | "Trailers" | "Special Features"
                 );
             if season_row
+                && !is_show
                 && index >= previous_rows
                 && let Some(current) = self.content.item.as_ref()
                 && let Some(position) = items.iter().position(|ep| ep.id == current.id)
@@ -2284,7 +2411,7 @@ impl Desktop {
             let area = area - hidden - if is_tv() { tv::INSIDE * 16. } else { 0. };
             let list = match &self.page {
                 Page::Library(_, _, options) => options.list,
-                _ => name == "Tracks" || (name == "Episodes" && settings.ui.episode_list && !is_search),
+                _ => name == "Tracks" || (name == "Episodes" && settings.ui.episode_list && !is_search && !is_show),
             };
             let shelf = home || is_search || season_row || recommendations || tab == "Suggestions";
             let columns = settings.ui.media_columns;
@@ -2296,6 +2423,12 @@ impl Desktop {
                 _ => (area / if wide { 255. } else { 164. }).floor().max(1.),
             };
             let width = ((area + 14.) / cols - 14.).floor();
+            if is_show && season_row && self.shelves[index].children_count() == 0 {
+                // It starts at the next episode.
+                let place = items.iter().position(|episode| Some(&episode.id) == next.as_ref());
+                let x = place.unwrap_or(0) as f32 * scale * (width + 14.);
+                self.shelves[index].set_offset(point(px(-x), px(0.)));
+            }
             let image_width = if list {
                 (area * 0.34).clamp(80., if wide { 320. } else { 128. })
             } else {
@@ -2341,7 +2474,25 @@ impl Desktop {
             if items.is_empty() {
                 row = row.child(t!("No results"))
             }
+            let path = if wide {
+                "card overflowBackdropCard"
+            } else {
+                "card portraitCard"
+            };
+            // A season can have hundreds of episodes. The ones that are far away only have a place, so the row has to
+            // stay as high as its highest card so far.
+            let (handle, screen) = (self.shelves[index].clone(), window.viewport_size().width);
+            let is_same = |card: Bounds<Pixels>| (card.size.width - px(width * scale)).abs() < px(1.);
+            if season_row && handle.bounds_for_item(0).is_some_and(is_same) {
+                row = row.min_h(handle.bounds().size.height);
+            }
             for (n, item) in items.iter().enumerate() {
+                let card = handle.bounds_for_item(n).filter(|_| season_row);
+                if card.is_some_and(|card| is_far(card, handle.offset().x, handle.bounds(), screen)) {
+                    let card = div().flex_shrink_0().w(px(width * scale));
+                    row = row.child(self.styles.apply(card, path));
+                    continue;
+                }
                 let title = browse::card_name(item);
                 let (caption, sub) = if live {
                     (
@@ -2386,6 +2537,7 @@ impl Desktop {
                     };
                     ((title.clone(), Vec::new()), years.map(|y| (y, Vec::new())))
                 };
+                let left = tv::time_left(item).filter(|_| !live);
                 let weak = cx.weak_entity();
                 let caption_text = |(text, links): (String, Vec<std::ops::Range<usize>>), line: usize| {
                     let Some(series) = item
@@ -2419,11 +2571,6 @@ impl Desktop {
                         let _ = asker.update(cx, |app, _| app.ask_for((index, n), wide, distance));
                     },
                 );
-                let path = if wide {
-                    "card overflowBackdropCard"
-                } else {
-                    "card portraitCard"
-                };
                 let card = div()
                     .id(("card", n))
                     .group("media-card")
@@ -2479,16 +2626,32 @@ impl Desktop {
                                     "card > cardBox > cardText",
                                 )
                             })
-                            .when_some(sub.or_else(|| mark.map(|_| Default::default())), |el, subtitle| {
-                                let text = caption_text(subtitle, 1);
-                                let label = div().text_sm().text_ellipsis().text_color(rgb(0xa9a9a9));
-                                let label = label.child(text).when_some(mark, |label, mark| {
+                            .when(sub.is_some() || left.is_some() || mark.is_some(), |el| {
+                                // The sign of a download needs a line, also without words.
+                                let empty = || mark.filter(|_| left.is_none()).map(|_| Default::default());
+                                let sub = sub.or_else(empty);
+                                let has_name = sub.is_some();
+                                let name = sub.map(|subtitle| caption_text(subtitle, 1));
+                                let line = div().text_sm().text_color(rgb(0xa9a9a9));
+                                let line = match left {
+                                    None => line.text_ellipsis().children(name),
+                                    // Without enough room the name gets shorter, and never the time.
+                                    Some(left) => line
+                                        .flex()
+                                        .children(name.map(|name| div().min_w_0().truncate().child(name)))
+                                        .child(div().flex_none().child(if has_name {
+                                            format!(" \u{b7} {left}")
+                                        } else {
+                                            left
+                                        })),
+                                };
+                                let line = line.when_some(mark, |line, mark| {
                                     let place = div().absolute().left_0().top_0().h_full();
                                     let mark = place.flex().items_center().child(downloads::small(mark));
-                                    label.relative().pl(rems(1.25)).child(mark)
+                                    line.relative().pl(rems(1.25)).child(mark)
                                 });
-                                let label = self.styles.apply(label, "card > cardBox > cardText cardText-secondary");
-                                el.child(if item.kind != "Episode" && !live {
+                                let label = self.styles.apply(line, "card > cardBox > cardText cardText-secondary");
+                                let mut label = if item.kind != "Episode" && !live {
                                     match settings.ui.year_alignment.as_str() {
                                         "Center" => label.text_center(),
                                         "Right" => label.text_right(),
@@ -2496,6 +2659,11 @@ impl Desktop {
                                     }
                                 } else {
                                     label
+                                };
+                                el.child(match label.style().text.text_align {
+                                    Some(TextAlign::Center) => label.justify_center(),
+                                    Some(TextAlign::Right) => label.justify_end(),
+                                    _ => label,
                                 })
                             })
                             .when(list, |d| {
@@ -2521,6 +2689,7 @@ impl Desktop {
             }
             // Without a tab the row has the name of its library.
             let title = match &self.page {
+                _ if is_show && season_row => browse::season_title(items).unwrap_or_else(|| browse::row_title(name)),
                 Page::Library(_, _, options) if options.tab == 0 => name.clone(),
                 Page::Search(_) => known(name),
                 _ if self.content.is_from_disk => known(name),
@@ -3813,7 +3982,8 @@ impl Render for Desktop {
 #[cfg(test)]
 mod tests {
     use super::{
-        AssetSource, Bounds, ClientAssets, Placement, SHORTCUTS, distance, placement, point, px, size, top_card,
+        AssetSource, Bounds, ClientAssets, Item, Placement, SHORTCUTS, best_quality, distance, has_season, is_far,
+        placement, point, px, size, top_card,
     };
 
     #[test]
@@ -3832,6 +4002,48 @@ mod tests {
         assert_eq!(place(0., -150.), Some(0.1));
         assert_eq!(place(0., -190.), None);
         assert_eq!(place(-190., 0.), None);
+    }
+
+    #[test]
+    fn next_up_stays_when_the_season_does_not_have_the_next_episode() {
+        let row = |name: &str, ids: &[&str]| {
+            let episodes = ids.iter().map(|id| serde_json::json!({"Id": id}));
+            let episodes = episodes.map(|episode| serde_json::from_value::<Item>(episode).unwrap());
+            (name.to_owned(), episodes.collect())
+        };
+        let rows = [row("Next Up", &["c"]), row("Episodes", &["a", "b"])];
+        assert!(!has_season(&rows, Some(&"c".into())));
+        assert!(has_season(&rows, Some(&"b".into())));
+        // Everything is watched.
+        assert!(has_season(&rows, None));
+        assert!(!has_season(&rows[..1], None));
+    }
+
+    #[test]
+    fn a_row_builds_the_cards_of_this_screen_and_the_next_one() {
+        // Cards of 250 and 14 between them in a row that starts at 50, in a window of 1000.
+        let card = |n: usize| Bounds::new(point(px(50. + 264. * n as f32), px(0.)), size(px(250.), px(200.)));
+        let view = Bounds::new(point(px(50.), px(0.)), size(px(900.), px(200.)));
+        let built = |offset: f32| {
+            let is_near = |n: &usize| !is_far(card(*n), px(offset), view, px(1000.));
+            (0..500).filter(is_near).collect::<Vec<_>>()
+        };
+        assert_eq!(built(0.), (0..8).collect::<Vec<_>>());
+        assert_eq!(built(-264. * 100.), (99..108).collect::<Vec<_>>());
+        assert_eq!(built(-264. * 496.), (495..500).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn only_a_large_or_a_bright_video_has_a_quality() {
+        let video = |width: i32, height: i32, range: &str| {
+            let video = serde_json::json!({"Type": "Video", "Width": width, "Height": height, "VideoRange": range});
+            best_quality(&serde_json::from_value(video).unwrap())
+        };
+        assert_eq!(video(3840, 1600, "HDR"), Some("4K HDR"));
+        assert_eq!(video(3840, 2160, "SDR"), Some("4K"));
+        assert_eq!(video(1920, 1080, "HDR"), Some("HDR"));
+        assert_eq!(video(1920, 1080, "SDR"), None);
+        assert_eq!(best_quality(&Default::default()), None);
     }
 
     #[test]

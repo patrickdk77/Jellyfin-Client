@@ -246,6 +246,8 @@ struct Desktop {
     libraries: Vec<(String, String, String)>,
     content: Content,
     loading: bool,
+    /// When the button for the trailer came into the row of the open title.
+    trailer_came: Option<Instant>,
     /// The server where the app signs in with what it has saved. A TV has its own page for that.
     signing_in: Option<String>,
     /// The address to which the app has sent the name and the password, or the request for a code.
@@ -648,6 +650,7 @@ impl Desktop {
             libraries: Vec::new(),
             content: Content::default(),
             loading: false,
+            trailer_came: None,
             signing_in: None,
             asked: None,
             quick_code: None,
@@ -1525,18 +1528,36 @@ impl Desktop {
         {
             self.opened(item, cx);
         }
+        // A list does not know the trailers.
+        let has_trailer = |content: &Content| content.item.as_ref().map(Self::has_trailer);
+        if has_trailer(&self.content) == Some(false) && has_trailer(&content) == Some(true) {
+            self.trailer_came = Some(Instant::now());
+        }
+        let next = self.tv_next().map(|next| next.id.clone());
         let content = self.tv_take(content, from, is_complete);
         if !self.content.keeps_places(&content) {
             let id = cx.entity_id();
             cx.with_window(id, Self::close_menu);
         }
         self.content = content;
+        self.show_next(next);
         self.requests.borrow_mut().done.clear();
         self.tv_load_season(cx);
         if self.selected_source.is_none()
             && let Some(item) = &self.content.item
         {
             self.selected_source = self.version_here(&item.id).or_else(|| self.last_played.version(item));
+        }
+    }
+
+    /// When another episode comes next than `before`, the row on the page of a show has to have it in view.
+    fn show_next(&self, before: Option<String>) {
+        let next = self.tv_next().map(|next| &next.id);
+        let mut rows = self.content.rows.iter().zip(&self.shelves);
+        if let Some(((_, episodes), shelf)) = rows.find(|((name, _), _)| name == "Episodes")
+            && let Some(place) = next_place(before.as_ref(), next, episodes)
+        {
+            shelf.scroll_to_item(place);
         }
     }
 
@@ -2068,6 +2089,12 @@ fn download_places() -> Vec<(String, String)> {
 
 const PIN_TAKEN: &str = texts!("The PIN is now your password. Change it in your profile after you sign in.");
 
+/// The episode that has to be in view when another one comes next than `before`. After the last one it is the first.
+fn next_place(before: Option<&String>, next: Option<&String>, episodes: &[Item]) -> Option<usize> {
+    let place = || episodes.iter().position(|episode| Some(&episode.id) == next);
+    (next != before).then(|| place().unwrap_or(0))
+}
+
 /// The frame of a TV may hide 48 dp at the sides and 27 dp at the top and bottom.
 const TV_SIDE: f32 = 48.;
 const TV_END: f32 = 27.;
@@ -2137,10 +2164,26 @@ pub fn run(app: Application) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, Pixels, Ui, WindowBounds, first_bounds, interface_scale, point, px, saved_window, size};
+    use super::{
+        Bounds, Item, Pixels, Ui, WindowBounds, first_bounds, interface_scale, next_place, point, px, saved_window,
+        size,
+    };
 
     fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    #[test]
+    fn the_row_of_a_show_goes_to_the_next_episode() {
+        let episode = |id: &str| serde_json::from_value::<Item>(serde_json::json!({"Id": id})).unwrap();
+        let episodes = ["a", "b", "c"].map(episode);
+        let [b, c, gone] = ["b", "c", "gone"].map(str::to_owned);
+        assert_eq!(next_place(Some(&b), Some(&c), &episodes), Some(2));
+        assert_eq!(next_place(Some(&b), Some(&b), &episodes), None);
+        // The last one was watched, and then everything is marked as unwatched.
+        assert_eq!(next_place(Some(&gone), None, &episodes), Some(0));
+        assert_eq!(next_place(None, Some(&b), &episodes), Some(1));
+        assert_eq!(next_place(None, None, &episodes), None);
     }
 
     #[test]

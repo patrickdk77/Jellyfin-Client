@@ -192,7 +192,11 @@ pub(super) fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, Str
                     ..Default::default()
                 })
                 .map(|page| page.items),
-            "Series" => client.episodes(&item.id, None),
+            "Series" => client.episodes(&item.id, None).map(|mut episodes| {
+                // A show starts with its first season, and the server puts the specials before it.
+                episodes.sort_by_key(|episode| episode.parent_index_number == Some(0));
+                episodes
+            }),
             "Season" => {
                 let series = match item.series_id.as_ref() {
                     Some(id) => id.clone(),
@@ -326,12 +330,7 @@ impl Desktop {
     /// Where the title of a menu is now, on a card or as the title of the page. None if it is gone.
     pub(super) fn place_of(&self, id: &str, at: Option<(usize, usize)>) -> Option<Option<(usize, usize)>> {
         let Some((row, n)) = at else {
-            return self
-                .content
-                .item
-                .as_ref()
-                .is_some_and(|item| item.id == id)
-                .then_some(None);
+            return self.tv_opened().is_some_and(|item| item.id == id).then_some(None);
         };
         let n = find_again(&self.content.rows.get(row)?.1, n, |item| item.id == id)?;
         Some(Some((row, n)))
@@ -340,7 +339,7 @@ impl Desktop {
     pub(super) fn media_item(&self, at: Option<(usize, usize)>) -> Option<&Item> {
         match at {
             Some((row, n)) => self.content.rows.get(row)?.1.get(n),
-            None => self.content.item.as_ref(),
+            None => self.tv_opened(),
         }
     }
 
@@ -1204,6 +1203,26 @@ mod tests {
                 ("Bit depth", "10 bit".into())
             ]
         );
+    }
+
+    #[test]
+    fn a_show_starts_with_its_first_season() {
+        let client = crate::browse::tests::serve(|request, _| {
+            let episodes = r#"{"Id":"s","ParentIndexNumber":0},{"Id":"a","ParentIndexNumber":1},{"Id":"between","ParentIndexNumber":0},{"Id":"b","ParentIndexNumber":2}"#;
+            assert!(request.contains("/Shows/show/Episodes"));
+            ("200 OK", format!(r#"{{"Items":[{episodes}]}}"#))
+        });
+        let queue = |item: serde_json::Value| {
+            let queue = expand(&client, vec![serde_json::from_value(item).unwrap()]).unwrap();
+            queue.iter().map(|item| item.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            queue(serde_json::json!({"Type": "Series", "Id": "show"})),
+            ["a", "b", "s", "between"]
+        );
+        // A season keeps the order of the server.
+        let season = serde_json::json!({"Type": "Season", "Id": "s1", "SeriesId": "show"});
+        assert_eq!(queue(season), ["s", "a", "between", "b"]);
     }
 
     #[test]
