@@ -12,6 +12,8 @@ const LATER: usize = 15;
 const AGAIN: Duration = Duration::from_secs(60);
 const NO_GUIDE: Duration = Duration::from_secs(900);
 const HALF_HOUR: i64 = 1800;
+/// From the end of a recording until the server has it as a title, in seconds.
+const SETTLED: i64 = 10;
 
 /// The program that the app has asked for last, by the time when the one before it was over.
 #[derive(Default)]
@@ -64,6 +66,17 @@ fn next_start(programs: &[Item], now: Timestamp) -> Timestamp {
     next.unwrap_or(now + NO_GUIDE)
 }
 
+/// Whether one of these recordings has ended between two runs. Each end is in one run only, so the app asks once for it.
+fn has_ended(recordings: &[Item], before: i64, now: i64) -> bool {
+    let run = before - SETTLED..now - SETTLED;
+    let planned = recordings.iter().filter(|item| {
+        let status = item.status.as_deref();
+        status.is_some_and(|status| status != "Cancelled")
+    });
+    let mut ends = planned.filter_map(|item| time(&item.end_date));
+    ends.any(|end| run.contains(&end.as_second()))
+}
+
 /// Where the guide starts now. It goes on with the time, but not if it was behind the time `before`, because then the
 /// user has gone back to it.
 fn go_on(start: i64, before: i64, now: i64) -> i64 {
@@ -88,11 +101,11 @@ impl Desktop {
     /// Runs once a minute, and `before` is the time of the last run. A guide that stays open or that the user comes back
     /// to does not show programs that are over.
     pub(super) fn follow_guide(&mut self, before: i64, window: &Window) {
-        if is_tv() {
+        if has_long_guide() {
             return self.tv_follow_guide(window);
         }
         let now = Timestamp::now().as_second();
-        for visited in self.history.iter_mut().chain(self.phone.visited()) {
+        for visited in &mut self.history {
             if let Page::Guide(start) = &mut visited.page {
                 *start = go_on(*start, before, now);
             }
@@ -101,6 +114,19 @@ impl Desktop {
             && go_on(start, before, now) != start
         {
             self.page = Page::Guide(go_on(start, before, now));
+            self.live_soon();
+        }
+    }
+
+    /// Runs once a minute, like `follow_guide`. The server sends no message when a recording is over.
+    pub(super) fn follow_recordings(&mut self, before: i64) {
+        let recordings = match self.page {
+            Page::Recordings => self.content.rows.first().map_or(&[][..], |(_, items)| items),
+            Page::Timers(_) => &self.content.programs,
+            _ => return,
+        };
+        let now = Timestamp::now().as_second() / 60 * 60;
+        if has_ended(recordings, before, now) {
             self.live_soon();
         }
     }
@@ -212,7 +238,9 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, LATER, NO_GUIDE, OnNow, TRIES, Timestamp, go_on, is_old, is_on, last_over, next_start};
+    use super::{
+        Item, LATER, NO_GUIDE, OnNow, TRIES, Timestamp, go_on, has_ended, is_old, is_on, last_over, next_start,
+    };
     use serde_json::{Value, json};
 
     fn at(time: &str) -> Timestamp {
@@ -247,6 +275,26 @@ mod tests {
         // A clock that is a quarter of an hour behind gets the next program too.
         assert_eq!(tries[TRIES..], [LATER, 2 * LATER, 3 * LATER]);
         assert!(now.asks(over(ends[1])));
+    }
+
+    #[test]
+    fn the_app_asks_once_for_the_end_of_a_recording() {
+        let recording = |status: Value, end: &str| -> Item {
+            serde_json::from_value(json!({"Status": status, "EndDate": format!("2030-01-01T{end}Z")})).unwrap()
+        };
+        let recordings = [
+            recording(json!("InProgress"), "18:00:00"),
+            recording(json!("New"), "18:03:20"),
+            recording(json!("New"), "18:03:55"),
+            recording(json!("Cancelled"), "18:06:00"),
+            recording(Value::Null, "18:07:00"),
+        ];
+        let start = at("2030-01-01T17:50:00Z").as_second();
+        let runs = (1..30).filter(|n| has_ended(&recordings, start + (n - 1) * 60, start + n * 60));
+        // The minute after the end, and the one after that if there is too little time.
+        assert_eq!(runs.collect::<Vec<_>>(), [11, 14, 15]);
+        // The computer was asleep.
+        assert!(has_ended(&recordings, start, start + 3600) && !has_ended(&[], start, start + 3600));
     }
 
     #[test]

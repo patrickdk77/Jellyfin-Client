@@ -13,11 +13,13 @@ mod facts;
 mod field;
 mod filters;
 mod frame;
+mod guide;
 mod home;
 mod letters;
 mod libraries;
 mod library;
 mod lines;
+mod live;
 mod menu;
 mod music;
 mod parts;
@@ -26,9 +28,11 @@ mod player;
 mod playlists;
 mod plugins;
 mod profile;
+mod program;
 mod reader;
 mod remote;
 mod rows;
+mod schedule;
 mod search;
 mod settings;
 mod sheet;
@@ -118,6 +122,24 @@ impl Screen {
     /// The size for a phone or the one for a tablet.
     fn pick(&self, phone: f32, tablet: f32) -> Pixels {
         self.dp(if self.is_tablet() { tablet } else { phone })
+    }
+
+    /// Whether a sheet stands at the right side. On an upright phone it is as wide as the screen.
+    fn has_sheet_beside(&self) -> bool {
+        !self.is_upright() || self.is_tablet()
+    }
+
+    /// How far a sheet at the right side is from the edge.
+    fn sheet_edge(&self) -> Pixels {
+        self.pick(12., 24.).max(self.safe.right)
+    }
+
+    fn sheet_width(&self) -> Pixels {
+        if self.has_sheet_beside() {
+            self.pick(340., 400.).min(self.size.width - self.sheet_edge())
+        } else {
+            self.size.width
+        }
     }
 
     /// Whether the places stand at the left side, on a phone on its side and on a tablet.

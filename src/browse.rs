@@ -104,10 +104,10 @@ pub const GUIDE_CATEGORIES: [(&str, &str); 5] = [
     ("isNews", texts!("News")),
     ("isKids", texts!("Kids")),
 ];
-/// Stands next to the names of `GUIDE_CATEGORIES`. Only the guide of a TV has a button for it.
+/// Stands next to the names of `GUIDE_CATEGORIES`. The guide of the desktop has no button for it.
 pub const GUIDE_FAVORITES: &str = "isFavorite";
-/// The time for which one answer has the programs. On a TV it has only the ones of the chosen kinds, for a day. The
-/// others come for the channels on the screen, see `tv/guide.rs`.
+/// The time for which one answer has the programs. On a TV and a phone it has only the ones of the chosen kinds, for a
+/// day. The others come for the channels on the screen, see `tv/guide.rs`.
 pub const GUIDE_TIME: i64 = 10800;
 pub const GUIDE_DAY: i64 = 86400;
 
@@ -1568,20 +1568,28 @@ impl Page {
                     }
                 }
             }
-            Self::Timers(series) => content.programs = client.recording_schedule(*series)?,
+            Self::Timers(series) => {
+                content.programs = client.recording_schedule(*series)?;
+                // A phone has both lists on one page.
+                if crate::phone::is_phone() && publish(&content) {
+                    let series = client.recording_schedule(true)?;
+                    content.rows.push((texts!("Series recordings").into(), series));
+                }
+            }
             Self::Guide(time) => {
+                let is_long = crate::has_long_guide();
                 let from = jiff::Timestamp::from_second(*time).unwrap().to_string();
-                let end = *time + if is_tv() { GUIDE_DAY } else { GUIDE_TIME };
+                let end = *time + if is_long { GUIDE_DAY } else { GUIDE_TIME };
                 let until = jiff::Timestamp::from_second(end).unwrap().to_string();
                 let chosen = guide_kinds(ui);
                 if chosen.is_empty() {
-                    let size = if is_tv() { PAGE_SIZE } else { GUIDE_CHANNELS };
-                    let page = client.live_channels(&guide_channels(ui, start, size, is_tv()))?;
+                    let size = if is_long { PAGE_SIZE } else { GUIDE_CHANNELS };
+                    let page = client.live_channels(&guide_channels(ui, start, size, is_long))?;
                     content.total = page.total_record_count as usize;
                     content.more = !page.items.is_empty() && start + page.items.len() < content.total;
                     let ids = page.items.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
                     content.rows.push((texts!("Channels").into(), page.items));
-                    if !is_tv() && !ids.is_empty() && publish(&content) {
+                    if !is_long && !ids.is_empty() && publish(&content) {
                         content.programs = client.live_programs(&ids, &from, &until, "")?;
                     }
                 } else {
@@ -1599,13 +1607,13 @@ impl Page {
                             && seconds(&program.start_date).is_some_and(|start| start < end)
                     });
                     programs.sort_by(|a, b| a.start_date.cmp(&b.start_date));
-                    let mut query = guide_channels(ui, 0, 0, is_tv());
+                    let mut query = guide_channels(ui, 0, 0, is_long);
                     query.limit = None;
                     let mut items = client.live_channels(&query)?.items;
                     let channels: HashSet<_> = programs.iter().filter_map(|p| p.channel_id.as_ref()).collect();
                     items.retain(|channel| channels.contains(&channel.id));
                     content.total = items.len();
-                    let size = if is_tv() { usize::MAX } else { GUIDE_CHANNELS };
+                    let size = if is_long { usize::MAX } else { GUIDE_CHANNELS };
                     let items: Vec<_> = items.into_iter().skip(start).take(size).collect();
                     content.more = start + items.len() < content.total;
                     content.rows.push((texts!("Channels").into(), items));
@@ -1613,7 +1621,12 @@ impl Page {
                 }
             }
             Self::Recordings => {
-                let page = client.recordings(start)?;
+                let mut page = client.recordings(start)?;
+                if crate::phone::is_phone() && start == 0 {
+                    // What records now stands at the top there.
+                    page.items
+                        .sort_by_key(|item| item.status.as_deref() != Some("InProgress"));
+                }
                 content.total = page.total_record_count as usize;
                 content.more = !page.items.is_empty() && start + page.items.len() < page.total_record_count as usize;
                 content.rows.push((texts!("Recordings").into(), page.items));

@@ -653,8 +653,12 @@ impl Desktop {
         self.phone_open_sheet(Sheet::Wanted(list), cx);
     }
 
-    /// Lets a list of the dialog begin at the line that is on, and the dialog where it was before.
+    /// Lets a list of the dialog begin at the line that is on, and the dialog where it was before. The programs of a
+    /// channel are where they were too, when the user comes back from one of them.
     pub(super) fn phone_place_list(&mut self) {
+        if let (Some(Sheet::Day), Some(day)) = (&self.phone.sheet, &self.phone.live.day) {
+            return self.phone.list.set_offset(point(px(0.), day.at));
+        }
         let Some(Dialog::Download(wanted)) = &self.media_dialog else {
             return;
         };

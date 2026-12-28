@@ -491,11 +491,15 @@ impl Desktop {
                         let current = jiff::Timestamp::now().as_second() / 60;
                         if current != minute {
                             app.follow_guide(minute * 60, window);
+                            app.follow_recordings(minute * 60);
                             minute = current;
                             app.follow_programs(window, cx);
                             let shows_time = match app.video.as_ref().filter(|video| !video.minimized) {
                                 Some(video) => video.controls_visible,
-                                None => is_tv() || app.content.item.is_some() || matches!(app.page, Page::Guide(_)),
+                                None => {
+                                    let is_live = matches!(app.page, Page::Guide(_)) || app.phone_shows_time();
+                                    is_tv() || app.content.item.is_some() || is_live
+                                }
                             };
                             if shows_time {
                                 cx.notify();
@@ -1265,7 +1269,11 @@ impl Desktop {
                 | Page::Search(_)
         );
         // On a phone it is a place that the user leaves and comes back to.
-        let is_live = phone::is_phone() && matches!(self.page, Page::LiveTv | Page::Recordings);
+        let is_live = matches!(
+            self.page,
+            Page::LiveTv | Page::Guide(_) | Page::Recordings | Page::Timers(_)
+        );
+        let is_live = phone::is_phone() && is_live;
         let is_list = is_list || is_live || self.tv_form().is_some();
         // They are not in the content.
         let is_settings = matches!(
@@ -1300,6 +1308,13 @@ impl Desktop {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let view = self.take_view();
         self.load(view, cx);
+    }
+
+    /// Loads the page again after an order. The app can ask about the next one by now, and that stays.
+    fn refresh_behind(&mut self, cx: &mut Context<Self>) {
+        let dialog = self.media_dialog.take();
+        self.refresh(cx);
+        self.media_dialog = dialog;
     }
 
     fn open(&mut self, id: String, cx: &mut Context<Self>) {
@@ -2099,6 +2114,9 @@ gpui_kit::assets::icon_assets!(
         Activity,
         Languages,
         LibraryBig,
+        ListFilter,
+        ListOrdered,
+        Circle,
         RadioTower,
         ServerCog,
         Smartphone,
@@ -2220,6 +2238,11 @@ fn live_page() -> Page {
     } else {
         Page::LiveTv
     }
+}
+
+/// Whether the guide asks for its programs in parts for the rows on the screen. The desktop has a guide in pages.
+fn has_long_guide() -> bool {
+    is_tv() || phone::is_phone()
 }
 
 /// How every page writes the time of day.

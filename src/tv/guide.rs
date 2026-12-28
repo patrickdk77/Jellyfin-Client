@@ -62,14 +62,14 @@ fn seconds(date: &Option<String>) -> Option<i64> {
 }
 
 /// A program as the guide needs it. The rest of the answer of the server would fill the memory.
-pub(super) struct Show {
-    pub(super) item: Item,
+pub(crate) struct Show {
+    pub(crate) item: Item,
     name: SharedString,
     episode: String,
-    pub(super) start: i64,
-    pub(super) end: i64,
+    pub(crate) start: i64,
+    pub(crate) end: i64,
     /// What the server records it with, or empty.
-    pub(super) timer: String,
+    pub(crate) timer: String,
     pub(super) is_recording: bool,
     pub(super) is_series: bool,
     /// The server records the series, but it can leave out this one.
@@ -77,7 +77,7 @@ pub(super) struct Show {
 }
 
 impl Show {
-    pub(super) fn new(mut item: Item) -> Option<Self> {
+    pub(crate) fn new(mut item: Item) -> Option<Self> {
         let (start, end) = (seconds(&item.start_date)?, seconds(&item.end_date)?);
         let raw = std::mem::take(&mut item.raw);
         (start < end).then(|| Self {
@@ -115,6 +115,15 @@ impl Cell {
     fn has(&self, time: i64) -> bool {
         (self.start..self.end).contains(&time)
     }
+}
+
+/// A box in a row as a phone draws it.
+pub(crate) struct Slot {
+    pub(crate) start: i64,
+    pub(crate) end: i64,
+    pub(crate) show: Option<Arc<Show>>,
+    /// False while the server has not sent the programs of this time.
+    pub(crate) is_known: bool,
 }
 
 /// The programs of a channel that are here.
@@ -337,8 +346,9 @@ pub(super) struct Guide {
     /// The connections for that. A request that nobody waits for any more ends with them.
     loader: Option<Client>,
     request: Option<ahead::Search>,
-    /// The last answer was an error.
+    /// The last answer was an error, and what the app has said about it.
     has_failed: bool,
+    error: String,
     failed_at: Option<Instant>,
     finish: Option<(u64, Rc<[Style; 3]>)>,
     /// The pictures of the programs that were selected last. They stay decoded.
@@ -388,7 +398,7 @@ impl Guide {
 }
 
 /// The rows of the guide by their places in the list of the channels.
-enum Rows {
+pub(crate) enum Rows {
     All(usize),
     Some(Vec<usize>),
 }
@@ -405,18 +415,25 @@ impl Rows {
         )
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             Self::All(count) => *count,
             Self::Some(rows) => rows.len(),
         }
     }
 
-    fn channel(&self, row: usize) -> Option<usize> {
+    pub(crate) fn channel(&self, row: usize) -> Option<usize> {
         match self {
             Self::All(count) => Some(row).filter(|row| row < count),
             Self::Some(rows) => rows.get(row).copied(),
         }
+    }
+
+    /// The places from the channel of the first one of these rows to the one of the last.
+    pub(crate) fn channels(&self, rows: Range<usize>) -> Range<usize> {
+        let last = rows.end.min(self.len()).checked_sub(1);
+        let ends = self.channel(rows.start).zip(last.and_then(|row| self.channel(row)));
+        ends.map_or(0..0, |(first, last)| first..last + 1)
     }
 
     /// The row of this channel, or the next one if it has none.
@@ -506,6 +523,28 @@ fn trim(listings: &mut HashMap<String, Listing>, near: &[String], parts: Range<i
     }
 }
 
+/// The boxes of a row for a phone. The times without a program that follow each other are one box. `is_short` leaves out
+/// what comes after the first program behind the first box.
+fn slots(listing: &Listing, cells: impl Iterator<Item = Cell>, is_short: bool) -> Vec<Slot> {
+    let mut slots: Vec<Slot> = Vec::new();
+    for cell in cells {
+        let is_empty = |last: &&mut Slot| last.show.is_none() && last.is_known == cell.is_known;
+        match slots.last_mut().filter(is_empty).filter(|_| cell.program.is_none()) {
+            Some(last) => last.end = cell.end,
+            None => slots.push(Slot {
+                start: cell.start,
+                end: cell.end,
+                show: cell.program.map(|n| listing.programs[n].show.clone()),
+                is_known: cell.is_known,
+            }),
+        }
+        if is_short && slots.len() > 1 && cell.program.is_some() {
+            break;
+        }
+    }
+    slots
+}
+
 /// How a box looks.
 #[derive(Clone, Copy, Hash, PartialEq)]
 enum Look {
@@ -537,7 +576,7 @@ struct PaintedBox {
 }
 
 /// "20:30 to 21:30", with the day if it is another one.
-pub(super) fn when(start: i64, end: i64, now: i64) -> String {
+pub(crate) fn when(start: i64, end: i64, now: i64) -> String {
     let zone = TimeZone::system();
     let local = |time: i64| Timestamp::from_second(time).unwrap_or_default().to_zoned(zone.clone());
     let clock = clock_format();
@@ -551,7 +590,7 @@ pub(super) fn when(start: i64, end: i64, now: i64) -> String {
 }
 
 /// The name of the day of this time.
-pub(super) fn day_name(time: i64, now: i64) -> String {
+pub(crate) fn day_name(time: i64, now: i64) -> String {
     let zone = TimeZone::system();
     let local = |time: i64| Timestamp::from_second(time).unwrap_or_default().to_zoned(zone.clone());
     let (day, today) = (local(time), local(now));
@@ -572,13 +611,16 @@ pub(super) fn on_day(time: i64, days: i64, now: i64) -> Option<i64> {
     Some(floor(time.timestamp().as_second()))
 }
 
-pub(super) fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     Timestamp::now().as_second()
 }
 
 impl Desktop {
     /// How much time is on the screen, in seconds.
     fn tv_guide_long(&self) -> i64 {
+        if !is_tv() {
+            return self.phone.guide_long();
+        }
         (((self.tv.screen.0 - TIME) / MINUTE).max(60.) * 60.) as i64
     }
 
@@ -588,11 +630,15 @@ impl Desktop {
     }
 
     fn tv_guide_rows(&self, now: i64) -> Rows {
+        let start = self.tv.place.guide.start(now);
+        self.tv_guide_rows_from(start, start + self.tv_guide_long())
+    }
+
+    /// The channels with something to show between two times. Without a kind of programs that is all of them.
+    pub(crate) fn tv_guide_rows_from(&self, start: i64, until: i64) -> Rows {
         if !self.tv_guide_has_kinds() {
             return Rows::All(self.tv_total());
         }
-        let start = self.tv.place.guide.start(now);
-        let until = start + self.tv_guide_long();
         let channels = self.content.rows.first().map_or(&[][..], |(_, items)| items);
         let is_shown = |channel: &Item| {
             let listing = self.tv.guide.listings.get(&channel.id);
@@ -749,7 +795,7 @@ impl Desktop {
         self.tv_guide_show(channel, self.tv_guide_cell(Some(channel), now())?)
     }
 
-    pub(super) fn tv_watch(&mut self, mut channel: Item, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn tv_watch(&mut self, mut channel: Item, window: &mut Window, cx: &mut Context<Self>) {
         let now = now();
         let listing = self.tv.guide.listings.get(&channel.id);
         // Another page than the guide has a newer answer.
@@ -762,16 +808,19 @@ impl Desktop {
     }
 
     /// Goes to another time. The selection stays on its button above the guide.
-    pub(super) fn tv_guide_go(&mut self, start: i64, cx: &mut Context<Self>) {
+    pub(crate) fn tv_guide_go(&mut self, start: i64, cx: &mut Context<Self>) {
         let now = now();
         self.tv.place.guide.go(start, now);
-        if self.tv_guide_has_kinds() {
+        // A finger takes many small steps.
+        let is_here = |whole: &Range<i64>| whole.start <= start && start + self.tv_guide_long() <= whole.end;
+        let is_here = !is_tv() && self.tv.guide.whole.as_ref().is_some_and(is_here);
+        if self.tv_guide_has_kinds() && !is_here {
             self.tv_guide_reload(cx);
         }
     }
 
     /// Loads the guide again for the time that is on the screen.
-    pub(super) fn tv_guide_reload(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn tv_guide_reload(&mut self, cx: &mut Context<Self>) {
         let here = Here {
             top: 0,
             ..self.tv.place.guide
@@ -782,8 +831,65 @@ impl Desktop {
         self.tv.place.guide = here;
     }
 
-    pub(super) fn tv_guide_start(&self) -> i64 {
+    pub(crate) fn tv_guide_start(&self) -> i64 {
         self.tv.place.guide.start(now())
+    }
+
+    /// Asks for the programs of the rows on a phone, which are `shown` from the row `top` on.
+    pub(crate) fn tv_guide_show_rows(
+        &mut self,
+        rows: &Rows,
+        top: usize,
+        shown: usize,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) {
+        self.tv.place.guide.top = top;
+        self.tv_guide_fill(rows, shown, now, cx);
+    }
+
+    /// The boxes of a row between two times. With a kind of programs there is nothing between them.
+    fn tv_guide_cells<'a>(&self, listing: &'a Listing, start: i64, until: i64) -> impl Iterator<Item = Cell> + use<'a> {
+        let has_kinds = self.tv_guide_has_kinds();
+        let shown = if has_kinds { listing.shown(start, until) } else { 0..0 };
+        let cell = move |time: i64| (!has_kinds && time < until).then(|| listing.cell(time));
+        let cells = std::iter::successors(cell(start), move |last| cell(last.end));
+        shown.filter_map(|n| listing.program(n)).chain(cells)
+    }
+
+    /// The same for a phone, with the programs. `is_short` is for a row that has the first two only.
+    pub(crate) fn tv_guide_slots(&self, channel: Option<&Item>, start: i64, until: i64, is_short: bool) -> Vec<Slot> {
+        let empty = Listing::default();
+        let listing = channel.and_then(|channel| self.tv.guide.listings.get(&channel.id));
+        let listing = listing.unwrap_or(&empty);
+        slots(listing, self.tv_guide_cells(listing, start, until), is_short)
+    }
+
+    /// What stands in the place of a program that is not there.
+    pub(crate) fn tv_guide_word(&self, is_known: bool) -> &'static str {
+        match is_known {
+            true => t!("No listings"),
+            false if self.tv.guide.has_failed => t(NOT_LOADED),
+            false => t!("Loading..."),
+        }
+    }
+
+    /// Why the guide has no rows, once that is certain.
+    pub(crate) fn tv_guide_lack(&self, has_rows: bool) -> Option<&'static str> {
+        let is_done = self.tv.is_complete || self.tv.has_failed;
+        let is_empty = is_done && !has_rows && self.tv_guide_is_here(self.tv_guide_start());
+        is_empty.then(|| {
+            let chosen = &self.settings.ui.guide_categories;
+            if self.tv.has_failed {
+                t(NOT_LOADED)
+            } else if self.tv_guide_has_kinds() {
+                t!("Nothing of this kind at this time")
+            } else if chosen.iter().any(|c| c == browse::GUIDE_FAVORITES) {
+                t!("No channel is a favorite yet")
+            } else {
+                t!("No channels")
+            }
+        })
     }
 
     /// Takes the programs that have come with the page.
@@ -860,11 +966,16 @@ impl Desktop {
                             let parts = &mut guide.listings.entry(id).or_default().parts;
                             parts.insert(part, Some(Instant::now()));
                         }
+                        // On a TV it goes away by itself.
+                        if was_failing && !is_tv() && app.notice == guide.error {
+                            app.notice.clear();
+                        }
                     }
                     Err(e) => {
                         guide.failed_at = Some(Instant::now());
                         if !was_failing {
-                            app.notice = e.to_string();
+                            guide.error = e.to_string();
+                            app.notice.clone_from(&guide.error);
                         }
                     }
                 }
@@ -903,6 +1014,11 @@ impl Desktop {
             Chip::Kind(n) => browse::GUIDE_CATEGORIES[n].0,
             _ => "",
         };
+        self.tv_guide_choose(name, cx);
+    }
+
+    /// Shows a kind of programs or the favorites, or does not any more. An empty name shows all.
+    pub(crate) fn tv_guide_choose(&mut self, name: &'static str, cx: &mut Context<Self>) {
         self.store.update(|s| {
             let chosen = &mut s.ui.guide_categories;
             if name.is_empty() {
@@ -977,11 +1093,7 @@ impl Desktop {
     fn tv_guide_words(&self, channel: &Item, cell: Cell, now: i64) -> Words {
         let show = self.tv_guide_show(channel, cell);
         let Some(show) = show else {
-            let text = match cell.is_known {
-                true => t!("No listings"),
-                false if self.tv.guide.has_failed => t(NOT_LOADED),
-                false => t!("Loading..."),
-            };
+            let text = self.tv_guide_word(cell.is_known);
             return Words {
                 name: channel.name.clone(),
                 facts: vec![Fact::Text(text.into())],
@@ -1010,7 +1122,8 @@ impl Desktop {
         let (screen, bottom) = self.tv.screen;
         let (now, long) = (now(), self.tv_guide_long());
         let start = self.tv.place.guide.start(now);
-        let is_empty = self.tv_is_empty() && self.tv_guide_is_here(start);
+        let lack = self.tv_guide_lack(self.tv_guide_has_rows());
+        let is_empty = lack.is_some();
         if is_empty && self.tv.place.spot == Spot::Cards {
             self.tv_enter_chips();
         }
@@ -1082,17 +1195,7 @@ impl Desktop {
             .child(div().absolute().left(u(LEFT)).top_0().children(words))
             .children(picture)
             .child(self.tv_guide_chips(&layout, cx));
-        if is_empty {
-            let chosen = &self.settings.ui.guide_categories;
-            let text = if self.tv.has_failed {
-                t(NOT_LOADED)
-            } else if self.tv_guide_has_kinds() {
-                t!("Nothing of this kind at this time")
-            } else if chosen.iter().any(|c| c == browse::GUIDE_FAVORITES) {
-                t!("No channel is a favorite yet")
-            } else {
-                t!("No channels")
-            };
+        if let Some(text) = lack {
             let line = div().absolute().left(u(LEFT)).top(u(layout.top + 20.));
             let line = line.text_size(u(32.)).line_height(u(44.)).text_color(paint.dim(0.6));
             return page.child(line.child(text));
@@ -1260,19 +1363,7 @@ impl Desktop {
                 has_timer: show.is_some_and(|show| !show.timer.is_empty()),
             });
         };
-        if self.tv_guide_has_kinds() {
-            listing
-                .shown(start, until)
-                .filter_map(|n| listing.program(n))
-                .for_each(add);
-        } else {
-            let mut time = start;
-            while time < until {
-                let cell = listing.cell(time);
-                add(cell);
-                time = cell.end;
-            }
-        }
+        self.tv_guide_cells(listing, start, until).for_each(&mut add);
         Painted {
             number: channel
                 .and_then(|channel| channel.channel_number.clone())
@@ -1303,7 +1394,7 @@ impl Desktop {
 
 impl Show {
     /// What the server does with it. Right after "Record" it still says that it will.
-    pub(super) fn state(&self, now: i64) -> Option<&'static str> {
+    pub(crate) fn state(&self, now: i64) -> Option<&'static str> {
         let is_on = (self.start..self.end).contains(&now);
         match (self.timer.is_empty(), self.is_recording || is_on) {
             (true, _) => None,
@@ -1313,7 +1404,7 @@ impl Show {
     }
 
     /// "S1 E4, Chapter 3"
-    fn episode(&self) -> Option<String> {
+    pub(crate) fn episode(&self) -> Option<String> {
         let title = Some(self.episode.clone()).filter(|title| !title.is_empty());
         let parts: Vec<_> = [card::episode_number(&self.item), title]
             .into_iter()
@@ -1421,7 +1512,7 @@ impl Painted {
 mod tests {
     use super::{
         AGAIN, Arc, BOX, Cell, EMPTY, HALF_HOUR, HOUR, HashMap, Here, Instant, LAST, Layout, Listing, PART, Rows, STEP,
-        Show, comes_first, day_after, first_row, floor, next_day, older, trim, wanted,
+        Show, comes_first, day_after, first_row, floor, next_day, older, slots, trim, wanted,
     };
     use crate::Item;
     use serde_json::json;
@@ -1733,6 +1824,48 @@ mod tests {
         assert_eq!((rows.find(7), rows.find(3), rows.find(40)), (1, 1, 2));
         assert_eq!((rows.channel(2), rows.channel(3)), (Some(9), None));
         assert_eq!((Rows::All(3).find(9), Rows::All(0).find(9)), (2, 0));
+    }
+
+    #[test]
+    fn the_logos_of_the_rows_are_the_ones_of_their_channels() {
+        // With a kind of programs the rows are not at the places of the channels.
+        let rows = Rows::Some(vec![2, 7, 9, 40]);
+        assert_eq!((rows.channels(0..2), rows.channels(1..4)), (2..8, 7..41));
+        assert_eq!(rows.channels(2..9), 9..41);
+        assert_eq!(
+            (Rows::All(500).channels(40..60), Rows::All(50).channels(40..60)),
+            (40..60, 40..50)
+        );
+        assert_eq!(
+            (Rows::All(0).channels(0..0), Rows::Some(Vec::new()).channels(0..3)),
+            (0..0, 0..0)
+        );
+    }
+
+    #[test]
+    fn an_upright_row_builds_no_more_than_it_shows() {
+        let ids: Vec<_> = (0..72).map(|n| n.to_string()).collect();
+        let every_five = (0..).zip(&ids).map(|(n, id)| (id.as_str(), n * 5, n * 5 + 5));
+        let every_five: Vec<_> = every_five.collect();
+        let names = |programs: &[(&str, i64, i64)], is_short: bool| {
+            let listing = listing(programs);
+            let mut built = 0;
+            let first = listing.cell(0);
+            let cells = std::iter::successors(Some(first), |cell| (cell.end < PART).then(|| listing.cell(cell.end)));
+            let slots = slots(&listing, cells.inspect(|_| built += 1), is_short);
+            let names = slots
+                .iter()
+                .map(|slot| slot.show.as_ref().map(|show| show.item.id.clone()));
+            (names.collect::<Vec<_>>(), built)
+        };
+        let name = |name: &str| Some(name.to_owned());
+        assert_eq!(names(&every_five, true), (vec![name("0"), name("1")], 2));
+        assert_eq!(names(&every_five, false).1, 72);
+        // A gap is one box, and what comes after it is the next program.
+        let gap = [("a", 0, 30), ("b", 330, 345), ("c", 345, 360)];
+        assert_eq!(names(&gap, true).0, [name("a"), None, name("b")]);
+        assert_eq!(names(&gap[1..], true).0, [None, name("b")]);
+        assert_eq!(names(&gap, false).0, [name("a"), None, name("b"), name("c")]);
     }
 
     #[test]

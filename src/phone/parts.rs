@@ -132,6 +132,9 @@ impl Entry {
     }
 }
 
+/// The size of the words in a wide button, in dp.
+pub(super) const WORDS: f32 = 15.;
+
 /// How a button with words looks.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
@@ -284,7 +287,7 @@ impl Desktop {
             .items_center()
             .justify_center()
             .gap(side(10.))
-            .text_size(side(15.))
+            .text_size(side(WORDS))
             .line_height(side(20.))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()

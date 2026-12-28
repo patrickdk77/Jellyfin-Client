@@ -9,6 +9,39 @@ use super::{
 /// The line that opens the whole description of a program.
 pub(super) const ABOUT: &str = texts!("Description");
 
+/// What can be done with a program.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Order {
+    Record,
+    RecordSeries,
+    Cancel,
+}
+
+impl Order {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Record => t!("Record"),
+            Self::RecordSeries => t!("Record series"),
+            Self::Cancel => t!("Cancel recording"),
+        }
+    }
+}
+
+impl Show {
+    /// What a user who may record can do with it.
+    pub(crate) fn orders(&self, now: i64) -> Vec<Order> {
+        if self.end <= now {
+            return Vec::new();
+        }
+        if !self.timer.is_empty() {
+            return vec![Order::Cancel];
+        }
+        let can_plan = self.is_series && !self.is_planned;
+        let series = can_plan.then_some(Order::RecordSeries);
+        [Order::Record].into_iter().chain(series).collect()
+    }
+}
+
 /// The channel whose list is open, and its program. The page behind it can be another one by now.
 pub(crate) struct Chosen {
     channel: Item,
@@ -39,21 +72,37 @@ fn card(timer: Item) -> Item {
     card
 }
 
+/// What the server says about a planned recording, if there is something to say.
+pub(crate) fn state_of(timer: &Item) -> Option<String> {
+    match timer.status.as_deref() {
+        Some("InProgress") => Some(t!("Recording now").to_owned()),
+        None | Some("New" | "") => None,
+        status => status.map(language::server_word),
+    }
+}
+
 /// The line below the name of a planned recording.
 pub(super) fn note(timer: &Item) -> Option<String> {
     let time = |date: &Option<String>| Some(date.as_ref()?.parse::<jiff::Timestamp>().ok()?.as_second());
     let time = time(&timer.start_date).zip(time(&timer.end_date));
     let time = time.map(|(start, end)| when(start, end, now()));
-    let state = match timer.status.as_deref() {
-        Some("InProgress") => Some(t!("Recording now").to_owned()),
-        None | Some("New" | "") => None,
-        status => status.map(language::server_word),
-    };
-    let parts: Vec<_> = [state, time, timer.channel_name.clone()]
+    let parts: Vec<_> = [state_of(timer), time, timer.channel_name.clone()]
         .into_iter()
         .flatten()
         .collect();
     (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// The same time of day as `start` on the days that the guide has. The one of `start` is not among them if that is
+/// today, because "Now" goes there.
+pub(crate) fn days(start: i64, now: i64) -> Vec<i64> {
+    const DAYS: std::ops::RangeInclusive<i64> = -1..=14;
+    let present = now.div_euclid(1800) * 1800;
+    let is_today = on_day(start, 0, now) == Some(start);
+    let days = DAYS.filter(|n| *n != 0 || !is_today);
+    // Earlier today is over, and "3 hours earlier" goes there.
+    let day = |n| on_day(start, n, now).map(|day| if n == 0 { day.max(present) } else { day });
+    days.filter_map(day).collect()
 }
 
 impl Desktop {
@@ -68,19 +117,51 @@ impl Desktop {
 
     /// Asks before a planned recording is canceled.
     pub(super) fn tv_open_timer(&mut self, timer: &Item, cx: &mut Context<Self>) {
-        let Page::Timers(is_series) = self.page else { return };
-        let id = timer.raw["Id"].as_str().unwrap_or_default().to_owned();
-        if !id.is_empty() && self.policy.enable_live_tv_management && timer.status.as_deref() != Some("Cancelled") {
-            let about = [Some(timer.name.clone()), note(timer)].into_iter().flatten();
-            self.tv.guide.timer = Some((id, about.collect::<Vec<_>>().join("\n")));
-            self.tv_open_list(Kind::Ask(Question::Recording { is_series }), cx);
+        if let Page::Timers(is_series) = self.page {
+            self.tv_ask_to_cancel(timer, is_series, cx);
         }
+    }
+
+    pub(crate) fn tv_may_cancel(&self, timer: &Item) -> bool {
+        let has_id = timer.raw["Id"].as_str().is_some_and(|id| !id.is_empty());
+        has_id && self.policy.enable_live_tv_management && timer.status.as_deref() != Some("Cancelled")
+    }
+
+    pub(crate) fn tv_ask_to_cancel(&mut self, timer: &Item, is_series: bool, cx: &mut Context<Self>) {
+        if self.tv_may_cancel(timer) {
+            let id = timer.raw["Id"].as_str().unwrap_or_default().to_owned();
+            let about = [Some(timer.name.clone()), note(timer)].into_iter().flatten();
+            self.tv_ask_timer(id, about.collect::<Vec<_>>().join("\n"), is_series, cx);
+        }
+    }
+
+    /// Asks whether the recording with this id has to be canceled. `about` says which one it is.
+    fn tv_ask_timer(&mut self, id: String, about: String, is_series: bool, cx: &mut Context<Self>) {
+        let question = Question::Recording { is_series };
+        self.tv.guide.timer = Some((id, about));
+        if is_tv() {
+            self.tv_open_list(Kind::Ask(question), cx);
+        } else {
+            self.ask(question);
+            cx.notify();
+        }
+    }
+
+    /// What is said about the recording that the app asks about.
+    pub(crate) fn tv_timer_text(&self) -> String {
+        let timer = self.tv.guide.timer.as_ref();
+        timer.map(|(_, about)| about.clone()).unwrap_or_default()
     }
 
     /// Cancels the recording that the user was asked about. Somebody else can have done it meanwhile.
     pub(super) fn tv_cancel_timer(&mut self, is_series: bool, cx: &mut Context<Self>) {
         if let Some((id, _)) = self.tv.guide.timer.take() {
-            self.tv_order(cx, move |client| match client.cancel_recording(&id, is_series) {
+            let said = if is_series {
+                t!("The series is not recorded any more")
+            } else {
+                t!("The recording is canceled")
+            };
+            self.tv_order(cx, said, move |client| match client.cancel_recording(&id, is_series) {
                 Err(jfc_core::api::Error::NotFound) => Ok(()),
                 result => result,
             });
@@ -88,10 +169,12 @@ impl Desktop {
     }
 
     /// Sends an order about a recording, also while the page loads. Orders go one after the other, because the second
-    /// "Record series" has to see what the first one has done.
+    /// "Record series" has to see what the first one has done. A phone says that it is done, because the page can have
+    /// no mark for it.
     fn tv_order(
         &mut self,
         cx: &mut Context<Self>,
+        said: &'static str,
         run: impl FnOnce(Client) -> jfc_core::api::Result<()> + Send + 'static,
     ) {
         let Some(client) = self.client.clone() else { return };
@@ -108,8 +191,14 @@ impl Desktop {
                     return;
                 }
                 match result {
-                    Ok(()) if std::mem::discriminant(&app.page) == page => app.refresh(cx),
-                    Ok(()) => {}
+                    Ok(()) => {
+                        if std::mem::discriminant(&app.page) == page {
+                            app.refresh_behind(cx);
+                        }
+                        if app.is_on_phone() {
+                            app.tell(said);
+                        }
+                    }
                     Err(e) => app.notice = e.to_string(),
                 }
                 cx.notify();
@@ -117,16 +206,31 @@ impl Desktop {
         }));
     }
 
+    /// Records a program or its series.
+    fn tv_record(&mut self, id: String, is_series: bool, cx: &mut Context<Self>) {
+        let said = if is_series {
+            t!("The series will be recorded")
+        } else {
+            t!("Will be recorded")
+        };
+        self.tv_order(cx, said, move |client| client.record_program(&id, is_series));
+    }
+
+    /// Chooses what a list is about: a channel, or one of its programs.
+    pub(crate) fn tv_choose(&mut self, channel: Item, has_marks: bool, show: Option<Arc<Show>>) {
+        self.tv.guide.chosen = Some(Chosen {
+            channel,
+            has_marks,
+            show,
+        });
+    }
+
     /// The list for a channel, and for the selected program if the guide is open.
     pub(super) fn tv_open_channel(&mut self, channel: Item, cx: &mut Context<Self>) {
         let show = matches!(self.page, Page::Guide(_))
             .then(|| self.tv_guide_selected())
             .flatten();
-        self.tv.guide.chosen = Some(Chosen {
-            channel,
-            has_marks: true,
-            show,
-        });
+        self.tv_choose(channel, true, show);
         self.tv_open_list(Kind::Program, cx);
     }
 
@@ -135,22 +239,34 @@ impl Desktop {
         if item.kind == "TvChannel" {
             return self.tv_open_channel(item, cx);
         }
+        if self.tv_choose_found(item) {
+            self.tv_open_list(Kind::Program, cx);
+        }
+    }
+
+    /// Chooses a program that is not in the guide. Says whether it has its times.
+    pub(crate) fn tv_choose_found(&mut self, item: Item) -> bool {
         let channel = serde_json::json!({
-            "Id": item.channel_id, "Name": item.channel_name, "Type": "TvChannel", "MediaType": "Video",
+            "Id": item.channel_id.as_deref().unwrap_or_default(),
+            "Name": item.channel_name.as_deref().unwrap_or_default(),
+            "Type": "TvChannel",
+            "MediaType": "Video",
         });
         let (Ok(channel), Some(show)) = (serde_json::from_value(channel), Show::new(item)) else {
-            return;
+            return false;
         };
-        self.tv.guide.chosen = Some(Chosen {
-            channel,
-            has_marks: false,
-            show: Some(Arc::new(show)),
-        });
-        self.tv_open_list(Kind::Program, cx);
+        self.tv_choose(channel, false, Some(Arc::new(show)));
+        true
+    }
+
+    /// The channel that a list is about, and whether its marks are here.
+    pub(crate) fn tv_chosen_channel(&self) -> Option<(&Item, bool)> {
+        let chosen = self.tv.guide.chosen.as_ref()?;
+        Some((&chosen.channel, chosen.has_marks))
     }
 
     /// The program whose list is open, as the server has sent it last. What the guide knows is older on another page.
-    fn tv_chosen_show(&self) -> Option<Arc<Show>> {
+    pub(crate) fn tv_chosen_show(&self) -> Option<Arc<Show>> {
         let chosen = self.tv.guide.chosen.as_ref()?;
         let show = chosen.show.as_ref()?;
         let is_guide = matches!(self.page, Page::Guide(_));
@@ -169,7 +285,8 @@ impl Desktop {
         name.unwrap_or_default()
     }
 
-    pub(super) fn tv_program_text(&self) -> String {
+    /// Where and when the program is on, and whether it will be recorded.
+    pub(crate) fn tv_program_facts(&self) -> String {
         let (Some(chosen), Some(show)) = (&self.tv.guide.chosen, self.tv_chosen_show()) else {
             return String::new();
         };
@@ -179,8 +296,14 @@ impl Desktop {
         let facts = [Some(chosen.channel.name.clone()), Some(time), state]
             .into_iter()
             .flatten();
-        let facts = facts.collect::<Vec<_>>().join(", ");
-        let plot = plot(&show.item);
+        facts.collect::<Vec<_>>().join(", ")
+    }
+
+    pub(super) fn tv_program_text(&self) -> String {
+        let Some(show) = self.tv_chosen_show() else {
+            return String::new();
+        };
+        let (facts, plot) = (self.tv_program_facts(), plot(&show.item));
         if plot.is_empty() {
             facts
         } else {
@@ -189,10 +312,29 @@ impl Desktop {
     }
 
     /// The whole description of the program whose list is open.
-    pub(super) fn tv_program_about(&self) -> String {
+    pub(crate) fn tv_program_about(&self) -> String {
         let show = self.tv_chosen_show();
         let text = show.and_then(|show| show.item.overview.clone());
         browse::overview_text(text.unwrap_or_default())
+    }
+
+    /// What the user can do with the program whose list is open.
+    pub(crate) fn tv_program_orders(&self) -> Vec<Order> {
+        let show = self.tv_chosen_show().filter(|_| self.policy.enable_live_tv_management);
+        show.map(|show| show.orders(now())).unwrap_or_default()
+    }
+
+    pub(crate) fn tv_run_order(&mut self, order: Order, cx: &mut Context<Self>) {
+        let Some((show, (channel, _))) = self.tv_chosen_show().zip(self.tv_chosen_channel()) else {
+            return;
+        };
+        if order == Order::Cancel {
+            let time = when(show.start, show.end, now());
+            let about = format!("{}\n{time}, {}", show.item.name, channel.name);
+            self.tv_ask_timer(show.timer.clone(), about, false, cx);
+        } else {
+            self.tv_record(show.item.id.clone(), order == Order::RecordSeries, cx);
+        }
     }
 
     /// What the desktop offers for a program and its channel.
@@ -210,41 +352,18 @@ impl Desktop {
                 app.tv_watch(watch.clone(), window, cx);
             })
         };
-        let recording = show
-            .as_ref()
-            .filter(|show| self.policy.enable_live_tv_management && show.end > now);
-        let mut lines = Vec::new();
-        if let Some(show) = recording {
-            if show.timer.is_empty() {
-                let names = [(t!("Record"), false), (t!("Record series"), true)];
-                let can_plan = show.is_series && !show.is_planned;
-                let names = names.into_iter().filter(|(_, is_series)| !is_series || can_plan);
-                lines.extend(names.map(|(name, is_series)| {
-                    let id = show.item.id.clone();
-                    Line {
-                        icon: Some(IconName::CircleDot),
-                        ..Line::new(name, move |app, _, cx| {
-                            let id = id.clone();
-                            app.tv.list = None;
-                            app.tv_order(cx, move |client| client.record_program(&id, is_series));
-                        })
-                    }
-                }));
+        let orders = self.tv_program_orders().into_iter().map(|order| Line {
+            icon: Some(if order == Order::Cancel {
+                IconName::Close
             } else {
-                let time = when(show.start, show.end, now);
-                let (id, text) = (
-                    show.timer.clone(),
-                    format!("{}\n{time}, {}", show.item.name, channel.name),
-                );
-                lines.push(Line {
-                    icon: Some(IconName::Close),
-                    ..Line::new(t!("Cancel recording"), move |app, _, cx| {
-                        app.tv.guide.timer = Some((id.clone(), text.clone()));
-                        app.tv_open_list(Kind::Ask(Question::Recording { is_series: false }), cx);
-                    })
-                });
-            }
-        }
+                IconName::CircleDot
+            }),
+            ..Line::new(order.name(), move |app, _, cx| {
+                app.tv.list = None;
+                app.tv_run_order(order, cx);
+            })
+        });
+        let mut lines: Vec<_> = orders.collect();
         let is_on = show.as_ref().is_none_or(|show| (show.start..show.end).contains(&now));
         let at = if is_on { 0 } else { lines.len() };
         lines.insert(at, watch);
@@ -269,7 +388,7 @@ impl Desktop {
     }
 
     /// The channel can have got the mark while its list is open.
-    fn tv_is_favorite(&self, channel: &Item) -> bool {
+    pub(crate) fn tv_is_favorite(&self, channel: &Item) -> bool {
         let mut channels = self.content.rows.iter().flat_map(|(_, items)| items);
         let known = channels.find(|item| item.id == channel.id);
         known.unwrap_or(channel).user_data.is_favorite
@@ -310,7 +429,6 @@ impl Desktop {
 
     /// The times that the guide can go to.
     pub(super) fn tv_day_lines(&self) -> Vec<Line> {
-        const DAYS: std::ops::RangeInclusive<i64> = -1..=14;
         const HOURS: i64 = 3 * 3600;
         let (now, start) = (now(), self.tv_guide_start());
         let present = now.div_euclid(1800) * 1800;
@@ -324,14 +442,9 @@ impl Desktop {
             go(t!("3 hours earlier"), start - HOURS),
             go(t!("3 hours later"), start + HOURS),
         ];
-        let is_today = on_day(start, 0, now) == Some(start);
-        let days = DAYS.filter(|n| *n != 0 || !is_today).filter_map(|n| {
-            // Earlier today is over, and "3 hours earlier" goes there.
-            let day = on_day(start, n, now).map(|day| if n == 0 { day.max(present) } else { day })?;
-            Some(Line {
-                is_checked: day == start,
-                ..go(&day_name(day, now), day)
-            })
+        let days = days(start, now).into_iter().map(|day| Line {
+            is_checked: day == start,
+            ..go(&day_name(day, now), day)
         });
         let first = Line {
             is_checked: start == present,

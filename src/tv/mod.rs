@@ -37,6 +37,7 @@ pub(crate) use card::{
 };
 pub(super) use card::{episode_number, length, time_left};
 pub(super) use entry::CUSTOM;
+pub(crate) use guide::{Rows, Show, Slot, day_name, now, when};
 use home::find;
 pub(super) use home::is_4k;
 pub(crate) use library::{LETTERS, clear_filters, is_filtered};
@@ -50,6 +51,7 @@ pub(super) use reader::{Reading, with_names};
 pub(super) use search::WIDE;
 pub(crate) use settings::{COLORS, color_name};
 pub(crate) use songs::{are_songs, place_in_book};
+pub(crate) use timers::{Order, days, state_of};
 pub(super) use title::{has_mark, next_episode, play_label, unwatched};
 
 /// Where the usual form of a page starts, in rem. It keeps `TV_SIDE` to the edges itself.

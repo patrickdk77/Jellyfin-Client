@@ -724,10 +724,7 @@ impl Desktop {
             Some(Kind::Dialog) => self.plugins.dialog_parts().map(|parts| parts.text).unwrap_or_default(),
             Some(Kind::Message) => self.tv.message.clone(),
             Some(Kind::Program) => self.tv_program_text(),
-            Some(Kind::Ask(Question::Recording { .. })) => {
-                let timer = self.tv.guide.timer.as_ref();
-                timer.map(|(_, about)| about.clone()).unwrap_or_default()
-            }
+            Some(Kind::Ask(Question::Recording { .. })) => self.tv_timer_text(),
             Some(Kind::Ask(Question::SignOutWith)) => self.sign_out_words().join("\n\n"),
             Some(Kind::Mark) => self.tv_mark_text(),
             Some(Kind::Server) => self.tv_server_words()[1].clone(),

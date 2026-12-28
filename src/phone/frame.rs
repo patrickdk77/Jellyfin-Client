@@ -162,6 +162,19 @@ pub(super) enum Sheet {
     List(Rc<Choices>),
     Text(Rc<Ask>),
     Color(Rc<Color>),
+    /// What can be done with the open page of Live TV.
+    Live,
+    /// The days of the guide, and the kinds of programs that it shows.
+    Days,
+    Kinds,
+    /// What can be done with a channel.
+    Channel,
+    /// The programs of a channel from the time of the guide on.
+    Day,
+    /// A program, which can come from the list of its channel.
+    Program {
+        is_of_day: bool,
+    },
 }
 
 impl Sheet {
@@ -170,6 +183,7 @@ impl Sheet {
         match self {
             Self::Edit(subject) => Some(Self::Menu(subject)),
             Self::Facet(_) => Some(Self::Filter),
+            Self::Program { is_of_day: true } => Some(Self::Day),
             _ => None,
         }
     }
@@ -337,6 +351,7 @@ pub(crate) struct Frame {
     pub(super) is_away: bool,
     /// How far the dialog that asks what to take along was scrolled when one of its lists opened.
     pub(super) asked_at: Pixels,
+    pub(super) live: super::live::Kept,
     /// A picture is behind the status bar.
     pub(super) is_over_picture: bool,
     /// The season of a show that the user has opened.
@@ -389,6 +404,8 @@ impl Frame {
             left.page = left.history.swap_remove(0);
             left.history.clear();
         }
+        // The other tabs of Live TV take the place of its first page.
+        self.left[place as usize].take_if(|left| Place::of(&left.page.page) != Some(place));
     }
 
     /// Whether the user changes the page, so that no other answer can take its place.
@@ -809,6 +826,10 @@ impl Desktop {
             Page::Settings => Some(self.phone_settings(screen, window, cx)),
             Page::Themes => Some(self.phone_themes(screen, window, cx)),
             Page::Plugins => Some(self.phone_plugins(screen, window, cx)),
+            Page::LiveTv => Some(self.phone_channels(screen, window, cx)),
+            Page::Guide(_) => Some(self.phone_guide(screen, window, cx)),
+            Page::Recordings => Some(self.phone_recordings(screen, window, cx)),
+            Page::Timers(_) => Some(self.phone_schedule(screen, cx)),
             _ => None,
         };
         self.phone_drop_far(cx);
@@ -822,10 +843,6 @@ impl Desktop {
             Page::Favorites => t!("Favorites").into(),
             Page::Playlists => t!("Playlists").into(),
             Page::Search(_) => t!("Search").into(),
-            Page::LiveTv => t!("Live TV").into(),
-            Page::Guide(_) => t!("Guide").into(),
-            Page::Recordings => t!("Recordings").into(),
-            Page::Timers(_) => t!("Schedule").into(),
             Page::Settings => t!("Settings").into(),
             Page::Downloads(_) => t!("Downloads").into(),
             Page::Themes => t!("Themes").into(),
@@ -843,6 +860,7 @@ impl Desktop {
             }
             // It has its name below.
             Page::Details(_) | Page::Home | Page::Libraries | Page::Account => SharedString::default(),
+            Page::LiveTv | Page::Guide(_) | Page::Recordings | Page::Timers(_) => SharedString::default(),
         }
     }
 
@@ -856,9 +874,16 @@ impl Desktop {
                 | Page::Details(_)
                 | Page::Extras(..)
                 | Page::Search(_)
-                | Page::LiveTv
-                | Page::Recordings
         )
+    }
+
+    /// How far the line at the top is moved away, for a page where something stays below it.
+    pub(super) fn phone_line_settled(&mut self, screen: &Screen) -> Pixels {
+        let height = screen.line_height();
+        let hidden = &mut self.phone.hidden;
+        hidden.follow(&self.page, -self.scroll.offset().y, height);
+        hidden.settle(Instant::now(), height);
+        hidden.way
     }
 
     /// Puts the page into the frame. `line` is `None` for a page without a form for a phone.
@@ -1286,6 +1311,16 @@ mod tests {
             assert_eq!(first, (place != Place::Search).then_some(&place.page()));
         }
         assert_eq!(frame.visited().count(), 2);
+        // The guide is a tab next to the first page, so the place starts again.
+        for (page, is_kept) in [
+            (Page::LiveTv, true),
+            (Page::Guide(0), false),
+            (Page::Timers(false), false),
+        ] {
+            frame.left[Place::Live as usize] = Some(left(&page, &[]));
+            frame.rewind(Place::Live);
+            assert_eq!(frame.left[Place::Live as usize].is_some(), is_kept, "{page:?}");
+        }
     }
 
     #[test]
