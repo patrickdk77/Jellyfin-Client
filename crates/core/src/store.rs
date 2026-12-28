@@ -996,14 +996,19 @@ mod tests {
     fn changes_are_saved_after_a_pause() {
         let dir = tempfile::tempdir().unwrap();
         let store = open(dir.path());
+        let start = Instant::now();
         store.update(|s| s.ui.theme_songs = true);
         let saved = || {
             fs::read_to_string(dir.path().join("settings.json"))
                 .unwrap()
                 .contains("\"theme_songs\": true")
         };
-        assert!(!saved());
-        thread::sleep(SAVE_DELAY * 3);
-        assert!(saved() && store.save_error().is_none());
+        // A computer with other work to do can take longer than the pause to get here.
+        assert!(!saved() || start.elapsed() >= SAVE_DELAY);
+        while !saved() {
+            assert!(start.elapsed() < Duration::from_secs(20), "nothing is saved");
+            thread::sleep(SAVE_DELAY / 4);
+        }
+        assert!(store.save_error().is_none());
     }
 }
