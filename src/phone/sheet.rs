@@ -138,7 +138,9 @@ impl Desktop {
             let value = div()
                 .flex_none()
                 .max_w(relative(0.5))
-                .truncate()
+                .line_clamp(2)
+                .text_ellipsis()
+                .text_right()
                 .text_size(side(14.))
                 .child(value);
             value.when(!is_on, |d| d.opacity(0.62))

@@ -2944,6 +2944,7 @@ pub(super) fn chosen_track(streams: &[MediaStream], kind: &str, index: Option<i3
 #[derive(Clone)]
 pub(super) enum Choice {
     Version(String),
+    AutomaticQuality,
     Quality(Option<Quality>),
     Audio(i32),
     Subtitle(i32),
@@ -3183,12 +3184,23 @@ impl Video {
                 labels.map(version).collect()
             }
             "Quality" if self.sync.is_none() => {
-                let first = entry(Choice::Quality(None), self.original_label(now), now.quality.is_none());
                 let limit = self.store.get().playback.max_bitrate;
-                let steps = self.session.as_ref().unwrap().qualities(limit).into_iter();
-                let steps =
-                    steps.map(|step| entry(Choice::Quality(Some(step)), step.label(), now.quality == Some(step)));
-                std::iter::once(first).chain(steps).collect()
+                let steps = self.session.as_ref().unwrap().qualities(limit);
+                // Without a lower speed there is only the original.
+                let is_automatic = now.is_automatic && !steps.is_empty();
+                let is_on = |step| !is_automatic && now.quality == step;
+                let automatic = (!steps.is_empty()).then(|| {
+                    let name = if is_automatic {
+                        quality::automatic_label(&now.source, self.shown_limit(), now.quality)
+                    } else {
+                        t!("Automatic").to_owned()
+                    };
+                    entry(Choice::AutomaticQuality, name, is_automatic)
+                });
+                let original = entry(Choice::Quality(None), self.original_label(now), is_on(None));
+                let steps = steps.into_iter();
+                let steps = steps.map(|step| entry(Choice::Quality(Some(step)), step.label(), is_on(Some(step))));
+                automatic.into_iter().chain([original]).chain(steps).collect()
             }
             "Speed" => {
                 let speed = |rate: f64| {
@@ -3308,6 +3320,7 @@ impl Video {
         let Some(session) = &self.session else { return };
         match choice {
             Choice::Version(id) => session.select_version(id.clone()),
+            Choice::AutomaticQuality => session.select_automatic_quality(),
             Choice::Quality(quality) => session.select_quality(*quality),
             Choice::Audio(index) => session.select_audio(*index),
             Choice::Subtitle(index) => session.select_subtitle(*index),
@@ -3541,7 +3554,7 @@ impl Video {
                 (icon, version.unwrap_or_else(|| name.into()))
             }
             "Quality" => {
-                let quality = now.map(|now| format!("{name}: {}", self.quality_label(now)));
+                let quality = now.map(|now| format!("{name}: {}", self.menu_value(key, now, state)));
                 (icon, quality.unwrap_or_else(|| name.into()))
             }
             "Audio" | "Subtitle" => {
@@ -3907,15 +3920,14 @@ impl Video {
         canvas(measure, |_, _, _, _| ()).absolute().inset_0()
     }
 
-    pub(super) fn quality_label(&self, now: &NowPlaying) -> String {
-        now.quality
-            .map_or_else(|| self.original_label(now), |quality| quality.label())
+    /// The limit in the settings, unless the account cannot have less than the original.
+    fn shown_limit(&self) -> Option<u64> {
+        let converts = self.session.as_ref().is_some_and(PlaybackSession::may_convert);
+        self.store.get().playback.max_bitrate.filter(|_| converts)
     }
 
     fn original_label(&self, now: &NowPlaying) -> String {
-        let converts = self.session.as_ref().is_some_and(PlaybackSession::may_convert);
-        let limit = self.store.get().playback.max_bitrate.filter(|_| converts);
-        quality::original_label(&now.source, limit)
+        quality::original_label(&now.source, self.shown_limit())
     }
 
     /// The subtitles that the app draws. They keep away from the controls.
@@ -4479,6 +4491,7 @@ mod tests {
                 entry_id: 1,
                 sync_entry: None,
                 quality: None,
+                is_automatic: false,
                 item: Default::default(),
                 source: serde_json::from_value(json!({"MediaStreams": [
                     video,
@@ -4517,6 +4530,7 @@ mod tests {
                 entry_id: 1,
                 sync_entry: None,
                 quality: None,
+                is_automatic: false,
                 item: Default::default(),
                 source: serde_json::from_value(json!({"MediaStreams": [video]})).unwrap(),
                 method: jfc_core::api::PlayMethod::DirectPlay,
@@ -4577,6 +4591,7 @@ mod tests {
                 entry_id: 1,
                 sync_entry: None,
                 quality: None,
+                is_automatic: false,
                 item: Default::default(),
                 source: serde_json::from_value(json!({
                     "MediaStreams": [{"Type": "Video", "Width": 1440, "Height": 1080}, subtitle],
@@ -4656,6 +4671,7 @@ mod tests {
             entry_id: 1,
             sync_entry: None,
             quality: None,
+            is_automatic: false,
             item: Default::default(),
             source: serde_json::from_value(json!({
                 "Container":"mkv",
@@ -4713,6 +4729,7 @@ mod tests {
             entry_id: 1,
             sync_entry: None,
             quality: None,
+            is_automatic: false,
             item: Default::default(),
             source: serde_json::from_value(json!({
                 "Id": "s",

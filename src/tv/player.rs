@@ -759,6 +759,7 @@ impl Video {
                 &now.source.id,
                 tracks,
                 now.quality.map(jfc_core::quality::Quality::label),
+                now.is_automatic,
             )
         });
         let clock = jiff::Timestamp::now().as_second();

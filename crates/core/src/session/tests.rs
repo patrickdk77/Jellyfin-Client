@@ -1,9 +1,10 @@
 use std::cell::Cell;
+use std::sync::atomic::AtomicUsize;
 
 use serde_json::json;
 
 use super::*;
-use crate::api::tests::{TOKEN, fake_server, reply, signed_in};
+use crate::api::tests::{TOKEN, fake_server, reply, signed_in, test_data};
 use crate::api::{ItemsQuery, MediaStream, SocketEvent};
 use crate::mpv::PlayerOptions;
 use crate::mpv::Track;
@@ -17,6 +18,8 @@ struct FakePlayer {
     subtitles: Mutex<Vec<TrackChoice>>,
     second_subtitles: Mutex<Vec<TrackChoice>>,
     next: Mutex<Vec<Option<Load>>>,
+    /// How often the session has asked for the state.
+    looks: AtomicUsize,
 }
 
 impl FakePlayer {
@@ -54,6 +57,7 @@ impl Backend for FakePlayer {
     }
 
     fn state(&self) -> Arc<State> {
+        self.looks.fetch_add(1, Ordering::Relaxed);
         Arc::new(self.state.lock().unwrap().clone())
     }
 
@@ -107,6 +111,7 @@ fn answer(line: &str, text: &str) -> String {
 
 struct Setup {
     session: PlaybackSession,
+    client: Client,
     player: Arc<FakePlayer>,
     log: Arc<Mutex<Vec<String>>>,
     events: Receiver<SessionEvent>,
@@ -128,7 +133,7 @@ fn setup_after(last: Arc<LastPlayed>, answer: impl Fn(&str, &str) -> String + Se
     setup_here(last, &[], answer).0
 }
 
-/// The last ones of the show are on the disk.
+/// The last ones of the show are on the disk. The server has made "e8" smaller for that.
 fn setup_here(
     last: Arc<LastPlayed>,
     here: &[&str],
@@ -148,7 +153,8 @@ fn setup_here(
             { "Type": "Subtitle", "Index": 3, "Codec": "subrip", "IsExternal": true }
         ]);
         let notes = json!({
-            "item": item, "source": { "Id": "s", "MediaStreams": streams }, "state": "Done", "file": "file.mkv", "length": 5,
+            "item": item, "source": { "Id": "s", "Bitrate": 25_000_000, "MediaStreams": streams }, "state": "Done",
+            "file": "file.mkv", "length": 5, "quality": (*id == "e8").then_some(8),
             "subtitles": [{ "index": 3, "file": "subtitles-0.srt" }],
             "segments": [{ "Type": "Intro", "StartTicks": 0, "EndTicks": 200_000_000 }]
         });
@@ -163,6 +169,7 @@ fn setup_here(
     let (events, changes) = (session.events(), session.events());
     let setup = Setup {
         session,
+        client: client.clone(),
         player,
         log,
         events,
@@ -894,6 +901,425 @@ fn each_quality_sends_its_bitrate() {
     assert_eq!(s.now().method, PlayMethod::DirectPlay);
 }
 
+const MBPS: u64 = 1_000_000;
+
+impl Setup {
+    /// The speed that is on, with a star if the app has chosen it.
+    fn speed(&self) -> String {
+        let now = self.now();
+        let name = now.quality.map_or("original".into(), Quality::label);
+        if now.is_automatic { name + " *" } else { name }
+    }
+
+    /// Lets the video run out of data until `check` is true.
+    fn starve(&self, speed: u64, what: &str, check: impl Fn() -> bool) {
+        {
+            let mut state = self.player.state.lock().unwrap();
+            (state.loaded, state.rate, state.cached_until) = (true, 1., Some(state.position));
+            state.buffering = true;
+        }
+        let last = Cell::new(Instant::now());
+        until(what, || {
+            let waited = last.replace(Instant::now()).elapsed();
+            let bytes = speed as f64 / 8. * waited.as_secs_f64();
+            self.client.line().receive(bytes as u64, waited);
+            check()
+        });
+    }
+
+    /// Lets the video run out of data for a while.
+    fn starve_long(&self, speed: u64) {
+        let end = Instant::now() + automatic::Watch::INTERVAL * 40;
+        self.starve(speed, "nothing", || Instant::now() > end);
+    }
+
+    fn fail(&self, id: u64) {
+        let message = "broken".into();
+        self.player.emit(Event::Failed { id, message });
+    }
+}
+
+/// A server with test data that comes in this way.
+fn with_test(data: &'static str) -> impl Fn(&str, &str) -> String + Send + 'static {
+    move |line, text| match line.contains("/BitrateTest") {
+        true => test_data(data),
+        false => two_versions(line, text),
+    }
+}
+
+const FAST: &str = "X: y";
+/// The video that comes at the same time makes the difference to `starve`.
+const SLOW: &str = "Rate: 1000000";
+
+#[test]
+fn a_fast_connection_gets_the_original_without_another_request() {
+    let s = setup_with(two_versions);
+    s.client.line().note(Speed::AtLeast(200 * MBPS));
+    play_first(&s, vec![episode("e1")]);
+    assert_eq!(s.speed(), "original *");
+    assert_eq!(s.asked().len(), 1);
+    assert!(s.sent("BitrateTest").is_empty());
+}
+
+#[test]
+fn an_unknown_connection_is_tested_once_and_gets_the_original() {
+    let s = setup_with(two_versions);
+    play_first(&s, vec![episode("e1")]);
+    assert_eq!((s.speed().as_str(), s.sent("BitrateTest").len()), ("original *", 1));
+    until("next episode", || s.session.up_next().is_some());
+    s.session.next();
+    until("next", || s.loads() == 2);
+    assert_eq!((s.speed().as_str(), s.sent("BitrateTest").len()), ("original *", 1));
+}
+
+#[test]
+fn each_title_starts_with_what_the_connection_carries_then() {
+    let s = setup_with(two_versions);
+    s.client.line().note(Speed::About(9 * MBPS));
+    play_first(&s, vec![episode("e1")]);
+    assert_eq!(s.speed(), "8 Mbps *");
+    let asked = s.asked();
+    let limits: Vec<_> = asked.iter().map(|asked| &asked["MaxStreamingBitrate"]).collect();
+    assert_eq!(limits, [&json!(1_000_000_000), &json!(8_000_000)]);
+    assert_eq!(asked[1]["MediaSourceId"], "e1-4k");
+    // Another track or version does not change what the app has chosen, as long as it needs that much.
+    s.session.select_audio(1);
+    until("audio", || s.loads() == 2);
+    assert_eq!(s.speed(), "8 Mbps *");
+    s.session.select_version("e1-hd".into());
+    until("version", || s.loads() == 3);
+    assert_eq!(s.speed(), "original *");
+    let is_notice = |event| matches!(event, SessionEvent::Notice(_));
+    assert!(!s.events.try_iter().any(is_notice));
+
+    s.client.line().note(Speed::AtLeast(100 * MBPS));
+    until("next episode", || s.session.up_next().is_some());
+    s.session.next();
+    until("next", || s.loads() == 4);
+    assert_eq!(s.speed(), "original *");
+    assert!(s.sent("BitrateTest").is_empty());
+}
+
+#[test]
+fn what_the_user_chooses_stays() {
+    let s = setup_with(two_versions);
+    s.client.line().note(Speed::About(9 * MBPS));
+    play_first(&s, vec![episode("e1")]);
+    s.session.select_quality(None);
+    until("original", || s.loads() == 2);
+    assert_eq!(s.speed(), "original");
+    until("next episode", || s.session.up_next().is_some());
+    s.session.next();
+    until("next", || s.loads() == 3);
+    assert_eq!(s.speed(), "original");
+    s.player.emit(Event::Started { id: 3 });
+    s.starve_long(MBPS);
+    assert_eq!((s.loads(), s.speed().as_str()), (3, "original"));
+
+    s.session.select_automatic_quality();
+    until("automatic", || s.loads() == 4);
+    assert_eq!(s.speed(), "8 Mbps *");
+    // It is on already, so nothing loads again.
+    s.session.select_quality(s.step("8 Mbps"));
+    until("8 Mbps", || s.speed() == "8 Mbps");
+    s.session.select_automatic_quality();
+    until("automatic again", || s.speed() == "8 Mbps *");
+    assert_eq!(s.loads(), 4);
+}
+
+#[test]
+fn the_limit_in_the_settings_is_a_choice_and_the_upper_end() {
+    let s = setup_with(two_versions);
+    s.store
+        .update(|settings| settings.playback.max_bitrate = Some(6 * MBPS));
+    s.client.line().note(Speed::About(4 * MBPS));
+    play_first(&s, vec![episode("e1")]);
+    assert_eq!(s.speed(), "original");
+    s.session.select_automatic_quality();
+    until("automatic", || s.loads() == 2);
+    assert_eq!(s.speed(), "3 Mbps *");
+    s.client.line().note(Speed::AtLeast(100 * MBPS));
+    until("next episode", || s.session.up_next().is_some());
+    s.session.next();
+    until("next", || s.loads() == 3);
+    assert_eq!(s.speed(), "original *");
+    assert_eq!(s.asked().last().unwrap()["MaxStreamingBitrate"], 6_000_000);
+}
+
+#[test]
+fn a_video_that_runs_out_of_data_gets_a_lower_speed() {
+    let s = setup_with(with_test(SLOW));
+    s.client.line().note(Speed::AtLeast(100 * MBPS));
+    play_first(&s, vec![episode("e1")]);
+    s.player.state.lock().unwrap().position = 32.;
+    s.starve(9 * MBPS, "lower speed", || s.loads() == 2);
+    assert_eq!(s.notice(), "The connection is slow, now 8 Mbps.");
+    assert_eq!(s.speed(), "8 Mbps *");
+    assert_eq!(s.player.loads.lock().unwrap()[1].start, 32.);
+    // Nothing more until the new one plays, and then again only if it does not hold.
+    s.player.emit(Event::Started { id: 2 });
+    s.starve(9 * MBPS, "again", || s.loads() == 3);
+    assert_eq!(s.notice(), "The connection is slow, now 3 Mbps.");
+    assert_eq!(s.reported(), ["start"]);
+    // The server begins each piece of a conversion anew, so that shows itself what is slow.
+    assert_eq!(s.sent("BitrateTest").len(), 1);
+}
+
+#[test]
+fn a_video_that_jumps_keeps_its_speed() {
+    let s = setup_with(with_test(SLOW));
+    s.client.line().note(Speed::AtLeast(100 * MBPS));
+    play_first(&s, vec![episode("e1")]);
+    let end = Instant::now() + automatic::Watch::INTERVAL * 40;
+    s.starve(9 * MBPS, "nothing", || {
+        s.player.emit(Event::Seeked { id: 1 });
+        Instant::now() > end
+    });
+    assert_eq!(s.loads(), 1);
+    s.starve(9 * MBPS, "lower speed", || s.loads() == 2);
+}
+
+#[test]
+fn a_lower_speed_that_does_not_start_is_not_tried_again() {
+    let s = setup_with(with_test(SLOW));
+    s.client.line().note(Speed::AtLeast(100 * MBPS));
+    play_first(&s, vec![episode("e1")]);
+    // The user has picked this one, so it says nothing about "Automatic".
+    s.session.select_quality(s.step("3 Mbps"));
+    until("3 Mbps", || s.loads() == 2);
+    s.fail(2);
+    until("old playback", || s.loads() == 3);
+    assert_eq!(s.speed(), "original *");
+    s.player.emit(Event::Started { id: 3 });
+    s.starve(9 * MBPS, "lower speed", || s.loads() == 4);
+    assert_eq!(s.speed(), "8 Mbps *");
+    s.fail(4);
+    until("old playback", || s.loads() == 5);
+    assert_eq!(s.speed(), "original *");
+    s.player.emit(Event::Started { id: 5 });
+    s.starve_long(9 * MBPS);
+    assert_eq!(s.loads(), 5);
+}
+
+#[test]
+fn a_slow_server_is_no_reason_for_a_lower_speed() {
+    for (data, known) in [(FAST, true), ("Rate: 1", false)] {
+        let s = setup_with(with_test(data));
+        s.client.line().note(Speed::AtLeast(100 * MBPS));
+        play_first(&s, vec![episode("e1")]);
+        // Its disk gives 1 Mbps, or the server does not answer.
+        s.starve(MBPS / 100, "the question", || !s.sent("BitrateTest").is_empty());
+        s.starve_long(MBPS / 100);
+        assert_eq!((s.loads(), s.speed().as_str()), (1, "original *"));
+        let asked = s.sent("BitrateTest").len();
+        s.starve_long(MBPS / 100);
+        assert_eq!(s.sent("BitrateTest").len(), asked, "once is enough");
+        let speed = s.client.line().speed();
+        assert_eq!(
+            matches!(speed, Speed::AtLeast(speed) if speed > 28 * MBPS),
+            known,
+            "{speed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_test_that_shows_too_little_is_repeated_while_the_video_stands_still() {
+    let asked = AtomicUsize::new(0);
+    let s = setup_with(move |line, text| {
+        if line.contains("/BitrateTest") && asked.fetch_add(1, Ordering::Relaxed) == 0 {
+            // It gets faster until the end.
+            return reply("200 OK", &"x".repeat(200_000)).replacen("\r\n", "\r\nGap: 300\r\nAt: 10\r\n", 1);
+        }
+        with_test(SLOW)(line, text)
+    });
+    s.client.line().note(Speed::AtLeast(100 * MBPS));
+    play_first(&s, vec![episode("e1")]);
+    s.starve(9 * MBPS, "lower speed", || s.loads() == 2);
+    assert_eq!(s.sent("BitrateTest").len(), 2);
+}
+
+#[test]
+fn a_server_that_cannot_convert_gives_the_original() {
+    // It says so at once.
+    let s = setup_with(|line, text| match body_limit(line, text) {
+        Some(limit) if limit < 1_000_000_000 => reply("500 Broken", ""),
+        _ => with_test(SLOW)(line, text),
+    });
+    s.client.line().note(Speed::About(9 * MBPS));
+    play_first(&s, vec![episode("e1")]);
+    assert_eq!((s.speed().as_str(), s.now().fell_back), ("original *", false));
+    let asked = s.asked().len();
+    s.starve(9 * MBPS, "another try", || s.asked().len() > asked);
+    s.starve_long(9 * MBPS);
+    let now = (s.asked().len(), s.loads(), s.sent("BitrateTest").len());
+    assert_eq!(now, (asked + 1, 1, 1));
+
+    // Or its conversion does not play.
+    let s = setup_with(with_test(SLOW));
+    s.client.line().note(Speed::About(4 * MBPS));
+    s.session.play(vec![episode("e1")], 0, PlayOptions::default());
+    until("first load", || s.loads() == 1);
+    assert_eq!(s.speed(), "3 Mbps *");
+    s.fail(1);
+    until("the original", || s.loads() == 2);
+    assert_eq!((s.speed().as_str(), s.now().fell_back), ("original *", false));
+    s.player.emit(Event::Started { id: 2 });
+    s.starve_long(4 * MBPS);
+    assert_eq!(s.loads(), 2);
+    // Another version is another question.
+    s.session.select_version("e1-hd".into());
+    until("version", || s.loads() == 3);
+    assert_eq!(s.speed(), "3 Mbps *");
+    // It has worked, so this can be the connection.
+    s.player.emit(Event::Started { id: 3 });
+    s.fail(3);
+    until("the original again", || s.loads() == 4);
+    assert_eq!(s.speed(), "original *");
+    s.player.emit(Event::Started { id: 4 });
+    s.starve(4 * MBPS, "lower speed", || s.loads() == 5);
+}
+
+fn body_limit(line: &str, text: &str) -> Option<i64> {
+    let is_asked = line.contains("/PlaybackInfo");
+    is_asked.then(|| body(text)["MaxStreamingBitrate"].as_i64())?
+}
+
+#[test]
+fn a_start_waits_a_second_at_most() {
+    let asked = Arc::new(Mutex::new(None));
+    let start = asked.clone();
+    let s = setup_with(move |line, text| {
+        if line.contains("/Users/Me") {
+            return reply("200 OK", &"x".repeat(9000)).replacen("\r\n", "\r\nRate: 9000\r\n", 1);
+        }
+        if line.contains("/BitrateTest") {
+            start.lock().unwrap().get_or_insert_with(Instant::now);
+            return test_data("Rate: 9000000");
+        }
+        two_versions(line, text)
+    });
+    s.session.play(vec![episode("e1")], 0, PlayOptions::default());
+    until("first load", || s.loads() == 1);
+    let waited = asked.lock().unwrap().unwrap().elapsed();
+    assert!(waited < Duration::from_millis(1700), "{waited:?}");
+    assert_eq!(s.speed(), "8 Mbps *");
+}
+
+#[test]
+fn nobody_looks_at_a_video_that_is_paused() {
+    let s = setup_with(two_versions);
+    s.client.line().note(Speed::AtLeast(100 * MBPS));
+    play_first(&s, vec![episode("e1")]);
+    until("neighbors", || s.session.up_next().is_some());
+    s.player.state.lock().unwrap().paused = true;
+    s.player.emit(Event::Paused(true));
+    let looks = || s.player.looks.load(Ordering::Relaxed);
+    let before = looks();
+    thread::sleep(automatic::Watch::INTERVAL * 40);
+    assert!(looks() - before < 20, "{}", looks() - before);
+}
+
+#[test]
+fn a_video_goes_on_without_its_group() {
+    let s = setup_with(with_test(SLOW));
+    let options = PlayOptions {
+        sync_entry: Some("group".into()),
+        ..Default::default()
+    };
+    s.session.play(vec![episode("e1")], 0, options);
+    until("first load", || s.loads() == 1);
+    s.player.emit(Event::Started { id: 1 });
+    s.starve_long(9 * MBPS);
+    assert_eq!(s.loads(), 1);
+    s.session.leave_group();
+    s.starve(9 * MBPS, "lower speed", || s.loads() == 2);
+    assert_eq!(s.now().sync_entry, None);
+}
+
+#[test]
+fn a_title_on_the_disk_does_not_need_the_connection() {
+    let (s, _, _offline) = setup_here(Default::default(), &["e1"], with_test(SLOW));
+    s.client.line().note(Speed::About(9 * MBPS));
+    play_first_here(&s, episode("e1"));
+    assert_eq!(s.speed(), "original *");
+    s.starve_long(MBPS);
+    s.session.select_quality(None);
+    until("original", || s.speed() == "original");
+    s.session.select_automatic_quality();
+    until("automatic", || s.speed() == "original *");
+    s.starve_long(MBPS);
+    assert!(s.now().is_on_disk && s.loads() == 1 && s.sent("BitrateTest").is_empty());
+}
+
+fn play_first_here(s: &Setup, item: Item) {
+    s.session.play(vec![item], 0, PlayOptions::default());
+    until("the file is open", || s.loads() == 1 && s.now().is_on_disk);
+    s.player.emit(Event::Started { id: 1 });
+}
+
+/// A server whose first version has the name of the one on the disk.
+fn with_version_here(line: &str, text: &str) -> String {
+    let [asked, id] =
+        ["MediaSourceId", "Id"].map(|name| format!(r#""{name}":"{}-4k""#, line.split('/').nth(3).unwrap_or("")));
+    let text = text.replace(r#""MediaSourceId":"s""#, &asked);
+    with_test(SLOW)(line, &text).replace(&id, r#""Id":"s"    "#)
+}
+
+/// The user wants the original from the server and not the smaller one on the disk.
+#[test]
+fn a_lower_speed_that_fails_does_not_go_back_to_the_disk() {
+    let (s, _, _offline) = setup_here(Default::default(), &["e8"], with_version_here);
+    s.client.line().note(Speed::AtLeast(100 * MBPS));
+    play_first_here(&s, episode("e8"));
+    assert_eq!(s.speed(), "8 Mbps *");
+    s.session.select_quality(None);
+    until("the stream", || s.loads() == 2);
+    s.session.select_automatic_quality();
+    until("automatic", || s.speed() == "original *");
+    assert!(!s.now().is_on_disk);
+    s.player.emit(Event::Started { id: 2 });
+    s.starve(9 * MBPS, "lower speed", || s.loads() == 3);
+    assert_eq!((s.speed().as_str(), s.now().is_on_disk), ("8 Mbps *", false));
+    s.fail(3);
+    until("the stream again", || s.loads() == 4);
+    assert_eq!((s.speed().as_str(), s.now().is_on_disk), ("original *", false));
+}
+
+#[test]
+fn a_title_that_has_come_to_the_disk_plays_from_there_when_the_connection_is_slow() {
+    let (s, _, offline) = setup_here(Default::default(), &["e1"], with_version_here);
+    s.session.use_downloads(None);
+    s.client.line().note(Speed::AtLeast(100 * MBPS));
+    play_first(&s, vec![episode("e1")]);
+    assert_eq!((s.now().source.id.as_str(), s.now().is_on_disk), ("s", false));
+    s.session.use_downloads(Some(offline.watch()));
+    s.starve(9 * MBPS, "the file", || s.loads() == 2);
+    assert!(s.now().is_on_disk);
+    let is_notice = |event| matches!(event, SessionEvent::Notice(_));
+    assert!(!s.events.try_iter().any(is_notice));
+}
+
+#[test]
+fn a_group_and_a_channel_keep_their_speed() {
+    let channel = json!({ "Id": "e1", "Type": "TvChannel", "MediaType": "Video" });
+    let channel: Item = serde_json::from_value(channel).unwrap();
+    for (item, sync_entry) in [(episode("e1"), Some("group".to_owned())), (channel, None)] {
+        let s = setup_with(two_versions);
+        let options = PlayOptions {
+            sync_entry,
+            ..Default::default()
+        };
+        s.session.play(vec![item], 0, options);
+        until("first load", || s.loads() == 1);
+        s.player.emit(Event::Started { id: 1 });
+        s.starve_long(MBPS);
+        assert_eq!((s.loads(), s.speed().as_str()), (1, "original *"));
+        assert!(s.sent("BitrateTest").is_empty());
+        assert_eq!(s.client.line().speed(), Speed::Unknown);
+    }
+}
+
 #[test]
 fn a_switch_keeps_the_position_the_pause_and_the_tracks() {
     let s = setup_with(two_versions);
@@ -1144,7 +1570,10 @@ fn an_account_that_may_not_transcode_has_only_the_original() {
         }
         two_versions(line, text)
     });
+    // The app does not choose a speed either, although the account is asked at the same time.
+    s.client.line().note(Speed::About(9 * MBPS));
     play_first(&s, vec![episode("e1")]);
+    assert_eq!((s.speed().as_str(), s.asked().len()), ("original *", 1));
     until("account", || s.session.qualities(None).is_empty());
     assert!(!quality::steps(&s.now().source, None, None).is_empty());
 }

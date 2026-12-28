@@ -786,9 +786,11 @@ impl Desktop {
         );
         on_page(row.text_style(), paint);
         let value = div()
-            .max_w(relative(0.5))
+            .max_w(relative(0.55))
             .flex_none()
-            .truncate()
+            .line_clamp(2)
+            .text_ellipsis()
+            .text_right()
             .text_size(u(28.))
             .text_color(if is_selected {
                 paint.on_fill.opacity(0.8)

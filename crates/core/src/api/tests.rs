@@ -44,10 +44,51 @@ pub(crate) fn fake_server(answer: impl Fn(&str, &str) -> String + Send + 'static
             let text = String::from_utf8_lossy(&data).into_owned();
             let line = text.lines().next().unwrap_or_default().to_owned();
             seen.lock().unwrap().push(text.clone());
-            let _ = stream.write_all(answer(&line, &text).as_bytes());
+            let answer = answer(&line, &text);
+            // The others do not wait for a slow one.
+            if answer.contains("\nRate: ") {
+                thread::spawn(move || send(&mut stream, &answer));
+            } else {
+                let _ = send(&mut stream, &answer);
+            }
         }
     });
     (base, log)
+}
+
+/// "Rate" says how many bits come in a second, "Gap" how many milliseconds nothing comes after "At" percent.
+fn send(stream: &mut impl Write, answer: &str) -> std::io::Result<()> {
+    let header = |name| {
+        let mut lines = answer.lines().take_while(|line| !line.is_empty());
+        lines.find_map(|line| line.strip_prefix(name)?.parse::<u64>().ok())
+    };
+    let (start, mut left) = (std::time::Instant::now(), answer.as_bytes());
+    if let Some(gap) = header("Gap: ") {
+        let (before, rest) = left.split_at(left.len() / 100 * header("At: ").unwrap_or(90) as usize);
+        stream.write_all(before)?;
+        thread::sleep(Duration::from_millis(gap));
+        left = rest;
+    }
+    if let Some(rate) = header("Rate: ") {
+        while !left.is_empty() {
+            thread::sleep(Duration::from_millis(5));
+            let due = (rate as f64 / 8. * start.elapsed().as_secs_f64()) as usize;
+            let sent = answer.len() - left.len();
+            let (now, rest) = left.split_at(due.saturating_sub(sent).min(left.len()));
+            stream.write_all(now)?;
+            left = rest;
+        }
+    }
+    stream.write_all(left)
+}
+
+/// Test data for "Automatic", with one of the headers of `send`.
+pub(crate) fn test_data(header: &str) -> String {
+    let size = 2 << 20;
+    format!(
+        "HTTP/1.1 200 OK\r\n{header}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n{}",
+        "x".repeat(size)
+    )
 }
 
 pub(crate) fn reply(status: &str, body: &str) -> String {

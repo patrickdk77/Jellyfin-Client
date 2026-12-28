@@ -15,7 +15,7 @@ use super::{
     Inner, LOCK, Parent, Pieces, RESERVE, Shared, State, SubtitleOnDisk, TITLE, Title, WaitsFor, absent, folder,
     is_full, is_plain, is_taken, lock_file, part_name, write,
 };
-use crate::api::{Client, Error, ImageKind, ImageOptions, Item, Part, PlaybackRequest};
+use crate::api::{Client, Error, ImageKind, ImageOptions, Item, Part, PlaybackRequest, Speed};
 use crate::store::write_atomic;
 
 /// Seconds before the next try after a lost connection.
@@ -373,7 +373,11 @@ impl Run<'_> {
         if seconds >= 1. {
             progress.bytes_per_second = (loaded.saturating_sub(before) as f64 / seconds) as u64;
         }
+        let speed = progress.bytes_per_second * 8;
         drop(inner);
+        if speed > 0 {
+            self.client.line().note(Speed::AtLeast(speed));
+        }
         self.shared.tell();
     }
 

@@ -107,6 +107,21 @@ The server scales a picture when somebody asks for it the first time, and that c
 - The first title after a jump can still be on its way. `aim` waits for it, because nobody can select a gray card.
 - The decoded pictures of the titles near the window stay. The others leave the memory. Their files stay as well while another page is open, so that going back shows them at once.
 
+## Automatic speed
+
+"Automatic" in the quality list plays the original if the connection carries it, and else the highest speed of the list that it does carry. When in doubt it plays the original. It is on until the user chooses something else, unless "Video quality" in the settings has a limit. "Original" and a chosen speed count until the player closes. `crates/core/src/automatic.rs` has the rule, and `crates/core/src/api/line.rs` measures the connection.
+
+- The app times what it loads anyway, which is the video itself, pictures and downloads. Less than 96 KB says nothing about the speed, so small pictures count together. All of that only shows that the connection is at least that fast. Lists do not count, because Jellyfin compresses them.
+- If that is not enough for a video, the app asks the server for 2 MB of test data before it starts. What else comes at the same time counts too, because it shares the connection.
+- One short gap in so little data makes a fast connection look slow. So the app asks again before it takes a lower speed, as long as there is time, and the highest result counts. All tests and the question whether the account may convert videos take a second at most.
+- After two minutes a slow connection can be a fast one again, so the next title asks again. A connection that was fast enough is not asked again for an hour. In another network this device has another address.
+- The connection has to carry a tenth more than the video needs.
+- A lower speed comes during playback only if less was loaded than played in each third of the last 12 seconds. A conversion gives way when it would stop within 4 seconds. The original has to stand still first, because then the app asks for test data once more. The disk of the server can be the slow part too, and the test data does not come from there. That test takes three seconds at most. If the connection carries the original, or the server does not answer, the original goes on and nobody asks again.
+- When nothing at all has come for 4 seconds, the connection was gone, and the speed stays. It also stays when the app has mostly waited for the server to begin its answers, because then the conversion is too slow and not the connection. In the last minute a switch would take longer than it saves.
+- A part that the user goes through at 3x changes nothing, because the speed never goes up during playback. The next title starts with what is known by then.
+- If the server cannot convert a video, "Automatic" plays the original.
+- Music, live TV, videos from another server and titles on the disk stay as they are. In a SyncPlay group the speed changes only with the title, because the others would have to wait.
+
 ## Search
 
 A desktop, a phone and a TV search the same way. The code is in `src/tv/search.rs`, and `library` in `src/ui.rs` draws the rows for a desktop and a phone.

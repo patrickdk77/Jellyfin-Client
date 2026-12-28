@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::*;
-use crate::api::UserData;
 use crate::api::tests::{TOKEN, fake_server, reply, signed_in};
+use crate::api::{Speed, UserData};
 
 mod place;
 mod play;
@@ -210,6 +210,25 @@ fn a_broken_connection_goes_on_where_it_was() {
     wait_for(&offline, "done", |o| is_done(o, "film"));
     assert_eq!(content(&offline, "film"), FILM);
     assert_eq!(downloads(&log), [Some(0), Some(10), Some(20)]);
+}
+
+#[test]
+fn a_download_shows_how_fast_the_connection_is() {
+    let root = TempDir::new().unwrap();
+    let data = "x".repeat(3_000_000);
+    let whole = file("", &data, DATE, usize::MAX).replacen("\r\n", "\r\nRate: 16000000\r\n", 1);
+    let (base, _) = film_server(move |_, _| whole.clone());
+    let (offline, client) = (open_with(&root, "ann", Setup::default()), signed_in(&base));
+    offline.connect(Some(&client));
+    offline.add(vec![wish("film")]).unwrap();
+    wait_for(&offline, "a speed", |_| client.line().speed() != Speed::Unknown);
+    let speed = client.line().speed();
+    assert!(
+        matches!(speed, Speed::AtLeast(speed) if (1_000_000..100_000_000).contains(&speed)),
+        "{speed:?}"
+    );
+    let (received, _, downloaded) = client.line().totals();
+    assert!(received < 100_000 && downloaded > 100_000, "{received} {downloaded}");
 }
 
 /// A file with another date or another length. Its tracks can be others too, so the server is asked for them again.
