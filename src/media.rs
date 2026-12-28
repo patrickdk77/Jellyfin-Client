@@ -329,6 +329,11 @@ fn cancelled(saved: usize) -> String {
     }
 }
 
+/// Whether the user can select a title, to do something with several at once.
+pub(super) fn can_select(item: &Item) -> bool {
+    matches!(item.kind.as_str(), "Movie" | "Series" | "Season" | "Episode")
+}
+
 /// Where a title is now that was at `n`. The server can send another order while a menu is open.
 pub(super) fn find_again(items: &[Item], n: usize, is_it: impl Fn(&Item) -> bool) -> Option<usize> {
     if items.get(n).is_some_and(&is_it) {
@@ -360,7 +365,7 @@ impl Desktop {
         };
         if let Some(i) = self.selected_items.iter().position(|v| v.id == item.id) {
             self.selected_items.remove(i);
-        } else if matches!(item.kind.as_str(), "Movie" | "Series" | "Season" | "Episode") {
+        } else if can_select(&item) {
             self.selected_items.push(item);
         }
         cx.notify();
@@ -425,7 +430,7 @@ impl Desktop {
     }
 
     /// Whether files can go into a folder of the user.
-    fn may_save(&self) -> bool {
+    pub(super) fn may_save(&self) -> bool {
         can_download() && self.policy.enable_content_downloading
     }
 
@@ -657,6 +662,7 @@ impl Desktop {
         };
         let generation = self.generation.clone();
         let start = generation.load(Ordering::Relaxed);
+        let waits = self.tv_wait_for(label, cx);
         let offline = self.away_store();
         let task = cx.background_spawn(async move {
             if let Some(offline) = &offline {
@@ -745,6 +751,9 @@ impl Desktop {
                 if app.page != page || app.client.is_none() || !Arc::ptr_eq(&profile, &app.cache_dir) {
                     return;
                 }
+                if !waits.is_none_or(|waits| app.tv_takes(waits, result.is_err())) {
+                    return;
+                }
                 match result {
                     Ok(Dialog::Queue(items)) if items[0].kind == "Photo" => {
                         let id = items[0].id.clone();
@@ -758,7 +767,7 @@ impl Desktop {
                         }
                         app.play_queue(items, options, window, cx);
                     }
-                    Ok(dialog) => app.media_dialog = Some(dialog),
+                    Ok(dialog) => app.show_dialog(dialog, cx),
                     Err(e) => app.notice = e,
                 }
                 cx.notify();
@@ -768,7 +777,9 @@ impl Desktop {
     }
 
     pub(super) fn media_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.download.is_none() && self.selected_items.is_empty() {
+        // A TV has a list for the selection.
+        let has_selected = !self.selected_items.is_empty() && !is_tv();
+        if self.download.is_none() && !has_selected {
             return None;
         }
         let mut bar = div()
@@ -789,7 +800,7 @@ impl Desktop {
                         .on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed)),
                 );
         }
-        if !self.selected_items.is_empty() {
+        if has_selected {
             bar = bar.child(t!("%{count} selected", count = self.selected_items.len()));
             for label in [texts!("Play"), texts!("Add to playlist"), texts!("Download")]
                 .into_iter()
@@ -814,6 +825,61 @@ impl Desktop {
             }
         }
         Some(bar)
+    }
+
+    /// Shows a dialog, on a TV as a list at the side if there is one for it.
+    pub(super) fn show_dialog(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
+        self.media_dialog = self.tv_show_dialog(dialog, cx);
+    }
+
+    /// Puts titles into a playlist or a collection. Without an id a new one gets this name.
+    pub(super) fn add_to_list(
+        &mut self,
+        kind: &'static str,
+        id: Option<String>,
+        name: String,
+        ids: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_task(
+            cx,
+            move |client| match (kind, id) {
+                ("playlist", Some(id)) => client.add_to_playlist(&id, &ids),
+                ("playlist", None) => client.create_playlist(&name, &ids).map(drop),
+                (_, Some(id)) => client.change_collection(&id, &ids, true),
+                (_, None) => client.create_collection(&name, &ids),
+            },
+            move |app, (), _| {
+                app.notice = match kind {
+                    "playlist" => t!("Added to playlist").into(),
+                    _ => t!("Added to collection").into(),
+                };
+                app.selected_items.clear();
+            },
+        );
+    }
+
+    pub(super) fn delete_items(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
+        let ids = items.into_iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        let page = self.page.clone();
+        let deleted = ids.clone();
+        self.run_task(
+            cx,
+            move |client| client.delete_items(&ids),
+            move |app, (), cx| {
+                let gone = |page: &Page| matches!(page, Page::Details(id) if deleted.contains(id));
+                app.history.retain(|visited| !gone(&visited.page));
+                let views = app.history.iter_mut().filter_map(|visited| visited.view.as_mut());
+                views.for_each(|view| view.content.remove(&deleted));
+                app.change_rows(|content| content.remove(&deleted));
+                if gone(&app.page) {
+                    app.back(cx);
+                } else if app.page == page {
+                    app.refresh(cx);
+                }
+                app.notice = t!("Deleted").into();
+            },
+        );
     }
 
     /// Closes the dialog that is on top, if there is one.
@@ -967,18 +1033,12 @@ impl Desktop {
                 }
             }
             &Dialog::Lists(kind, _, ref lists) => {
-                let [new, add, create, added] = match kind {
-                    "playlist" => [
-                        t!("New playlist name"),
-                        t!("Add to playlist"),
-                        t!("Create playlist"),
-                        t!("Added to playlist"),
-                    ],
+                let [new, add, create] = match kind {
+                    "playlist" => [t!("New playlist name"), t!("Add to playlist"), t!("Create playlist")],
                     _ => [
                         t!("New collection name"),
                         t!("Add to collection"),
                         t!("Create collection"),
-                        t!("Added to collection"),
                     ],
                 };
                 let input = window.use_keyed_state("list-name", cx, |window, cx| {
@@ -999,20 +1059,7 @@ impl Desktop {
                                 let Some(Dialog::Lists(_, ids, _)) = app.media_dialog.take() else {
                                     return;
                                 };
-                                let id = id.clone();
-                                app.run_task(
-                                    cx,
-                                    move |client| match (kind, id) {
-                                        ("playlist", Some(id)) => client.add_to_playlist(&id, &ids),
-                                        ("playlist", None) => client.create_playlist(&name, &ids).map(drop),
-                                        (_, Some(id)) => client.change_collection(&id, &ids, true),
-                                        (_, None) => client.create_collection(&name, &ids),
-                                    },
-                                    move |app, (), _| {
-                                        app.notice = added.into();
-                                        app.selected_items.clear();
-                                    },
-                                );
+                                app.add_to_list(kind, id.clone(), name, ids, cx);
                             })),
                     );
                 }
@@ -1033,26 +1080,7 @@ impl Desktop {
                             let Some(Dialog::Delete(items)) = app.media_dialog.take() else {
                                 return;
                             };
-                            let ids = items.into_iter().map(|i| i.id.clone()).collect::<Vec<_>>();
-                            let page = app.page.clone();
-                            let deleted = ids.clone();
-                            app.run_task(
-                                cx,
-                                move |client| client.delete_items(&ids),
-                                move |app, (), cx| {
-                                    let gone = |page: &Page| matches!(page, Page::Details(id) if deleted.contains(id));
-                                    app.history.retain(|visited| !gone(&visited.page));
-                                    let views = app.history.iter_mut().filter_map(|visited| visited.view.as_mut());
-                                    views.for_each(|view| view.content.remove(&deleted));
-                                    app.change_rows(|content| content.remove(&deleted));
-                                    if gone(&app.page) {
-                                        app.back(cx);
-                                    } else if app.page == page {
-                                        app.refresh(cx);
-                                    }
-                                    app.notice = t!("Deleted").into();
-                                },
-                            );
+                            app.delete_items(items, cx);
                         })),
                 );
             }

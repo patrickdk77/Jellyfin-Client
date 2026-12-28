@@ -570,7 +570,8 @@ impl Picture {
             if self.is_chosen {
                 let corner = Bounds::new(frame.origin + point(p(12.), p(12.)), size(p(40.), p(40.)));
                 window.paint_quad(fill(corner, self.paint.fill).corner_radii(p(8.)));
-                self.paint_icon(IconName::SquareCheck, corner, self.paint.on_fill, window, cx);
+                let check = Bounds::centered_at(corner.center(), size(p(28.), p(28.)));
+                self.paint_icon(IconName::SquareCheck, check, self.paint.on_fill, window, cx);
             }
         });
         if self.is_selected {

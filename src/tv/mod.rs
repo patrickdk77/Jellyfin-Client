@@ -8,6 +8,7 @@ use std::ops::Range;
 mod actions;
 mod card;
 mod detail;
+mod dialogs;
 mod download;
 mod entry;
 mod guide;
@@ -194,6 +195,13 @@ pub(super) struct Tv {
     /// What the list at the side asks for before a download, and the title whose mark is open.
     wanted: Option<Box<downloads::Wanted>>,
     marked: Option<Item>,
+    /// What the list at the side has instead of a dialog. None while the server is asked for it, and the number of
+    /// times that a list had to ask.
+    asked: Option<media::Dialog>,
+    asks: usize,
+    /// The field for the name of a new playlist, and the groups of SyncPlay.
+    name: Option<Entity<InputState>>,
+    groups: Option<serde_json::Value>,
     downloads: ScrollHandle,
     /// The height of the window. The bar of the music that plays takes a part of the page.
     window: f32,
@@ -400,7 +408,8 @@ impl Desktop {
 
     /// Where the name of a page has to end, from the right side.
     fn tv_head_end(&self) -> f32 {
-        let group = if self.group.is_some() { GROUP } else { 0. };
+        let has_sign = self.group.is_some() || !self.selected_items.is_empty();
+        let group = if has_sign { GROUP } else { 0. };
         RIGHT + CLOCK + 64. + group
     }
 
@@ -626,6 +635,10 @@ impl Desktop {
             return self.tv_menu_key(key, window, cx);
         }
         if key == "escape" {
+            if !self.selected_items.is_empty() {
+                self.selected_items.clear();
+                return true;
+            }
             return self.tv_leaves_set() || self.tv_back(cx);
         }
         let Some(form) = self.tv_form() else {
@@ -703,9 +716,14 @@ impl Desktop {
             self.tv_follow_look(paint);
             self.tv.screen = self.tv_size(window);
             self.tv.window = window.viewport_size().height / window.rem_size() * 32.;
-            // A field that has the keyboard is white, like everything that is selected.
+            // A field that has the keyboard is white, like everything that is selected. The one for a name is not.
             let is_visible = (paint.accent.l - paint.fill.l).abs() > 0.3;
-            let caret = if is_visible { paint.accent } else { paint.on_fill };
+            let has_name = matches!(self.tv.list.as_ref().map(|list| list.kind), Some(Kind::Name(_)));
+            let caret = match is_visible {
+                _ if has_name => paint.ink,
+                true => paint.accent,
+                false => paint.on_fill,
+            };
             if Theme::global(cx).caret != caret {
                 Theme::global_mut(cx).caret = caret;
             }
@@ -795,7 +813,11 @@ impl Desktop {
                 clock.into_any_element()
             },
         ];
-        parts.extend(self.group.as_ref().map(|group| self.tv_group_sign(&group.name, cx)));
+        if self.selected_items.is_empty() {
+            parts.extend(self.group.as_ref().map(|group| self.tv_group_sign(&group.name, cx)));
+        } else {
+            parts.push(self.tv_selection_sign(cx));
+        }
         let is_title = self.tv_form() == Some(Form::Title);
         if self.tv.menu.is_none() && !is_title {
             let (_, height) = self.tv_size(window);
@@ -878,6 +900,17 @@ impl Desktop {
 
     /// Says on every page that others in the group can pause and seek here.
     fn tv_group_sign(&self, name: &str, cx: &mut Context<Self>) -> AnyElement {
+        let open = cx.listener(|app, _, _, cx| app.go(Page::SyncPlay, cx));
+        self.tv_sign(IconName::Users, name.to_owned(), open)
+    }
+
+    /// A few words next to the clock.
+    fn tv_sign(
+        &self,
+        icon: IconName,
+        text: String,
+        open: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
         let paint = &self.tv.paint;
         let sign = div()
             .max_w(u(GROUP))
@@ -891,12 +924,9 @@ impl Desktop {
             .text_size(u(26.))
             .line_height(u(36.))
             .text_color(paint.dim(0.85))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|app, _, _, cx| app.go(Page::SyncPlay, cx)),
-            )
-            .child(Icon::new(IconName::Users).size(u(30.)))
-            .child(div().min_w_0().truncate().child(name.to_owned()));
+            .on_mouse_down(MouseButton::Left, open)
+            .child(Icon::new(icon).size(u(30.)))
+            .child(div().min_w_0().truncate().child(text));
         let place = div().absolute().right(u(RIGHT + CLOCK)).top(u(46.));
         place.child(sign).into_any_element()
     }

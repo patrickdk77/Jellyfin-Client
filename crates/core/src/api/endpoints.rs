@@ -46,10 +46,12 @@ pub struct ItemsQuery {
 impl ItemsQuery {
     fn pairs(&self) -> Vec<(&str, String)> {
         let years: Vec<_> = self.years.iter().map(i32::to_string).collect();
-        let mut pairs = vec![
-            ("fields", FIELDS.to_owned()),
-            ("enableTotalRecordCount", "true".to_owned()),
-        ];
+        // This count takes the server long for a playlist, and nobody asks for it. `ChildCount` has the titles in it.
+        let fields = match self.types.as_slice() {
+            [kind] if kind == "Playlist" => FIELDS.replace("RecursiveItemCount,", ""),
+            _ => FIELDS.to_owned(),
+        };
+        let mut pairs = vec![("fields", fields), ("enableTotalRecordCount", "true".to_owned())];
         for (key, values, separator) in [
             ("ids", &self.ids, ","),
             ("includeItemTypes", &self.types, ","),

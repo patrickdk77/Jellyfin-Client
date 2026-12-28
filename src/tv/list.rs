@@ -17,8 +17,20 @@ pub(super) enum Kind {
     About,
     /// The menu of the selected card.
     Card,
-    /// What only some users can do with a song.
+    /// What only some users can do with a title.
     Edit,
+    /// These have what is a dialog on the desktop.
+    Delete,
+    Refresh,
+    Info,
+    /// The playlists or the collections, to add something to one of them.
+    AddTo(&'static str),
+    /// Asks for the name of a new playlist, collection or group.
+    Name(&'static str),
+    /// What can be done with the titles that are selected.
+    Selection,
+    /// The groups of SyncPlay.
+    Groups,
     /// The message that was shown last.
     Message,
     /// The menus of the player.
@@ -41,6 +53,21 @@ pub(super) enum Kind {
     Mark,
     /// How many of the next episodes of a show stay here.
     Keep,
+}
+
+impl Kind {
+    /// Whether Back leads to the list that has opened this one.
+    fn is_step(self) -> bool {
+        matches!(
+            self,
+            Self::Edit | Self::Delete | Self::Refresh | Self::Info | Self::AddTo(_) | Self::Name(_)
+        )
+    }
+
+    /// Whether it is a text without lines to select.
+    fn is_text(self) -> bool {
+        matches!(self, Self::About | Self::Info)
+    }
 }
 
 /// What the app asks before it does something that takes work to undo.
@@ -98,6 +125,8 @@ pub(super) struct List {
     name: SharedString,
     /// The name of the setting whose values are here.
     setting: String,
+    /// The lists that Back leads to, each with the name of its line.
+    steps: Vec<(Kind, SharedString)>,
     scroll: UniformListScrollHandle,
     text: ScrollHandle,
 }
@@ -108,6 +137,8 @@ pub(super) type Action = dyn Fn(&mut Desktop, &mut Window, &mut Context<Desktop>
 pub(super) struct Line {
     pub(super) name: SharedString,
     pub(super) value: SharedString,
+    /// Shows a switch instead of the value.
+    pub(super) switch: Option<bool>,
     /// A second line in small letters.
     pub(super) about: SharedString,
     pub(super) is_checked: bool,
@@ -122,6 +153,7 @@ impl Line {
         Self {
             name: name.to_owned().into(),
             value: SharedString::default(),
+            switch: None,
             about: SharedString::default(),
             is_checked: false,
             icon: None,
@@ -250,6 +282,10 @@ pub(super) fn painted(
 impl Desktop {
     pub(super) fn tv_open_list(&mut self, kind: Kind, cx: &mut Context<Self>) {
         self.tv.menu = None;
+        if kind == Kind::More {
+            // "Edit" is about the title of the page now, and not about a card.
+            self.tv.chosen = None;
+        }
         if kind == Kind::Filter && self.tv.facets.is_none() {
             self.load_filters(cx, |app, facets| app.tv.facets = Some(facets));
         }
@@ -258,6 +294,7 @@ impl Desktop {
             at: 0,
             name: SharedString::default(),
             setting: String::new(),
+            steps: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             text: ScrollHandle::new(),
         });
@@ -282,6 +319,12 @@ impl Desktop {
             Kind::Choice
                 | Kind::Card
                 | Kind::Edit
+                | Kind::Delete
+                | Kind::Refresh
+                | Kind::AddTo(_)
+                | Kind::Name(_)
+                | Kind::Selection
+                | Kind::Groups
                 | Kind::Ask(_)
                 | Kind::Devices
                 | Kind::Dialog
@@ -469,6 +512,10 @@ impl Desktop {
             Kind::About => Vec::new(),
             Kind::Card => self.tv_card_lines(),
             Kind::Edit => self.tv_edit_lines(),
+            Kind::Selection => self.tv_selection_lines(),
+            Kind::Delete | Kind::Refresh | Kind::Info | Kind::AddTo(_) | Kind::Name(_) | Kind::Groups => {
+                self.tv_asked_lines(kind)
+            }
             Kind::Message => vec![Line::new(t!("Close"), |app, _, _| app.tv.list = None)],
             Kind::Player(menu) => self.tv_player_lines(menu),
             Kind::Choice => self.tv_choice(cx).map(|(_, lines)| lines).unwrap_or_default(),
@@ -483,6 +530,34 @@ impl Desktop {
             Kind::Day => self.tv_day_lines(),
             Kind::Live => self.tv_live_lines(),
         }
+    }
+
+    /// Does what a line does. A list that opens as the next step comes back to this line.
+    fn tv_run_line(&mut self, run: &Action, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.tv.list.as_ref();
+        let before = before.map(|list| (list.kind, list.name.clone(), list.steps.clone()));
+        run(self, window, cx);
+        if let (Some((kind, name, mut steps)), Some(list)) = (before, &mut self.tv.list)
+            && list.kind.is_step()
+            && list.kind != kind
+        {
+            steps.push((kind, name));
+            list.steps = steps;
+        }
+    }
+
+    /// Goes back to the list that has opened this one. False if there is none.
+    fn tv_step_back(&mut self, cx: &mut Context<Self>) -> bool {
+        let steps = self.tv.list.as_mut().map(|list| std::mem::take(&mut list.steps));
+        let mut steps = steps.unwrap_or_default();
+        let Some((kind, name)) = steps.pop() else {
+            return false;
+        };
+        self.tv_open_list_on(kind, &name, cx);
+        if let Some(list) = &mut self.tv.list {
+            list.steps = steps;
+        }
+        true
     }
 
     /// The first line changes nothing, because a second press can arrive before the user has read the question.
@@ -593,7 +668,7 @@ impl Desktop {
         if self.tv.is_late(key) {
             return;
         }
-        if kind == Kind::About && matches!(key, "up" | "down") {
+        if kind.is_text() && matches!(key, "up" | "down") {
             if let Some(list) = &self.tv.list {
                 let step = u(STEP).to_pixels(window.rem_size());
                 let y = list.text.offset().y + if key == "up" { step } else { -step };
@@ -608,8 +683,7 @@ impl Desktop {
             "down" => self.tv_select_line((at + 1).min(last), &lines),
             "enter" => {
                 if let Some(line) = lines.get(at) {
-                    let run = line.run.clone();
-                    run(self, window, cx);
+                    self.tv_run_line(&*line.run, window, cx);
                 }
             }
             "left" | "escape" => match kind {
@@ -619,12 +693,12 @@ impl Desktop {
                 Kind::About if self.tv.place.spot != Spot::Words => {
                     self.tv_open_list_on(Kind::More, t(title::ABOUT), cx)
                 }
-                Kind::Edit => self.tv_open_list_on(Kind::Card, t!("Edit"), cx),
                 Kind::Player(menu) => self.tv_leave_player_list(menu, cx),
                 Kind::Dialog => {
                     self.plugins.close_dialog(None);
                     self.tv.list = None;
                 }
+                _ if self.tv_step_back(cx) => {}
                 _ => self.tv.list = None,
             },
             _ => {}
@@ -652,7 +726,14 @@ impl Desktop {
             Kind::About if self.tv_opened().is_none() => self.tv_program_name(),
             Kind::More | Kind::About => self.tv_opened().map(|item| item.name.clone()).unwrap_or_default(),
             Kind::Card => self.tv_card_name(),
-            Kind::Edit => t!("Edit").into(),
+            Kind::Edit
+            | Kind::Delete
+            | Kind::Refresh
+            | Kind::Info
+            | Kind::AddTo(_)
+            | Kind::Name(_)
+            | Kind::Selection
+            | Kind::Groups => self.tv_dialog_title(list.kind),
             Kind::Player(menu) => menu.title().into(),
             Kind::Choice => list.setting.clone(),
             Kind::Ask(question) => question.words()[0].into(),
@@ -676,40 +757,78 @@ impl Desktop {
             Kind::Keep => t!("Keep the next here").into(),
         };
         let paint = self.tv.paint;
-        let is_text = list.kind == Kind::About;
+        let is_text = list.kind.is_text();
         let is_player = matches!(list.kind, Kind::Player(_));
-        let text = is_text.then(|| self.tv_about(&list.text));
-        let note = Some(self.tv_list_text()).filter(|text| !text.is_empty());
-        let note_lines = note.as_deref().map_or(0, text_lines);
-        let note_lines = note_lines.min(text_room(self.tv.screen.1, lines.len()));
-        let note_height = if note_lines == 0 {
+        let text = is_text.then(|| match list.kind {
+            Kind::Info => self.tv_draw_info(&list.text),
+            _ => self.tv_about(&list.text),
+        });
+        let (strong, note) = match self.tv_dialog_text(list.kind) {
+            (strong, text) if strong.is_empty() && text.is_empty() => (strong, self.tv_list_text()),
+            texts => texts,
+        };
+        let end = match list.kind {
+            Kind::Name(_) => 14.,
+            Kind::Delete | Kind::Groups => 28.,
+            _ => TEXT_END,
+        };
+        let note = Some(note).filter(|text| !text.is_empty());
+        let strong = Some(strong).filter(|text| !text.is_empty());
+        let room = text_room(self.tv.screen.1, lines.len());
+        let strong_lines = strong.as_deref().map_or(0, text_lines).min(room - 1);
+        let note_lines = note.as_deref().map_or(0, text_lines).min(room - strong_lines);
+        let note_height = if note_lines + strong_lines == 0 {
             0.
         } else {
-            note_lines as f32 * TEXT_LINE + TEXT_END
+            (note_lines + strong_lines) as f32 * TEXT_LINE + end
         };
-        let note = note.map(|text| {
-            let block = div()
-                .h(u(note_height))
+        let part = |text: String, lines: usize| div().line_clamp(lines).text_ellipsis().child(text);
+        let strong = strong.map(|text| {
+            let name = part(text, strong_lines).text_color(paint.ink);
+            name.font_weight(FontWeight::SEMIBOLD)
+        });
+        let note = note.map(|text| part(text, note_lines));
+        let note = (note_height > 0.).then(|| {
+            let block = if end < TEXT_END {
+                // The lines start right below a short text.
+                div().max_h(u(note_height))
+            } else {
+                div().h(u(note_height))
+            };
+            let block = block
+                .flex_none()
                 .px(u(32.))
-                .pb(u(TEXT_END))
+                .pb(u(end))
                 .text_size(u(28.))
                 .line_height(u(TEXT_LINE));
-            let text = div().line_clamp(note_lines).text_ellipsis().child(text);
-            block.text_color(paint.dim(0.72)).child(text)
+            block.text_color(paint.dim(0.72)).children(strong).children(note)
         });
-        let below = (list.kind == Kind::Wanted).then(|| self.tv_wanted_text());
+        let wanted = (list.kind == Kind::Wanted).then(|| (self.tv_wanted_text(), false));
+        let below = self
+            .tv_text_below(list.kind)
+            .map(|(text, has_line)| (text.to_owned(), has_line));
+        let below = wanted.or(below);
         let below_height = below
             .as_ref()
-            .map_or(0., |text| letters(text).div_ceil(LETTERS) as f32 * 42. + 28.);
-        let below = below.map(|text| {
+            .map_or(0., |(text, _)| letters(text).div_ceil(LETTERS) as f32 * 42. + 28.);
+        let below = below.map(|(text, has_line)| {
+            let is_small = list.kind == Kind::Wanted;
+            let line = div().absolute().left(u(32.)).right(u(32.)).top_0().h(u(2.));
+            let line = has_line.then(|| line.bg(paint.dim(0.12)));
             let text = div()
+                .relative()
                 .px(u(32.))
                 .pt(u(28.))
-                .text_size(u(26.))
-                .line_height(u(38.))
+                .text_size(u(if is_small { 26. } else { 28. }))
+                .line_height(u(if is_small { 38. } else { 42. }))
+                .children(line)
                 .child(text);
             text.text_color(paint.dim(0.72))
         });
+        let name = match list.kind {
+            Kind::Name(_) => Some(self.tv_draw_name(list.at, &lines, cx)),
+            _ => None,
+        };
         let rows = ((self.tv.screen.1 - ABOVE - BELOW - note_height - below_height) / HEIGHT).floor();
         let rows = if below.is_some() {
             rows.min(lines.len() as f32)
@@ -738,8 +857,12 @@ impl Desktop {
             .look(panel, "dialogContainer > focuscontainer dialog actionSheet");
         let mut panel = over(panel, &paint);
         on_page(panel.text_style(), &paint);
-        // The name of a list of the player is whole in every language. The name of a title can be cut.
-        let size = if is_player && letters(&title) > 22 { 34. } else { 40. };
+        // The name of a list is whole in every language. The name of a title can be cut.
+        let size = match letters(&title) {
+            letters if letters > 28 && list.kind.is_step() => 28.,
+            letters if letters > 22 && (is_player || list.kind.is_step()) => 34.,
+            _ => 40.,
+        };
         let title = div()
             .flex_none()
             .mx(u(32.))
@@ -758,7 +881,7 @@ impl Desktop {
             .absolute()
             .right_0()
             .top_0()
-            .w(u(if is_text { 960. } else { 680. }))
+            .w(u(if list.kind == Kind::About { 960. } else { 680. }))
             .h_full()
             .occlude()
             .bg(paint.panel().opacity(if is_player { 0.96 } else { 1. }))
@@ -769,9 +892,10 @@ impl Desktop {
                 color: black().opacity(0.8),
                 inset: false,
             }])
-            .child(panel.child(title).children(note).map(|d| match text {
-                Some(text) => d.child(text),
-                None => d.child(lines).children(below).when(is_more, |d| {
+            .child(panel.child(title).children(note).map(|d| match (text, name) {
+                (Some(text), _) => d.child(text),
+                (_, Some(name)) => d.child(name),
+                _ => d.child(lines).children(below).when(is_more, |d| {
                     let more = Icon::new(IconName::ChevronDown).size(u(34.));
                     d.child(div().flex().justify_center().text_color(paint.dim(0.45)).child(more))
                 }),
@@ -829,14 +953,14 @@ impl Desktop {
                         MouseButton::Left,
                         cx.listener(move |app, _, window, cx| {
                             app.tv_select_line(n, &app.tv_lines(cx));
-                            run(app, window, cx);
+                            app.tv_run_line(&*run, window, cx);
                             cx.notify();
                         }),
                     )
                     .children(line.icon.map(|icon| Icon::new(icon).size(u(34.))))
                     .map(|d| {
                         let room = letters(&line.name) + letters(&line.value);
-                        if !is_selected && line.about.is_empty() && room <= ONE_LINE {
+                        if !is_selected && line.about.is_empty() && line.switch.is_none() && room <= ONE_LINE {
                             let text = Painted {
                                 name: line.name.clone(),
                                 value: line.value.clone(),
@@ -868,6 +992,19 @@ impl Desktop {
                         };
                         d.child(name).when(!line.value.is_empty(), |d| d.child(value))
                     })
+                    .children(line.switch.map(|is_on| {
+                        let knob = div().size(u(28.)).rounded_full().bg(white());
+                        div()
+                            .flex_none()
+                            .w(u(64.))
+                            .h(u(36.))
+                            .p(u(4.))
+                            .rounded(u(18.))
+                            .flex()
+                            .when(is_on, |d| d.justify_end())
+                            .bg(if is_on { paint.accent } else { rgba(0x80808073).into() })
+                            .child(knob)
+                    }))
                     .when(line.is_checked, |d| d.child(Icon::new(IconName::Check).size(u(34.)))),
             )
     }

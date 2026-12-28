@@ -13,10 +13,22 @@ use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 
 pub(super) struct Refresh {
-    items: Vec<Item>,
-    mode: &'static str,
-    images: bool,
-    trickplay: bool,
+    pub(super) items: Vec<Item>,
+    pub(super) mode: &'static str,
+    pub(super) images: bool,
+    pub(super) trickplay: bool,
+}
+
+impl Refresh {
+    /// Whether some of the titles can have trickplay pictures.
+    pub(super) fn has_trickplay(&self) -> bool {
+        self.items.iter().any(|item| {
+            matches!(
+                item.kind.as_str(),
+                "Movie" | "Series" | "Season" | "Episode" | "Video" | "MusicVideo" | "CollectionFolder"
+            )
+        })
+    }
 }
 
 pub(super) struct Identify {
@@ -264,7 +276,7 @@ impl Desktop {
     pub(super) fn manage_action(&mut self, label: &str, items: &[Item], cx: &mut Context<Self>) -> bool {
         match label {
             "Delete" => {
-                self.media_dialog = Some(Dialog::Delete(items.to_vec()));
+                self.show_dialog(Dialog::Delete(items.to_vec()), cx);
                 self.tv_aim_again();
             }
             "Edit metadata" => self.go(Page::Metadata(items[0].id.clone()), cx),
@@ -272,12 +284,13 @@ impl Desktop {
             "Edit lyrics" => self.go(Page::Lyrics(items[0].id.clone()), cx),
             "Edit images" => self.go(Page::Images(items[0].id.clone()), cx),
             "Refresh metadata" => {
-                self.media_dialog = Some(Dialog::Refresh(Refresh {
+                let refresh = Refresh {
                     items: items.to_vec(),
                     mode: "scan",
                     images: false,
                     trickplay: false,
-                }));
+                };
+                self.show_dialog(Dialog::Refresh(refresh), cx);
             }
             "Identify" => {
                 let item = items[0].clone();
@@ -349,12 +362,7 @@ impl Desktop {
                         cx.notify();
                     })),
             );
-            if refresh.items.iter().any(|item| {
-                matches!(
-                    item.kind.as_str(),
-                    "Movie" | "Series" | "Season" | "Episode" | "Video" | "MusicVideo" | "CollectionFolder"
-                )
-            }) {
+            if refresh.has_trickplay() {
                 panel = panel.child(
                     Checkbox::new("refresh-trickplay")
                         .label(t!("Replace existing trickplay images"))
@@ -375,27 +383,31 @@ impl Desktop {
                     let Some(Dialog::Refresh(refresh)) = app.media_dialog.take() else {
                         return;
                     };
-                    app.run_task(
-                        cx,
-                        move |client| {
-                            let full = refresh.mode != "scan";
-                            refresh.items.iter().try_for_each(|item| {
-                                client.refresh_item(
-                                    &item.id,
-                                    if full { "FullRefresh" } else { "Default" },
-                                    refresh.mode == "all",
-                                    full && refresh.images,
-                                    full && refresh.trickplay,
-                                )
-                            })
-                        },
-                        |app, (), _| {
-                            app.notice = t!("Refresh queued").into();
-                            app.selected_items.clear();
-                        },
-                    );
+                    app.refresh_items(refresh, cx);
                 })),
         )
+    }
+
+    pub(super) fn refresh_items(&mut self, refresh: Refresh, cx: &mut Context<Self>) {
+        self.run_task(
+            cx,
+            move |client| {
+                let full = refresh.mode != "scan";
+                refresh.items.iter().try_for_each(|item| {
+                    client.refresh_item(
+                        &item.id,
+                        if full { "FullRefresh" } else { "Default" },
+                        refresh.mode == "all",
+                        full && refresh.images,
+                        full && refresh.trickplay,
+                    )
+                })
+            },
+            |app, (), _| {
+                app.notice = t!("Refresh queued").into();
+                app.selected_items.clear();
+            },
+        );
     }
 
     pub(super) fn identify_panel(

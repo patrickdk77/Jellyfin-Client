@@ -1129,6 +1129,9 @@ impl Desktop {
         self.close_photos(cx);
         self.close_reader(cx);
         self.tv.close();
+        if is_tv() && page == Page::SyncPlay {
+            return self.tv_show_groups(cx);
+        }
         let page = match page {
             Page::Library(_, _, options) if options.kind == "livetv" => live_page(),
             page => self.with_view(page),

@@ -744,36 +744,8 @@ impl Desktop {
         let download = can_download.then(|| action("Download", t!("Download"), IconName::Download));
         let marks = [mark(false, data.played, IconName::Check, played)];
         lines.extend(apart(marks.into_iter().chain(download)));
-        let edit = (!is_away && !self.tv_edit_actions(item).is_empty()).then(|| Line {
-            icon: Some(IconName::Pencil),
-            ..Line::new(t!("Edit"), |app, _, cx| app.tv_open_list(Kind::Edit, cx))
-        });
-        let delete = (!is_away && item.can_delete).then(|| action("Delete", t!("Delete"), IconName::Trash));
-        lines.extend(apart(edit.into_iter().chain(delete)));
+        lines.extend(self.tv_change_lines(item));
         lines
-    }
-
-    fn tv_edit_actions(&self, item: &Item) -> Vec<(&'static str, IconName)> {
-        let mut actions = self.manage_actions(std::slice::from_ref(item), false);
-        actions.retain(|(name, _)| *name != "Delete");
-        actions
-    }
-
-    /// What is behind "Edit" in the menu of a song.
-    pub(super) fn tv_edit_lines(&self) -> Vec<Line> {
-        let item = self.tv_chosen().and_then(|at| self.media_item(Some(at)));
-        let actions = item.map(|item| self.tv_edit_actions(item)).unwrap_or_default();
-        let line = |(name, icon): (&'static str, IconName)| Line {
-            icon: Some(icon),
-            ..Line::new(t(name), move |app, window, cx| {
-                let at = app.tv_chosen();
-                app.tv.list = None;
-                if at.is_some() {
-                    app.run_action(name, at, window, cx);
-                }
-            })
-        };
-        actions.into_iter().map(line).collect()
     }
 }
 
