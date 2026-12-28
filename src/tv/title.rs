@@ -809,6 +809,7 @@ impl Desktop {
         };
         let is_chosen = self.selected_items.iter().any(|chosen| chosen.id == item.id);
         let actions = self.available(item, Self::media_actions(item, is_chosen, true));
+        let actions = self.tv_title_actions(item, actions);
         let has_next = self.tv_next().is_some();
         let actions: Vec<_> = actions
             .into_iter()
@@ -816,8 +817,6 @@ impl Desktop {
                 // This one is in the row, and so is the next if nothing was watched.
                 "Play" => false,
                 "Play All" => has_next,
-                // Only films and shows can be selected.
-                "Select" => !songs::is_music(item),
                 _ => true,
             })
             .collect();
@@ -846,8 +845,7 @@ impl Desktop {
             });
         }
         lines.extend(apart(others.into_iter().map(action)));
-        let manage = self.manage_actions(std::slice::from_ref(item), false);
-        lines.extend(apart(manage.into_iter().map(action)));
+        lines.extend(self.tv_change_lines(item));
         let plugins = self.plugins.buttons("details", item).map(|(id, name)| Line {
             icon: Some(IconName::Puzzle),
             ..Line::new(name, move |app, _, _| {

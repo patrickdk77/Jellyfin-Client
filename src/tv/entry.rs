@@ -300,6 +300,10 @@ impl Desktop {
         if self.client.is_none() {
             return self.tv_typed_sign_in(window, cx);
         }
+        if matches!(self.tv.list.as_ref().map(|list| list.kind), Some(Kind::Name(_))) {
+            self.tv_create(window, cx);
+            return true;
+        }
         match self.tv_form() {
             Some(Form::Search) => self.tv_typed_search(window, cx),
             Some(Form::Settings) => {

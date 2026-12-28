@@ -51,7 +51,9 @@ impl Desktop {
             Form::Guide => (0, self.tv.place.at.checked_sub(self.offset)?),
             Form::Settings | Form::Downloads | Form::SignIn => return None,
         };
-        let has_menu = |item: &&Item| Self::has_card_menu(item) || item.kind == "TvChannel";
+        // While titles are selected, every card leads to what can be done with them.
+        let is_selecting = !self.selected_items.is_empty();
+        let has_menu = |item: &&Item| is_selecting || Self::has_card_menu(item) || item.kind == "TvChannel";
         let item = self.media_item(Some(at)).filter(has_menu)?;
         Some(Chosen {
             id: item.id.clone(),
@@ -92,7 +94,9 @@ impl Desktop {
             let _ = this.update(cx, |app, cx| {
                 if let Some(card) = app.tv.hold.take().and_then(|hold| app.tv_still_on(&hold.card)) {
                     let channel = app.media_item(Some(card.at)).filter(|item| item.kind == "TvChannel");
-                    if let Some(channel) = channel.cloned() {
+                    if !app.selected_items.is_empty() {
+                        app.tv_open_list(Kind::Selection, cx);
+                    } else if let Some(channel) = channel.cloned() {
                         app.tv_open_channel(channel, cx);
                     } else {
                         app.tv.chosen = Some(card);
@@ -151,16 +155,17 @@ impl Desktop {
                 if at.is_some() {
                     app.run_action(name, at, window, cx);
                 }
+                if name == "Select" {
+                    // Another OK would take the mark away.
+                    app.tv_note_move();
+                }
             })
         };
-        let is_chosen = self.selected_items.iter().any(|chosen| chosen.id == item.id);
-        let actions = self
-            .available(item, Self::media_actions(item, is_chosen, false))
-            .into_iter();
+        let actions = self.available(item, Self::media_actions(item, false, false));
+        let actions = self.tv_title_actions(item, actions).into_iter();
         let (playing, others): (Vec<_>, Vec<_>) = actions.partition(|(name, _)| name.starts_with("Play"));
         let manage = self.manage_actions(std::slice::from_ref(item), true).into_iter();
-        let (inside, manage): (Vec<_>, Vec<_>) = manage.partition(|(name, _)| *name == "Remove from collection");
-        let inside = inside.into_iter().map(action);
+        let inside = manage.filter(|(name, _)| *name == "Remove from collection").map(action);
 
         let mark = |is_favorite: bool, is_on: bool, icon: IconName, names: [&str; 2]| {
             let id = item.id.clone();
@@ -184,7 +189,7 @@ impl Desktop {
         lines.extend(apart(self.tv_entry_lines(at, item).into_iter().chain(inside)));
         lines.extend(apart(marks));
         lines.extend(apart(others.into_iter().map(action)));
-        lines.extend(apart(manage.into_iter().map(action)));
+        lines.extend(self.tv_change_lines(item));
         lines
     }
 
@@ -226,7 +231,7 @@ impl Desktop {
             .list
             .as_ref()
             .is_some_and(|list| matches!(list.kind, Kind::Card | Kind::Edit));
-        if is_open && self.tv_chosen().is_none() {
+        if is_open && self.tv.chosen.is_some() && self.tv_chosen().is_none() {
             self.tv.list = None;
             self.tv_note_move();
         }

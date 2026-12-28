@@ -587,6 +587,9 @@ impl Desktop {
         if matches!(self.page, Page::Timers(_)) {
             return self.tv_open_timer(&item, cx);
         }
+        if !self.selected_items.is_empty() {
+            return self.tv_select_card(row, at, cx);
+        }
         if item.kind == "Audio" {
             return self.tv_play_from(row, at, window, cx);
         }

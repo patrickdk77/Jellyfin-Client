@@ -153,6 +153,9 @@ fn filters_and_playlist_edits_use_library_and_entry_ids() {
         if line.contains("/Studios?") {
             return reply("200 OK", r#"{"Items":[{"Name":"Toei","Id":"s1"}]}"#);
         }
+        if line.contains("/Items?") {
+            return reply("200 OK", r#"{"Items":[{"Name":"Rain","ChildCount":31}]}"#);
+        }
         reply("204 No Content", "")
     });
     let client = signed_in(&base);
@@ -162,11 +165,14 @@ fn filters_and_playlist_edits_use_library_and_entry_ids() {
     assert_eq!(filters[5][0].1, "Japanese (jpn)");
     client.move_playlist_entry("list", "entry", 2).unwrap();
     client.remove_from_playlist("list", &["entry".into()]).unwrap();
+    assert_eq!(client.playlists().unwrap()[0].child_count, Some(31));
     let requests = log.lock().unwrap();
     assert!(requests[0].contains("parentId=shows"));
     assert!(requests[2].contains("includeItemTypes=Series"));
     assert!(requests[3].starts_with("POST /stable/Playlists/list/Items/entry/Move/2 "));
     assert!(requests[4].starts_with("DELETE /stable/Playlists/list/Items?entryIds=entry "));
+    // A server with 1000 playlists needs 20 seconds for the other count.
+    assert!(requests[5].contains("ChildCount") && !requests[5].contains("RecursiveItemCount"));
 }
 
 /// Whether the other end has closed the connection. macOS and Windows can report that as a reset.

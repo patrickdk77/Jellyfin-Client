@@ -32,7 +32,7 @@ enum Update {
 pub(super) struct Group {
     pub name: String,
     pub joined: bool,
-    participants: String,
+    pub participants: String,
     pub control: Control,
     updates: flume::Receiver<Update>,
     clock: i64,
@@ -48,6 +48,21 @@ impl Drop for Group {
     fn drop(&mut self) {
         self.control.send("Leave", Value::Null);
     }
+}
+
+/// The names of the people in a group.
+fn participants(group: &Value) -> String {
+    let names = group["Participants"].as_array().into_iter().flatten();
+    names.filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+}
+
+/// The groups that the server knows, each with its id, its name and the people in it.
+pub(super) fn groups(list: &Value) -> impl Iterator<Item = (String, String, String)> {
+    list.as_array().into_iter().flatten().filter_map(|group| {
+        let id = group["GroupId"].as_str()?.to_owned();
+        let name = group["GroupName"].as_str().unwrap_or(t!("Group")).to_owned();
+        Some((id, name, participants(group)))
+    })
 }
 
 fn millis(v: &Value) -> Option<i64> {
@@ -213,6 +228,13 @@ impl Group {
 }
 
 impl Desktop {
+    /// Joins a group. Without an id a new one gets this name.
+    pub(super) fn enter_group(&mut self, name: String, id: Option<String>) {
+        if let Some(client) = self.client.clone() {
+            self.group = Some(Group::connect(client, name, id));
+        }
+    }
+
     pub(super) fn sync_picker(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut view = div()
             .id("syncplay")
@@ -253,9 +275,9 @@ impl Desktop {
                     let name = input.read(cx).value().trim().to_owned();
                     if name.is_empty() {
                         app.notice = t!("Enter a group name").into();
-                    } else if let Some(client) = app.client.clone() {
+                    } else {
                         app.notice.clear();
-                        app.group = Some(Group::connect(client, name, None));
+                        app.enter_group(name, None);
                     }
                     cx.notify();
                 })),
@@ -263,22 +285,11 @@ impl Desktop {
         }
         view = view
             .child(tools.child(button("refresh", t!("Refresh")).on_click(cx.listener(|app, _, _, cx| app.reload(cx)))));
-        if let Some(groups) = self.content.server_data.as_array() {
-            if groups.is_empty() {
+        if let Some(list) = self.content.server_data.as_array() {
+            if list.is_empty() {
                 view = view.child(div().mt_4().child(t!("No groups")));
             }
-            for (i, group) in groups.iter().enumerate() {
-                let Some(id) = group["GroupId"].as_str().map(str::to_string) else {
-                    continue;
-                };
-                let name = group["GroupName"].as_str().unwrap_or(t!("Group")).to_owned();
-                let participants = group["Participants"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ");
+            for (i, (id, name, participants)) in groups(&self.content.server_data).enumerate() {
                 view = view.child(
                     div()
                         .mt_3()
@@ -292,10 +303,8 @@ impl Desktop {
                         .child(div().flex_1().opacity(0.7).child(participants))
                         .child(
                             button(("join", i), t!("Join")).on_click(cx.listener(move |app, _, _, cx| {
-                                if let Some(client) = app.client.clone() {
-                                    app.group = Some(Group::connect(client, name.clone(), Some(id.clone())));
-                                    cx.notify();
-                                }
+                                app.enter_group(name.clone(), Some(id.clone()));
+                                cx.notify();
                             })),
                         ),
                 );
@@ -310,13 +319,7 @@ impl Desktop {
             match update {
                 Update::Joined(info) => {
                     group.joined = true;
-                    group.participants = info["Participants"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    group.participants = participants(&info);
                     if let Some(name) = info["GroupName"].as_str() {
                         group.name = name.to_owned();
                     }
@@ -364,6 +367,7 @@ impl Desktop {
                         }
                     }
                     self.notice = reason;
+                    self.tv_follow_group(cx);
                     cx.notify();
                     return;
                 }
