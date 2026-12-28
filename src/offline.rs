@@ -564,6 +564,13 @@ impl Desktop {
         self.downloads.store.clone().filter(|_| self.is_away())
     }
 
+    /// Whether the menu leads to the page with the downloads. If their folder is not there, only this page says why there
+    /// are none.
+    pub(super) fn has_downloads_page(&self) -> bool {
+        let is_missing = self.downloads.gone.is_some() && self.policy.enable_content_downloading;
+        is_missing || self.downloads.overview.has_any()
+    }
+
     /// Somebody has signed in, or would have if the server had answered.
     pub(super) fn open_downloads(&mut self, client: &Client, opened: Opened, is_away: bool) {
         self.downloads = Downloads {
