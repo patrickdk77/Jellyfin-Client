@@ -1018,6 +1018,7 @@ impl Desktop {
             .with_border(ink.opacity(0.25))
             .with_code_background(ink.opacity(0.08))
             .with_table(StyleRefinement::default().bg(paper))
+            .with_table_cell(table_cell())
             .with_blockquote_style(StyleRefinement::default().border_l(px(0.)))
             .with_dark(!matches!(reader.look.theme.as_str(), "Sepia" | "Light"));
         let style = if is_tv() {
@@ -1222,11 +1223,23 @@ impl Desktop {
     }
 }
 
+/// The space that a cell has anyway. gpui-base only counts it right for the width of a column if it is named. Otherwise it
+/// takes 12 pixels at any size of the interface, and a larger one breaks short words.
+fn table_cell() -> StyleRefinement {
+    StyleRefinement::default().px_3()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Drawn, FAR, HashMap, Look, PageBook, Point, RenderImage, point, px, size, whole};
+    use super::{Drawn, FAR, HashMap, Look, PageBook, Point, RenderImage, point, px, rems, size, table_cell, whole};
     use jfc_books::Book;
     use std::sync::Arc;
+
+    #[test]
+    fn the_space_of_a_cell_grows_with_the_interface() {
+        let (space, padding) = (Some(rems(0.75).into()), table_cell().padding);
+        assert_eq!((padding.left, padding.right), (space, space));
+    }
 
     /// A comic with pages that are twice as high as wide.
     fn comic(count: usize) -> PageBook {
