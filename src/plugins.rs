@@ -59,6 +59,11 @@ pub struct Plugins {
     generation: u64,
 }
 
+/// Whether a plugin of the app can do anything on this device. No app on Android can reach the one of Discord.
+fn works_here(id: &str, is_android: bool) -> bool {
+    !is_android || id != "discord"
+}
+
 impl Plugins {
     pub fn new(dir: &Path) -> Self {
         let dir = dir.join("plugins");
@@ -118,6 +123,7 @@ impl Plugins {
         self.sliders.clear();
         for result in self.engine.scan(&self.dir) {
             match result {
+                Ok(info) if !works_here(&info.manifest.id, cfg!(target_os = "android")) => {}
                 Ok(info) => self.installed.push(info),
                 Err(e) => self.errors.push(format!("{}: {}", e.folder, e.message)),
             }
@@ -1208,7 +1214,13 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Pressed, read_node};
+    use super::{Pressed, read_node, works_here};
+
+    #[test]
+    fn only_android_goes_without_the_plugin_for_discord() {
+        assert!(works_here("discord", false) && !works_here("discord", true));
+        assert!(works_here("jellysleep", true));
+    }
 
     #[test]
     fn a_dialog_becomes_a_text_and_lines() {

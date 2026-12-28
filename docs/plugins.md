@@ -47,7 +47,7 @@ These are independent client implementations of features listed in [awesome-jell
 | Playback preferences | Apply playback speed and subtitle scale. |
 | Media bar | Rotate through random movies and shows on Home. |
 | Home sections | Add Favorites and Collections to Home. |
-| Discord presence | Set your Discord application ID to share the current title and pause state. |
+| Discord presence | Set your Discord application ID to share the current title and pause state. Not on Android, where no app can reach Discord. |
 | ListenBrainz | Paste a ListenBrainz user token to submit music listens. |
 
 Server authentication, library scanning, metadata providers and transcoders still require server support.
