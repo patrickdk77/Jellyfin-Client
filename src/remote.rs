@@ -61,6 +61,11 @@ fn follow(client: Client, id: &str, commands: flume::Receiver<Command>, updates:
 }
 
 impl Target {
+    /// What plays on the device.
+    pub(super) fn item(&self) -> Option<&Item> {
+        self.item.as_ref()
+    }
+
     pub(super) fn play(&self, items: &[Item], options: PlayOptions) -> Option<String> {
         let ids = items.iter().take(MAX_SENT).map(|i| i.id.as_str()).collect::<Vec<_>>();
         let mut query = vec![

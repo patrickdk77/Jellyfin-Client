@@ -17,6 +17,8 @@ pub(super) enum Kind {
     About,
     /// The menu of the selected card.
     Card,
+    /// What only some users can do with a song.
+    Edit,
     /// The message that was shown last.
     Message,
     /// The menus of the player.
@@ -279,6 +281,7 @@ impl Desktop {
             kind,
             Kind::Choice
                 | Kind::Card
+                | Kind::Edit
                 | Kind::Ask(_)
                 | Kind::Devices
                 | Kind::Dialog
@@ -392,16 +395,27 @@ impl Desktop {
                             app.tv_change(cx, |options| options.descending = descending);
                         })
                     });
-                let views = [
-                    (t!("Show as a grid"), false),
-                    (t!("Show as a list with descriptions"), true),
-                ];
+                // The usual form of songs is one line for each. They have no descriptions.
+                let are_songs = options.tab() == "Songs";
+                let list = if are_songs {
+                    t!("Show as a list")
+                } else {
+                    t!("Show as a list with descriptions")
+                };
+                let is_list = if are_songs { !options.covers } else { options.list };
+                let views = [(t!("Show as a grid"), false), (list, true)];
                 let views = views.map(|(name, list)| Line {
-                    is_checked: options.list == list,
+                    is_checked: is_list == list,
                     is_apart: !list,
                     ..Line::new(name, move |app, _, cx| {
                         app.tv.list = None;
-                        app.tv_change(cx, |options| options.list = list);
+                        app.tv_change(cx, |options| {
+                            if are_songs {
+                                options.covers = !list;
+                            } else {
+                                options.list = list;
+                            }
+                        });
                     })
                 });
                 // Suggestions and the like have rows of their own.
@@ -454,6 +468,7 @@ impl Desktop {
             Kind::More => self.tv_more_lines(),
             Kind::About => Vec::new(),
             Kind::Card => self.tv_card_lines(),
+            Kind::Edit => self.tv_edit_lines(),
             Kind::Message => vec![Line::new(t!("Close"), |app, _, _| app.tv.list = None)],
             Kind::Player(menu) => self.tv_player_lines(menu),
             Kind::Choice => self.tv_choice(cx).map(|(_, lines)| lines).unwrap_or_default(),
@@ -604,6 +619,7 @@ impl Desktop {
                 Kind::About if self.tv.place.spot != Spot::Words => {
                     self.tv_open_list_on(Kind::More, t(title::ABOUT), cx)
                 }
+                Kind::Edit => self.tv_open_list_on(Kind::Card, t!("Edit"), cx),
                 Kind::Player(menu) => self.tv_leave_player_list(menu, cx),
                 Kind::Dialog => {
                     self.plugins.close_dialog(None);
@@ -636,6 +652,7 @@ impl Desktop {
             Kind::About if self.tv_opened().is_none() => self.tv_program_name(),
             Kind::More | Kind::About => self.tv_opened().map(|item| item.name.clone()).unwrap_or_default(),
             Kind::Card => self.tv_card_name(),
+            Kind::Edit => t!("Edit").into(),
             Kind::Player(menu) => menu.title().into(),
             Kind::Choice => list.setting.clone(),
             Kind::Ask(question) => question.words()[0].into(),

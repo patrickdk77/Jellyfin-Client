@@ -85,6 +85,11 @@ impl Queue {
         self.entries.iter().any(|entry| entry.item.id == id)
     }
 
+    /// The id of what was added last, also in a shuffled queue.
+    pub fn last_item(&self) -> Option<&String> {
+        self.entries.last().map(|entry| &entry.item.id)
+    }
+
     /// Puts an item right before the current one.
     pub fn insert_before(&mut self, item: Item) {
         let made = self.make(vec![item]);

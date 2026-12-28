@@ -266,6 +266,10 @@ enum Command {
         index: usize,
         options: PlayOptions,
     },
+    Extend {
+        after: String,
+        items: Vec<Item>,
+    },
     PlayCurrent,
     CheckNext,
     Next,
@@ -470,6 +474,12 @@ impl PlaybackSession {
 
     pub fn play(&self, items: Vec<Item>, index: usize, options: PlayOptions) {
         self.send(Command::Play { items, index, options });
+    }
+
+    /// Adds what comes after the last item of the queue. Nothing happens if another list plays by now, because the last
+    /// item is another one than `after` then.
+    pub fn extend(&self, after: String, items: Vec<Item>) {
+        self.send(Command::Extend { after, items });
     }
 
     pub fn next(&self) {
@@ -714,6 +724,19 @@ impl Worker {
                 self.start(options, false);
             }
             Command::PlayCurrent => self.start(PlayOptions::default(), false),
+            Command::Extend { after, items } => {
+                let is_same = self.shared.queue(|queue| {
+                    let is_same = queue.last_item() == Some(&after);
+                    if is_same {
+                        queue.append(items);
+                    }
+                    is_same
+                });
+                if is_same {
+                    self.shared.emit(&SessionEvent::QueueChanged);
+                    self.check_next();
+                }
+            }
             Command::CheckNext => self.check_next(),
             Command::Next => {
                 if self.shared.queue(|queue| queue.go_next().is_some()) {

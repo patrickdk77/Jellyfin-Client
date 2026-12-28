@@ -479,11 +479,13 @@ impl Client {
             .items)
     }
 
-    pub fn similar(&self, id: &str, limit: usize) -> Result<Vec<Item>> {
+    /// The people of a film are a long list, so only books come with them. These say who has written them.
+    pub fn similar(&self, id: &str, limit: usize, with_people: bool) -> Result<Vec<Item>> {
+        let people = if with_people { ",People" } else { "" };
         let query = [
             ("userId", self.user_id()?),
             ("limit", limit.to_string()),
-            ("fields", FIELDS.to_owned()),
+            ("fields", format!("{FIELDS}{people}")),
         ];
         let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
         Ok(self.get::<ItemsPage>(&format!("Items/{id}/Similar"), &query)?.items)

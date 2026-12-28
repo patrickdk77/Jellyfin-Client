@@ -1,5 +1,6 @@
 use super::{
-    card::{Cards, Row, Seat, Shape, episode_number, length},
+    card::{Cards, Row, Seat, Second, Shape, episode_number, length},
+    library::{Step, step},
     *,
 };
 
@@ -58,6 +59,9 @@ pub(super) struct Shelf {
     pub(super) has_plots: bool,
     /// How far to the right the row starts, if it is on one line with the row before.
     pub(super) beside: Option<f32>,
+    /// How many lines the songs of an album or a playlist have. A row of cards has none.
+    pub(super) lines: usize,
+    pub(super) second: Second,
 }
 
 impl Shelf {
@@ -71,6 +75,8 @@ impl Shelf {
             is_season: false,
             has_plots: false,
             beside: None,
+            lines: 0,
+            second: Second::Usual,
         }
     }
 
@@ -81,9 +87,13 @@ impl Shelf {
 
     pub(super) fn cards(&self) -> Cards {
         let title = self.title.as_deref().unwrap_or_default();
+        let usual = Cards::of(self.shape);
         Cards {
             is_season: self.is_season || title.starts_with(SEASON),
-            ..Cards::of(self.shape)
+            second: self.second,
+            // The covers of an artist are a little larger.
+            width: if self.second == Second::Year { 252. } else { usual.width },
+            ..usual
         }
     }
 
@@ -94,6 +104,9 @@ impl Shelf {
 
     /// From its first line to the one of the next row.
     fn height(&self) -> f32 {
+        if self.lines > 0 {
+            return self.lines as f32 * songs::HEIGHT + 64.;
+        }
         let cards = self.cards();
         let below = if self.is_season && self.has_plots {
             EPISODE_END
@@ -183,6 +196,8 @@ impl std::hash::Hash for Logo {
 #[derive(Default, Hash)]
 pub(super) struct Words {
     pub(super) name: String,
+    /// A smaller line above the name.
+    pub(super) above: String,
     pub(super) logo: Option<Logo>,
     /// A smaller line below the name.
     pub(super) second: String,
@@ -218,6 +233,7 @@ pub(super) const LOGO: (f32, f32) = (700., 128.);
 const DESCENT: f32 = 0.16;
 const FACTS: f32 = 40.;
 const SECOND: f32 = 56.;
+const ABOVE: f32 = 46.;
 pub(super) const PLOT_LINE: f32 = 42.;
 
 impl Space {
@@ -243,7 +259,8 @@ impl Space {
     pub(super) fn plot(&self, words: &Words) -> f32 {
         let (size, lines) = self.name(words);
         let second = if words.second.is_empty() { 0. } else { SECOND };
-        self.top + size * NAME_LINE * lines as f32 + second + self.gaps[0] + FACTS + self.gaps[1]
+        let above = if words.above.is_empty() { 0. } else { ABOVE };
+        self.top + above + size * NAME_LINE * lines as f32 + second + self.gaps[0] + FACTS + self.gaps[1]
     }
 
     /// How many lines the plot takes, by the usual width of a letter.
@@ -493,6 +510,15 @@ impl Desktop {
         let fitting = shelf.fitting(self.tv_left(), self.tv.screen.0);
         self.tv.place.cards.resize(shelves.len(), (0, 0));
         let (at, first) = self.tv_card(&shelves, row);
+        if shelf.lines > 0 && key != "enter" {
+            let repeats = self.tv.repeats(key);
+            match step(key, at, 1, shelf.len, repeats) {
+                Step::To(at) => return self.tv.place.cards[row].0 = at,
+                Step::Menu => return self.tv_open_menu(),
+                Step::Above | Step::Below => {}
+                _ => return,
+            }
+        }
         // The rows of a long list belong together, so the selection keeps its column there.
         let go = |app: &mut Self, next: usize| {
             if shelves[next].index == shelf.index {
@@ -561,6 +587,9 @@ impl Desktop {
         if matches!(self.page, Page::Timers(_)) {
             return self.tv_open_timer(&item, cx);
         }
+        if item.kind == "Audio" {
+            return self.tv_play_from(row, at, window, cx);
+        }
         // On the pages of Live TV and on Home a channel plays at once.
         let is_found = matches!(self.page, Page::Search(_) | Page::Favorites);
         if item.kind == "Program" || (item.kind == "TvChannel" && is_found) {
@@ -592,10 +621,19 @@ impl Desktop {
             }
             let below = (top / height) as usize;
             let (_, first) = self.tv_card(shelves, place.row + away);
+            if shelf.lines > 0 {
+                let songs = shelf.items(&self.content).iter().skip(first).enumerate();
+                let fitting = (height / songs::HEIGHT) as usize;
+                next.extend(songs.take(3 * fitting).filter_map(|(at, item)| {
+                    let url = self.tv_art(item, &songs::COVER, window)?;
+                    Some((at < fitting + CLOSE, ((at / fitting.max(1)) as f32, url)))
+                }));
+                continue;
+            }
             let fitting = shelf.fitting(left, screen);
             let items = shelf.items(&self.content).iter().skip(first).take(2 * (fitting + 1));
             next.extend(items.enumerate().filter_map(|(at, item)| {
-                let url = self.tv_art(item, &Cards::of(shelf.shape), window)?;
+                let url = self.tv_art(item, &shelf.cards(), window)?;
                 let is_close = away < CLOSE && at < fitting + CLOSE;
                 Some((is_close, ((below + at / fitting) as f32, url)))
             }));
@@ -687,6 +725,11 @@ impl Desktop {
                 break;
             }
             line = y;
+            if shelf.lines > 0 {
+                parts.push(self.tv_songs(n, shelf, y, cx));
+                y += shelf.height();
+                continue;
+            }
             let left = left + shelf.beside.unwrap_or(0.);
             let (at, first) = self.tv_card(&shelves, n);
             let cards = y + shelf.head();
@@ -896,6 +939,16 @@ impl Desktop {
             }
             None => name.line_clamp(lines).text_ellipsis().child(words.name.clone()),
         };
+        let above = (!words.above.is_empty()).then(|| {
+            div()
+                .w(u(space.width))
+                .h(u(ABOVE))
+                .truncate()
+                .text_size(u(32.))
+                .line_height(u(44.))
+                .text_color(paint.dim(0.72))
+                .child(words.above.clone())
+        });
         let has_second = !words.second.is_empty();
         let second = has_second.then(|| {
             div()
@@ -977,6 +1030,7 @@ impl Desktop {
             .bg(transparent_black())
             .border_0()
             .shadow(vec![])
+            .children(above)
             .child(self.styles.look(
                 name,
                 "infoWrapper > nameContainer > <h1 itemName infoText parentNameLast",
@@ -1007,6 +1061,9 @@ impl Desktop {
         };
         let has_backdrops = self.settings.ui.backdrops;
         let shown = backdrops(item.current_program.as_deref().unwrap_or(item)).filter(|_| has_backdrops);
+        // The backdrop of its artist is no picture of an album, and the lines of the songs need a calm ground.
+        let is_plain = is_full && songs::is_music(item);
+        let shown = shown.filter(|(id, ..)| !is_plain || (item.kind == "MusicArtist" && *id == Some(&item.id)));
         let shown: Vec<_> = shown.filter_map(|(id, tag, kind)| Some((id?, tag?, kind))).collect();
         let tags: Vec<_> = shown.iter().map(|(id, tag, _)| (id, tag)).collect();
         let key = key((&item.id, tags, is_full));
@@ -1097,6 +1154,7 @@ impl Cards {
             text: if is_wide { 26. } else { 24. },
             shift: if is_wide { 8. } else { 0. },
             is_season: false,
+            second: Second::Usual,
         }
     }
 }

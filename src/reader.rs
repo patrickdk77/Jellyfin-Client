@@ -15,8 +15,9 @@ use std::{
 use tempfile::{NamedTempFile, TempPath};
 
 pub(super) const PREFERENCES: &str = "Jellyfin Client";
-const PAGE_TICKS: i64 = 10_000;
-const TEXT_TICKS: f64 = 10_000_000.;
+/// What the server gets as the position: a page of a comic or a PDF, and the whole text of a book.
+pub(super) const PAGE_TICKS: i64 = 10_000;
+pub(super) const TEXT_TICKS: f64 = 10_000_000.;
 const TEXT_SIZES: Range<u16> = 12..41;
 const SHARPEST: f32 = 4096.;
 const FAR: Pixels = px(1_000_000.);

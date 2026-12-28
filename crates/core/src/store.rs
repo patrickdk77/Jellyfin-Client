@@ -345,6 +345,8 @@ pub struct LibraryView {
     pub filter: String,
     pub facets: BTreeMap<String, String>,
     pub list: bool,
+    /// A TV shows songs as a grid with covers. The usual form is one line for each.
+    pub covers: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
