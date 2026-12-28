@@ -2,10 +2,12 @@ use jfc_core::api::{
     Client, DisplayPreferences, Error, ImageKind, ImageOptions, Item, ItemData, ItemsQuery, Result, UserConfiguration,
 };
 use jfc_core::store::{APP_SETTINGS, ChannelOrder, EpisodeArtwork, JELLYFIN_SETTINGS, LibraryView, Settings, Ui};
+use jfc_text::{t, texts};
+
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 
-use crate::{is_tv, reader::PREFERENCES};
+use crate::{is_tv, language, reader::PREFERENCES};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
@@ -51,63 +53,63 @@ pub const PAGE_SIZE: usize = 100;
 /// The lists that are not a library.
 pub const SHORT_PAGE: usize = 60;
 pub const FILTERS: &[(&str, &str)] = &[
-    ("All", ""),
-    ("Unwatched", "IsUnplayed"),
-    ("Watched", "IsPlayed"),
-    ("Favorites", "IsFavorite"),
-    ("In progress", "IsResumable"),
+    (texts!("All"), ""),
+    (texts!("Unwatched"), "IsUnplayed"),
+    (texts!("Watched"), "IsPlayed"),
+    (texts!("Favorites"), "IsFavorite"),
+    (texts!("In progress"), "IsResumable"),
 ];
 
 pub const FACETS: [(&str, &str); 10] = [
-    ("Genre", "genres"),
-    ("Year", "years"),
-    ("Age rating", "officialRatings"),
-    ("Tag", "tags"),
-    ("Studio", "studios"),
-    ("Audio language", "audioLanguages"),
-    ("Subtitle language", "subtitleLanguages"),
-    ("Status", "seriesStatus"),
-    ("Video", ""),
-    ("Features", ""),
+    (texts!("Genre"), "genres"),
+    (texts!("Year"), "years"),
+    (texts!("Age rating"), "officialRatings"),
+    (texts!("Tag"), "tags"),
+    (texts!("Studio"), "studios"),
+    (texts!("Audio language"), "audioLanguages"),
+    (texts!("Subtitle language"), "subtitleLanguages"),
+    (texts!("Status"), "seriesStatus"),
+    (texts!("Video"), ""),
+    (texts!("Features"), ""),
 ];
 
 pub const SORTS: &[(&str, &str)] = &[
-    ("Title", "SortName"),
-    ("Date added", "DateCreated"),
-    ("Release date", "PremiereDate"),
-    ("Rating", "CommunityRating"),
-    ("Runtime", "Runtime"),
-    ("Last played", "DatePlayed"),
+    (texts!("Title"), "SortName"),
+    (texts!("Date added"), "DateCreated"),
+    (texts!("Release date"), "PremiereDate"),
+    (texts!("Rating"), "CommunityRating"),
+    (texts!("Runtime"), "Runtime"),
+    (texts!("Last played"), "DatePlayed"),
 ];
 
 pub const GUIDE_CHANNELS: usize = 12;
 pub const GUIDE_CATEGORIES: [(&str, &str); 5] = [
-    ("isMovie", "Movies"),
-    ("isSeries", "Shows"),
-    ("isSports", "Sports"),
-    ("isNews", "News"),
-    ("isKids", "Kids"),
+    ("isMovie", texts!("Movies")),
+    ("isSeries", texts!("Shows")),
+    ("isSports", texts!("Sports")),
+    ("isNews", texts!("News")),
+    ("isKids", texts!("Kids")),
 ];
 
 pub const EPISODE_PRESETS: &[(&str, [&str; 2])] = &[
-    ("Default", ["S{season} E{episode} · {title}", "{series}"]),
-    ("Padded", ["S{season:02}E{episode:02} · {title}", "{series}"]),
-    ("Compact", ["{season}x{episode:02} · {title}", "{series}"]),
-    ("Title first", ["{title}", "{series} · S{season} E{episode}"]),
-    ("Series first", ["{series}", "S{season} E{episode} · {title}"]),
-    ("Episode number", ["E{episode} · {title}", "{series}"]),
-    ("Title only", ["{title}", ""]),
+    (texts!("Default"), ["S{season} E{episode} · {title}", "{series}"]),
+    (texts!("Padded"), ["S{season:02}E{episode:02} · {title}", "{series}"]),
+    (texts!("Compact"), ["{season}x{episode:02} · {title}", "{series}"]),
+    (texts!("Title first"), ["{title}", "{series} · S{season} E{episode}"]),
+    (texts!("Series first"), ["{series}", "S{season} E{episode} · {title}"]),
+    (texts!("Episode number"), ["E{episode} · {title}", "{series}"]),
+    (texts!("Title only"), ["{title}", ""]),
 ];
 
 pub const HOME_SECTIONS: [(&str, &str); 8] = [
-    ("views", "My Media"),
-    ("resume", "Continue Watching"),
-    ("resume_audio", "Continue Listening"),
-    ("resume_book", "Continue Reading"),
-    ("live_tv", "On Now"),
-    ("next_up", "Next Up"),
-    ("latest", "Latest"),
-    ("active_recordings", "Active Recordings"),
+    ("views", texts!("My Media")),
+    ("resume", texts!("Continue Watching")),
+    ("resume_audio", texts!("Continue Listening")),
+    ("resume_book", texts!("Continue Reading")),
+    ("live_tv", texts!("On Now")),
+    ("next_up", texts!("Next Up")),
+    ("latest", texts!("Latest")),
+    ("active_recordings", texts!("Active Recordings")),
 ];
 /// How many titles of a row of results the server sends at once. Only a TV leaves the cards out that are not on the
 /// screen.
@@ -117,21 +119,21 @@ pub fn results_size() -> usize {
 
 /// The rows with the results of a search, and the kinds of titles in them.
 pub const RESULTS: [(&str, &[&str]); 15] = [
-    ("Movies", &["Movie"]),
-    ("Shows", &["Series"]),
-    ("Episodes", &["Episode"]),
-    ("Collections", &["BoxSet"]),
-    ("Videos", &["Video", "MusicVideo", "Trailer"]),
-    ("Artists", &["MusicArtist"]),
-    ("Albums", &["MusicAlbum"]),
-    ("Songs", &["Audio"]),
-    ("Channels", &["LiveTvChannel"]),
-    ("Programs", &["LiveTvProgram"]),
-    ("Books", &["Book", "AudioBook"]),
-    ("Photos", &["Photo", "PhotoAlbum"]),
-    ("Playlists", &["Playlist"]),
-    ("Seasons", &["Season"]),
-    ("Folders", &["Folder"]),
+    (texts!("Movies"), &["Movie"]),
+    (texts!("Shows"), &["Series"]),
+    (texts!("Episodes"), &["Episode"]),
+    (texts!("Collections"), &["BoxSet"]),
+    (texts!("Videos"), &["Video", "MusicVideo", "Trailer"]),
+    (texts!("Artists"), &["MusicArtist"]),
+    (texts!("Albums"), &["MusicAlbum"]),
+    (texts!("Songs"), &["Audio"]),
+    (texts!("Channels"), &["LiveTvChannel"]),
+    (texts!("Programs"), &["LiveTvProgram"]),
+    (texts!("Books"), &["Book", "AudioBook"]),
+    (texts!("Photos"), &["Photo", "PhotoAlbum"]),
+    (texts!("Playlists"), &["Playlist"]),
+    (texts!("Seasons"), &["Season"]),
+    (texts!("Folders"), &["Folder"]),
 ];
 
 const PROFILE_SECTIONS: [&str; 8] = [
@@ -156,14 +158,59 @@ pub fn release_date(item: &Item, format: &str) -> Option<String> {
         // The server sends 0001-01-01 for a song without a date.
         .filter(|date| date.year() > 1)
         .map(|date| {
-            date.strftime(if DATE_FORMATS.contains(&format) {
-                format
-            } else {
-                DATE_FORMATS[0]
-            })
-            .to_string()
+            let is_known = DATE_FORMATS.contains(&format) || format == t!("%B %-d, %Y");
+            language::date(date, if is_known { format } else { t!("%m/%d/%Y") })
         })
         .or_else(|| item.production_year.map(|year| year.to_string()))
+}
+
+/// The rows that the app names. They keep the English names in `Content`, because the pages and the cache know them by
+/// these, and `row_title` is what the user reads.
+const ROWS: &[&str] = texts!(&[
+    "Active Recordings",
+    "Albums",
+    "Appears in",
+    "Cast & Crew",
+    "Channels",
+    "Collections",
+    "Continue Listening",
+    "Continue Reading",
+    "Continue Watching",
+    "Episodes",
+    "Extras",
+    "Favorites",
+    "Frequently Played",
+    "Items",
+    "Latest",
+    "Live TV",
+    "More Like This",
+    "My Media",
+    "Next Up",
+    "On Now",
+    "Playlist",
+    "Playlists",
+    "Recently Played",
+    "Recordings",
+    "Seasons",
+    "Special Features",
+    "Suggestions",
+    "Tracks",
+    "Trailers",
+]);
+
+pub fn row_title(name: &str) -> String {
+    if let Some(row) = ROWS.iter().find(|row| **row == name) {
+        return t(row).to_owned();
+    }
+    match name.strip_prefix("Latest ") {
+        Some(library) if is_tv() => t!("Recently Added in %{library}", library = library),
+        Some(library) => t!("Latest %{library}", library = library),
+        _ => match name.strip_prefix("More from ") {
+            Some("this season") => t!("More from this season").to_owned(),
+            Some(season) => t!("More from %{season}", season = season),
+            None => name.to_owned(),
+        },
+    }
 }
 
 pub fn end_time(format: &str, now: &jiff::Zoned, duration: f64, position: f64) -> Option<String> {
@@ -172,7 +219,7 @@ pub fn end_time(format: &str, now: &jiff::Zoned, duration: f64, position: f64) -
         return None;
     }
     let end = now.checked_add(std::time::Duration::from_secs(seconds as u64)).ok()?;
-    Some(format!("Ends at {}", end.strftime(format)))
+    Some(t!("Ends at %{time}", time = end.strftime(format)))
 }
 
 pub fn episode_label(
@@ -214,8 +261,9 @@ pub fn episode_label(
     (text, links)
 }
 
-pub fn series_caption(item: &Item, updated: bool) -> Option<String> {
-    let years = release_date(item, "%Y").map(|start| {
+/// The years of a show. `range` writes the first one and the last one, which is not there while the show goes on.
+pub fn series_years(item: &Item, range: impl FnOnce(&str, Option<&str>) -> String) -> Option<String> {
+    release_date(item, "%Y").map(|start| {
         let end = item
             .end_date
             .as_deref()
@@ -223,13 +271,23 @@ pub fn series_caption(item: &Item, updated: bool) -> Option<String> {
             .and_then(|v| v.parse::<jiff::civil::Date>().ok())
             .map(|v| v.year().to_string());
         match end {
-            Some(end) if end > start => format!("{start} - {end}"),
-            None if item.status.as_deref() == Some("Continuing") => format!("{start} - Present"),
+            Some(end) if end > start => range(&start, Some(&end)),
+            None if item.status.as_deref() == Some("Continuing") => range(&start, None),
             _ => start,
         }
+    })
+}
+
+pub fn series_caption(item: &Item, updated: bool) -> Option<String> {
+    let years = series_years(item, |start, end| match end {
+        Some(end) => format!("{start} - {end}"),
+        None => t!("%{year} - Present", year = start),
     });
     if updated {
-        Some(years.map_or_else(|| "Updated".to_owned(), |years| format!("Updated · {years}")))
+        Some(years.map_or_else(
+            || t!("Updated").to_owned(),
+            |years| t!("Updated · %{years}", years = years),
+        ))
     } else {
         years
     }
@@ -238,10 +296,10 @@ pub fn series_caption(item: &Item, updated: bool) -> Option<String> {
 impl LibraryOptions {
     pub fn tabs(&self) -> &'static [&'static str] {
         match self.kind.as_str() {
-            "movies" if is_tv() => &["Movies", "Suggestions", "Genres", "Collections", "Studios"],
-            "movies" => &["Movies", "Suggestions", "Genres", "Studios"],
-            "tvshows" => &["Shows", "Suggestions", "Upcoming", "Episodes", "Genres", "Studios"],
-            "music" => &["Albums", "Suggestions", "Album artists", "Artists", "Songs", "Genres"],
+            "movies" if is_tv() => texts!(&["Movies", "Suggestions", "Genres", "Collections", "Studios"]),
+            "movies" => texts!(&["Movies", "Suggestions", "Genres", "Studios"]),
+            "tvshows" => texts!(&["Shows", "Suggestions", "Upcoming", "Episodes", "Genres", "Studios"]),
+            "music" => texts!(&["Albums", "Suggestions", "Album artists", "Artists", "Songs", "Genres"]),
             _ => &[],
         }
     }
@@ -1041,7 +1099,7 @@ impl Page {
     ) -> Result<Content> {
         let mut content = Content::default();
         match self {
-            Self::Settings => content.rows.push(("My Media".into(), client.views()?)),
+            Self::Settings => content.rows.push((texts!("My Media").into(), client.views()?)),
             Self::Home => {
                 std::thread::scope(|scope| -> Result<()> {
                     let fetch = |section: &str| {
@@ -1074,7 +1132,7 @@ impl Page {
                     for section in &sections {
                         tasks.entry(section.clone()).or_insert_with(|| fetch(section));
                     }
-                    content.rows.push(("My Media".into(), views));
+                    content.rows.push((texts!("My Media").into(), views));
                     if !publish(&content) {
                         return Ok(());
                     }
@@ -1167,7 +1225,7 @@ impl Page {
                         .filter(|name| !name.trim().is_empty())
                         .unwrap_or_else(|| {
                             item.parent_index_number
-                                .map_or_else(|| "this season".into(), |n| format!("Season {n}"))
+                                .map_or_else(|| "this season".into(), |n| t!("Season %{number}", number = n))
                         });
                     content.rows.push((format!("More from {name}"), episodes));
                     return Ok(content);
@@ -1189,21 +1247,21 @@ impl Page {
                                     season.series_primary_image_tag = item.image_tags.get("Primary").cloned();
                                 }
                                 if let Ok(answer) = next.join() {
-                                    content.add("Next Up", answer);
+                                    content.add(texts!("Next Up"), answer);
                                 }
-                                content.add("Seasons", seasons);
+                                content.add(texts!("Seasons"), seasons);
                             }
                             if !publish(&content) {
                                 return;
                             }
                             let mut groups = Vec::new();
                             for (label, task, remote) in [
-                                ("Trailers", trailers, !item.remote_trailers.is_empty()),
-                                ("Special Features", extras, false),
+                                (texts!("Trailers"), trailers, !item.remote_trailers.is_empty()),
+                                (texts!("Special Features"), extras, false),
                             ] {
                                 let answer = task.and_then(|t| t.join().ok());
                                 if let Some(Err(_)) = answer {
-                                    content.lose("Extras", true);
+                                    content.lose(texts!("Extras"), true);
                                 }
                                 let first = answer.and_then(|videos| videos.ok()?.into_iter().next());
                                 if first.is_some() || remote {
@@ -1212,17 +1270,17 @@ impl Page {
                                 }
                             }
                             if !groups.is_empty() {
-                                content.rows.push(("Extras".into(), groups));
+                                content.rows.push((texts!("Extras").into(), groups));
                             }
                             let last = content.rows.len();
                             if let Ok(answer) = similar.join()
-                                && content.add("More Like This", answer)
+                                && content.add(texts!("More Like This"), answer)
                                 && !publish(&content)
                             {
                                 return;
                             }
                             if let Ok(answer) = collections.join()
-                                && content.add("Collections", answer)
+                                && content.add(texts!("Collections"), answer)
                             {
                                 content.rows[last..].rotate_right(1);
                             }
@@ -1231,19 +1289,19 @@ impl Page {
                     }
                     "Season" => {
                         let series = item.series_id.as_deref().unwrap_or_default();
-                        ("Episodes", season_episodes(client, series, id)?)
+                        (texts!("Episodes"), season_episodes(client, series, id)?)
                     }
-                    "Playlist" => ("Playlist", client.playlist_items(id)?),
-                    "Person" => ("Appears in", client.items_by_person(id)?.items),
-                    "MusicAlbum" => ("Tracks", client.album_tracks(id)?),
-                    "MusicArtist" => ("Albums", client.albums(Some(id), &ItemsQuery::default())?.items),
-                    _ if item.is_folder || item.kind == "BoxSet" => ("Items", titles(client, id)?),
+                    "Playlist" => (texts!("Playlist"), client.playlist_items(id)?),
+                    "Person" => (texts!("Appears in"), client.items_by_person(id)?.items),
+                    "MusicAlbum" => (texts!("Tracks"), client.album_tracks(id)?),
+                    "MusicArtist" => (texts!("Albums"), client.albums(Some(id), &ItemsQuery::default())?.items),
+                    _ if item.is_folder || item.kind == "BoxSet" => (texts!("Items"), titles(client, id)?),
                     _ => {
                         let similar = client.similar(id, 16).unwrap_or_else(|_| {
-                            content.lose("More Like This", false);
+                            content.lose(texts!("More Like This"), false);
                             Vec::new()
                         });
-                        ("More Like This", similar)
+                        (texts!("More Like This"), similar)
                     }
                 };
                 if !items.is_empty() {
@@ -1252,7 +1310,7 @@ impl Page {
                 if !item.remote_trailers.is_empty() {
                     content
                         .rows
-                        .push(("Extras".into(), vec![extras_card("Trailers", &item)]));
+                        .push((texts!("Extras").into(), vec![extras_card(texts!("Trailers"), &item)]));
                 }
             }
             Self::Extras(id, group) => {
@@ -1269,7 +1327,7 @@ impl Page {
                                 data: ItemData {
                                     id: item.id.clone(),
                                     name: if link.name.trim().is_empty() {
-                                        format!("Trailer {}", i + 1)
+                                        t!("Trailer %{number}", number = i + 1)
                                     } else {
                                         link.name.clone()
                                     },
@@ -1388,7 +1446,7 @@ impl Page {
                     content.total = page.total_record_count as usize;
                     content.more = !page.items.is_empty() && start + page.items.len() < content.total;
                     let ids = page.items.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
-                    content.rows.push(("Channels".into(), page.items));
+                    content.rows.push((texts!("Channels").into(), page.items));
                     if !ids.is_empty() && publish(&content) {
                         content.programs = client.live_programs(&ids, &from, &until, "")?;
                     }
@@ -1417,23 +1475,23 @@ impl Page {
                     content.total = items.len();
                     let items: Vec<_> = items.into_iter().skip(start).take(GUIDE_CHANNELS).collect();
                     content.more = start + items.len() < content.total;
-                    content.rows.push(("Channels".into(), items));
+                    content.rows.push((texts!("Channels").into(), items));
                     content.programs = programs;
                 }
             }
             Self::Recordings => {
                 let page = client.recordings(start)?;
                 content.more = !page.items.is_empty() && start + page.items.len() < page.total_record_count as usize;
-                content.rows.push(("Recordings".into(), page.items));
+                content.rows.push((texts!("Recordings").into(), page.items));
             }
             Self::LiveTv => {
                 let mut query = channels(ui, start, 60);
                 query.extra.push(("enableCurrentProgram".into(), "true".into()));
                 let page = client.live_channels(&query)?;
                 content.more = !page.items.is_empty() && start + page.items.len() < page.total_record_count as usize;
-                content.rows.push(("Live TV".into(), page.items));
+                content.rows.push((texts!("Live TV").into(), page.items));
             }
-            Self::Playlists => content.rows.push(("Playlists".into(), client.playlists()?)),
+            Self::Playlists => content.rows.push((texts!("Playlists").into(), client.playlists()?)),
             Self::Library(id, _, options) if options.tab() == "Suggestions" => {
                 let query = ItemsQuery {
                     parent_id: Some(id.clone()),
@@ -1444,11 +1502,11 @@ impl Page {
                 };
                 let lists: &[_] = match options.kind.as_str() {
                     "music" => &[
-                        ("Recently Played", "Audio", "IsPlayed", "DatePlayed"),
-                        ("Frequently Played", "Audio", "IsPlayed", "PlayCount"),
+                        (texts!("Recently Played"), "Audio", "IsPlayed", "DatePlayed"),
+                        (texts!("Frequently Played"), "Audio", "IsPlayed", "PlayCount"),
                     ],
-                    "tvshows" => &[("Continue Watching", "Episode", "IsResumable", "DatePlayed")],
-                    _ => &[("Continue Watching", "Movie", "IsResumable", "DatePlayed")],
+                    "tvshows" => &[(texts!("Continue Watching"), "Episode", "IsResumable", "DatePlayed")],
+                    _ => &[(texts!("Continue Watching"), "Movie", "IsResumable", "DatePlayed")],
                 };
                 for &(title, kind, filter, sort) in lists {
                     let page = client.items(&ItemsQuery {
@@ -1470,7 +1528,7 @@ impl Page {
                             ..Default::default()
                         },
                     )?;
-                    content.rows.push(("Next Up".into(), next.items));
+                    content.rows.push((texts!("Next Up").into(), next.items));
                 }
                 if options.kind == "movies" {
                     let query = [
@@ -1482,12 +1540,14 @@ impl Page {
                     .map(|(key, value)| (key.to_owned(), value.to_owned()));
                     let groups = client.request("GET", "Movies/Recommendations", &query, None)?;
                     for group in groups.as_array().into_iter().flatten() {
-                        let name = group["BaselineItemName"].as_str().unwrap_or("Unknown");
+                        let name = group["BaselineItemName"].as_str().unwrap_or(t!("Unknown"));
                         let title = match group["RecommendationType"].as_str().unwrap_or_default() {
-                            "SimilarToLikedItem" => format!("Because you like {name}"),
-                            "HasDirectorFromRecentlyPlayed" | "HasLikedDirector" => format!("Directed by {name}"),
-                            "HasActorFromRecentlyPlayed" | "HasLikedActor" => format!("Starring {name}"),
-                            _ => format!("Because you watched {name}"),
+                            "SimilarToLikedItem" => t!("Because you like %{name}", name = name),
+                            "HasDirectorFromRecentlyPlayed" | "HasLikedDirector" => {
+                                t!("Directed by %{name}", name = name)
+                            }
+                            "HasActorFromRecentlyPlayed" | "HasLikedActor" => t!("Starring %{name}", name = name),
+                            _ => t!("Because you watched %{name}", name = name),
                         };
                         let items = serde_json::from_value(group["Items"].clone()).unwrap_or_default();
                         content.rows.push((title, items));
@@ -1495,7 +1555,7 @@ impl Page {
                 }
                 content.rows.retain(|(_, items)| !items.is_empty());
                 if content.rows.is_empty() {
-                    content.rows.push(("Suggestions".into(), Vec::new()));
+                    content.rows.push((texts!("Suggestions").into(), Vec::new()));
                 }
             }
             Self::Search(term) if !term.is_empty() => search(client, term, &mut content, publish)?,
@@ -1511,7 +1571,7 @@ impl Page {
                     Self::Library(id, name, options) => {
                         query = options.query(id, start);
                         path = options.path();
-                        let name = if options.tab == 0 { name } else { options.tab() };
+                        let name = if options.tab == 0 { name } else { t(options.tab()) };
                         [name, &options.facets[0], &options.facets[4]]
                             .into_iter()
                             .filter(|part| !part.is_empty())
@@ -1521,7 +1581,7 @@ impl Page {
                     _ => {
                         query.recursive = true;
                         query.filters.push("IsFavorite".into());
-                        "Favorites".into()
+                        texts!("Favorites").into()
                     }
                 };
                 let result = client.page(path, &query)?;
@@ -1530,7 +1590,7 @@ impl Page {
                     !result.items.is_empty() && start + result.items.len() < result.total_record_count as usize;
                 if path == "Shows/Upcoming" && !result.items.is_empty() {
                     for item in result.items {
-                        let day = release_date(&item, "%B %-d, %Y").unwrap_or_else(|| "Unknown".into());
+                        let day = release_date(&item, t!("%B %-d, %Y")).unwrap_or_else(|| t!("Unknown").into());
                         match content.rows.last_mut() {
                             Some((title, items)) if *title == day => items.push(item),
                             _ => content.rows.push((day, vec![item])),
@@ -1662,6 +1722,15 @@ pub fn overview_text(source: String) -> String {
         pending.extend(node.children.borrow().iter().rev().cloned().map(Some));
     }
     text.trim().to_owned()
+}
+
+/// The name on the card of a title. The cards for trailers and extras have theirs from the app.
+pub fn card_name(item: &Item) -> String {
+    if item.kind == "Extras" {
+        row_title(&item.name)
+    } else {
+        item.name.clone()
+    }
 }
 
 fn extras_card(label: &str, source: &Item) -> Item {

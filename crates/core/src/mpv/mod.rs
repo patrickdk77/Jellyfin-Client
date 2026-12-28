@@ -17,6 +17,7 @@ use std::{fmt, ptr, thread};
 use arc_swap::ArcSwap;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use flume::{Receiver, Sender};
+use jfc_text::t;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -194,11 +195,11 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Missing => write!(f, "Install libmpv or set JELLYFIN_CLIENT_MPV to the library file."),
-            Self::Unusable(reason) => write!(f, "The mpv library could not be used. {reason}"),
-            Self::Setup(reason) => write!(f, "The video player could not start: {reason}."),
+            Self::Missing => f.write_str(t!("Install libmpv or set JELLYFIN_CLIENT_MPV to the library file.")),
+            Self::Unusable(reason) => f.write_str(&t!("The mpv library could not be used. %{reason}", reason = reason)),
+            Self::Setup(reason) => f.write_str(&t!("The video player could not start: %{reason}.", reason = reason)),
             Self::NotAllowed(name) => write!(f, "Plugins cannot use the player property \"{name}\"."),
-            Self::NoAnswer => write!(f, "The player has no value for this property right now."),
+            Self::NoAnswer => f.write_str(t!("The player has no value for this property right now.")),
         }
     }
 }
@@ -695,7 +696,7 @@ impl Player {
         let api = ffi::api()?;
         let handle = unsafe { (api.mpv_create)() };
         if handle.is_null() {
-            return Err(Error::Setup("mpv could not be created".to_owned()));
+            return Err(Error::Setup(t!("mpv could not be created").to_owned()));
         }
         let core = Core { api, handle };
         let use_config = if options.config_dir.is_some() { "yes" } else { "no" };

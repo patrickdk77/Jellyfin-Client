@@ -135,7 +135,7 @@ impl Desktop {
         };
         let action = |(name, icon): (&'static str, IconName)| Line {
             icon: Some(icon),
-            ..Line::new(name, move |app, window, cx| {
+            ..Line::new(t(name), move |app, window, cx| {
                 let at = app.tv_chosen();
                 app.tv.list = None;
                 if at.is_some() {
@@ -162,8 +162,8 @@ impl Desktop {
             }
         };
         let is_favorite = item.user_data.is_favorite;
-        let favorite = ["Add to favorites", "Remove from favorites"];
-        let watched = ["Mark watched", "Mark unwatched"];
+        let favorite = [t!("Add to favorites"), t!("Remove from favorites")];
+        let watched = [t!("Mark watched"), t!("Mark unwatched")];
         let marks = title::has_mark(item).then(|| mark(false, is_played(item), IconName::Check, watched));
         let marks = marks
             .into_iter()
@@ -201,9 +201,9 @@ impl Desktop {
                 })
             }
         };
-        let up = (n > 0).then(|| line("Move up", -1, IconName::ArrowUp));
-        let down = (n < last).then(|| line("Move down", 1, IconName::ArrowDown));
-        let remove = line("Remove from playlist", 0, IconName::Close);
+        let up = (n > 0).then(|| line(t!("Move up"), -1, IconName::ArrowUp));
+        let down = (n < last).then(|| line(t!("Move down"), 1, IconName::ArrowDown));
+        let remove = line(t!("Remove from playlist"), 0, IconName::Close);
         up.into_iter().chain(down).chain([remove]).collect()
     }
 

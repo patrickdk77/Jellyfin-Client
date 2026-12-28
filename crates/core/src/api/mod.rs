@@ -13,6 +13,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
+use jfc_text::t;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use ureq::Agent;
@@ -103,24 +104,35 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidAddress(address) => write!(f, "\"{address}\" is not a valid server address."),
-            Self::Unreachable { host, reason } => write!(f, "Could not reach {host}: {reason}."),
-            Self::NotJellyfin(host) => write!(f, "{host} answered, but it is not a Jellyfin server."),
-            Self::Redirected(host) => {
-                write!(
-                    f,
-                    "The server redirects to {host}. Add the server again with that address."
-                )
+            Self::InvalidAddress(address) => {
+                f.write_str(&t!("\"%{address}\" is not a valid server address.", address = address))
             }
-            Self::Unauthorized => write!(f, "The sign-in was not accepted. Sign in again."),
-            Self::Forbidden => write!(f, "Your account is not allowed to do this."),
-            Self::NotFound => write!(f, "The server could not find this item."),
+            Self::Unreachable { host, reason } => {
+                f.write_str(&t!("Could not reach %{host}: %{reason}.", host = host, reason = reason))
+            }
+            Self::NotJellyfin(host) => {
+                f.write_str(&t!("%{host} answered, but it is not a Jellyfin server.", host = host))
+            }
+            Self::Redirected(host) => f.write_str(&t!(
+                "The server redirects to %{host}. Add the server again with that address.",
+                host = host
+            )),
+            Self::Unauthorized => f.write_str(t!("The sign-in was not accepted. Sign in again.")),
+            Self::Forbidden => f.write_str(t!("Your account is not allowed to do this.")),
+            Self::NotFound => f.write_str(t!("The server could not find this item.")),
             Self::Server { status, message } if message.is_empty() => {
-                write!(f, "The server failed with error {status}.")
+                f.write_str(&t!("The server failed with error %{status}.", status = status))
             }
-            Self::Server { status, message } => write!(f, "The server failed with error {status}: {message}"),
-            Self::Unreadable(reason) => write!(f, "The server sent an answer that could not be read: {reason}."),
-            Self::Refused(reason) => write!(f, "The request was refused: {reason}."),
+            Self::Server { status, message } => f.write_str(&t!(
+                "The server failed with error %{status}: %{message}",
+                status = status,
+                message = message
+            )),
+            Self::Unreadable(reason) => f.write_str(&t!(
+                "The server sent an answer that could not be read: %{reason}.",
+                reason = reason
+            )),
+            Self::Refused(reason) => f.write_str(&t!("The request was refused: %{reason}.", reason = reason)),
         }
     }
 }
@@ -355,7 +367,7 @@ impl Client {
     }
 
     pub fn resolve(&self, path: &str) -> Result<Url> {
-        let refused = || Error::Refused("the path leads outside the Jellyfin server".to_owned());
+        let refused = || Error::Refused(t!("the path leads outside the Jellyfin server").to_owned());
         let path = path.strip_prefix('/').unwrap_or(path);
         let mut decoded = path.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
         while decoded.contains("%25") {
@@ -394,7 +406,7 @@ impl Client {
                 request = request.header(header::RANGE, range);
             }
         }
-        let invalid = |_| Error::Refused("the address is not valid".to_owned());
+        let invalid = |_| Error::Refused(t!("the address is not valid").to_owned());
         let result = if matches!(*method, Method::GET | Method::HEAD | Method::DELETE) {
             let request = request.body(()).map_err(invalid)?;
             let config = self.agent.configure_request(request);
@@ -417,9 +429,9 @@ impl Client {
         result.map_err(|error| Error::Unreachable {
             host: host_of(url),
             reason: match error {
-                ureq::Error::Timeout(_) => "it took too long to answer".to_owned(),
-                ureq::Error::HostNotFound => "the address does not exist".to_owned(),
-                ureq::Error::ConnectionFailed => "the connection was refused".to_owned(),
+                ureq::Error::Timeout(_) => t!("it took too long to answer").to_owned(),
+                ureq::Error::HostNotFound => t!("the address does not exist").to_owned(),
+                ureq::Error::ConnectionFailed => t!("the connection was refused").to_owned(),
                 other => other.to_string().trim_end_matches('.').to_owned(),
             },
         })
@@ -445,7 +457,7 @@ impl Client {
         }
         Err(Error::Unreachable {
             host: host_of(&url),
-            reason: "it redirects in a loop".to_owned(),
+            reason: t!("it redirects in a loop").to_owned(),
         })
     }
 
@@ -461,7 +473,7 @@ impl Client {
             .map_err(|e| Error::Unreadable(e.to_string()))?;
         // A body without a length looks complete after `close`.
         if self.is_closed() {
-            return Err(Error::Unreadable("the connection was closed".to_owned()));
+            return Err(Error::Unreadable(t!("the connection was closed").to_owned()));
         }
         Ok(bytes)
     }
@@ -562,7 +574,7 @@ fn header_safe(value: &str) -> String {
 }
 
 fn host_of(url: &Url) -> String {
-    let host = url.host_str().unwrap_or("the server");
+    let host = url.host_str().unwrap_or(t!("the server"));
     url.port()
         .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
 }

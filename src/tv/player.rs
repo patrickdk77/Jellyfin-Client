@@ -152,10 +152,10 @@ impl Menu {
 
     pub(super) fn title(self) -> &'static str {
         match self {
-            Self::AudioDelay => "Audio delay",
-            Self::SecondSubtitle => "Second subtitle",
-            Self::SubtitleSize => "Subtitle size",
-            Self::SubtitleDelay => "Subtitle delay",
+            Self::AudioDelay => t!("Audio delay"),
+            Self::SecondSubtitle => t!("Second subtitle"),
+            Self::SubtitleSize => t!("Subtitle size"),
+            Self::SubtitleDelay => t!("Subtitle delay"),
             menu => menu_face(menu.kind()).0,
         }
     }
@@ -163,8 +163,8 @@ impl Menu {
     /// The name of the line that opens it.
     fn line(self) -> &'static str {
         match self {
-            Self::SubtitleSize => "Size",
-            Self::SubtitleDelay | Self::AudioDelay => "Delay",
+            Self::SubtitleSize => t!("Size"),
+            Self::SubtitleDelay | Self::AudioDelay => t!("Delay"),
             menu => menu.title(),
         }
     }
@@ -202,7 +202,7 @@ fn delay_label(seconds: f64) -> String {
     // Without the sum a tiny negative number gives "-0.0".
     let label = format!("{:.2}", (seconds * 100.).round() / 100. + 0.);
     let label = label.strip_suffix('0').unwrap_or(&label);
-    format!("{label} s")
+    t!("%{time} s", time = decimal(label))
 }
 
 /// The delays that can be chosen in milliseconds, with the one that is on.
@@ -663,8 +663,8 @@ impl Desktop {
                     is_checked: (now * 1000.).round() as i64 == delay,
                     value: match delay {
                         0 => "",
-                        ..0 => "Earlier",
-                        _ => "Later",
+                        ..0 => t!("Earlier"),
+                        _ => t!("Later"),
                     }
                     .into(),
                     ..Line::new(&delay_label(delay as f64 / 1000.), move |app, _, _| {
@@ -1051,9 +1051,9 @@ impl Desktop {
                     line.text_color(paint.dim(0.72)).child(text)
                 };
                 let left = if is_live {
-                    small("Live".into())
+                    small(t!("Live").into())
                 } else {
-                    small(format!("{} left", timestamp(total.floor() - position)))
+                    small(t!("%{time} left", time = timestamp(total.floor() - position)))
                 };
                 // The selected one is larger, because there may be neither a picture nor a chapter above it.
                 let side = if is_selected { 48. } else { 36. };
@@ -1170,13 +1170,13 @@ impl Desktop {
         let pieces: Vec<_> = presses.iter().map(|press| (*press, piece(*press))).collect();
         let title_of = |press: Press| match press {
             Press::Step("backspace") => (
-                "Last channel".into(),
+                t!("Last channel").into(),
                 video.last_channel().map(|channel| channel.name.clone()),
             ),
-            Press::Step("i") => ("Statistics".into(), None),
-            Press::Step("m") => ("The sound is off".into(), None),
+            Press::Step("i") => (t!("Statistics").into(), None),
+            Press::Step("m") => (t!("The sound is off").into(), None),
             Press::Step(key) => (step_label(key, state.paused, &video.store.get().playback), None),
-            Press::Open(Menu::Version) => ("Version".into(), now.as_ref().map(|now| format_label(&now.source))),
+            Press::Open(Menu::Version) => (t!("Version").into(), now.as_ref().map(|now| format_label(&now.source))),
             Press::Open(menu) => {
                 let value = now.as_ref().map(|now| video.menu_value(menu.kind(), now, state));
                 (menu.title().to_owned(), value.filter(|value| !value.is_empty()))
@@ -1300,12 +1300,12 @@ impl Desktop {
                 .font_weight(FontWeight::SEMIBOLD);
             let buttons = div().mt(u(24.)).flex().gap(u(16.));
             let buttons = buttons
-                .child(button(Offer::PlayNext, "Play now".into(), PLAY))
-                .child(button(Offer::Hide, "Hide".into(), HIDE));
+                .child(button(Offer::PlayNext, t!("Play now").into(), PLAY))
+                .child(button(Offer::Hide, t!("Hide").into(), HIDE));
             over(card, paint)
                 .rounded(u(16.))
                 .bg(paint.panel().opacity(0.96))
-                .child(small.child(format!("Next episode in {left} s")))
+                .child(small.child(t!("Next episode in %{seconds} s", seconds = left)))
                 .child(title.mt(u(4.)).truncate().child(episode_title(next)))
                 .child(buttons)
         });
@@ -1367,8 +1367,8 @@ impl Desktop {
             .child(name);
         let buttons = div().mt(u(40.)).flex().gap(u(20.));
         let buttons = buttons
-            .child(button("space", IconName::Play, "Continue", !video.osd.stops))
-            .child(button("stop", IconName::Close, "Stop", video.osd.stops));
+            .child(button("space", IconName::Play, t!("Continue"), !video.osd.stops))
+            .child(button("stop", IconName::Close, t!("Stop"), video.osd.stops));
         div()
             .absolute()
             .inset_0()
@@ -1381,7 +1381,7 @@ impl Desktop {
                 panel
                     .rounded(u(16.))
                     .bg(paint.panel())
-                    .child(title.child("Still watching?"))
+                    .child(title.child(t!("Still watching?")))
                     .child(name)
                     .child(buttons),
             )

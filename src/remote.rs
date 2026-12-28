@@ -84,7 +84,13 @@ impl Target {
             .filter_map(|(key, value)| Some((key.to_owned(), value?))),
         );
         let _ = self.commands.send(("Playing", query, None));
-        (items.len() > MAX_SENT).then(|| format!("Only the first {MAX_SENT} items were sent to {}", self.name))
+        (items.len() > MAX_SENT).then(|| {
+            t!(
+                "Only the first %{count} items were sent to %{device}",
+                count = MAX_SENT,
+                device = self.name
+            )
+        })
     }
 }
 
@@ -188,7 +194,7 @@ impl Desktop {
         self.stop_theme(cx);
         self.target = Some(Target {
             id,
-            name: session["DeviceName"].as_str().unwrap_or("Unknown").to_owned(),
+            name: session["DeviceName"].as_str().unwrap_or(t!("Unknown")).to_owned(),
             commands,
             updates,
             state: Value::Null,
@@ -222,7 +228,7 @@ impl Desktop {
             }
         }
         if gone {
-            self.notice = format!("{} disconnected", target.name);
+            self.notice = t!("%{device} disconnected", device = target.name);
             self.target = None;
             return cx.notify();
         }
@@ -255,7 +261,8 @@ impl Desktop {
         let narrow = window.viewport_size().width / window.rem_size() < 36.;
         let button = |command: &'static str, icon: IconName, label: &'static str| {
             div()
-                .id(command)
+                // "Play on" in the header has its name as the id. With the same one here this button gets no click.
+                .id(SharedString::from(format!("target-{command}")))
                 .size_10()
                 .flex_shrink_0()
                 .rounded_full()
@@ -280,7 +287,7 @@ impl Desktop {
             .px_3()
             .py_2()
             .map(clear_bottom)
-            .child(button("Play on", IconName::Cast, "Play on"));
+            .child(button("Play on", IconName::Cast, t!("Play on")));
         let Some(item) = &target.item else {
             return Some(
                 div()
@@ -319,13 +326,13 @@ impl Desktop {
                     .child(div().truncate().child(title))
                     .child(div().truncate().opacity(0.7).child(target.name.clone())),
             )
-            .child(button("Playing/PreviousTrack", IconName::SkipBack, "Previous"))
+            .child(button("Playing/PreviousTrack", IconName::SkipBack, t!("Previous")))
             .child(button(
                 "Playing/PlayPause",
                 if paused { IconName::Play } else { IconName::Pause },
-                if paused { "Play" } else { "Pause" },
+                if paused { t!("Play") } else { t!("Pause") },
             ))
-            .child(button("Playing/NextTrack", IconName::SkipForward, "Next"))
+            .child(button("Playing/NextTrack", IconName::SkipForward, t!("Next")))
             .when(!narrow, |d| {
                 d.child(div().px_2().child(format!(
                     "{} / {}",
@@ -336,16 +343,16 @@ impl Desktop {
             .child(button(
                 "Command/ToggleMute",
                 if muted { IconName::VolumeX } else { IconName::Volume2 },
-                if muted { "Unmute" } else { "Mute" },
+                if muted { t!("Unmute") } else { t!("Mute") },
             ))
             .when(!narrow, |d| {
                 d.child(
                     div()
                         .w_24()
-                        .child(Slider::new(&target.volume).accessibility_label("Volume")),
+                        .child(Slider::new(&target.volume).accessibility_label(t!("Volume"))),
                 )
             })
-            .child(button("Playing/Stop", IconName::Close, "Stop"));
+            .child(button("Playing/Stop", IconName::Close, t!("Stop")));
         Some(
             div()
                 .flex_shrink_0()
@@ -355,7 +362,7 @@ impl Desktop {
                     div().px_5().pt_2().child(
                         Slider::new(&target.seek)
                             .disabled(target.state["CanSeek"] != true)
-                            .accessibility_label("Position"),
+                            .accessibility_label(t!("Position")),
                     ),
                 )
                 .child(row),
@@ -403,7 +410,7 @@ impl Desktop {
             match event {
                 SocketEvent::SignedOut => {
                     self.shortcut("Select Server", window, cx);
-                    self.notice = "Session expired".into();
+                    self.notice = t!("Session expired").into();
                     break;
                 }
                 event @ (SocketEvent::Connected | SocketEvent::LibraryChanged(_) | SocketEvent::UserDataChanged(_)) => {

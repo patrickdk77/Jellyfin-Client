@@ -3,15 +3,16 @@ use jiff::{Timestamp, tz::TimeZone};
 use ui::button;
 
 fn date_and_time(time: &jiff::Zoned, clock: &str) -> String {
-    format!("{}  {}", time.strftime("%a, %b %d"), time.strftime(clock))
+    let day = language::date(time.date(), t!("%a, %b %d"));
+    format!("{day}  {}", time.strftime(clock))
 }
 
 impl Desktop {
     pub(super) fn schedule(&self, series: bool, cx: &mut Context<Self>) -> AnyElement {
         let mut tools = div().flex().items_center().gap_2().flex_wrap();
-        for (label, tab) in [("Schedule", false), ("Series recordings", true)] {
+        for (label, tab) in [(texts!("Schedule"), false), (texts!("Series recordings"), true)] {
             tools = tools.child(
-                button(label, label)
+                button(label, t(label))
                     .when(tab == series, |d| self.styles.accent(d))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.page = Page::Timers(tab);
@@ -24,9 +25,11 @@ impl Desktop {
             .size_full()
             .overflow_y_scroll()
             .p_6()
-            .child(tools.child(button("refresh-dvr", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx)))));
+            .child(
+                tools.child(button("refresh-dvr", t!("Refresh")).on_click(cx.listener(|app, _, _, cx| app.reload(cx)))),
+            );
         if self.loading {
-            return view.child(div().mt_4().child("Loading...")).into_any_element();
+            return view.child(div().mt_4().child(t!("Loading..."))).into_any_element();
         }
         let zone = TimeZone::system();
         for (index, item) in self.content.programs.iter().enumerate() {
@@ -36,11 +39,15 @@ impl Desktop {
                 .and_then(|s| s.parse::<Timestamp>().ok())
                 .map(|t| date_and_time(&t.to_zoned(zone.clone()), clock_format()));
             let mut info = div().flex_1().min_w_0().child(item.name.clone());
-            let subtitle = [when, item.channel_name.clone(), item.status.clone()]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join("   ");
+            let subtitle = [
+                when,
+                item.channel_name.clone(),
+                item.status.as_deref().map(language::server_word),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("   ");
             info = info.child(div().text_sm().opacity(0.75).child(subtitle));
             let mut row = div()
                 .flex()
@@ -57,11 +64,11 @@ impl Desktop {
             {
                 let confirm = self.content.item.as_ref().is_some_and(|i| i.id == item.id);
                 let label = if confirm {
-                    "Confirm cancellation"
+                    t!("Confirm cancellation")
                 } else if series {
-                    "Cancel series"
+                    t!("Cancel series")
                 } else {
-                    "Cancel recording"
+                    t!("Cancel recording")
                 };
                 row = row.child(
                     button(("cancel", index), label).on_click(cx.listener(move |app, _, _, cx| {
@@ -78,7 +85,7 @@ impl Desktop {
                     })),
                 );
                 if confirm {
-                    row = row.child(button("keep-timer", "Keep").on_click(cx.listener(|app, _, _, cx| {
+                    row = row.child(button("keep-timer", t!("Keep")).on_click(cx.listener(|app, _, _, cx| {
                         app.content.item = None;
                         cx.notify();
                     })));
@@ -87,7 +94,7 @@ impl Desktop {
             view = view.child(row);
         }
         if self.content.programs.is_empty() {
-            view = view.child(div().mt_4().child("No scheduled recordings"));
+            view = view.child(div().mt_4().child(t!("No scheduled recordings")));
         }
         view.into_any_element()
     }
@@ -108,33 +115,33 @@ impl Desktop {
                 local(time + 10800).strftime(clock)
             )));
         for (label, at) in [
-            ("-1 day", time - 86400),
-            ("-3h", time - 10800),
-            ("Now", now.as_second().div_euclid(1800) * 1800),
-            ("+3h", time + 10800),
-            ("+1 day", time + 86400),
+            (texts!("-1 day"), time - 86400),
+            (texts!("-3h"), time - 10800),
+            (texts!("Now"), now.as_second().div_euclid(1800) * 1800),
+            (texts!("+3h"), time + 10800),
+            (texts!("+1 day"), time + 86400),
         ] {
-            tools = tools.child(button(label, label).on_click(cx.listener(move |app, _, _, cx| {
+            tools = tools.child(button(label, t(label)).on_click(cx.listener(move |app, _, _, cx| {
                 app.page = Page::Guide(at);
                 app.reload(cx);
             })));
         }
         if self.policy.enable_live_tv_management {
             tools = tools.child(
-                button("dvr-schedule", "Schedule")
+                button("dvr-schedule", t!("Schedule"))
                     .on_click(cx.listener(|app, _, _, cx| app.go(Page::Timers(false), cx))),
             );
         }
         let chosen = &self.store.get().ui.guide_categories;
         let mut filters = div().flex().items_center().gap_2().flex_wrap().pt_3();
-        for (category, label) in [("", "All")].into_iter().chain(browse::GUIDE_CATEGORIES) {
+        for (category, label) in [("", texts!("All"))].into_iter().chain(browse::GUIDE_CATEGORIES) {
             let on = if category.is_empty() {
                 chosen.is_empty()
             } else {
                 chosen.iter().any(|c| c == category)
             };
             filters = filters.child(
-                button(label, label)
+                button(label, t(label))
                     .h_8()
                     .text_sm()
                     .rounded_full()
@@ -158,28 +165,31 @@ impl Desktop {
         let tools = div().child(tools).child(filters);
         let mut view = div().id("guide").size_full().overflow_y_scroll().p_6().child(tools);
         if self.loading {
-            view = view.child(div().py_3().child("Loading..."));
+            view = view.child(div().py_3().child(t!("Loading...")));
         }
         let Some((_, channels)) = self.content.rows.first() else {
             return view.into_any_element();
         };
         if channels.is_empty() {
             let text = if chosen.is_empty() {
-                "No channels"
+                t!("No channels")
             } else {
-                "Nothing of this kind at this time"
+                t!("Nothing of this kind at this time")
             };
             return view.child(div().py_3().child(text)).into_any_element();
         }
-        let mut pages = div().flex().items_center().gap_3().py_4().child(format!(
-            "Channels {} - {} of {}",
-            self.offset + 1,
-            self.offset + channels.len(),
-            self.content.total
+        let mut pages = div().flex().items_center().gap_3().py_4().child(t!(
+            "Channels %{first} - %{last} of %{total}",
+            first = self.offset + 1,
+            last = self.offset + channels.len(),
+            total = self.content.total
         ));
-        for (name, enabled) in [("Previous", self.offset > 0), ("Next", self.content.more)] {
+        for (name, enabled) in [
+            (texts!("Previous"), self.offset > 0),
+            (texts!("Next"), self.content.more),
+        ] {
             if enabled {
-                pages = pages.child(button(name, name).on_click(cx.listener(move |app, _, _, cx| {
+                pages = pages.child(button(name, t(name)).on_click(cx.listener(move |app, _, _, cx| {
                     app.turn(name == "Next", cx);
                 })));
             }
@@ -225,11 +235,11 @@ impl Desktop {
                         local(start.as_second()).strftime(clock),
                         local(end.as_second()).strftime(clock)
                     )))
-                    .when(live, |d| d.child(div().text_sm().child("Live")))
+                    .when(live, |d| d.child(div().text_sm().child(t!("Live"))))
                     .child(div().flex_1().truncate().child(p.name.clone()))
-                    .when(timer.is_some(), |d| d.child("Scheduled"));
+                    .when(timer.is_some(), |d| d.child(t!("Scheduled")));
                 title = title
-                    .child(if expanded { "Hide" } else { "Details" })
+                    .child(if expanded { t!("Hide") } else { t!("Details") })
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.content.item = if expanded {
                             None
@@ -247,23 +257,24 @@ impl Desktop {
                         let mut actions = div().flex().gap_2().mt_2();
                         if let Some(timer) = timer {
                             let id = timer.to_owned();
-                            actions = actions.child(button("cancel-timer", "Cancel recording").on_click(cx.listener(
-                                move |app, _, _, cx| {
+                            actions = actions.child(button("cancel-timer", t!("Cancel recording")).on_click(
+                                cx.listener(move |app, _, _, cx| {
                                     let id = id.clone();
                                     app.server_action(cx, move |client| client.cancel_recording(&id, false));
-                                },
-                            )));
+                                }),
+                            ));
                         } else {
-                            for (label, series) in [("Record", false), ("Record series", true)] {
+                            for (label, series) in [(texts!("Record"), false), (texts!("Record series"), true)] {
                                 if series && p.raw["IsSeries"] != true {
                                     continue;
                                 }
                                 let id = p.id.clone();
-                                actions =
-                                    actions.child(button(label, label).on_click(cx.listener(move |app, _, _, cx| {
+                                actions = actions.child(button(label, t(label)).on_click(cx.listener(
+                                    move |app, _, _, cx| {
                                         let id = id.clone();
                                         app.server_action(cx, move |client| client.record_program(&id, series));
-                                    })));
+                                    },
+                                )));
                             }
                         }
                         row = row.child(actions);
@@ -272,24 +283,23 @@ impl Desktop {
                 list = list.child(row);
             }
             if count == 0 && !self.loading {
-                list = list.child(div().opacity(0.65).child("No listings"));
+                list = list.child(div().opacity(0.65).child(t!("No listings")));
             }
-            view =
-                view.child(
-                    div()
-                        .flex()
-                        .gap_4()
-                        .py_2()
-                        .child(div().w(rems(14.)).child(channel.name.clone()).child(
-                            button(("watch", i), "Watch live").mt_2().on_click(cx.listener(
-                                move |app, _, window, cx| {
-                                    let channel = app.content.rows[0].1[i].clone();
-                                    app.play_queue(vec![channel], Default::default(), window, cx);
-                                },
-                            )),
-                        ))
-                        .child(list),
-                );
+            view = view.child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .py_2()
+                    .child(div().w(rems(14.)).child(channel.name.clone()).child(
+                        button(("watch", i), t!("Watch live")).mt_2().on_click(cx.listener(
+                            move |app, _, window, cx| {
+                                let channel = app.content.rows[0].1[i].clone();
+                                app.play_queue(vec![channel], Default::default(), window, cx);
+                            },
+                        )),
+                    ))
+                    .child(list),
+            );
         }
         view.into_any_element()
     }

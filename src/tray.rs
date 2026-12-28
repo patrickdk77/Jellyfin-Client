@@ -47,9 +47,9 @@ impl Tray {
             64
         };
         let image = ::image::load_from_memory(ICON)?.resize(side, side, ::image::imageops::FilterType::Lanczos3);
-        let show = MenuItem::new("Show", true, None);
-        let play = MenuItem::new("Play", false, None);
-        let exit = MenuItem::new("Exit", true, None);
+        let show = MenuItem::new(t!("Show"), true, None);
+        let play = MenuItem::new(t!("Play"), false, None);
+        let exit = MenuItem::new(t!("Exit"), true, None);
         let icon = TrayIconBuilder::new()
             .with_tooltip("Kasafin")
             .with_icon(Icon::from_rgba(image.into_rgba8().into_raw(), side, side)?)
@@ -99,7 +99,8 @@ impl Tray {
     fn update(&mut self, paused: Option<bool>) {
         if self.paused != paused {
             self.paused = paused;
-            self.play.set_text(if paused == Some(false) { "Pause" } else { "Play" });
+            self.play
+                .set_text(if paused == Some(false) { t!("Pause") } else { t!("Play") });
             self.play.set_enabled(paused.is_some());
         }
     }
@@ -134,20 +135,25 @@ impl ksni::Tray for Item {
         use ksni::menu::StandardItem;
         vec![
             StandardItem {
-                label: "Show".into(),
+                label: t!("Show").into(),
                 activate: Box::new(|item: &mut Self| drop(item.events.send(Event::Show))),
                 ..Default::default()
             }
             .into(),
             StandardItem {
-                label: if self.paused == Some(false) { "Pause" } else { "Play" }.into(),
+                label: if self.paused == Some(false) {
+                    t!("Pause")
+                } else {
+                    t!("Play")
+                }
+                .into(),
                 enabled: self.paused.is_some(),
                 activate: Box::new(|item: &mut Self| drop(item.events.send(Event::Play))),
                 ..Default::default()
             }
             .into(),
             StandardItem {
-                label: "Exit".into(),
+                label: t!("Exit").into(),
                 activate: Box::new(|item: &mut Self| drop(item.events.send(Event::Exit))),
                 ..Default::default()
             }
@@ -261,7 +267,7 @@ impl Desktop {
                     Ok(tray) => self.tray = Some(tray),
                     Err(e) => {
                         self.store.update(|s| s.ui.close_to_tray = false);
-                        self.notice = format!("The tray icon could not be added: {e}");
+                        self.notice = t!("The tray icon could not be added: %{error}", error = e);
                         cx.notify();
                     }
                 }
@@ -288,7 +294,7 @@ impl Desktop {
                         tray.available = available;
                     }
                     if !available {
-                        self.notice = "This desktop has no system tray".into();
+                        self.notice = t!("This desktop has no system tray").into();
                         if self.hidden.is_some() {
                             self.show_from_tray(window, cx);
                         }

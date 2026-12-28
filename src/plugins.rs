@@ -16,6 +16,7 @@ use jfc_plugins::{
     Completion, Content, Engine, Host, HostCommand, HostRequest, HttpResponse, MenuPlace, Message, Node, PlayerCommand,
     PluginInfo, Registration, Server, Session, SettingKind, User, View as PluginView,
 };
+use jfc_text::t;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -465,13 +466,13 @@ impl Plugins {
                     .gap_3()
                     .when(!cfg!(mobile), |buttons| {
                         buttons
-                            .child(
-                                button("Open folder", "plugins-folder").on_click(cx.listener(|app, _, _, cx| {
+                            .child(button(t!("Open folder"), "plugins-folder").on_click(cx.listener(
+                                |app, _, _, cx| {
                                     cx.open_with_system(&app.plugins.dir);
-                                })),
-                            )
+                                },
+                            )))
                             .child(
-                                button("New plugin", "plugins-new").on_click(cx.listener(|app, _, _, cx| {
+                                button(t!("New plugin"), "plugins-new").on_click(cx.listener(|app, _, _, cx| {
                                     let dir = &app.plugins.dir;
                                     let id = (1..)
                                         .map(|n| format!("my-plugin-{n}"))
@@ -488,18 +489,20 @@ impl Plugins {
                                 })),
                             )
                     })
-                    .child(button("Rescan", "plugins-scan").on_click(cx.listener(|app, _, _, cx| {
-                        let plugins = &mut app.plugins;
-                        for p in &plugins.installed {
-                            if p.enabled {
-                                plugins.engine.disable(&p.manifest.id);
+                    .child(
+                        button(t!("Rescan"), "plugins-scan").on_click(cx.listener(|app, _, _, cx| {
+                            let plugins = &mut app.plugins;
+                            for p in &plugins.installed {
+                                if p.enabled {
+                                    plugins.engine.disable(&p.manifest.id);
+                                }
                             }
-                        }
-                        plugins.errors.clear();
-                        plugins.scan();
-                        plugins.initialized = false;
-                        cx.notify();
-                    }))),
+                            plugins.errors.clear();
+                            plugins.scan();
+                            plugins.initialized = false;
+                            cx.notify();
+                        })),
+                    ),
             )
             .children(self.errors.clone());
         let mut links = div().flex().flex_wrap().gap_2();
@@ -551,12 +554,14 @@ impl Plugins {
                                 .child(m.name.clone()),
                         )
                         .child(
-                            button(if enabled { "Disable" } else { "Enable" }, format!("toggle-{id}")).on_click(
-                                cx.listener(move |app, _, _, cx| {
-                                    app.enable_plugin(&id, !enabled);
-                                    cx.notify();
-                                }),
-                            ),
+                            button(
+                                if enabled { t!("Disable") } else { t!("Enable") },
+                                format!("toggle-{id}"),
+                            )
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.enable_plugin(&id, !enabled);
+                                cx.notify();
+                            })),
                         ),
                 )
                 .child(div().text_sm().text_color(rgb(0xcacacf)).child(m.description.clone()))
@@ -575,7 +580,7 @@ impl Plugins {
                     let default = setting.default.clone();
                     card = card.child(div().text_sm().mt_1().child(label.to_owned()));
                     row = row.child(div().flex_1().min_w_0().child(Input::new(&field))).child(
-                        button("Reset", format!("reset-{id}-{key}")).on_click(cx.listener(
+                        button(t!("Reset"), format!("reset-{id}-{key}")).on_click(cx.listener(
                             move |app, _, window, cx| {
                                 if let Err(e) = app.plugins.engine.set_setting(&id, &key, default.clone()) {
                                     app.notice = e.to_string();
@@ -652,7 +657,7 @@ impl Plugins {
                 row = row.flex_wrap().child(format!("{}   {}", setting.label, shown));
                 let choices = match setting.kind {
                     SettingKind::Boolean => {
-                        vec![("Toggle".to_string(), Some(json!(!value.as_bool().unwrap_or(false))))]
+                        vec![(t!("Toggle").to_string(), Some(json!(!value.as_bool().unwrap_or(false))))]
                     }
                     SettingKind::Number => [-1., 1.]
                         .into_iter()
@@ -669,7 +674,10 @@ impl Plugins {
                         .iter()
                         .map(|o| (o.label.clone(), Some(json!(o.value))))
                         .collect(),
-                    _ => vec![("Paste".into(), None), ("Reset".into(), Some(setting.default.clone()))],
+                    _ => vec![
+                        (t!("Paste").into(), None),
+                        (t!("Reset").into(), Some(setting.default.clone())),
+                    ],
                 };
                 for (i, (label, next)) in choices.into_iter().enumerate() {
                     let id = m.id.clone();
@@ -983,7 +991,7 @@ impl Plugins {
             );
         }
         panel = panel.child(
-            button("Close", "plugin-dialog-close").on_click(cx.listener(|app, _, _, cx| {
+            button(t!("Close"), "plugin-dialog-close").on_click(cx.listener(|app, _, _, cx| {
                 app.plugins.close_dialog(None);
                 cx.notify();
             })),

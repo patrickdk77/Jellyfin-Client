@@ -344,7 +344,7 @@ impl Client {
         let user = self.user_id()?;
         let mut me: Value = self.get("Users/Me", &[])?;
         let configuration = me.get_mut("Configuration").and_then(Value::as_object_mut);
-        edit(configuration.ok_or_else(|| Error::Unreadable("Missing user configuration".into()))?);
+        edit(configuration.ok_or_else(|| Error::Unreadable(t!("Missing user configuration").into()))?);
         let body = Some(&me["Configuration"]);
         self.call(Method::POST, "Users/Configuration", &[("userId", &user)], body)
             .map(drop)
@@ -836,7 +836,7 @@ impl Client {
 
     pub fn change_password(&self, current: &str, new: &str) -> Result<()> {
         if new.is_empty() {
-            return Err(Error::Refused("Enter a new password".into()));
+            return Err(Error::Refused(t!("Enter a new password").into()));
         }
         self.call(
             Method::POST,
@@ -866,7 +866,7 @@ impl Client {
         } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
             "image/webp"
         } else {
-            return Err(Error::Refused("Choose a PNG, JPEG or WebP image".into()));
+            return Err(Error::Refused(t!("Choose a PNG, JPEG or WebP image").into()));
         };
         let body = STANDARD.encode(bytes);
         let (_, mut response) = self.follow(&Method::POST, url, Some((mime, body.as_bytes())), false, None)?;
@@ -967,7 +967,7 @@ impl Client {
         }
         if !source.supports_direct_play && !source.supports_direct_stream {
             return Err(Error::Refused(
-                "the server has no playable version of this item for your account".to_owned(),
+                t!("the server has no playable version of this item for your account").to_owned(),
             ));
         }
         let folder = if item.media_type == "Audio" { "Audio" } else { "Videos" };
@@ -1108,7 +1108,7 @@ impl Client {
             "Repositories" => "Repositories",
             "Plugin Catalog" => "Packages",
             "Live TV settings" => "System/Configuration/livetv",
-            _ => return Err(Error::Refused("Unknown admin section".into())),
+            _ => return Err(Error::Refused(t!("Unknown admin section").into())),
         })
     }
 
@@ -1149,7 +1149,7 @@ impl Client {
             _ => {
                 let path = Self::admin_path(section)?;
                 if !path.starts_with("System/Configuration") {
-                    return Err(Error::Refused("Read-only section".into()));
+                    return Err(Error::Refused(t!("Read-only section").into()));
                 }
                 (path.to_string(), &mut current, original)
             }
@@ -1157,14 +1157,14 @@ impl Client {
         let edits = changes
             .as_object()
             .filter(|m| !m.is_empty())
-            .ok_or_else(|| Error::Refused("No changes to save".into()))?;
+            .ok_or_else(|| Error::Refused(t!("No changes to save").into()))?;
         for (key, value) in edits {
             let rating = matches!(key.as_str(), "MaxParentalRating" | "MaxParentalSubRating");
             let missing = rating.then_some(&Value::Null);
             let old = expected.get(key).or(missing).ok_or(Error::NotFound)?;
             if values.get(key).or(missing) != Some(old) {
                 return Err(Error::Refused(
-                    "Settings changed on the server. Refresh before saving.".into(),
+                    t!("Settings changed on the server. Refresh before saving.").into(),
                 ));
             }
             if !(old.is_boolean() && value.is_boolean()
@@ -1173,7 +1173,7 @@ impl Client {
                 || old.is_array() && value.is_array()
                 || rating && (value.is_null() || value.is_i64()))
             {
-                return Err(Error::Refused(format!("Invalid value for {key}")));
+                return Err(Error::Refused(t!("Invalid value for %{name}", name = key)));
             }
             values[key] = value.clone();
         }
@@ -1184,7 +1184,9 @@ impl Client {
     pub fn update_branding(&self, original: &Value, css: &str, disclaimer: &str) -> Result<()> {
         let mut current = self.admin_section("Server Themes")?;
         if &current != original || !current.is_object() {
-            return Err(Error::Refused("Server branding changed. Refresh before saving.".into()));
+            return Err(Error::Refused(
+                t!("Server branding changed. Refresh before saving.").into(),
+            ));
         }
         current["CustomCss"] = json!(css);
         current["LoginDisclaimer"] = json!(disclaimer);
@@ -1195,7 +1197,9 @@ impl Client {
     pub fn save_repositories(&self, original: &Value, repositories: &[Value]) -> Result<()> {
         let current = self.admin_section("Repositories")?;
         if !current.is_array() || &current != original {
-            return Err(Error::Refused("Repositories changed. Refresh before saving.".into()));
+            return Err(Error::Refused(
+                t!("Repositories changed. Refresh before saving.").into(),
+            ));
         }
         self.call(Method::POST, "Repositories", &[], Some(&json!(repositories)))
             .map(drop)
@@ -1276,7 +1280,7 @@ impl Client {
                 let command = if action == "Stop playback" { "Stop" } else { action };
                 (Method::POST, format!("Sessions/{id}/Playing/{command}"))
             }
-            _ => return Err(Error::Refused("Invalid server action".into())),
+            _ => return Err(Error::Refused(t!("Invalid server action").into())),
         };
         if !self.me()?.policy.is_administrator {
             return Err(Error::Unauthorized);
@@ -1307,7 +1311,7 @@ impl Client {
     pub fn record_program(&self, id: &str, series: bool) -> Result<()> {
         let defaults: Value = self.get("LiveTv/Timers/Defaults", &[("programId", id)])?;
         if !defaults.is_object() {
-            return Err(Error::Refused("Recording defaults unavailable".into()));
+            return Err(Error::Refused(t!("Recording defaults unavailable").into()));
         }
         self.call(
             Method::POST,
@@ -1329,7 +1333,7 @@ impl Client {
 
     pub fn cancel_recording(&self, id: &str, series: bool) -> Result<()> {
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            return Err(Error::Refused("Invalid recording ID".into()));
+            return Err(Error::Refused(t!("Invalid recording ID").into()));
         }
         let path = if series { "SeriesTimers" } else { "Timers" };
         self.call(Method::DELETE, &format!("LiveTv/{path}/{id}"), &[], None)
@@ -1432,7 +1436,7 @@ impl Client {
         let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
         let mut preferences: Value = self.get(&path, &query)?;
         let custom = preferences.get_mut("CustomPrefs").and_then(Value::as_object_mut);
-        edit(custom.ok_or_else(|| Error::Unreadable("Missing display preferences".into()))?);
+        edit(custom.ok_or_else(|| Error::Unreadable(t!("Missing display preferences").into()))?);
         self.call(Method::POST, &path, &query, Some(&preferences)).map(drop)
     }
 

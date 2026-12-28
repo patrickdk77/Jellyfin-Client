@@ -75,7 +75,7 @@ impl Group {
                     socket.events.recv_timeout(Duration::from_secs(12)),
                     Ok(SocketEvent::Connected)
                 ) {
-                    return Err("Could not connect to SyncPlay".into());
+                    return Err(t!("Could not connect to SyncPlay").into());
                 }
                 if send.is_disconnected() {
                     return Ok(());
@@ -99,7 +99,7 @@ impl Group {
                 let mut last_update = None;
                 loop {
                     if !joined && ping.elapsed() > Duration::from_secs(12) {
-                        return Err("SyncPlay did not confirm the group".into());
+                        return Err(t!("SyncPlay did not confirm the group").into());
                     }
                     while let Ok((action, data)) = rx.try_recv() {
                         if action == "Leave" {
@@ -112,7 +112,7 @@ impl Group {
                     }
                     let event = match socket.events.recv_timeout(Duration::from_millis(25)) {
                         Ok(SocketEvent::Disconnected | SocketEvent::SignedOut)
-                        | Err(flume::RecvTimeoutError::Disconnected) => return Err("SyncPlay disconnected".into()),
+                        | Err(flume::RecvTimeoutError::Disconnected) => return Err(t!("SyncPlay disconnected").into()),
                         Ok(SocketEvent::Other { kind, data }) => Some((kind, data)),
                         Ok(event) => {
                             let _ = send.send(Update::Live(event));
@@ -140,7 +140,7 @@ impl Group {
                                 | "LibraryAccessDenied"
                                 | "SyncPlayIsDisabled"
                                 | "GroupAccessDenied",
-                            ) => return Err("Unable to join this SyncPlay group".into()),
+                            ) => return Err(t!("Unable to join this SyncPlay group").into()),
                             ("SyncPlayGroupUpdate", "PlayQueue") => {
                                 let updated = payload["LastUpdate"].as_str().and_then(|d| d.parse::<Timestamp>().ok());
                                 if updated.is_some() && updated <= last_update {
@@ -229,24 +229,30 @@ impl Desktop {
                         .gap_3()
                         .child(group.name.clone())
                         .child(group.participants.clone())
-                        .child(if group.joined { "Connected" } else { "Connecting..." })
-                        .child(button("leave", "Leave group").on_click(cx.listener(|app, _, _, cx| {
-                            app.group = None;
-                            app.reload(cx);
-                        }))),
+                        .child(if group.joined {
+                            t!("Connected")
+                        } else {
+                            t!("Connecting...")
+                        })
+                        .child(
+                            button("leave", t!("Leave group")).on_click(cx.listener(|app, _, _, cx| {
+                                app.group = None;
+                                app.reload(cx);
+                            })),
+                        ),
                 )
                 .into_any_element();
         }
         let mut tools = div().flex().items_center().gap_3().flex_wrap();
         if self.policy.sync_play_access == "CreateAndJoinGroups" {
             let input = window.use_keyed_state("group-name", cx, |window, cx| {
-                InputState::new(window, cx).placeholder("Group name")
+                InputState::new(window, cx).placeholder(t!("Group name"))
             });
             tools = tools.child(div().w(rems(18.)).child(Input::new(&input))).child(
-                button("new-group", "Create group").on_click(cx.listener(move |app, _, _, cx| {
+                button("new-group", t!("Create group")).on_click(cx.listener(move |app, _, _, cx| {
                     let name = input.read(cx).value().trim().to_owned();
                     if name.is_empty() {
-                        app.notice = "Enter a group name".into();
+                        app.notice = t!("Enter a group name").into();
                     } else if let Some(client) = app.client.clone() {
                         app.notice.clear();
                         app.group = Some(Group::connect(client, name, None));
@@ -255,17 +261,17 @@ impl Desktop {
                 })),
             );
         }
-        view =
-            view.child(tools.child(button("refresh", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx)))));
+        view = view
+            .child(tools.child(button("refresh", t!("Refresh")).on_click(cx.listener(|app, _, _, cx| app.reload(cx)))));
         if let Some(groups) = self.content.server_data.as_array() {
             if groups.is_empty() {
-                view = view.child(div().mt_4().child("No groups"));
+                view = view.child(div().mt_4().child(t!("No groups")));
             }
             for (i, group) in groups.iter().enumerate() {
                 let Some(id) = group["GroupId"].as_str().map(str::to_string) else {
                     continue;
                 };
-                let name = group["GroupName"].as_str().unwrap_or("Group").to_owned();
+                let name = group["GroupName"].as_str().unwrap_or(t!("Group")).to_owned();
                 let participants = group["Participants"]
                     .as_array()
                     .into_iter()
@@ -284,12 +290,14 @@ impl Desktop {
                         .bg(rgba(0x80808018))
                         .child(name.clone())
                         .child(div().flex_1().opacity(0.7).child(participants))
-                        .child(button(("join", i), "Join").on_click(cx.listener(move |app, _, _, cx| {
-                            if let Some(client) = app.client.clone() {
-                                app.group = Some(Group::connect(client, name.clone(), Some(id.clone())));
-                                cx.notify();
-                            }
-                        }))),
+                        .child(
+                            button(("join", i), t!("Join")).on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(client) = app.client.clone() {
+                                    app.group = Some(Group::connect(client, name.clone(), Some(id.clone())));
+                                    cx.notify();
+                                }
+                            })),
+                        ),
                 );
             }
         }

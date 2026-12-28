@@ -16,6 +16,7 @@ use arc_swap::ArcSwap;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use flume::{Receiver, RecvTimeoutError, Sender};
+use jfc_text::t;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use ureq::{Agent, ResponseExt};
@@ -113,7 +114,10 @@ fn valid_name(name: &str) -> bool {
 
 fn read_css(path: &Path) -> io::Result<String> {
     if fs::metadata(path)?.len() > MAX_CSS_BYTES as u64 {
-        return Err(io::Error::new(ErrorKind::FileTooLarge, "The file is larger than 2 MB."));
+        return Err(io::Error::new(
+            ErrorKind::FileTooLarge,
+            t!("The file is larger than 2 MB."),
+        ));
     }
     fs::read(path).map(|data| String::from_utf8_lossy(&data).trim_start_matches('\u{feff}').to_owned())
 }
@@ -221,7 +225,10 @@ impl ThemeStore {
         if valid_name(name) {
             return Ok(self.themes_dir().join(name));
         }
-        let message = format!("\"{name}\" is not a valid theme file name. Use a plain name that ends in .css.");
+        let message = t!(
+            "\"%{name}\" is not a valid theme file name. Use a plain name that ends in .css.",
+            name = name
+        );
         Err(io::Error::new(ErrorKind::InvalidInput, message))
     }
 
@@ -237,7 +244,7 @@ impl ThemeStore {
         if css.len() > MAX_CSS_BYTES {
             return Err(io::Error::new(
                 ErrorKind::FileTooLarge,
-                "The style sheet is larger than 2 MB.",
+                t!("The style sheet is larger than 2 MB."),
             ));
         }
         write_atomic(path, css.as_bytes())?;
@@ -373,9 +380,9 @@ impl Worker {
                         roots.push((source, css, base));
                     }
                     (Err(e), _) if e.kind() != ErrorKind::NotFound => {
-                        problems.push(missing(&format!("The theme file could not be read: {e}")));
+                        problems.push(missing(&t!("The theme file could not be read: %{error}", error = e)));
                     }
-                    _ => problems.push(missing("The theme file no longer exists.")),
+                    _ => problems.push(missing(t!("The theme file no longer exists."))),
                 }
                 continue;
             }
@@ -387,7 +394,7 @@ impl Worker {
             let mut info: Option<ThemeInfo> = None;
             for url in urls {
                 let Some(url) = normalize_link(&url) else {
-                    problems.push(missing("This is not a theme file, a known theme or an https link."));
+                    problems.push(missing(t!("This is not a theme file, a known theme or an https link.")));
                     continue;
                 };
                 let Some(loaded) = load(&url) else { continue };
@@ -469,7 +476,7 @@ impl Worker {
                 State::Done(_) => {}
                 State::Failed(_, message) => {
                     let source = if url.starts_with("data:") {
-                        "An embedded font".to_owned()
+                        t!("An embedded font").to_owned()
                     } else {
                         url.clone()
                     };
@@ -553,9 +560,9 @@ fn agent() -> Agent {
 
 fn download(agent: &Agent, url: &str, limit: u64) -> Result<(String, Vec<u8>), String> {
     let mut response = agent.get(url).call().map_err(|error| match error {
-        ureq::Error::StatusCode(404) => "The link does not exist any more.".to_owned(),
-        ureq::Error::StatusCode(status) => format!("The site answered with error {status}."),
-        error => format!("The download failed: {error}"),
+        ureq::Error::StatusCode(404) => t!("The link does not exist any more.").to_owned(),
+        ureq::Error::StatusCode(status) => t!("The site answered with error %{status}.", status = status),
+        error => t!("The download failed: %{error}", error = error),
     })?;
     let final_url = response.get_uri().to_string();
     let data = response
@@ -564,8 +571,8 @@ fn download(agent: &Agent, url: &str, limit: u64) -> Result<(String, Vec<u8>), S
         .limit(limit)
         .read_to_vec()
         .map_err(|error| match error {
-            ureq::Error::BodyExceedsLimit(_) => format!("The file is larger than {} MB.", limit >> 20),
-            error => format!("The download failed: {error}"),
+            ureq::Error::BodyExceedsLimit(_) => t!("The file is larger than %{size} MB.", size = limit >> 20),
+            error => t!("The download failed: %{error}", error = error),
         })?;
     Ok((final_url, data))
 }
@@ -575,7 +582,7 @@ fn fetch_css(agent: &Agent, url: &str) -> Result<Loaded, String> {
     let css = String::from_utf8_lossy(&data).trim_start_matches('\u{feff}').to_owned();
     let start = css.trim_start().get(..9).unwrap_or_default().to_ascii_lowercase();
     if start.starts_with("<!doctype") || start.starts_with("<html") {
-        return Err("The link leads to a web page, not to a style sheet.".to_owned());
+        return Err(t!("The link leads to a web page, not to a style sheet.").to_owned());
     }
     Ok(Loaded { url, css })
 }
@@ -585,7 +592,7 @@ fn store_sheet(agent: &Agent, cache: &Path, url: &str) -> Result<(), String> {
     serde_json::to_vec(&CachedSheet { url: base, css })
         .map_err(io::Error::from)
         .and_then(|data| write_atomic(&cache.join(cache_name(url, "json")), &data))
-        .map_err(|e| format!("The style sheet could not be saved: {e}"))
+        .map_err(|e| t!("The style sheet could not be saved: %{error}", error = e))
 }
 
 fn store_font(agent: &Agent, cache: &Path, url: &str) -> Result<(), String> {
@@ -595,16 +602,16 @@ fn store_font(agent: &Agent, cache: &Path, url: &str) -> Result<(), String> {
                 .split_once(";base64,")
                 .map(|(_, encoded)| encoded.replace("%2B", "+").replace("%2F", "/"));
             let decoded = encoded.and_then(|encoded| STANDARD.decode(encoded.replace("%3D", "=")).ok());
-            decoded.ok_or("The font is damaged.")?
+            decoded.ok_or(t!("The font is damaged."))?
         }
         None => download(agent, url, MAX_FONT_BYTES)?.1,
     };
     write_atomic(&cache.join(cache_name(url, "ttf")), &decode_font(data)?)
-        .map_err(|e| format!("The font could not be saved: {e}"))
+        .map_err(|e| t!("The font could not be saved: %{error}", error = e))
 }
 
 fn decode_font(data: Vec<u8>) -> Result<Vec<u8>, String> {
-    let damaged = || "The font is damaged or has an unknown format.".to_owned();
+    let damaged = || t!("The font is damaged or has an unknown format.").to_owned();
     let decoder = match data.get(..4) {
         Some(b"wOF2") => wuff::decompress_woff2,
         Some(b"wOFF") => wuff::decompress_woff1,
@@ -615,7 +622,7 @@ fn decode_font(data: Vec<u8>) -> Result<Vec<u8>, String> {
         .and_then(|bytes| bytes.try_into().ok())
         .map_or(0, u32::from_be_bytes);
     if size > MAX_DECODED_FONT {
-        return Err("The font is too large.".to_owned());
+        return Err(t!("The font is too large.").to_owned());
     }
     let font = catch_unwind(|| decoder(&data))
         .ok()

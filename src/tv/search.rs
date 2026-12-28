@@ -13,7 +13,7 @@ const MOST: usize = 600;
 /// The size of the field.
 const WIDTH: f32 = 1200.;
 const HEIGHT: f32 = 92.;
-const HINT: &str = "Search movies, shows, music";
+const HINT: &str = texts!("Search movies, shows, music");
 
 /// Puts a row next to the one before if both are complete there.
 fn stand_beside(shelves: &mut [Shelf], width: f32) {
@@ -49,7 +49,7 @@ impl Desktop {
         let mut shelves: Vec<_> = rows
             .filter(|(_, (_, items))| !items.is_empty())
             .map(|(index, (name, items))| Shelf {
-                title: Some(name.clone()),
+                title: Some(known(name)),
                 ..Shelf::new(index, items.len(), Shape::of(items, WIDE.contains(&name.as_str())))
             })
             .collect();
@@ -205,11 +205,11 @@ impl Desktop {
         let text = if term.is_empty() || !rows.is_empty() {
             String::new()
         } else if self.tv.has_failed {
-            NOT_LOADED.into()
+            t(NOT_LOADED).into()
         } else if self.tv.is_complete && !self.tv_has_old_results() {
-            format!("Nothing found for \"{term}\"")
+            t!("Nothing found for \"%{term}\"", term = term)
         } else {
-            "Searching".into()
+            t!("Searching").into()
         };
         let width = WIDTH.min(self.tv.screen.0 - LEFT - self.tv_head_end());
         let text = div()
@@ -264,7 +264,7 @@ impl Desktop {
                 .text_size(u(36.));
             text.child(field.line_height(u(50.)).text_color(paint.on_fill))
         } else if value.is_empty() {
-            text.truncate().opacity(0.6).child(HINT)
+            text.truncate().opacity(0.6).child(t(HINT))
         } else {
             text.truncate().child(value)
         };

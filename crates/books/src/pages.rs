@@ -6,6 +6,7 @@ use hayro::{
     vello_cpu::color::palette::css::WHITE,
 };
 use image::{ImageReader, imageops::FilterType};
+use jfc_text::t;
 use std::{
     cmp::Ordering,
     fs::File,
@@ -38,13 +39,13 @@ impl Pages {
     pub(crate) fn pdf(path: &Path) -> Result<Self, String> {
         let data = std::fs::read(path).map_err(|e| e.to_string())?;
         let pdf = catch_unwind(|| Pdf::new(data))
-            .map_err(|_| "This PDF is damaged")?
+            .map_err(|_| t!("This PDF is damaged"))?
             .map_err(|e| match e {
-                LoadPdfError::Decryption(_) => "This PDF needs a password",
-                LoadPdfError::Invalid => "This PDF is damaged",
+                LoadPdfError::Decryption(_) => t!("This PDF needs a password"),
+                LoadPdfError::Invalid => t!("This PDF is damaged"),
             })?;
         if pdf.pages().is_empty() {
-            return Err("This book has no pages".into());
+            return Err(t!("This book has no pages").into());
         }
         Ok(Self {
             source: Source::Pdf(Box::new(pdf)),
@@ -62,7 +63,7 @@ impl Pages {
                 let file = dir.path().join(pages.len().to_string());
                 left -= io::copy(&mut data.take(left), &mut File::create(&file)?)?;
                 if left == 0 {
-                    return Err(io::Error::other("it is too large"));
+                    return Err(io::Error::other(t!("it is too large")));
                 }
                 pages.push((name, file));
             } else if name.ends_with(COMIC_INFO) {
@@ -88,9 +89,9 @@ impl Pages {
         } else {
             untar(path, &mut add).map_err(|e| e.to_string())
         }
-        .map_err(|e| format!("Could not open this book: {e}"))?;
+        .map_err(|e| t!("Could not open this book: %{error}", error = e))?;
         if pages.is_empty() {
-            return Err("This book has no pages".into());
+            return Err(t!("This book has no pages").into());
         }
         pages.sort_by(|(a, _), (b, _)| by_name(a, b));
         Ok(Self {

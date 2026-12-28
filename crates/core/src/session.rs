@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
 use flume::{Receiver, Selector, Sender};
+use jfc_text::{t, texts};
 
 use crate::api::{
     self, Client, ExternalSubtitle, Item, MediaSource, MediaStream, PlayMethod, PlaybackReport, PlaybackRequest, Relay,
@@ -24,38 +25,38 @@ const VOLUME_REPORT_DELAY: Duration = Duration::from_millis(300);
 pub const NO_SUBTITLE: i32 = -1;
 
 pub const LANGUAGES: &[(&str, &[&str])] = &[
-    ("Arabic", &["ar", "ara"]),
-    ("Chinese", &["zh", "chi", "zho"]),
-    ("Czech", &["cs", "cze", "ces"]),
-    ("Danish", &["da", "dan"]),
-    ("Dutch", &["nl", "dut", "nld"]),
-    ("English", &["en", "eng"]),
-    ("Finnish", &["fi", "fin"]),
-    ("French", &["fr", "fre", "fra"]),
-    ("German", &["de", "ger", "deu"]),
-    ("Greek", &["el", "gre", "ell"]),
-    ("Hebrew", &["he", "heb"]),
-    ("Hindi", &["hi", "hin"]),
-    ("Hungarian", &["hu", "hun"]),
-    ("Icelandic", &["is", "ice", "isl"]),
-    ("Indonesian", &["id", "ind"]),
-    ("Italian", &["it", "ita"]),
-    ("Japanese", &["ja", "jpn"]),
-    ("Korean", &["ko", "kor"]),
-    ("Malay", &["ms", "may", "msa"]),
-    ("Norwegian", &["no", "nor", "nb", "nob"]),
-    ("Persian", &["fa", "per", "fas"]),
-    ("Polish", &["pl", "pol"]),
-    ("Portuguese", &["pt", "por"]),
-    ("Romanian", &["ro", "rum", "ron"]),
-    ("Russian", &["ru", "rus"]),
-    ("Slovak", &["sk", "slo", "slk"]),
-    ("Spanish", &["es", "spa"]),
-    ("Swedish", &["sv", "swe"]),
-    ("Thai", &["th", "tha"]),
-    ("Turkish", &["tr", "tur"]),
-    ("Ukrainian", &["uk", "ukr"]),
-    ("Vietnamese", &["vi", "vie"]),
+    (texts!("Arabic"), &["ar", "ara"]),
+    (texts!("Chinese"), &["zh", "chi", "zho"]),
+    (texts!("Czech"), &["cs", "cze", "ces"]),
+    (texts!("Danish"), &["da", "dan"]),
+    (texts!("Dutch"), &["nl", "dut", "nld"]),
+    (texts!("English"), &["en", "eng"]),
+    (texts!("Finnish"), &["fi", "fin"]),
+    (texts!("French"), &["fr", "fre", "fra"]),
+    (texts!("German"), &["de", "ger", "deu"]),
+    (texts!("Greek"), &["el", "gre", "ell"]),
+    (texts!("Hebrew"), &["he", "heb"]),
+    (texts!("Hindi"), &["hi", "hin"]),
+    (texts!("Hungarian"), &["hu", "hun"]),
+    (texts!("Icelandic"), &["is", "ice", "isl"]),
+    (texts!("Indonesian"), &["id", "ind"]),
+    (texts!("Italian"), &["it", "ita"]),
+    (texts!("Japanese"), &["ja", "jpn"]),
+    (texts!("Korean"), &["ko", "kor"]),
+    (texts!("Malay"), &["ms", "may", "msa"]),
+    (texts!("Norwegian"), &["no", "nor", "nb", "nob"]),
+    (texts!("Persian"), &["fa", "per", "fas"]),
+    (texts!("Polish"), &["pl", "pol"]),
+    (texts!("Portuguese"), &["pt", "por"]),
+    (texts!("Romanian"), &["ro", "rum", "ron"]),
+    (texts!("Russian"), &["ru", "rus"]),
+    (texts!("Slovak"), &["sk", "slo", "slk"]),
+    (texts!("Spanish"), &["es", "spa"]),
+    (texts!("Swedish"), &["sv", "swe"]),
+    (texts!("Thai"), &["th", "tha"]),
+    (texts!("Turkish"), &["tr", "tur"]),
+    (texts!("Ukrainian"), &["uk", "ukr"]),
+    (texts!("Vietnamese"), &["vi", "vie"]),
 ];
 
 pub trait Backend: Send + Sync {
@@ -804,7 +805,10 @@ impl Worker {
             }
             Event::Failed { id, message } if id == current.id => {
                 if let Some(before) = current.before_switch.take() {
-                    self.notice(format!("Could not switch. The player could not play this: {message}."));
+                    self.notice(t!(
+                        "Could not switch. The player could not play this: %{message}.",
+                        message = message
+                    ));
                     let (latest, _) = self.resume_options();
                     self.quality = before.quality;
                     let options = PlayOptions {
@@ -816,7 +820,10 @@ impl Worker {
                 } else if current.now.fell_back {
                     let item = current.now.item.clone();
                     self.finish(true);
-                    self.fail(item, format!("The player could not play this: {message}."));
+                    self.fail(
+                        item,
+                        t!("The player could not play this: %{message}.", message = message),
+                    );
                 } else {
                     let (options, _) = self.resume_options();
                     self.start(options, true);
@@ -1012,14 +1019,14 @@ impl Worker {
             Ok(opened) => opened,
             Err(error) => {
                 self.quality = old_quality;
-                return self.notice(format!("Could not switch. {error}"));
+                return self.notice(t!("Could not switch. %{error}", error = error));
             }
         };
         if let Some(quality) = quality.filter(|_| now.quality.is_none()) {
             self.quality = None;
-            self.notice(format!(
-                "The server sent the original video instead of {}.",
-                quality.label()
+            self.notice(t!(
+                "The server sent the original video instead of %{quality}.",
+                quality = quality.label()
             ));
         }
         let (old, old_forced) = self.resume_options();
@@ -1221,12 +1228,15 @@ impl Worker {
         let (source, play_session_id, direct, audio, subtitle) = loop {
             let mut info = self.client.playback_info(&item.id, &request)?;
             if let Some(code) = info.error_code {
-                return Err(api::Error::Refused(format!(
-                    "the server cannot play this item ({code})"
+                return Err(api::Error::Refused(t!(
+                    "the server cannot play this item (%{code})",
+                    code = code
                 )));
             }
             if info.media_sources.is_empty() {
-                return Err(api::Error::Refused("the server has no file for this item".to_owned()));
+                return Err(api::Error::Refused(
+                    t!("the server has no file for this item").to_owned(),
+                ));
             }
             if item.media_sources.is_empty() {
                 item.media_sources = info.media_sources.clone();
@@ -1234,7 +1244,9 @@ impl Worker {
             let wanted = picked.or(request.media_source_id.as_ref());
             let wanted = info.media_sources.iter().position(|s| Some(&s.id) == wanted);
             if picked.is_some() && wanted.is_none() {
-                return Err(api::Error::Refused("The selected version is unavailable.".to_owned()));
+                return Err(api::Error::Refused(
+                    t!("The selected version is unavailable.").to_owned(),
+                ));
             }
             let version_of =
                 last.filter(|_| options.audio_stream_index.is_none() && options.subtitle_stream_index.is_none());
@@ -1262,7 +1274,7 @@ impl Worker {
         self.client.stream(&resolved.url)?;
         let relay = |url: &str| self.relay.as_ref().and_then(|relay| relay.url(url));
         let url = relay(&resolved.url)
-            .ok_or_else(|| api::Error::Refused("the app could not open a local port for the player".to_owned()))?;
+            .ok_or_else(|| api::Error::Refused(t!("the app could not open a local port for the player").to_owned()))?;
         let mut external_subtitles = self.client.external_subtitles(&item.id, &source);
         if direct {
             external_subtitles.retain(|file| {

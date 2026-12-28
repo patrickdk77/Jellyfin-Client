@@ -118,7 +118,7 @@ impl Entry {
         is_on: bool,
         run: impl Fn(&mut Desktop, &mut Window, &mut Context<Desktop>) + 'static,
     ) -> Self {
-        Self::press(name, run).value(if is_on { "On" } else { "Off" })
+        Self::press(name, run).value(if is_on { t!("On") } else { t!("Off") })
     }
 
     pub(super) fn can_select(&self) -> bool {
@@ -132,12 +132,12 @@ impl Entry {
         match &self.what {
             What::Title => 84.,
             What::Fact => 64.,
-            What::Note { .. } => 24. + NOTE_LINE * self.name.chars().count().div_ceil(NOTE_LETTERS).min(3) as f32,
+            What::Note { .. } => 24. + NOTE_LINE * letters(&self.name).div_ceil(NOTE_LETTERS).min(3) as f32,
             What::Face => 176.,
             What::Picture => 320.,
             What::Editor => 400.,
             _ if is_selected && !self.about.is_empty() => {
-                if self.about.chars().count() > ABOUT_LETTERS {
+                if letters(&self.about) > ABOUT_LETTERS {
                     136.
                 } else {
                     112.
@@ -152,19 +152,19 @@ impl From<Setting> for Entry {
     fn from(setting: Setting) -> Self {
         let other = setting.other();
         // It has no name if somebody has edited the file.
-        let value = setting.value.unwrap_or_else(|| CUSTOM.into());
+        let value = setting.value.unwrap_or_else(|| t(CUSTOM).into());
         let entry = match other {
-            Some(change) => Self::press(setting.name, move |app, _, _| app.change_setting(&*change)),
+            Some(change) => Self::press(t(setting.name), move |app, _, _| app.change_setting(&*change)),
             None => {
                 let choices = setting.choices;
-                Self::list(setting.name, move |_| {
+                Self::list(t(setting.name), move |_| {
                     let line = |choice: Choice| {
                         let change = choice.change;
                         Line::choice(&choice.name, choice.is_on, move |app, _, _| {
                             app.change_setting(&*change)
                         })
                     };
-                    with_own(choices().into_iter().map(line).collect(), CUSTOM)
+                    with_own(choices().into_iter().map(line).collect(), t(CUSTOM))
                 })
             }
         };
@@ -173,7 +173,7 @@ impl From<Setting> for Entry {
 }
 
 /// The name of a value that is not in the list.
-pub(crate) const CUSTOM: &str = "Custom";
+pub(crate) const CUSTOM: &str = texts!("Custom");
 /// How far the text of a line is inside.
 pub(super) const INSET: f32 = 32.;
 const LINE: f32 = 88.;

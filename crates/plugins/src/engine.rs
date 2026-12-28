@@ -15,6 +15,7 @@ use std::{
 };
 
 use arc_swap::{ArcSwap, ArcSwapOption};
+use jfc_text::t;
 use semver::Version;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -61,16 +62,16 @@ impl Default for EngineConfig {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("There is no plugin named \"{0}\". Scan the plugin folder again.")]
+    #[error("{}", t!("There is no plugin named \"%{name}\". Scan the plugin folder again.", name = .0))]
     Unknown(String),
     #[error("{0}")]
     Invalid(String),
-    #[error("Cannot start the plugin thread: {0}")]
+    #[error("{}", t!("Cannot start the plugin thread: %{error}", error = .0))]
     Thread(std::io::Error),
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
-#[error("Plugin \"{folder}\" cannot be used: {message}")]
+#[error("{}", t!("Plugin \"%{folder}\" cannot be used: %{message}", folder = .folder, message = .message))]
 pub struct ScanError {
     pub folder: String,
     pub message: String,
@@ -406,8 +407,10 @@ impl Engine {
             && *needed > self.shared.config.app_version
         {
             let name = &plugin.manifest.name;
-            return Err(Error::Invalid(format!(
-                "{name} needs version {needed} of the app or newer"
+            return Err(Error::Invalid(t!(
+                "%{plugin} needs version %{version} of the app or newer",
+                plugin = name,
+                version = needed
             )));
         }
         if state.running.is_none() {
@@ -440,7 +443,7 @@ impl Engine {
                                 match message {
                                     Input::Load { plugin, counters, .. } => {
                                         counters.alive.store(false, Relaxed);
-                                        let reason = format!("The plugin engine could not start: {error}");
+                                        let reason = t!("The plugin engine could not start: %{error}", error = error);
                                         shared.announce_disabled(&plugin.manifest.id, Some(reason));
                                     }
                                     Input::Stop => break,
@@ -844,14 +847,14 @@ impl Drop for Engine {
 pub fn create_plugin(dir: &Path, id: &str, name: &str) -> Result<PathBuf, Error> {
     if !valid_id(id) {
         return Err(Error::Invalid(
-            "The id may only use a-z, 0-9 and -, up to 64 characters".into(),
+            t!("The id may only use a-z, 0-9 and -, up to 64 characters").into(),
         ));
     }
     let folder = dir.join(id);
     if folder.exists() {
-        return Err(Error::Invalid(format!(
-            "{} already exists. Pick another id.",
-            folder.display()
+        return Err(Error::Invalid(t!(
+            "%{folder} already exists. Pick another id.",
+            folder = folder.display()
         )));
     }
     let manifest = json!({
@@ -871,6 +874,12 @@ pub fn create_plugin(dir: &Path, id: &str, name: &str) -> Result<PathBuf, Error>
         fs::write(folder.join("tsconfig.json"), include_str!("../template/tsconfig.json"))?;
         fs::write(folder.join("jellyfin.d.ts"), include_str!("../api/jellyfin.d.ts"))
     };
-    write().map_err(|e: std::io::Error| Error::Invalid(format!("Cannot create {}: {e}", folder.display())))?;
+    write().map_err(|e: std::io::Error| {
+        Error::Invalid(t!(
+            "Cannot create %{path}: %{error}",
+            path = folder.display(),
+            error = e
+        ))
+    })?;
     Ok(folder)
 }

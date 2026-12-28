@@ -1,4 +1,5 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
+use jfc_text::t;
 use minisign_verify::{PublicKey, Signature};
 use semver::Version;
 use std::{error::Error, io::Write, process::Command, time::Duration};
@@ -65,19 +66,19 @@ impl Update {
 
     fn parse(data: &[u8]) -> Result<Self, Box<dyn Error>> {
         let manifest: serde_json::Value = serde_json::from_slice(data)?;
-        let version = Version::parse(manifest["version"].as_str().ok_or("Missing version")?)?;
+        let version = Version::parse(manifest["version"].as_str().ok_or(t!("Missing version"))?)?;
         let platform = &manifest["platforms"][TARGET.1];
-        let url = platform["url"].as_str().ok_or("Missing URL")?;
+        let url = platform["url"].as_str().ok_or(t!("Missing URL"))?;
         let suffix = format!("{version}-{}", TARGET.2);
         let current = format!("{RELEASES}/download/v{version}/Kasafin-{suffix}");
         let legacy = format!("{LEGACY_RELEASES}/download/v{version}/Jellyfin-Client-{suffix}");
         if (url != current && url != legacy) || !version.pre.is_empty() || !version.build.is_empty() {
-            return Err("Invalid release".into());
+            return Err(t!("Invalid release").into());
         }
         Ok(Self {
             version,
             url: url.to_owned(),
-            signature: platform["signature"].as_str().ok_or("Missing signature")?.into(),
+            signature: platform["signature"].as_str().ok_or(t!("Missing signature"))?.into(),
         })
     }
 
@@ -86,7 +87,7 @@ impl Update {
         let signature = Signature::decode(&String::from_utf8(STANDARD.decode(self.signature.trim())?)?)?;
         public.verify(bytes, &signature, false)?;
         if signature.trusted_comment().split('\t').next_back() != Some(format!("version:{}", self.version).as_str()) {
-            return Err("Installer version does not match the release".into());
+            return Err(t!("Installer version does not match the release").into());
         }
         Ok(())
     }
@@ -100,7 +101,7 @@ impl Update {
             .with_config()
             .limit(256 * 1024 * 1024)
             .read_to_vec()?;
-        self.verify(&bytes, KEY.ok_or("Missing update key")?)?;
+        self.verify(&bytes, KEY.ok_or(t!("Missing update key"))?)?;
         Ok(Installer(bytes))
     }
 
@@ -118,7 +119,7 @@ impl Update {
         let mut lock = fs::OpenOptions::new().read(true).share_mode(1).open(&path)?;
         let mut bytes = Vec::new();
         lock.read_to_end(&mut bytes)?;
-        self.verify(&bytes, KEY.ok_or("Missing update key")?)?;
+        self.verify(&bytes, KEY.ok_or(t!("Missing update key"))?)?;
         Ok(Installer { _lock: lock, path })
     }
 }
@@ -140,8 +141,8 @@ impl Installer {
         let sent = child.stdin.take().unwrap().write_all(&self.0);
         match child.wait()?.code() {
             Some(0) => sent,
-            Some(126) => Err(std::io::Error::other("The password was not entered")),
-            _ => Err(std::io::Error::other("The package could not be installed")),
+            Some(126) => Err(std::io::Error::other(t!("The password was not entered"))),
+            _ => Err(std::io::Error::other(t!("The package could not be installed"))),
         }
     }
 

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::{env, ptr, slice};
 
+use jfc_text::t;
 use libloading::Library;
 use serde_json::{Map, Number, Value};
 
@@ -369,7 +370,11 @@ pub fn api() -> Result<&'static Api, Error> {
                     std::mem::forget(library);
                     return Ok(API.get_or_init(|| api));
                 }
-                failure = Some(format!("{} has the unsupported version {version}", path.display()));
+                failure = Some(t!(
+                    "%{path} has the unsupported version %{version}",
+                    path = path.display(),
+                    version = version
+                ));
             }
             Err(error) => failure = Some(format!("{}: {error}", path.display())),
         }

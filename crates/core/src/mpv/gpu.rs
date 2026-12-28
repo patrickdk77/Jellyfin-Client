@@ -5,6 +5,7 @@ use super::{
 };
 use flume::{Receiver, RecvTimeoutError, Sender};
 use glow::HasContext;
+use jfc_text::t;
 use khronos_egl as egl;
 use libloading::Library;
 use serde_json::Value;
@@ -160,7 +161,7 @@ impl Gpu {
         let (egl, gbm) = (egl()?, gbm()?);
         let device = unsafe { (gbm.gbm_create_device)(node.as_raw_fd()) };
         if device.is_null() {
-            return Err(setup("GBM cannot use the graphics card"));
+            return Err(setup(t!("GBM cannot use the graphics card")));
         }
         let display = unsafe { egl.get_platform_display(PLATFORM_GBM, device, &[egl::ATTRIB_NONE]) };
         let display = display.inspect_err(|_| unsafe { (gbm.gbm_device_destroy)(device) });
@@ -226,7 +227,11 @@ impl Gpu {
                 GBM_BO_USE_RENDERING,
             );
             if bo.is_null() {
-                return Err(setup(format!("no video memory for {width} by {height} pixels")));
+                return Err(setup(t!(
+                    "no video memory for %{width} by %{height} pixels",
+                    width = width,
+                    height = height
+                )));
             }
             let fd = (gbm.gbm_bo_get_fd)(bo);
             let buffer = (fd >= 0).then(|| DmaBuf {
@@ -239,7 +244,7 @@ impl Gpu {
                 rgb10,
             });
             (gbm.gbm_bo_destroy)(bo);
-            buffer.ok_or_else(|| setup("the video memory cannot be shared"))
+            buffer.ok_or_else(|| setup(t!("the video memory cannot be shared")))
         }
     }
 
@@ -278,7 +283,7 @@ impl Gpu {
         let bind_image = self
             .egl
             .get_proc_address("glEGLImageTargetTexture2DOES")
-            .ok_or_else(|| setup("OpenGL cannot draw into shared video memory"))?;
+            .ok_or_else(|| setup(t!("OpenGL cannot draw into shared video memory")))?;
         unsafe {
             let bind_image: unsafe extern "system" fn(u32, *mut c_void) = std::mem::transmute(bind_image);
             let (context, source) = (
@@ -306,8 +311,9 @@ impl Gpu {
             let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             if status != glow::FRAMEBUFFER_COMPLETE {
-                return Err(setup(format!(
-                    "OpenGL cannot draw into shared video memory ({status:#x})"
+                return Err(setup(t!(
+                    "OpenGL cannot draw into shared video memory (%{status})",
+                    status = format!("{:#x}", status)
                 )));
             }
             Ok((texture, framebuffer))
@@ -530,7 +536,7 @@ impl Renderer {
         if let Some(reset) = reset {
             let reset: extern "system" fn() -> u32 = unsafe { std::mem::transmute(reset) };
             if reset() != glow::NO_ERROR {
-                return Err(setup("the graphics card was reset"));
+                return Err(setup(t!("the graphics card was reset")));
             }
         }
         Ok(())

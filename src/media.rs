@@ -48,72 +48,76 @@ pub(super) fn filter_choices(
     kind: Option<&str>,
 ) -> Vec<(String, String)> {
     let features = [
-        ("hasTrailer=true", "Trailer"),
-        ("hasSpecialFeature=true", "Special features"),
-        ("hasThemeSong=true", "Theme song"),
-        ("hasThemeVideo=true", "Theme video"),
-        ("hasSubtitles=true", "Subtitles"),
+        ("hasTrailer=true", texts!("Trailer")),
+        ("hasSpecialFeature=true", texts!("Special features")),
+        ("hasThemeSong=true", texts!("Theme song")),
+        ("hasThemeVideo=true", texts!("Theme video")),
+        ("hasSubtitles=true", texts!("Subtitles")),
     ];
-    let fixed: &[(&str, &str)] = match (browse::FACETS[index].0, kind) {
+    let fixed: &[(&str, &'static str)] = match (browse::FACETS[index].0, kind) {
         ("Status", Some("Series")) => &[
-            ("Continuing", "Continuing"),
-            ("Ended", "Ended"),
-            ("Unreleased", "Unreleased"),
+            ("Continuing", texts!("Continuing")),
+            ("Ended", texts!("Ended")),
+            ("Unreleased", texts!("Unreleased")),
         ],
         ("Video", Some("Movie" | "Episode")) => &[
             ("is4K=true", "4K"),
             ("isHd=true", "HD"),
             ("isHd=false", "SD"),
             ("is3D=true", "3D"),
-            ("videoTypes=BluRay", "Blu-ray"),
+            ("videoTypes=BluRay", texts!("Blu-ray")),
             ("videoTypes=Dvd", "DVD"),
         ],
         ("Features", Some("Movie")) => &features,
         ("Features", Some("Series")) => &features[..4],
         _ => &[],
     };
-    std::iter::once((String::new(), "All".into()))
+    std::iter::once((String::new(), t!("All").into()))
         .chain(options.get(index).into_iter().flatten().cloned())
-        .chain(fixed.iter().map(|(value, name)| (value.to_string(), name.to_string())))
+        .chain(
+            fixed
+                .iter()
+                .map(|(value, name)| (value.to_string(), t(name).to_string())),
+        )
         .collect()
 }
 
 fn media_fields(data: &serde_json::Value) -> Vec<(&'static str, String)> {
     let mut fields = Vec::new();
     for (key, label) in [
-        ("Container", "Container"),
-        ("Size", "Size"),
-        ("DisplayTitle", "Title"),
-        ("Language", "Language"),
-        ("Codec", "Codec"),
-        ("CodecTag", "Codec tag"),
+        ("Container", texts!("Container")),
+        ("Size", texts!("Size")),
+        ("DisplayTitle", texts!("Title")),
+        ("Language", texts!("Language")),
+        ("Codec", texts!("Codec")),
+        ("CodecTag", texts!("Codec tag")),
         ("IsAVC", "AVC"),
-        ("Profile", "Profile"),
-        ("Level", "Level"),
-        ("Width", "Resolution"),
-        ("AspectRatio", "Aspect ratio"),
-        ("IsAnamorphic", "Anamorphic"),
-        ("IsInterlaced", "Interlaced"),
-        ("RealFrameRate", "Framerate"),
-        ("ChannelLayout", "Layout"),
-        ("Channels", "Channels"),
-        ("BitRate", "Bitrate"),
-        ("BitDepth", "Bit depth"),
-        ("SampleRate", "Sample rate"),
-        ("VideoRange", "Video range"),
-        ("VideoRangeType", "Video range type"),
-        ("ColorSpace", "Color space"),
-        ("ColorTransfer", "Color transfer"),
-        ("ColorPrimaries", "Color primaries"),
-        ("PixelFormat", "Pixel format"),
-        ("RefFrames", "Ref frames"),
-        ("IsDefault", "Default"),
-        ("IsForced", "Forced"),
-        ("IsHearingImpaired", "Hearing impaired"),
-        ("IsExternal", "External"),
-        ("IsTextSubtitleStream", "Text subtitle"),
-        ("DvProfile", "Dolby Vision profile"),
-        ("DvLevel", "Dolby Vision level"),
+        ("Profile", texts!("Profile")),
+        ("Level", texts!("Level")),
+        ("Width", texts!("Resolution")),
+        ("AspectRatio", texts!("Aspect ratio")),
+        ("IsAnamorphic", texts!("Anamorphic")),
+        ("IsInterlaced", texts!("Interlaced")),
+        ("RealFrameRate", texts!("Framerate")),
+        ("ChannelLayout", texts!("Layout")),
+        ("Channels", texts!("Channels")),
+        ("BitRate", texts!("Bitrate")),
+        ("BitDepth", texts!("Bit depth")),
+        ("SampleRate", texts!("Sample rate")),
+        ("VideoRange", texts!("Video range")),
+        ("VideoRangeType", texts!("Video range type")),
+        ("ColorSpace", texts!("Color space")),
+        ("ColorTransfer", texts!("Color transfer")),
+        ("ColorPrimaries", texts!("Color primaries")),
+        ("PixelFormat", texts!("Pixel format")),
+        ("RefFrames", texts!("Ref frames")),
+        ("IsDefault", texts!("Default")),
+        ("IsForced", texts!("Forced")),
+        ("IsHearingImpaired", texts!("Hearing impaired")),
+        ("IsExternal", texts!("External")),
+        ("IsTextSubtitleStream", texts!("Text subtitle")),
+        ("DvProfile", texts!("Dolby Vision profile")),
+        ("DvLevel", texts!("Dolby Vision level")),
     ] {
         let mut value = &data[key];
         if value.is_null() {
@@ -125,7 +129,7 @@ fn media_fields(data: &serde_json::Value) -> Vec<(&'static str, String)> {
             };
         }
         let text = match value {
-            serde_json::Value::Bool(v) => if *v { "Yes" } else { "No" }.into(),
+            serde_json::Value::Bool(v) => if *v { t!("Yes") } else { t!("No") }.into(),
             serde_json::Value::String(v) if !v.trim().is_empty() => {
                 if key == "Codec" {
                     v.to_uppercase()
@@ -134,7 +138,10 @@ fn media_fields(data: &serde_json::Value) -> Vec<(&'static str, String)> {
                 }
             }
             serde_json::Value::Number(n) => match key {
-                "Size" => format!("{:.1} MiB", n.as_f64().unwrap_or_default() / 1048576.),
+                "Size" => t!(
+                    "%{size} MiB",
+                    size = number(n.as_f64().unwrap_or_default() / 1048576., 1)
+                ),
                 "Width" => {
                     if let Some(h) = data["Height"].as_u64() {
                         format!("{n}x{h}")
@@ -142,15 +149,15 @@ fn media_fields(data: &serde_json::Value) -> Vec<(&'static str, String)> {
                         continue;
                     }
                 }
-                "Channels" => format!("{n} ch"),
-                "BitRate" => format!("{:.0} kbps", n.as_f64().unwrap_or_default() / 1000.),
-                "BitDepth" => format!("{n} bit"),
-                "SampleRate" => format!("{n} Hz"),
+                "Channels" => t!("%{count} ch", count = n),
+                "BitRate" => t!("%{rate} kbps", rate = number(n.as_f64().unwrap_or_default() / 1000., 0)),
+                "BitDepth" => t!("%{count} bit", count = n),
+                "SampleRate" => t!("%{rate} Hz", rate = n),
                 _ => n.to_string(),
             },
             _ => continue,
         };
-        fields.push((label, text));
+        fields.push((t(label), text));
     }
     fields
 }
@@ -193,7 +200,7 @@ fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
                         .map_err(|e| e.to_string())?
                         .series_id
                         .clone()
-                        .ok_or("Missing series ID")?,
+                        .ok_or(t!("Missing series ID"))?,
                 };
                 client.episodes(&series, Some(&item.id))
             }
@@ -208,7 +215,7 @@ fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
     let mut seen = std::collections::HashSet::new();
     queue.retain(|item| item.location_type.as_deref() != Some("Virtual") && seen.insert(item.id.clone()));
     if queue.is_empty() {
-        return Err("No playable items".into());
+        return Err(t!("No playable items").into());
     }
     Ok(queue)
 }
@@ -279,7 +286,7 @@ fn save_item(
     let mut buffer = vec![0; 128 * 1024];
     loop {
         if cancel.load(Ordering::Relaxed) {
-            return Err("Download cancelled".into());
+            return Err(t!("Download cancelled").into());
         }
         let n = body.read(&mut buffer).map_err(|e| e.to_string())?;
         if n == 0 {
@@ -288,7 +295,7 @@ fn save_item(
         file.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
     }
     if file.as_file().metadata().map_err(|e| e.to_string())?.len() == 0 {
-        return Err("Empty download".into());
+        return Err(t!("Empty download").into());
     }
     file.persist_noclobber(dest).map_err(|e| e.to_string())?;
     Ok(true)
@@ -297,9 +304,12 @@ fn save_item(
 /// What the user reads after "Cancel download". Android goes on with the files that it has.
 fn cancelled(saved: usize) -> String {
     if cfg!(target_os = "android") && saved > 0 {
-        format!("Download cancelled. Still in Android's downloads: {saved}")
+        t!(
+            "Download cancelled. Still in Android's downloads: %{count}",
+            count = saved
+        )
     } else {
-        "Download cancelled".into()
+        t!("Download cancelled").into()
     }
 }
 
@@ -358,18 +368,32 @@ impl Desktop {
             stream_info || folder || matches!(item.kind.as_str(), "Audio" | "Video" | "MusicVideo" | "Trailer");
         if is_page && !playable {
             let is_offered = item.media_type == "Book" && can_download();
-            let download = is_offered.then_some(("Download", IconName::Download));
+            let download = is_offered.then_some((texts!("Download"), IconName::Download));
             return download.into_iter().collect();
         }
         let actions = [
-            (if folder { "Play All" } else { "Play" }, IconName::Play),
-            ("Shuffle", IconName::Shuffle),
-            ("Play all from here", IconName::ListStart),
-            (if is_selected { "Deselect" } else { "Select" }, IconName::SquareCheck),
-            ("Add to playlist", IconName::ListPlus),
-            (if folder { "Download All" } else { "Download" }, IconName::Download),
-            ("Copy Stream URL", IconName::Copy),
-            ("Media Info", IconName::Info),
+            (if folder { texts!("Play All") } else { texts!("Play") }, IconName::Play),
+            (texts!("Shuffle"), IconName::Shuffle),
+            (texts!("Play all from here"), IconName::ListStart),
+            (
+                if is_selected {
+                    texts!("Deselect")
+                } else {
+                    texts!("Select")
+                },
+                IconName::SquareCheck,
+            ),
+            (texts!("Add to playlist"), IconName::ListPlus),
+            (
+                if folder {
+                    texts!("Download All")
+                } else {
+                    texts!("Download")
+                },
+                IconName::Download,
+            ),
+            (texts!("Copy Stream URL"), IconName::Copy),
+            (texts!("Media Info"), IconName::Info),
         ];
         let is_offered = |label: &str| match label {
             "Download" | "Download All" => can_download(),
@@ -419,7 +443,7 @@ impl Desktop {
                 menu = menu.separator();
             }
             let (app, id) = (app.clone(), id.to_owned());
-            menu = menu.item(PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
+            menu = menu.item(PopupMenuItem::new(t(label)).icon(icon).on_click(move |_, window, cx| {
                 let _ = app.update(cx, |app, cx| {
                     if let Some(at) = app.place_of(&id, at) {
                         app.run_action(label, at, window, cx);
@@ -453,14 +477,14 @@ impl Desktop {
                     url.query_pairs_mut().append_pair("mediaSourceId", source);
                 }
                 cx.write_to_clipboard(ClipboardItem::new_string(url.into()));
-                self.notice = "Stream URL copied. Sign-in required.".into();
+                self.notice = t!("Stream URL copied. Sign-in required.").into();
                 cx.notify();
             }
             return;
         }
         if matches!(label, "Download" | "Download All") {
             if self.download.is_some() {
-                self.notice = "A download is already running".into();
+                self.notice = t!("A download is already running").into();
                 cx.notify();
                 return;
             }
@@ -470,7 +494,7 @@ impl Desktop {
                     files: false,
                     directories: true,
                     multiple: false,
-                    prompt: Some("Download here".into()),
+                    prompt: Some(t!("Download here").into()),
                 })
             });
             cx.spawn(async move |this, cx| {
@@ -483,7 +507,7 @@ impl Desktop {
                     Ok(Ok(None)) => return,
                     _ => {
                         let _ = this.update(cx, |app, cx| {
-                            app.notice = "Could not open the folder picker".into();
+                            app.notice = t!("Could not open the folder picker").into();
                             cx.notify();
                         });
                         return;
@@ -497,7 +521,7 @@ impl Desktop {
                             return false;
                         }
                         app.download = Some(Download {
-                            progress: "Preparing downloads...".into(),
+                            progress: t!("Preparing downloads...").into(),
                             cancel: cancel.clone(),
                         });
                         app.selected_items.clear();
@@ -519,7 +543,13 @@ impl Desktop {
                         if cancel.load(Ordering::Relaxed) {
                             return Err(cancelled(saved));
                         }
-                        let _ = tx.send(format!("Downloading {} of {} · {}", n + 1, queue.len(), item.name));
+                        let progress = t!(
+                            "Downloading %{number} of %{count} · %{title}",
+                            number = n + 1,
+                            count = queue.len(),
+                            title = item.name
+                        );
+                        let _ = tx.send(progress);
                         match save_item(&client, item, &dir, &cancel) {
                             Ok(true) => saved += 1,
                             Ok(false) => skipped += 1,
@@ -533,17 +563,26 @@ impl Desktop {
                         }
                     }
                     let saved = if unreachable.is_some() {
-                        format!("{saved} of {}", queue.len())
+                        t!("%{number} of %{count}", number = saved, count = queue.len())
                     } else {
                         saved.to_string()
                     };
                     let mut summary = if cfg!(target_os = "android") {
-                        format!("Saving {saved} to Downloads, {skipped} already saved or waiting")
+                        t!(
+                            "Saving %{saved} to Downloads, %{skipped} already saved or waiting",
+                            saved = saved,
+                            skipped = skipped
+                        )
                     } else {
-                        format!("{saved} downloaded · {skipped} already saved")
+                        t!(
+                            "%{saved} downloaded · %{skipped} already saved",
+                            saved = saved,
+                            skipped = skipped
+                        )
                     };
                     if let Some(first) = errors.first() {
-                        summary.push_str(&format!(" · {} failed · {first}", errors.len()));
+                        let failed = t!("%{count} failed", count = errors.len());
+                        summary.push_str(&format!(" · {failed} · {first}"));
                     }
                     if let Some(e) = unreachable {
                         summary.insert_str(0, &format!("{e} "));
@@ -598,7 +637,7 @@ impl Desktop {
                 "Instant Mix" => {
                     let mix = client.instant_mix(&id, 50).map_err(|e| e.to_string())?;
                     if mix.is_empty() {
-                        return Err("No matching tracks".into());
+                        return Err(t!("No matching tracks").into());
                     }
                     Ok(Dialog::Queue(mix))
                 }
@@ -608,7 +647,7 @@ impl Desktop {
                     None => expand(&client, items).map(Dialog::Queue),
                 },
                 "Trailer" => match client.local_trailers(&id) {
-                    Ok(trailers) if trailers.is_empty() => Err("No trailer".into()),
+                    Ok(trailers) if trailers.is_empty() => Err(t!("No trailer").into()),
                     trailers => trailers.map(Dialog::Queue).map_err(|e| e.to_string()),
                 },
                 "Media Info" => client
@@ -642,7 +681,7 @@ impl Desktop {
                         items.clear();
                         loop {
                             if generation.load(Ordering::Relaxed) != start {
-                                return Err("Library changed".into());
+                                return Err(t!("Library changed").into());
                             }
                             let page = client
                                 .page(options.path(), &options.query(&parent, items.len()))
@@ -724,13 +763,13 @@ impl Desktop {
             bar = bar
                 .child(div().min_w_0().flex_1().truncate().child(job.progress.clone()))
                 .child(
-                    button("stop-download", "Cancel download")
+                    button("stop-download", t!("Cancel download"))
                         .on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed)),
                 );
         }
         if !self.selected_items.is_empty() {
-            bar = bar.child(format!("{} selected", self.selected_items.len()));
-            for label in ["Play", "Add to playlist", "Download"]
+            bar = bar.child(t!("%{count} selected", count = self.selected_items.len()));
+            for label in [texts!("Play"), texts!("Add to playlist"), texts!("Download")]
                 .into_iter()
                 .filter(|label| can_download() || *label != "Download")
                 .chain(
@@ -738,9 +777,9 @@ impl Desktop {
                         .into_iter()
                         .map(|a| a.0),
                 )
-                .chain(["Clear"])
+                .chain([texts!("Clear")])
             {
-                bar = bar.child(button(format!("batch-{label}"), label).on_click(cx.listener(
+                bar = bar.child(button(format!("batch-{label}"), t(label)).on_click(cx.listener(
                     move |app, _, window, cx| {
                         if label == "Clear" {
                             app.selected_items.clear();
@@ -786,10 +825,10 @@ impl Desktop {
             .bg(rgb(0x222326))
             .p_5();
         let is_asking = matches!(self.media_dialog, Some(Dialog::Delete(_) | Dialog::Ask(_)));
-        let mut close = "Close";
+        let mut close = None;
         match self.media_dialog.as_ref()? {
             Dialog::Filters(options, current) => {
-                panel = panel.child(div().text_xl().child("Library filters"));
+                panel = panel.child(div().text_xl().child(t!("Library filters")));
                 let kind = match &self.page {
                     Page::Library(_, _, options) => options.item_kind(),
                     _ => None,
@@ -801,7 +840,7 @@ impl Desktop {
                     }
                     panel = panel.child(
                         Self::media_selector(
-                            label,
+                            t(label),
                             choices,
                             current[index].clone(),
                             move |app, value| {
@@ -814,25 +853,30 @@ impl Desktop {
                         .justify_between(),
                     );
                 }
-                panel = panel.child(div().flex().gap_2().children(["Apply", "Clear filters"].map(|label| {
-                    button(label, label).on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(Dialog::Filters(_, selected)) = app.media_dialog.take() {
-                            app.change_view(cx, |options| {
-                                if label == "Apply" {
-                                    options.facets = selected;
-                                } else {
-                                    *options.facets = Default::default();
-                                    options.filter = 0;
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .children([texts!("Apply"), texts!("Clear filters")].map(|label| {
+                            button(label, t(label)).on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(Dialog::Filters(_, selected)) = app.media_dialog.take() {
+                                    app.change_view(cx, |options| {
+                                        if label == "Apply" {
+                                            options.facets = selected;
+                                        } else {
+                                            *options.facets = Default::default();
+                                            options.filter = 0;
+                                        }
+                                    });
                                 }
-                            });
-                        }
-                    }))
-                })));
+                            }))
+                        })),
+                );
             }
             Dialog::Info(item) => {
                 panel = panel
                     .w(rems(68.))
-                    .child(div().text_xl().child("Media Info"))
+                    .child(div().text_xl().child(t!("Media Info")))
                     .child(item.name.clone());
                 let sources = item.raw["MediaSources"]
                     .as_array()
@@ -856,7 +900,9 @@ impl Desktop {
                         .filter(|v| !v.is_empty())
                         .or_else(|| item.raw["MediaStreams"].as_array().filter(|_| sources.len() == 1));
                     for stream in streams.into_iter().flatten() {
-                        let title = stream["Type"].as_str().unwrap_or("Stream").to_owned();
+                        let title = stream["Type"]
+                            .as_str()
+                            .map_or_else(|| t!("Stream").to_owned(), language::server_word);
                         let fields = media_fields(stream);
                         let mut copy = title.clone();
                         let mut rows = div().text_sm();
@@ -883,7 +929,7 @@ impl Desktop {
                                 .hover(|d| d.bg(rgba(0xffffff22)))
                                 .child(Icon::new(IconName::Copy).size_4())
                                 .tooltip(|w, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new("Copy stream info").build(w, cx)
+                                    gpui_kit::component::tooltip::Tooltip::new(t!("Copy stream info")).build(w, cx)
                                 })
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
@@ -895,61 +941,70 @@ impl Desktop {
                     panel = panel.child(columns);
                 }
                 if index == 0 {
-                    panel = panel.child("No stream details available");
+                    panel = panel.child(t!("No stream details available"));
                 }
             }
             &Dialog::Lists(kind, _, ref lists) => {
+                let [new, add, create, added] = match kind {
+                    "playlist" => [
+                        t!("New playlist name"),
+                        t!("Add to playlist"),
+                        t!("Create playlist"),
+                        t!("Added to playlist"),
+                    ],
+                    _ => [
+                        t!("New collection name"),
+                        t!("Add to collection"),
+                        t!("Create collection"),
+                        t!("Added to collection"),
+                    ],
+                };
                 let input = window.use_keyed_state("list-name", cx, |window, cx| {
-                    InputState::new(window, cx).placeholder(format!("New {kind} name"))
+                    InputState::new(window, cx).placeholder(new)
                 });
-                panel = panel
-                    .child(div().text_xl().child(format!("Add to {kind}")))
-                    .child(Input::new(&input));
+                panel = panel.child(div().text_xl().child(add)).child(Input::new(&input));
                 for (n, list) in std::iter::once(None).chain(lists.iter().map(Some)).enumerate() {
                     let input = input.clone();
                     let id = list.map(|v| v.id.clone());
                     panel = panel.child(
-                        button(
-                            ("list", n),
-                            list.map_or_else(|| format!("Create {kind}"), |v| v.name.clone()),
-                        )
-                        .flex_shrink_0()
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            let name = input.read(cx).value().trim().to_owned();
-                            if id.is_none() && name.is_empty() {
-                                return;
-                            }
-                            let Some(Dialog::Lists(_, ids, _)) = app.media_dialog.take() else {
-                                return;
-                            };
-                            let id = id.clone();
-                            app.run_task(
-                                cx,
-                                move |client| match (kind, id) {
-                                    ("playlist", Some(id)) => client.add_to_playlist(&id, &ids),
-                                    ("playlist", None) => client.create_playlist(&name, &ids).map(drop),
-                                    (_, Some(id)) => client.change_collection(&id, &ids, true),
-                                    (_, None) => client.create_collection(&name, &ids),
-                                },
-                                move |app, (), _| {
-                                    app.notice = format!("Added to {kind}");
-                                    app.selected_items.clear();
-                                },
-                            );
-                        })),
+                        button(("list", n), list.map_or_else(|| create.to_owned(), |v| v.name.clone()))
+                            .flex_shrink_0()
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                let name = input.read(cx).value().trim().to_owned();
+                                if id.is_none() && name.is_empty() {
+                                    return;
+                                }
+                                let Some(Dialog::Lists(_, ids, _)) = app.media_dialog.take() else {
+                                    return;
+                                };
+                                let id = id.clone();
+                                app.run_task(
+                                    cx,
+                                    move |client| match (kind, id) {
+                                        ("playlist", Some(id)) => client.add_to_playlist(&id, &ids),
+                                        ("playlist", None) => client.create_playlist(&name, &ids).map(drop),
+                                        (_, Some(id)) => client.change_collection(&id, &ids, true),
+                                        (_, None) => client.create_collection(&name, &ids),
+                                    },
+                                    move |app, (), _| {
+                                        app.notice = added.into();
+                                        app.selected_items.clear();
+                                    },
+                                );
+                            })),
                     );
                 }
             }
             Dialog::Delete(items) => {
                 panel = panel.child(div().text_xl().child(match items.as_slice() {
-                    [item] => format!("Delete {}?", item.name),
-                    items => format!("Delete {} items?", items.len()),
+                    [item] => t!("Delete %{title}?", title = item.name),
+                    items => plural!("Delete %{count} item?", "Delete %{count} items?", count = items.len()),
                 }));
                 if items.iter().any(|i| !matches!(i.kind.as_str(), "BoxSet" | "Playlist")) {
-                    panel = panel.child("The files on the server are deleted too.");
+                    panel = panel.child(t!("The files on the server are deleted too."));
                 }
                 panel = panel.child(
-                    button("delete-items", "Delete")
+                    button("delete-items", t!("Delete"))
                         .flex_shrink_0()
                         .bg(rgb(0x8f2d2d))
                         .on_click(cx.listener(|app, _, _, cx| {
@@ -973,7 +1028,7 @@ impl Desktop {
                                     } else if app.page == page {
                                         app.refresh(cx);
                                     }
-                                    app.notice = "Deleted".into();
+                                    app.notice = t!("Deleted").into();
                                 },
                             );
                         })),
@@ -981,7 +1036,7 @@ impl Desktop {
             }
             &Dialog::Ask(question) => {
                 let [title, no, yes] = question.words();
-                close = no;
+                close = Some(no);
                 panel = panel.child(div().text_xl().child(title)).child(
                     button("agree", yes)
                         .flex_shrink_0()
@@ -994,9 +1049,9 @@ impl Desktop {
                 );
             }
             Dialog::Devices(devices) => {
-                panel = panel.child(div().text_xl().child("Play on"));
+                panel = panel.child(div().text_xl().child(t!("Play on")));
                 if devices.is_empty() {
-                    panel = panel.child("No other devices");
+                    panel = panel.child(t!("No other devices"));
                 }
                 let current = self.target.as_ref().map(|t| t.id.as_str());
                 for (n, device) in std::iter::once(None)
@@ -1005,7 +1060,7 @@ impl Desktop {
                     .enumerate()
                 {
                     let label = device.map_or_else(
-                        || "This device".to_owned(),
+                        || t!("This device").to_owned(),
                         |device| {
                             ["DeviceName", "Client", "UserName"]
                                 .iter()
@@ -1036,10 +1091,10 @@ impl Desktop {
             Dialog::Queue(_) => return None,
         }
         panel = panel.child(
-            button("close-media", close)
+            button("close-media", close.unwrap_or(t!("Close")))
                 .flex_shrink_0()
                 .when(is_asking, |d| d.child(self.tv_start_here(true)))
-                .when(close != "Close", |d| self.styles.accent(d.bg(rgb(0x007da5))))
+                .when(close.is_some(), |d| self.styles.accent(d.bg(rgb(0x007da5))))
                 .on_click(cx.listener(|app, _, _, cx| {
                     app.media_dialog = None;
                     cx.notify();
@@ -1129,9 +1184,8 @@ mod tests {
 
     #[test]
     fn stream_fields_preserve_false_and_exclude_paths() {
-        let fields = super::media_fields(
-            &serde_json::json!({"IsAVC":false,"BitDepth":10,"Width":1920,"Height":1080,"BitRate":1001000,"Path":"private","AverageFrameRate":23.976025}),
-        );
+        let fields = super::media_fields(&serde_json::json!({"IsAVC"
+:false,"BitDepth":10,"Width":1920,"Height":1080,"BitRate":1001000,"Path":"private","AverageFrameRate":23.976025}));
         assert_eq!(
             fields,
             [

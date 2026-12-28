@@ -36,7 +36,9 @@ impl Desktop {
         let edits = &self.content.admin_edits;
         let mut view = self.item_page("subtitle-editor", cx);
         if data.is_null() {
-            return view.children(self.loading.then_some("Loading...")).into_any_element();
+            return view
+                .children(self.loading.then_some(t!("Loading...")))
+                .into_any_element();
         }
         let mut empty = true;
         for stream in data["Item"]["MediaStreams"].as_array().into_iter().flatten() {
@@ -44,15 +46,15 @@ impl Desktop {
                 continue;
             }
             empty = false;
-            let title = stream["DisplayTitle"].as_str().unwrap_or("Unknown").to_owned();
+            let title = stream["DisplayTitle"].as_str().unwrap_or(t!("Unknown")).to_owned();
             let file = stream["Path"].as_str().filter(|_| stream["IsExternal"] == true);
-            let mut line = Self::file_row(title, file.unwrap_or("Embedded").to_owned());
+            let mut line = Self::file_row(title, file.unwrap_or(t!("Embedded")).to_owned());
             if let Some(file) = file.filter(|_| self.policy.is_administrator) {
                 let confirm = edits.get("Delete").and_then(Value::as_str) == Some(file);
                 let (id, file) = (id.to_owned(), file.to_owned());
                 line = line.child(
                     Button::new(SharedString::from(format!("delete-{file}")))
-                        .label(if confirm { "Confirm delete" } else { "Delete" })
+                        .label(if confirm { t!("Confirm delete") } else { t!("Delete") })
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if !confirm {
                                 app.content.admin_edits.insert("Delete".into(), file.as_str().into());
@@ -78,7 +80,7 @@ impl Desktop {
             view = view.child(line);
         }
         if empty {
-            view = view.child("No subtitles");
+            view = view.child(t!("No subtitles"));
         }
 
         let language = edits
@@ -101,67 +103,75 @@ impl Desktop {
         }
         let [find_id, upload_id] = [id.to_owned(), id.to_owned()];
         let find_language = language.clone();
-        view = view.child(div().mt_5().mb_2().text_lg().child("Add subtitles")).child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_3()
-                .child(Self::dropdown(
-                    "subtitle-language".into(),
-                    languages,
-                    language.clone(),
-                    |app, language: String| {
-                        app.content.admin_edits.insert("Language".into(), language.into());
-                        app.content.server_data["Found"] = Value::Null;
-                    },
-                    cx,
-                ))
-                .child(
-                    button("find-subtitles", "Search").on_click(cx.listener(move |app, _, _, cx| {
-                        let path = format!("Items/{find_id}/RemoteSearch/Subtitles/{find_language}");
-                        app.page_task("Found", cx, move |client| client.request("GET", &path, &[], None));
-                    })),
-                )
-                .child(
-                    button("upload-subtitle", "Upload").on_click(cx.listener(move |app, _, _, cx| {
-                        let (id, language) = (upload_id.clone(), language.clone());
-                        app.pick_file("Choose subtitles", cx, move |app, file, cx| {
-                            let edits = &app.content.admin_edits;
-                            let [forced, impaired] =
-                                ["Forced", "HearingImpaired"].map(|key| edits.get(key) == Some(&Value::Bool(true)));
-                            let path = format!("Videos/{id}/Subtitles");
-                            app.subtitle_task(&id, cx, move |client, _| {
-                                let format = file.extension().and_then(|e| e.to_str()).unwrap_or_default();
-                                let format = format.to_ascii_lowercase();
-                                if !FORMATS.contains(&format.as_str()) {
-                                    return Err(Error::Refused("Choose an SRT, VTT, ASS, SSA or SUB file".into()));
-                                }
-                                let bytes = std::fs::read(file).map_err(|e| Error::Refused(e.to_string()))?;
-                                let body = json!({
-                                    "Language": language,
-                                    "Format": format,
-                                    "IsForced": forced,
-                                    "IsHearingImpaired": impaired,
-                                    "Data": STANDARD.encode(bytes),
+        view = view
+            .child(div().mt_5().mb_2().text_lg().child(t!("Add subtitles")))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(Self::dropdown(
+                        "subtitle-language".into(),
+                        languages,
+                        language.clone(),
+                        |app, language: String| {
+                            app.content.admin_edits.insert("Language".into(), language.into());
+                            app.content.server_data["Found"] = Value::Null;
+                        },
+                        cx,
+                    ))
+                    .child(
+                        button("find-subtitles", t!("Search")).on_click(cx.listener(move |app, _, _, cx| {
+                            let path = format!("Items/{find_id}/RemoteSearch/Subtitles/{find_language}");
+                            app.page_task("Found", cx, move |client| client.request("GET", &path, &[], None));
+                        })),
+                    )
+                    .child(
+                        button("upload-subtitle", t!("Upload")).on_click(cx.listener(move |app, _, _, cx| {
+                            let (id, language) = (upload_id.clone(), language.clone());
+                            app.pick_file(t!("Choose subtitles"), cx, move |app, file, cx| {
+                                let edits = &app.content.admin_edits;
+                                let [forced, impaired] =
+                                    ["Forced", "HearingImpaired"].map(|key| edits.get(key) == Some(&Value::Bool(true)));
+                                let path = format!("Videos/{id}/Subtitles");
+                                app.subtitle_task(&id, cx, move |client, _| {
+                                    let format = file.extension().and_then(|e| e.to_str()).unwrap_or_default();
+                                    let format = format.to_ascii_lowercase();
+                                    if !FORMATS.contains(&format.as_str()) {
+                                        return Err(Error::Refused(
+                                            t!("Choose an SRT, VTT, ASS, SSA or SUB file").into(),
+                                        ));
+                                    }
+                                    let bytes = std::fs::read(file).map_err(|e| Error::Refused(e.to_string()))?;
+                                    let body = json!({
+                                        "Language": language,
+                                        "Format": format,
+                                        "IsForced": forced,
+                                        "IsHearingImpaired": impaired,
+                                        "Data": STANDARD.encode(bytes),
+                                    });
+                                    client.request("POST", &path, &[], Some(&body)).map(drop)
                                 });
-                                client.request("POST", &path, &[], Some(&body)).map(drop)
                             });
-                        });
-                    })),
-                )
-                .children(
-                    [("Forced", "Forced"), ("HearingImpaired", "Hearing impaired")].map(|(key, label)| {
-                        Checkbox::new(key)
-                            .label(label)
-                            .checked(edits.get(key) == Some(&Value::Bool(true)))
-                            .on_click(cx.listener(move |app, on: &bool, _, cx| {
-                                app.content.admin_edits.insert(key.into(), (*on).into());
-                                cx.notify();
-                            }))
-                    }),
-                ),
-        );
+                        })),
+                    )
+                    .children(
+                        [
+                            ("Forced", texts!("Forced")),
+                            ("HearingImpaired", texts!("Hearing impaired")),
+                        ]
+                        .map(|(key, label)| {
+                            Checkbox::new(key)
+                                .label(t(label))
+                                .checked(edits.get(key) == Some(&Value::Bool(true)))
+                                .on_click(cx.listener(move |app, on: &bool, _, cx| {
+                                    app.content.admin_edits.insert(key.into(), (*on).into());
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
+            );
         if let Some(found) = data["Found"].as_array() {
             let mut results = div().mt_3();
             for (n, subtitle) in found.iter().enumerate() {
@@ -172,40 +182,42 @@ impl Desktop {
                     .flatten()
                     .collect::<Vec<_>>();
                 if let Some(count) = subtitle["DownloadCount"].as_u64() {
-                    details.push(format!("{count} downloads"));
+                    details.push(plural!("%{count} download", "%{count} downloads", count = count));
                 }
                 for (key, label) in [
-                    ("IsHashMatch", "Exact match"),
-                    ("Forced", "Forced"),
-                    ("HearingImpaired", "Hearing impaired"),
-                    ("AiTranslated", "AI translated"),
-                    ("MachineTranslated", "Machine translated"),
+                    ("IsHashMatch", texts!("Exact match")),
+                    ("Forced", texts!("Forced")),
+                    ("HearingImpaired", texts!("Hearing impaired")),
+                    ("AiTranslated", texts!("AI translated")),
+                    ("MachineTranslated", texts!("Machine translated")),
                 ] {
                     if subtitle[key] == true {
-                        details.push(label.into());
+                        details.push(t(label).into());
                     }
                 }
                 let id = id.to_owned();
                 results = results.child(
-                    Self::file_row(text("Name").unwrap_or_else(|| "Unknown".into()), details.join(" · ")).child(
-                        Button::new(("download-subtitle", n))
-                            .label("Download")
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                let path = format!("Items/{id}/RemoteSearch/Subtitles/{subtitle_id}");
-                                app.subtitle_task(&id, cx, move |client, _| {
-                                    client.request("POST", &path, &[], None).map(drop)
-                                });
-                            })),
-                    ),
+                    Self::file_row(
+                        text("Name").unwrap_or_else(|| t!("Unknown").into()),
+                        details.join(" · "),
+                    )
+                    .child(Button::new(("download-subtitle", n)).label(t!("Download")).on_click(
+                        cx.listener(move |app, _, _, cx| {
+                            let path = format!("Items/{id}/RemoteSearch/Subtitles/{subtitle_id}");
+                            app.subtitle_task(&id, cx, move |client, _| {
+                                client.request("POST", &path, &[], None).map(drop)
+                            });
+                        }),
+                    )),
                 );
             }
             view = view.child(if found.is_empty() {
-                results.child("No subtitles found")
+                results.child(t!("No subtitles found"))
             } else {
                 results
             });
         }
-        view.children(self.loading.then(|| div().mt_3().child("Loading...")))
+        view.children(self.loading.then(|| div().mt_3().child(t!("Loading..."))))
             .into_any_element()
     }
 }

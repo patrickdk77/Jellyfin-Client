@@ -8,16 +8,16 @@ use jfc_core::api::{Error, ImageKind, ImageOptions};
 use serde_json::Value;
 
 const KINDS: &[(ImageKind, &str)] = &[
-    (ImageKind::Primary, "Primary"),
-    (ImageKind::Backdrop, "Backdrop"),
-    (ImageKind::Logo, "Logo"),
-    (ImageKind::Thumb, "Thumb"),
-    (ImageKind::Banner, "Banner"),
-    (ImageKind::Art, "Art"),
-    (ImageKind::Disc, "Disc"),
-    (ImageKind::Box, "Box"),
-    (ImageKind::BoxRear, "Box rear"),
-    (ImageKind::Menu, "Menu"),
+    (ImageKind::Primary, texts!("Primary")),
+    (ImageKind::Backdrop, texts!("Backdrop")),
+    (ImageKind::Logo, texts!("Logo")),
+    (ImageKind::Thumb, texts!("Thumb")),
+    (ImageKind::Banner, texts!("Banner")),
+    (ImageKind::Art, texts!("Art")),
+    (ImageKind::Disc, texts!("Disc")),
+    (ImageKind::Box, texts!("Box")),
+    (ImageKind::BoxRear, texts!("Box rear")),
+    (ImageKind::Menu, texts!("Menu")),
 ];
 const REMOTE_LIMIT: u64 = 24;
 
@@ -89,12 +89,14 @@ impl Desktop {
         let edits = &self.content.admin_edits;
         let mut view = self.item_page("image-editor", cx);
         if data.is_null() {
-            return view.children(self.loading.then_some("Loading...")).into_any_element();
+            return view
+                .children(self.loading.then_some(t!("Loading...")))
+                .into_any_element();
         }
         let card = |url: Option<String>, title: String, image: &Value| {
             let size = match (image["Width"].as_u64(), image["Height"].as_u64()) {
                 (Some(width), Some(height)) if width > 0 && height > 0 => format!("{width} x {height}"),
-                _ => "Unknown size".into(),
+                _ => t!("Unknown size").into(),
             };
             let missing = url
                 .as_ref()
@@ -113,7 +115,7 @@ impl Desktop {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .children(missing.then_some("No preview"))
+                        .children(missing.then_some(t!("No preview")))
                         .children(url.and_then(|url| self.artwork(url)).map(|image| {
                             img(image)
                                 .size_full()
@@ -149,8 +151,8 @@ impl Desktop {
                     .as_ref()
                     .and_then(|client| client.image_url(id, kind, &options).ok());
                 let title = match index {
-                    Some(index) if backdrops > 1 => format!("{name} {}", index + 1),
-                    _ => name.to_owned(),
+                    Some(index) if backdrops > 1 => format!("{} {}", t(name), index + 1),
+                    _ => t(name).to_owned(),
                 };
                 let target = match index {
                     Some(index) => format!("{kind_name}/{index}"),
@@ -160,9 +162,9 @@ impl Desktop {
                 let mut actions = div().mt_1().flex().gap_2();
                 if let Some(index) = index.filter(|_| kind == ImageKind::Backdrop) {
                     for (label, icon, to) in [
-                        ("Move left", IconName::ChevronLeft, index.checked_sub(1)),
+                        (texts!("Move left"), IconName::ChevronLeft, index.checked_sub(1)),
                         (
-                            "Move right",
+                            texts!("Move right"),
                             IconName::ChevronRight,
                             Some(index + 1).filter(|to| *to < backdrops),
                         ),
@@ -172,7 +174,7 @@ impl Desktop {
                         actions = actions.child(
                             Button::new(SharedString::from(format!("{label}-{index}")))
                                 .icon(icon)
-                                .tooltip(label)
+                                .tooltip(t(label))
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     let path = format!("Items/{id}/Images/Backdrop/{index}/Index");
                                     app.content.admin_edits.remove("Delete");
@@ -187,7 +189,7 @@ impl Desktop {
                 let id = id.to_owned();
                 actions = actions.child(
                     Button::new(SharedString::from(format!("delete-{target}")))
-                        .label(if confirm { "Confirm delete" } else { "Delete" })
+                        .label(if confirm { t!("Confirm delete") } else { t!("Delete") })
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if !confirm {
                                 app.content.admin_edits.insert("Delete".into(), target.as_str().into());
@@ -205,7 +207,7 @@ impl Desktop {
             }
         }
         view = view.child(if images.is_empty() {
-            div().child("No images")
+            div().child(t!("No images"))
         } else {
             current
         });
@@ -215,7 +217,7 @@ impl Desktop {
             .and_then(Value::as_str)
             .unwrap_or("Primary")
             .to_owned();
-        let mut providers = vec![(String::new(), "All providers".to_owned())];
+        let mut providers = vec![(String::new(), t!("All providers").to_owned())];
         for provider in data["Providers"].as_array().into_iter().flatten() {
             let supported = provider["SupportedImages"].as_array();
             if let Some(name) = provider["Name"].as_str()
@@ -225,7 +227,7 @@ impl Desktop {
             }
         }
         let [find_id, upload_id] = [id.to_owned(), id.to_owned()];
-        view = view.child(div().mt_5().mb_2().text_lg().child("Add image")).child(
+        view = view.child(div().mt_5().mb_2().text_lg().child(t!("Add image"))).child(
             div()
                 .flex()
                 .flex_wrap()
@@ -235,7 +237,7 @@ impl Desktop {
                     "image-type".into(),
                     KINDS
                         .iter()
-                        .map(|(kind, name)| (format!("{kind:?}"), (*name).to_owned()))
+                        .map(|(kind, name)| (format!("{kind:?}"), t(name).to_owned()))
                         .collect(),
                     kind.clone(),
                     |app, kind: String| {
@@ -246,9 +248,9 @@ impl Desktop {
                     cx,
                 ))
                 .child(
-                    button("upload-image", "Upload").on_click(cx.listener(move |app, _, _, cx| {
+                    button("upload-image", t!("Upload")).on_click(cx.listener(move |app, _, _, cx| {
                         let (id, kind) = (upload_id.clone(), kind.clone());
-                        app.pick_file("Choose image", cx, move |app, path, cx| {
+                        app.pick_file(t!("Choose image"), cx, move |app, path, cx| {
                             let item = id.clone();
                             app.image_task(&id, "Images", Vec::new(), cx, move |client| {
                                 let bytes = std::fs::read(path).map_err(|e| Error::Refused(e.to_string()))?;
@@ -279,7 +281,7 @@ impl Desktop {
                     ))
                     .child(
                         Checkbox::new("image-languages")
-                            .label("All languages")
+                            .label(t!("All languages"))
                             .checked(edits.get("AllLanguages") == Some(&Value::Bool(true)))
                             .on_click(cx.listener(|app, on: &bool, _, cx| {
                                 app.content.admin_edits.insert("AllLanguages".into(), (*on).into());
@@ -288,7 +290,7 @@ impl Desktop {
                             })),
                     )
                     .child(
-                        button("find-images", "Search")
+                        button("find-images", t!("Search"))
                             .on_click(cx.listener(move |app, _, _, cx| app.find_images(&find_id, 0, cx))),
                     ),
             );
@@ -322,7 +324,7 @@ impl Desktop {
                 );
             }
             view = view.child(if found.is_empty() {
-                div().mt_3().child("No images found")
+                div().mt_3().child(t!("No images found"))
             } else {
                 results
             });
@@ -330,19 +332,20 @@ impl Desktop {
             let total = data["RemoteImages"]["TotalRecordCount"].as_u64().unwrap_or_default();
             let mut pages = div().mt_3().flex().gap_3();
             for (label, to) in [
-                ("Previous", start.checked_sub(REMOTE_LIMIT)),
-                ("Next", Some(start + REMOTE_LIMIT).filter(|to| *to < total)),
+                (texts!("Previous"), start.checked_sub(REMOTE_LIMIT)),
+                (texts!("Next"), Some(start + REMOTE_LIMIT).filter(|to| *to < total)),
             ] {
                 if let Some(to) = to {
                     let id = id.to_owned();
                     pages = pages.child(
-                        button(label, label).on_click(cx.listener(move |app, _, _, cx| app.find_images(&id, to, cx))),
+                        button(label, t(label))
+                            .on_click(cx.listener(move |app, _, _, cx| app.find_images(&id, to, cx))),
                     );
                 }
             }
             view = view.child(pages);
         }
-        view.children(self.loading.then(|| div().mt_3().child("Loading...")))
+        view.children(self.loading.then(|| div().mt_3().child(t!("Loading..."))))
             .into_any_element()
     }
 }

@@ -1,3 +1,4 @@
+use jfc_text::t;
 use rbook::{
     Epub,
     epub::rewrite::{EpubRewriteOptions, PathRewrite},
@@ -24,7 +25,7 @@ struct Block {
 
 impl Text {
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
-        let epub = Epub::open(path).map_err(|e| format!("Could not open this book: {e}"))?;
+        let epub = Epub::open(path).map_err(|e| t!("Could not open this book: %{error}", error = e))?;
         let rewrite = EpubRewriteOptions::new().rewrite_paths(PathRewrite::root_relative());
         let mut splitter = Splitter::default();
         for entry in epub.spine().iter().filter(|entry| entry.is_linear()) {
@@ -36,7 +37,7 @@ impl Text {
         }
         let Splitter { blocks, places, .. } = splitter;
         if blocks.is_empty() {
-            return Err("This book has no pages".into());
+            return Err(t!("This book has no pages").into());
         }
         let mut contents = Vec::new();
         if let Some(root) = epub.toc().contents() {

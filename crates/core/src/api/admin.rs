@@ -93,7 +93,7 @@ impl Client {
     pub fn apply_editor(&self, editor: &AdminEditor, original: &Value, edited: &Value, remove: bool) -> Result<()> {
         use AdminEditor::*;
         if !original.is_object() || !edited.is_object() || self.editor_data(editor)? != *original {
-            return Err(Error::Refused("Server data changed. Refresh before saving.".into()));
+            return Err(Error::Refused(t!("Server data changed. Refresh before saving.").into()));
         }
         if remove && !matches!(editor, Tuner(_) | Provider(_)) {
             return Err(Error::Unauthorized);
@@ -102,7 +102,7 @@ impl Client {
             NewUser | NewLibrary | RenameLibrary(_) => {
                 let name = edited["Name"].as_str().unwrap_or_default().trim();
                 if name.is_empty() {
-                    return Err(Error::Refused("Enter a name".into()));
+                    return Err(Error::Refused(t!("Enter a name").into()));
                 }
                 if let RenameLibrary(old) = editor {
                     self.call(
@@ -121,7 +121,7 @@ impl Client {
                 } else {
                     let path = edited["Path"].as_str().unwrap_or_default().trim();
                     if path.is_empty() {
-                        return Err(Error::Refused("Enter the folder path on the server".into()));
+                        return Err(Error::Refused(t!("Enter the folder path on the server").into()));
                     }
                     let mut query = vec![("name", name), ("refreshLibrary", "true")];
                     if let Some(kind) = edited["Type"].as_str().filter(|s| !s.is_empty()) {
@@ -170,7 +170,7 @@ impl Client {
                 }
                 let mut body = edited.clone();
                 if body["Type"].as_str().is_none_or(|s| s.trim().is_empty()) || body["Id"] != original["Id"] {
-                    return Err(Error::Refused("Invalid source".into()));
+                    return Err(Error::Refused(t!("Invalid source").into()));
                 }
                 if !tuner && body["Password"] != original["Password"] {
                     use sha1::{Digest, Sha1};
@@ -180,7 +180,7 @@ impl Client {
                     }
                 }
                 if tuner && body["Url"] == "" || !tuner && body["Type"] == "xmltv" && body["Path"] == "" {
-                    return Err(Error::Refused("Enter a source URL or file path".into()));
+                    return Err(Error::Refused(t!("Enter a source URL or file path").into()));
                 }
                 for key in [
                     "FriendlyName",
@@ -198,7 +198,7 @@ impl Client {
                 }
                 self.call(Method::POST, path, &[], Some(&body))
             }
-            _ => return Err(Error::Refused("Invalid settings".into())),
+            _ => return Err(Error::Refused(t!("Invalid settings").into())),
         }
         .map(drop)
     }

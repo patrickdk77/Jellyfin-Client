@@ -6,6 +6,7 @@ license = "GPL-3.0-only"
 
 [dependencies]
 jfc-secret = { path = "../secret" }
+jfc-text = { path = "../text" }
 arc-swap = "1"
 base64 = "0.22"
 cssparser = "0.37"

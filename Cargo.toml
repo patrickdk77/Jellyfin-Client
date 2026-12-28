@@ -26,6 +26,7 @@ jfc-books = { path = "crates/books" }
 jfc-core = { path = "crates/core" }
 jfc-css = { path = "crates/css" }
 jfc-plugins = { path = "crates/plugins" }
+jfc-text = { path = "crates/text" }
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]

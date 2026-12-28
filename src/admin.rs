@@ -11,7 +11,7 @@ use jfc_core::api::AdminEditor;
 use serde_json::Value;
 use ui::button;
 
-const SECTIONS: &[&str] = &[
+const SECTIONS: &[&str] = texts!(&[
     "Overview",
     "Sessions",
     "Users",
@@ -37,7 +37,148 @@ const SECTIONS: &[&str] = &[
     "API Keys",
     "Repositories",
     "Live TV settings",
-];
+]);
+
+/// The settings of the server, by the names of their fields.
+const FIELDS: &[&str] = texts!(&[
+    "Access Schedules",
+    "Allow Av1Encoding",
+    "Allow Hevc Encoding",
+    "Allowed Tags",
+    "Base Url",
+    "Block Unrated Items",
+    "Blocked Tags",
+    "Cache Path",
+    "Chapter Image Resolution",
+    "Display Specials Within Seasons",
+    "Down Mix Audio Boost",
+    "Dummy Chapter Duration",
+    "Enable All Devices",
+    "Enable All Folders",
+    "Enable Audio Playback Transcoding",
+    "Enable Audio Vbr",
+    "Enable Collection Management",
+    "Enable Content Deletion",
+    "Enable Content Downloading",
+    "Enable Decoding Color Depth10Hevc",
+    "Enable Decoding Color Depth10Vp9",
+    "Enable External Content In Suggestions",
+    "Enable Extra Thumbs Duplication",
+    "Enable Folder View",
+    "Enable Grouping Movies Into Collections",
+    "Enable Grouping Shows Into Collections",
+    "Enable Hardware Encoding",
+    "Enable Https",
+    "Enable Hw Acceleration",
+    "Enable Hw Encoding",
+    "Enable IPv4",
+    "Enable IPv6",
+    "Enable Key Frame Only Extraction",
+    "Enable Live Tv Access",
+    "Enable Live Tv Management",
+    "Enable Lyric Management",
+    "Enable Media Playback",
+    "Enable Path Substitution",
+    "Enable Playback Remuxing",
+    "Enable Published Server Uri By Request",
+    "Enable Remote Access",
+    "Enable Remote Control Of Other Users",
+    "Enable Segment Deletion",
+    "Enable Shared Device Control",
+    "Enable Subtitle Extraction",
+    "Enable Subtitle Management",
+    "Enable Throttling",
+    "Enable Tonemapping",
+    "Enable Video Playback Transcoding",
+    "Enable Vpp Tonemapping",
+    "Enabled Devices",
+    "Enabled Folders",
+    "Encoder Preset",
+    "Encoding Thread Count",
+    "Guide Days",
+    "H264Crf",
+    "H265Crf",
+    "Hardware Acceleration Type",
+    "Hardware Decoding Codecs",
+    "Internal Http Port",
+    "Internal Https Port",
+    "Interval",
+    "Is Administrator",
+    "Is Disabled",
+    "Is Hidden",
+    "Is Remote IPFilter Blacklist",
+    "Jpeg Quality",
+    "Known Proxies",
+    "Library Scan Fanout Concurrency",
+    "Local Network Addresses",
+    "Local Network Subnets",
+    "Max Active Sessions",
+    "Max Audiobook Resume",
+    "Max Resume Pct",
+    "Metadata Country Code",
+    "Metadata Path",
+    "Min Audiobook Resume",
+    "Min Resume Duration Seconds",
+    "Min Resume Pct",
+    "Movie Recording Path",
+    "Parallel Image Encoding Limit",
+    "Post Padding Seconds",
+    "Pre Padding Seconds",
+    "Preferred Metadata Language",
+    "Process Priority",
+    "Process Threads",
+    "Public Http Port",
+    "Public Https Port",
+    "Qscale",
+    "Quick Connect Available",
+    "Recording Path",
+    "Remote Client Bitrate Limit",
+    "Remote IPFilter",
+    "Require Https",
+    "Save Image Paths In Nfo",
+    "Save Recording Images",
+    "Save Recording NFO",
+    "Scan Behavior",
+    "Segment Keep Seconds",
+    "Series Recording Path",
+    "Server Name",
+    "Throttle Delay Seconds",
+    "Tile Height",
+    "Tile Width",
+    "Transcoding Temp Path",
+    "UICulture",
+    "Use File Creation Time For Date Added",
+    "User Id",
+    "Width Resolutions",
+]);
+
+/// "EnableIPv4" as "Enable IPv4".
+fn field_name(key: &str) -> String {
+    let mut label = String::new();
+    for c in key.chars() {
+        if c.is_uppercase() && label.ends_with(char::is_lowercase) {
+            label.push(' ');
+        }
+        label.push(c);
+    }
+    let known = FIELDS.iter().find(|known| **known == label);
+    known.map_or(label, |known| t(known).to_owned())
+}
+
+/// What a button says before it does something that takes work to undo.
+fn confirm_text(action: &str) -> &'static str {
+    match action {
+        "Restart server" => t!("Confirm Restart server"),
+        "Shut down server" => t!("Confirm Shut down server"),
+        "Delete user" => t!("Confirm Delete user"),
+        "Forget device" => t!("Confirm Forget device"),
+        "Remove library" => t!("Confirm Remove library"),
+        "Uninstall" => t!("Confirm Uninstall"),
+        "Revoke" => t!("Confirm Revoke"),
+        "Install" => t!("Confirm Install"),
+        _ => t!("Confirm Remove"),
+    }
+}
 
 /// A time in minutes after midnight. The end of the day stays 24:00, which no clock shows.
 pub(super) fn time_of_day(minutes: i64, clock: &str) -> String {
@@ -86,7 +227,7 @@ impl Desktop {
                         {
                             app.notice = error.to_string();
                         } else if task.is_none() && start {
-                            app.notice = "Scan progress unavailable".into();
+                            app.notice = t!("Scan progress unavailable").into();
                         }
                         cx.notify();
                     });
@@ -114,7 +255,7 @@ impl Desktop {
 
     pub(super) fn admin(&self, section: &'static str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.policy.is_administrator {
-            return div().child("Administrator access required").into_any_element();
+            return div().child(t!("Administrator access required")).into_any_element();
         }
         let mut nav = div()
             .id("admin-nav")
@@ -124,7 +265,7 @@ impl Desktop {
             .gap_1()
             .overflow_y_scroll()
             .p_3()
-            .child(div().text_xl().mb_3().child("Admin Panel"));
+            .child(div().text_xl().mb_3().child(t!("Admin Panel")));
         for &label in SECTIONS {
             nav = nav.child(
                 div()
@@ -135,7 +276,7 @@ impl Desktop {
                     .cursor_pointer()
                     .when(label == section, |d| d.bg(rgba(0xffffff22)))
                     .hover(|s| s.bg(rgba(0xffffff18)))
-                    .child(label)
+                    .child(t(label))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.page = Page::Admin(label);
                         app.reload(cx);
@@ -144,6 +285,9 @@ impl Desktop {
         }
         let data = &self.content.server_data;
         let user = self.content.admin_user.and_then(|i| data.get(i));
+        // A long name goes to a second line, so there is room for the value.
+        let rem = window.rem_size();
+        let widest = ((window.viewport_size().width - rem * 18.) * 0.7).max(rem * 8.);
         let fields: &[&str] = match section {
             "General" => &[
                 "ServerName",
@@ -290,59 +434,57 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().text_2xl().child(section))
+                    .child(div().text_2xl().child(t(section)))
                     .when(section == "Libraries" && self.scanning, |d| {
                         d.child(
                             Progress::new("scan-progress")
-                                .accessibility_label("Library scan")
+                                .accessibility_label(t!("Library scan"))
                                 .w(rems(12.))
                                 .color(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc)))
                                 .loading(self.scan_progress.is_none())
                                 .value(self.scan_progress.unwrap_or_default()),
                         )
                         .when_some(self.scan_progress, |d, n| {
-                            d.child(div().text_sm().child(format!("{n:.0}%")))
+                            d.child(div().text_sm().child(percent(n.round())))
                         })
                     }),
             )
-            .child(button("refresh-admin", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx))));
+            .child(button("refresh-admin", t!("Refresh")).on_click(cx.listener(|app, _, _, cx| app.reload(cx))));
         if section == "Overview" && !self.loading {
-            for action in ["Restart server", "Shut down server"] {
+            for action in [texts!("Restart server"), texts!("Shut down server")] {
                 let confirm = self.content.confirm_action == Some(action);
                 tools = tools.child(
-                    button(
-                        action,
-                        if confirm {
-                            format!("Confirm {action}")
-                        } else {
-                            action.into()
+                    button(action, if confirm { confirm_text(action) } else { t(action) }).on_click(cx.listener(
+                        move |app, _, _, cx| {
+                            if confirm {
+                                app.content.confirm_action = None;
+                                app.server_action(cx, move |client| client.admin_action(action, "", ""));
+                            } else {
+                                app.content.confirm_action = Some(action);
+                                cx.notify();
+                            }
                         },
-                    )
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if confirm {
-                            app.content.confirm_action = None;
-                            app.server_action(cx, move |client| client.admin_action(action, "", ""));
-                        } else {
-                            app.content.confirm_action = Some(action);
-                            cx.notify();
-                        }
-                    })),
+                    )),
                 );
             }
         }
         if section == "Users" && user.is_none() {
-            tools = tools.child(button("new-user", "Add user").on_click(
-                cx.listener(|app, _, _, cx| app.go(Page::Editor(AdminEditor::NewUser, "New user".into()), cx)),
+            tools = tools.child(button("new-user", t!("Add user")).on_click(
+                cx.listener(|app, _, _, cx| app.go(Page::Editor(AdminEditor::NewUser, t!("New user").into()), cx)),
             ));
         }
         if section == "Libraries" && !self.loading {
-            tools = tools.child(button("new-library", "Add library").on_click(
-                cx.listener(|app, _, _, cx| app.go(Page::Editor(AdminEditor::NewLibrary, "New library".into()), cx)),
-            ));
+            tools = tools.child(
+                button("new-library", t!("Add library")).on_click(cx.listener(|app, _, _, cx| {
+                    app.go(Page::Editor(AdminEditor::NewLibrary, t!("New library").into()), cx)
+                })),
+            );
             if !self.scanning {
-                tools = tools.child(button("scan", "Scan libraries").on_click(cx.listener(|app, _, _, cx| {
-                    app.library_scan(true, cx);
-                })));
+                tools = tools.child(
+                    button("scan", t!("Scan libraries")).on_click(cx.listener(|app, _, _, cx| {
+                        app.library_scan(true, cx);
+                    })),
+                );
             }
         }
         let generation = self.generation.load(std::sync::atomic::Ordering::Relaxed);
@@ -354,7 +496,7 @@ impl Desktop {
             .p_6()
             .child(tools);
         if self.loading {
-            view = view.child(div().py_4().child("Loading..."));
+            view = view.child(div().py_4().child(t!("Loading...")));
         } else if !fields.is_empty() && !data.is_null() {
             let values = if let Some(user) = user {
                 view = view.child(
@@ -363,11 +505,13 @@ impl Desktop {
                         .items_center()
                         .gap_3()
                         .py_3()
-                        .child(button("back-users", "All users").on_click(cx.listener(|app, _, _, cx| {
-                            app.content.admin_user = None;
-                            app.content.admin_edits.clear();
-                            cx.notify();
-                        })))
+                        .child(
+                            button("back-users", t!("All users")).on_click(cx.listener(|app, _, _, cx| {
+                                app.content.admin_user = None;
+                                app.content.admin_edits.clear();
+                                cx.notify();
+                            })),
+                        )
                         .child(user["Name"].as_str().unwrap_or_default().to_owned()),
                 );
                 &user["Policy"]
@@ -389,13 +533,13 @@ impl Desktop {
                             .rfind(|(score, _)| score[0].as_i64() <= current[0].as_i64())
                         {
                             Some((score, _)) => current = score.clone(),
-                            None => choices.push((current.clone(), "Unknown".into())),
+                            None => choices.push((current.clone(), t!("Unknown").into())),
                         }
                     }
-                    choices.insert(0, ([Value::Null, Value::Null], "None".into()));
+                    choices.insert(0, ([Value::Null, Value::Null], t!("None").into()));
                     view = view.child(
                         Self::media_selector(
-                            "Max Parental Rating",
+                            t!("Max Parental Rating"),
                             choices,
                             current,
                             |app, score| {
@@ -422,16 +566,16 @@ impl Desktop {
                 if key == "SyncPlayAccess" {
                     let current = self.content.admin_edits.get(key).unwrap_or(value).clone();
                     let mut choices = vec![
-                        (Value::from("None"), "Disabled".into()),
-                        (Value::from("JoinGroups"), "Join groups".into()),
-                        (Value::from("CreateAndJoinGroups"), "Create and join groups".into()),
+                        (Value::from("None"), t!("Disabled").into()),
+                        (Value::from("JoinGroups"), t!("Join groups").into()),
+                        (Value::from("CreateAndJoinGroups"), t!("Create and join groups").into()),
                     ];
                     if !choices.iter().any(|(id, _)| id == &current) {
-                        choices.push((current.clone(), "Unknown".into()));
+                        choices.push((current.clone(), t!("Unknown").into()));
                     }
                     view = view.child(
                         Self::media_selector(
-                            "SyncPlay Access",
+                            t!("SyncPlay Access"),
                             choices,
                             current,
                             |app, access| {
@@ -449,13 +593,7 @@ impl Desktop {
                     );
                     continue;
                 }
-                let mut label = String::new();
-                for c in key.chars() {
-                    if c.is_uppercase() && label.ends_with(char::is_lowercase) {
-                        label.push(' ');
-                    }
-                    label.push(c);
-                }
+                let mut label = field_name(key);
                 if key == "RemoteClientBitrateLimit" {
                     label.push_str(" (bps)");
                 }
@@ -475,26 +613,34 @@ impl Desktop {
                     }
                     let mut added = rows.clone();
                     added.push(serde_json::json!({"DayOfWeek": "Everyday", "StartHour": 0, "EndHour": 24}));
-                    view = view.child(div().flex().items_center().justify_between().py_2().child(label).child(
-                        button("schedule-add", "Add").on_click(cx.listener(move |app, _, _, cx| {
-                            app.content.admin_edits.insert(key.into(), added.clone().into());
-                            cx.notify();
-                        })),
-                    ));
+                    view = view.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .py_2()
+                            .child(div().flex_shrink_0().max_w(widest).child(label))
+                            .child(
+                                button("schedule-add", t!("Add")).on_click(cx.listener(move |app, _, _, cx| {
+                                    app.content.admin_edits.insert(key.into(), added.clone().into());
+                                    cx.notify();
+                                })),
+                            ),
+                    );
                     for (i, schedule) in rows.iter().enumerate() {
                         let [start, end] = ["StartHour", "EndHour"]
                             .map(|field| (schedule[field].as_f64().unwrap_or_default() * 60.).round() as i64);
                         let days = [
-                            ("Everyday", "Every day"),
-                            ("Weekday", "Weekdays"),
-                            ("Weekend", "Weekends"),
-                            ("Monday", "Monday"),
-                            ("Tuesday", "Tuesday"),
-                            ("Wednesday", "Wednesday"),
-                            ("Thursday", "Thursday"),
-                            ("Friday", "Friday"),
-                            ("Saturday", "Saturday"),
-                            ("Sunday", "Sunday"),
+                            ("Everyday", t!("Every day")),
+                            ("Weekday", t!("Weekdays")),
+                            ("Weekend", t!("Weekends")),
+                            ("Monday", t!("Monday")),
+                            ("Tuesday", t!("Tuesday")),
+                            ("Wednesday", t!("Wednesday")),
+                            ("Thursday", t!("Thursday")),
+                            ("Friday", t!("Friday")),
+                            ("Saturday", t!("Saturday")),
+                            ("Sunday", t!("Sunday")),
                         ];
                         let mut row = div()
                             .flex()
@@ -543,12 +689,12 @@ impl Desktop {
                         }
                         let mut left = rows.clone();
                         left.remove(i);
-                        view = view.child(row.child(button(("schedule-remove", i), "Remove").on_click(cx.listener(
-                            move |app, _, _, cx| {
+                        view = view.child(row.child(button(("schedule-remove", i), t!("Remove")).on_click(
+                            cx.listener(move |app, _, _, cx| {
                                 app.content.admin_edits.insert(key.into(), left.clone().into());
                                 cx.notify();
-                            },
-                        ))));
+                            }),
+                        )));
                     }
                     continue;
                 }
@@ -558,7 +704,7 @@ impl Desktop {
                     .justify_between()
                     .gap_3()
                     .py_2()
-                    .child(label);
+                    .child(div().flex_shrink_0().max_w(widest).child(label));
                 if key == "AllowedTags" || key == "BlockedTags" {
                     let tags = value.as_array().into_iter().flatten().filter_map(Value::as_str);
                     let text = tags.collect::<Vec<_>>().join("\n");
@@ -576,15 +722,15 @@ impl Desktop {
                     areas.push((key, value.clone(), area));
                 } else if key == "EnabledFolders" || key == "BlockUnratedItems" {
                     let unrated = [
-                        ("Movie", "Movies"),
-                        ("Series", "Shows"),
-                        ("Trailer", "Trailers"),
-                        ("Music", "Music"),
-                        ("Book", "Books"),
-                        ("LiveTvChannel", "Live TV channels"),
-                        ("LiveTvProgram", "Live TV programs"),
-                        ("ChannelContent", "Channels"),
-                        ("Other", "Other"),
+                        ("Movie", t!("Movies")),
+                        ("Series", t!("Shows")),
+                        ("Trailer", t!("Trailers")),
+                        ("Music", t!("Music")),
+                        ("Book", t!("Books")),
+                        ("LiveTvChannel", t!("Live TV channels")),
+                        ("LiveTvProgram", t!("Live TV programs")),
+                        ("ChannelContent", t!("Channels")),
+                        ("Other", t!("Other")),
                     ]
                     .map(|(id, name)| (id.to_owned(), name.to_owned()))
                     .to_vec();
@@ -602,7 +748,7 @@ impl Desktop {
                     } else {
                         &Some(unrated)
                     }) else {
-                        view = view.child(row.child("Libraries unavailable"));
+                        view = view.child(row.child(t!("Libraries unavailable")));
                         continue;
                     };
                     let selected = self
@@ -616,23 +762,23 @@ impl Desktop {
                     let mut options = options.clone();
                     for id in selected.iter().filter_map(Value::as_str) {
                         if !options.iter().any(|(item, _)| item == id) {
-                            options.push((id.to_owned(), format!("Unavailable ({id})")));
+                            options.push((id.to_owned(), t!("Unavailable (%{id})", id = id)));
                         }
                     }
                     let label = if all {
-                        "All folders".into()
+                        t!("All folders").into()
                     } else if options.is_empty() {
-                        "No libraries".into()
+                        t!("No libraries").into()
                     } else if selected.len() == 1 {
                         options
                             .iter()
                             .find(|(id, _)| selected[0] == *id)
                             .map(|(_, name)| name.clone())
-                            .unwrap_or_else(|| "1 selected".into())
+                            .unwrap_or_else(|| t!("%{count} selected", count = 1))
                     } else if selected.is_empty() {
-                        "None".into()
+                        t!("None").into()
                     } else {
-                        format!("{} selected", selected.len())
+                        t!("%{count} selected", count = selected.len())
                     };
                     let app = cx.weak_entity();
                     let original = value.clone();
@@ -697,7 +843,7 @@ impl Desktop {
                         .and_then(Value::as_bool)
                         .unwrap_or(flag);
                     row = row.child(
-                        button(key, if current { "On" } else { "Off" })
+                        button(key, if current { t!("On") } else { t!("Off") })
                             .min_w_16()
                             .when(current, |d| self.styles.accent(d))
                             .on_click(cx.listener(move |app, _, _, cx| {
@@ -724,7 +870,7 @@ impl Desktop {
                 }
                 view = view.child(row);
             }
-            view = view.child(button("save-config", "Save to server").mt_4().on_click(cx.listener(
+            view = view.child(button("save-config", t!("Save to server")).mt_4().on_click(cx.listener(
                 move |app, _, _, cx| {
                     let mut edits = app.content.admin_edits.clone();
                     for (key, initial, input, string) in &inputs {
@@ -737,7 +883,7 @@ impl Desktop {
                         } else if let Ok(v) = serde_json::from_str(&text) {
                             v
                         } else {
-                            app.notice = format!("Invalid value for {key}");
+                            app.notice = t!("Invalid value for %{name}", name = key);
                             cx.notify();
                             return;
                         };
@@ -766,27 +912,33 @@ impl Desktop {
                 TextareaState::new(window, cx)
                     .default_value(data["LoginDisclaimer"].as_str().unwrap_or_default().to_owned())
             });
-            view =
-                view.child(div().py_3().child("Login disclaimer"))
-                    .child(Textarea::new(&disclaimer).h(rems(6.)))
-                    .child(div().py_3().child("Server CSS"))
-                    .child(Textarea::new(&css).h(rems(20.)))
-                    .child(button("save-branding", "Save to server").mt_3().on_click(cx.listener(
-                        move |app, _, _, cx| {
+            view = view
+                .child(div().py_3().child(t!("Login disclaimer")))
+                .child(Textarea::new(&disclaimer).h(rems(6.)))
+                .child(div().py_3().child(t!("Server CSS")))
+                .child(Textarea::new(&css).h(rems(20.)))
+                .child(
+                    button("save-branding", t!("Save to server"))
+                        .mt_3()
+                        .on_click(cx.listener(move |app, _, _, cx| {
                             let original = app.content.server_data.clone();
                             let css = css.read(cx).value().to_string();
                             let disclaimer = disclaimer.read(cx).value().to_string();
                             app.server_action(cx, move |client| client.update_branding(&original, &css, &disclaimer));
-                        },
-                    )));
+                        })),
+                );
         } else if !data.is_null() {
             if section == "API Keys" || section == "Repositories" {
                 let keys = section == "API Keys";
                 let name = window.use_keyed_state(("admin-name", generation), cx, |window, cx| {
-                    InputState::new(window, cx).placeholder(if keys { "Application name" } else { "Repository name" })
+                    InputState::new(window, cx).placeholder(if keys {
+                        t!("Application name")
+                    } else {
+                        t!("Repository name")
+                    })
                 });
                 let url = window.use_keyed_state(("admin-url", generation), cx, |window, cx| {
-                    InputState::new(window, cx).placeholder("Manifest URL")
+                    InputState::new(window, cx).placeholder(t!("Manifest URL"))
                 });
                 view = view.child(
                     div()
@@ -797,12 +949,12 @@ impl Desktop {
                         .child(div().flex_1().child(Input::new(&name)))
                         .when(!keys, |d| d.child(div().flex_1().child(Input::new(&url))))
                         .child(
-                            button("admin-add", if keys { "Create key" } else { "Add repository" }).on_click(
+                            button("admin-add", if keys { t!("Create key") } else { t!("Add repository") }).on_click(
                                 cx.listener(move |app, _, _, cx| {
                                     let name = name.read(cx).value().trim().to_string();
                                     let url = url.read(cx).value().trim().to_string();
                                     if name.is_empty() {
-                                        app.notice = "Enter a name".into();
+                                        app.notice = t!("Enter a name").into();
                                         cx.notify();
                                         return;
                                     }
@@ -820,7 +972,7 @@ impl Desktop {
                                             client.save_repositories(&original, &repos)
                                         });
                                     } else {
-                                        app.notice = "Enter an HTTP or HTTPS manifest URL".into();
+                                        app.notice = t!("Enter an HTTP or HTTPS manifest URL").into();
                                         cx.notify();
                                     }
                                 }),
@@ -829,44 +981,61 @@ impl Desktop {
                 );
             }
             if section == "Backups" {
-                let mut actions = div().mt_4().flex().gap_2().items_center().flex_wrap().child("Database");
-                for key in ["Metadata", "Subtitles", "Trickplay"] {
+                let mut actions = div()
+                    .mt_4()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(t!("Database"));
+                for key in [texts!("Metadata"), texts!("Subtitles"), texts!("Trickplay")] {
                     let enabled = self.content.admin_edits.get(key) == Some(&Value::Bool(true));
-                    actions = actions.child(button(key, key).when(enabled, |d| self.styles.accent(d)).on_click(
+                    actions = actions.child(button(key, t(key)).when(enabled, |d| self.styles.accent(d)).on_click(
                         cx.listener(move |app, _, _, cx| {
                             app.content.admin_edits.insert(key.to_owned(), Value::Bool(!enabled));
                             cx.notify();
                         }),
                     ));
                 }
-                view = view.child(actions.child(button("backup", "Create backup").on_click(cx.listener(
-                    |app, _, _, cx| {
-                        let flags = Value::Object(app.content.admin_edits.clone());
-                        app.server_action(cx, move |client| client.create_backup(&flags));
-                    },
-                ))));
+                view = view.child(
+                    actions.child(
+                        button("backup", t!("Create backup")).on_click(cx.listener(|app, _, _, cx| {
+                            let flags = Value::Object(app.content.admin_edits.clone());
+                            app.server_action(cx, move |client| client.create_backup(&flags));
+                        })),
+                    ),
+                );
             }
             let tuners;
             let data = if section == "Live TV settings" {
-                view = view.child(button("guide-refresh", "Refresh guide").mt_3().on_click(cx.listener(
-                    |app, _, _, cx| app.server_action(cx, |client| client.admin_action("Refresh guide", "", "")),
-                )));
+                view = view.child(
+                    button("guide-refresh", t!("Refresh guide"))
+                        .mt_3()
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.server_action(cx, |client| client.admin_action("Refresh guide", "", ""))
+                        })),
+                );
                 view = view.child(
                     div()
                         .flex()
                         .gap_2()
                         .mt_3()
-                        .child(button("add-tuner", "Add tuner").on_click(cx.listener(|app, _, _, cx| {
-                            app.go(Page::Editor(AdminEditor::Tuner(String::new()), "New tuner".into()), cx)
-                        })))
                         .child(
-                            button("add-provider", "Add guide provider").on_click(cx.listener(|app, _, _, cx| {
+                            button("add-tuner", t!("Add tuner")).on_click(cx.listener(|app, _, _, cx| {
                                 app.go(
-                                    Page::Editor(AdminEditor::Provider(String::new()), "New guide provider".into()),
+                                    Page::Editor(AdminEditor::Tuner(String::new()), t!("New tuner").into()),
                                     cx,
                                 )
                             })),
-                        ),
+                        )
+                        .child(button("add-provider", t!("Add guide provider")).on_click(cx.listener(
+                            |app, _, _, cx| {
+                                app.go(
+                                    Page::Editor(AdminEditor::Provider(String::new()), t!("New guide provider").into()),
+                                    cx,
+                                )
+                            },
+                        ))),
                 );
                 tuners = Value::Array(
                     ["TunerHosts", "ListingProviders"]
@@ -884,7 +1053,7 @@ impl Desktop {
                 .map(Vec::as_slice)
                 .unwrap_or(std::slice::from_ref(data));
             if rows.is_empty() {
-                view = view.child(div().py_4().child("No entries"));
+                view = view.child(div().py_4().child(t!("No entries")));
             }
             for (i, row) in rows.iter().enumerate() {
                 let value = |key: &str| row[key].as_str().unwrap_or_default();
@@ -914,26 +1083,31 @@ impl Desktop {
                     "Backups" => &["DateCreated", "Path"],
                     _ => &["Name"],
                 };
-                let mut text = div().flex_1().min_w_0();
+                let mut text = div().flex_1().min_w_24();
                 for (n, key) in fields.iter().enumerate() {
                     let s = value(key);
+                    let s = if matches!(*key, "State" | "Status") {
+                        language::server_word(s)
+                    } else {
+                        s.to_owned()
+                    };
                     if s.is_empty() {
                         continue;
                     }
                     let line = if section == "Overview" && n > 0 {
                         format!("{key}   {s}")
                     } else {
-                        s.to_string()
+                        s
                     };
                     text = text.child(div().when(n > 0, |d| d.text_sm().opacity(0.75)).child(line));
                 }
                 if section == "Users" {
                     text = text.child(if row["Policy"]["IsDisabled"] == true {
-                        "Disabled"
+                        t!("Disabled")
                     } else if row["Policy"]["IsAdministrator"] == true {
-                        "Administrator"
+                        t!("Administrator")
                     } else {
-                        "User"
+                        t!("User")
                     });
                 }
                 if let Some(item) = row["NowPlayingItem"]["Name"].as_str() {
@@ -944,6 +1118,7 @@ impl Desktop {
                 }
                 let mut card = div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .p_4()
@@ -970,59 +1145,61 @@ impl Desktop {
                 };
                 if let Some(editor) = editor {
                     let action = match editor {
-                        AdminEditor::Backup(_) => "Review restore",
-                        AdminEditor::Log(_) => "View",
-                        AdminEditor::Task(_) => "Triggers",
-                        _ => "Configure",
+                        AdminEditor::Backup(_) => t!("Review restore"),
+                        AdminEditor::Log(_) => t!("View"),
+                        AdminEditor::Task(_) => t!("Triggers"),
+                        _ => t!("Configure"),
                     };
                     let title = ["Name", "FriendlyName", "Path", "Type"]
                         .into_iter()
                         .map(value)
                         .find(|v| !v.is_empty())
-                        .unwrap_or(section)
+                        .unwrap_or(t(section))
                         .to_owned();
                     card = card.child(button(("configure", i), action).on_click(
                         cx.listener(move |app, _, _, cx| app.go(Page::Editor(editor.clone(), title.clone()), cx)),
                     ));
                 }
                 let actions: &[&str] = match section {
-                    "Scheduled Tasks" if value("State") == "Idle" => &["Run"],
-                    "Scheduled Tasks" if value("State") == "Running" => &["Stop"],
-                    "Server Plugins" if value("Status") == "Disabled" => &["Enable"],
-                    "Server Plugins" if value("Status") == "Active" && row["CanUninstall"] == true => &["Disable"],
+                    "Scheduled Tasks" if value(texts!("State")) == "Idle" => &[texts!("Run")],
+                    "Scheduled Tasks" if value(texts!("State")) == "Running" => &[texts!("Stop")],
+                    "Server Plugins" if value(texts!("Status")) == "Disabled" => &[texts!("Enable")],
+                    "Server Plugins" if value(texts!("Status")) == "Active" && row["CanUninstall"] == true => {
+                        &[texts!("Disable")]
+                    }
                     "Sessions" if row["SupportsRemoteControl"] == true && row["NowPlayingItem"].is_object() => {
                         if row["PlayState"]["IsPaused"] == true {
-                            &["Unpause", "Stop playback"]
+                            &[texts!("Unpause"), texts!("Stop playback")]
                         } else {
-                            &["Pause", "Stop playback"]
+                            &[texts!("Pause"), texts!("Stop playback")]
                         }
                     }
                     _ => &[],
                 };
                 if section == "Users" && row["Policy"].is_object() {
-                    card = card.child(
-                        button(("policy", i), "Access").on_click(cx.listener(move |app, _, _, cx| {
+                    card = card.child(button(("policy", i), t!("Access")).on_click(cx.listener(
+                        move |app, _, _, cx| {
                             app.content.admin_user = Some(i);
                             app.content.admin_edits.clear();
                             cx.notify();
-                        })),
-                    );
+                        },
+                    )));
                 }
                 if section == "API Keys" && !value("AccessToken").is_empty() {
-                    card = card.child(
-                        button(("copy", i), "Copy key").on_click(cx.listener(move |app, _, _, cx| {
+                    card = card.child(button(("copy", i), t!("Copy key")).on_click(cx.listener(
+                        move |app, _, _, cx| {
                             if let Some(key) = app.content.server_data["Items"][i]["AccessToken"].as_str() {
                                 cx.write_to_clipboard(ClipboardItem::new_string(key.to_owned()));
                             }
-                        })),
-                    );
+                        },
+                    )));
                 }
                 if section == "Repositories"
                     && let Some(enabled) = row["Enabled"].as_bool()
                 {
                     card = card.child(
-                        button(("repo-enable", i), if enabled { "Disable" } else { "Enable" }).on_click(cx.listener(
-                            move |app, _, _, cx| {
+                        button(("repo-enable", i), if enabled { t!("Disable") } else { t!("Enable") }).on_click(
+                            cx.listener(move |app, _, _, cx| {
                                 let original = app.content.server_data.clone();
                                 if let Some(mut rows) = original.as_array().cloned()
                                     && i < rows.len()
@@ -1030,20 +1207,20 @@ impl Desktop {
                                     rows[i]["Enabled"] = Value::Bool(!enabled);
                                     app.server_action(cx, move |client| client.save_repositories(&original, &rows));
                                 }
-                            },
-                        )),
+                            }),
+                        ),
                     );
                 }
                 if section == "Libraries" {
                     let name = value("Name").to_owned();
-                    card = card.child(
-                        button(("rename", i), "Rename").on_click(cx.listener(move |app, _, _, cx| {
+                    card = card.child(button(("rename", i), t!("Rename")).on_click(cx.listener(
+                        move |app, _, _, cx| {
                             app.go(
-                                Page::Editor(AdminEditor::RenameLibrary(name.clone()), "Rename library".into()),
+                                Page::Editor(AdminEditor::RenameLibrary(name.clone()), t!("Rename library").into()),
                                 cx,
                             )
-                        })),
-                    );
+                        },
+                    )));
                 }
                 if let Some(action) = match section {
                     "Users"
@@ -1053,77 +1230,73 @@ impl Desktop {
                             .and_then(|c| c.user_id().ok())
                             .is_some_and(|id| id != value("Id")) =>
                     {
-                        Some("Delete user")
+                        Some(texts!("Delete user"))
                     }
-                    "Devices" => Some("Forget device"),
-                    "Libraries" => Some("Remove library"),
-                    "Server Plugins" if row["CanUninstall"] == true => Some("Uninstall"),
-                    "API Keys" if !value("AccessToken").is_empty() => Some("Revoke"),
-                    "Repositories" => Some("Remove"),
-                    "Plugin Catalog" if !value("guid").is_empty() => Some("Install"),
+                    "Devices" => Some(texts!("Forget device")),
+                    "Libraries" => Some(texts!("Remove library")),
+                    "Server Plugins" if row["CanUninstall"] == true => Some(texts!("Uninstall")),
+                    "API Keys" if !value("AccessToken").is_empty() => Some(texts!("Revoke")),
+                    "Repositories" => Some(texts!("Remove")),
+                    "Plugin Catalog" if !value("guid").is_empty() => Some(texts!("Install")),
                     _ => None,
                 } {
                     let confirm = self.content.admin_edits.get(action).and_then(Value::as_u64) == Some(i as u64);
                     card = card.child(
-                        button(
-                            (action, i),
-                            if confirm {
-                                format!("Confirm {action}")
-                            } else {
-                                action.to_string()
-                            },
-                        )
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if !confirm {
-                                app.content.admin_edits.clear();
-                                app.content.admin_edits.insert(action.into(), Value::from(i));
-                                cx.notify();
-                                return;
-                            }
-                            app.content.admin_edits.clear();
-                            let original = app.content.server_data.clone();
-                            if matches!(action, "Delete user" | "Forget device" | "Remove library" | "Uninstall") {
-                                let row = if original.is_array() {
-                                    &original[i]
-                                } else {
-                                    &original["Items"][i]
-                                };
-                                let id = row[if action == "Remove library" { "Name" } else { "Id" }]
-                                    .as_str()
-                                    .unwrap_or_default()
-                                    .to_string();
-                                let version = row["Version"].as_str().unwrap_or_default().to_string();
-                                app.server_action(cx, move |client| client.admin_action(action, &id, &version));
-                            } else if action == "Remove" {
-                                if let Some(mut rows) = original.as_array().cloned()
-                                    && i < rows.len()
-                                {
-                                    rows.remove(i);
-                                    app.server_action(cx, move |client| client.save_repositories(&original, &rows));
+                        button((action, i), if confirm { confirm_text(action) } else { t(action) }).on_click(
+                            cx.listener(move |app, _, _, cx| {
+                                if !confirm {
+                                    app.content.admin_edits.clear();
+                                    app.content.admin_edits.insert(action.into(), Value::from(i));
+                                    cx.notify();
+                                    return;
                                 }
-                            } else {
-                                let row = if action == "Revoke" {
-                                    &original["Items"][i]
+                                app.content.admin_edits.clear();
+                                let original = app.content.server_data.clone();
+                                if matches!(action, "Delete user" | "Forget device" | "Remove library" | "Uninstall") {
+                                    let row = if original.is_array() {
+                                        &original[i]
+                                    } else {
+                                        &original["Items"][i]
+                                    };
+                                    let id = row[if action == "Remove library" { "Name" } else { "Id" }]
+                                        .as_str()
+                                        .unwrap_or_default()
+                                        .to_string();
+                                    let version = row["Version"].as_str().unwrap_or_default().to_string();
+                                    app.server_action(cx, move |client| client.admin_action(action, &id, &version));
+                                } else if action == "Remove" {
+                                    if let Some(mut rows) = original.as_array().cloned()
+                                        && i < rows.len()
+                                    {
+                                        rows.remove(i);
+                                        app.server_action(cx, move |client| client.save_repositories(&original, &rows));
+                                    }
                                 } else {
-                                    &original[i]
-                                };
-                                let id = row[if action == "Revoke" { "AccessToken" } else { "guid" }]
-                                    .as_str()
-                                    .unwrap_or_default()
-                                    .to_owned();
-                                let name = row["name"].as_str().unwrap_or_default().to_owned();
-                                app.server_action(cx, move |client| client.admin_action(action, &id, &name));
-                            }
-                        })),
+                                    let row = if action == "Revoke" {
+                                        &original["Items"][i]
+                                    } else {
+                                        &original[i]
+                                    };
+                                    let id = row[if action == "Revoke" { "AccessToken" } else { "guid" }]
+                                        .as_str()
+                                        .unwrap_or_default()
+                                        .to_owned();
+                                    let name = row["name"].as_str().unwrap_or_default().to_owned();
+                                    app.server_action(cx, move |client| client.admin_action(action, &id, &name));
+                                }
+                            }),
+                        ),
                     );
                 }
                 for &action in actions {
                     let id = value("Id").to_string();
                     let version = value("Version").to_string();
-                    card = card.child(button((action, i), action).on_click(cx.listener(move |app, _, _, cx| {
-                        let (id, version) = (id.clone(), version.clone());
-                        app.server_action(cx, move |client| client.admin_action(action, &id, &version));
-                    })));
+                    card = card.child(
+                        button((action, i), t(action)).on_click(cx.listener(move |app, _, _, cx| {
+                            let (id, version) = (id.clone(), version.clone());
+                            app.server_action(cx, move |client| client.admin_action(action, &id, &version));
+                        })),
+                    );
                 }
                 view = view.child(card);
             }
@@ -1142,7 +1315,7 @@ impl Desktop {
     ) -> AnyElement {
         use AdminEditor::*;
         if !self.policy.is_administrator {
-            return div().child("Administrator access required").into_any_element();
+            return div().child(t!("Administrator access required")).into_any_element();
         }
         let generation = self.generation.load(std::sync::atomic::Ordering::Relaxed);
         let mut view = div()
@@ -1155,13 +1328,13 @@ impl Desktop {
                     .flex()
                     .gap_4()
                     .items_center()
-                    .child(button("back", "Back").on_click(cx.listener(|app, _, _, cx| app.back(cx))))
+                    .child(button("back", t!("Back")).on_click(cx.listener(|app, _, _, cx| app.back(cx))))
                     .child(div().text_xl().flex_1().truncate().child(name.to_owned())),
             )
             .child(div().h_4());
         let data = &self.content.server_data;
         if self.loading && data.is_null() {
-            return view.child("Loading...").into_any_element();
+            return view.child(t!("Loading...")).into_any_element();
         }
         if matches!(editor, Log(_)) {
             let text = data.as_str().unwrap_or_default();
@@ -1170,22 +1343,27 @@ impl Desktop {
             let start = end.saturating_sub(500);
             let mut pages = div().flex().gap_2().items_center().mb_3();
             for (label, enabled, offset) in [
-                ("Older", start > 0, self.content.log_offset + 500),
+                (texts!("Older"), start > 0, self.content.log_offset + 500),
                 (
-                    "Newer",
+                    texts!("Newer"),
                     self.content.log_offset > 0,
                     self.content.log_offset.saturating_sub(500),
                 ),
             ] {
                 if enabled {
-                    pages = pages.child(button(label, label).on_click(cx.listener(move |app, _, _, cx| {
+                    pages = pages.child(button(label, t(label)).on_click(cx.listener(move |app, _, _, cx| {
                         app.content.log_offset = offset;
                         cx.notify();
                     })));
                 }
             }
             if end > 0 {
-                pages = pages.child(format!("Lines {} - {} of {}", start + 1, end, lines.len()));
+                pages = pages.child(t!(
+                    "Lines %{first} - %{last} of %{total}",
+                    first = start + 1,
+                    last = end,
+                    total = lines.len()
+                ));
             }
             return view
                 .child(pages)
@@ -1193,7 +1371,7 @@ impl Desktop {
                 .into_any_element();
         }
         let Some(fields) = data.as_object() else {
-            return view.child("No configuration available").into_any_element();
+            return view.child(t!("No configuration available")).into_any_element();
         };
         let backup = matches!(editor, Backup(_));
         let removable = matches!(editor,Tuner(id)|Provider(id) if !id.is_empty());
@@ -1221,9 +1399,9 @@ impl Desktop {
                     .gap_3()
                     .child(div().w(rems(17.)).flex_shrink_0().child(
                         if matches!(editor, NewLibrary) && key == "Path" {
-                            "Server folder".to_owned()
+                            t!("Server folder").to_owned()
                         } else {
-                            label.clone()
+                            known(&label)
                         },
                     ));
             if backup || matches!(editor, Tuner(_) | Provider(_)) && key == "Id" {
@@ -1233,16 +1411,16 @@ impl Desktop {
             if key == "Type" && matches!(editor, NewLibrary | Tuner(_) | Provider(_)) {
                 let mut choices = if matches!(editor, NewLibrary) {
                     [
-                        ("movies", "Movies"),
-                        ("tvshows", "Shows"),
-                        ("music", "Music"),
-                        ("musicvideos", "Music videos"),
-                        ("books", "Books"),
-                        ("homevideos", "Home videos and photos"),
-                        ("", "Mixed"),
+                        ("movies", texts!("Movies")),
+                        ("tvshows", texts!("Shows")),
+                        ("music", texts!("Music")),
+                        ("musicvideos", texts!("Music videos")),
+                        ("books", texts!("Books")),
+                        ("homevideos", texts!("Home videos and photos")),
+                        ("", texts!("Mixed")),
                     ]
                     .into_iter()
-                    .map(|(id, name)| (id.to_owned(), name.to_owned()))
+                    .map(|(id, name)| (id.to_owned(), t(name).to_owned()))
                     .collect()
                 } else if matches!(editor, Provider(_)) {
                     vec![
@@ -1266,7 +1444,7 @@ impl Desktop {
                     choices.push((current.clone(), current.clone()));
                 }
                 view = view.child(Self::media_selector(
-                    "Type",
+                    t!("Type"),
                     choices,
                     current,
                     |app, kind| {
@@ -1281,7 +1459,7 @@ impl Desktop {
                 .any(|s| key.to_lowercase().contains(s));
             if let Some(on) = control.as_bool() {
                 row = row.child(
-                    button(("flag", index), if on { "On" } else { "Off" })
+                    button(("flag", index), if on { t!("On") } else { t!("Off") })
                         .when(on, |d| self.styles.accent(d))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.content.admin_edits.insert(label.clone(), Value::Bool(!on));
@@ -1312,7 +1490,7 @@ impl Desktop {
                             .masked(secret)
                             .default_value(initial.clone());
                         if secret && value.as_str().is_some_and(|s| !s.is_empty()) {
-                            field.placeholder("Unchanged")
+                            field.placeholder(t!("Unchanged"))
                         } else {
                             field
                         }
@@ -1324,14 +1502,14 @@ impl Desktop {
             view = view.child(row);
         }
         if self.loading {
-            return view.child("Saving...").into_any_element();
+            return view.child(t!("Saving...")).into_any_element();
         }
         let mut actions = div().flex().gap_3().mt_4().items_center();
         if backup {
             view = view.child(
                 div()
                     .mt_4()
-                    .child("Restoring replaces server data and restarts Jellyfin."),
+                    .child(t!("Restoring replaces server data and restarts Jellyfin.")),
             );
         }
         for remove in [false, true] {
@@ -1339,15 +1517,15 @@ impl Desktop {
                 continue;
             }
             let label = if matches!(editor, NewUser) {
-                "Create user"
+                texts!("Create user")
             } else if matches!(editor, NewLibrary) {
-                "Create library"
+                texts!("Create library")
             } else if backup {
-                "Restore backup"
+                texts!("Restore backup")
             } else if remove {
-                "Remove source"
+                texts!("Remove source")
             } else {
-                "Save to server"
+                texts!("Save to server")
             };
             let confirm = self.content.confirm_action == Some(label);
             let editor = editor.clone();
@@ -1358,12 +1536,12 @@ impl Desktop {
                     label,
                     if confirm {
                         if backup {
-                            "Confirm restore and restart"
+                            t!("Confirm restore and restart")
                         } else {
-                            "Confirm removal"
+                            t!("Confirm removal")
                         }
                     } else {
-                        label
+                        t(label)
                     },
                 )
                 .on_click(cx.listener(move |app, _, _, cx| {
@@ -1386,7 +1564,7 @@ impl Desktop {
                             }
                             edited[key] = if original[key].is_number() {
                                 let Ok(number) = text.parse::<serde_json::Number>() else {
-                                    app.notice = format!("Invalid number for {key}");
+                                    app.notice = t!("Invalid number for %{name}", name = key);
                                     cx.notify();
                                     return;
                                 };
@@ -1408,7 +1586,7 @@ impl Desktop {
                                     edited[key] = v
                                 }
                                 _ => {
-                                    app.notice = format!("Check the JSON for {key}");
+                                    app.notice = t!("Check the JSON for %{name}", name = key);
                                     cx.notify();
                                     return;
                                 }
@@ -1423,10 +1601,12 @@ impl Desktop {
             );
         }
         if self.content.confirm_action.is_some() {
-            actions = actions.child(button("cancel-action", "Cancel").on_click(cx.listener(|app, _, _, cx| {
-                app.content.confirm_action = None;
-                cx.notify();
-            })));
+            actions = actions.child(
+                button("cancel-action", t!("Cancel")).on_click(cx.listener(|app, _, _, cx| {
+                    app.content.confirm_action = None;
+                    cx.notify();
+                })),
+            );
         }
         view.child(actions).into_any_element()
     }

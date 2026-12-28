@@ -35,7 +35,9 @@ impl Desktop {
         let data = &self.content.server_data;
         let mut view = self.item_page("lyric-editor", cx);
         if data.is_null() {
-            return view.children(self.loading.then_some("Loading...")).into_any_element();
+            return view
+                .children(self.loading.then_some(t!("Loading...")))
+                .into_any_element();
         }
         let lines = data["Lyrics"]["Lyrics"].as_array().map_or(&[][..], Vec::as_slice);
         let confirm = self.content.admin_edits.contains_key("Delete");
@@ -45,21 +47,21 @@ impl Desktop {
                 .flex()
                 .gap_3()
                 .child(
-                    button("find-lyrics", "Search").on_click(cx.listener(move |app, _, _, cx| {
+                    button("find-lyrics", t!("Search")).on_click(cx.listener(move |app, _, _, cx| {
                         let path = format!("Audio/{find_id}/RemoteSearch/Lyrics");
                         app.page_task("Found", cx, move |client| client.request("GET", &path, &[], None));
                     })),
                 )
                 .child(
-                    button("upload-lyrics", "Upload").on_click(cx.listener(move |app, _, _, cx| {
+                    button("upload-lyrics", t!("Upload")).on_click(cx.listener(move |app, _, _, cx| {
                         let id = upload_id.clone();
-                        app.pick_file("Choose lyrics", cx, move |app, file, cx| {
+                        app.pick_file(t!("Choose lyrics"), cx, move |app, file, cx| {
                             let item_id = id.clone();
                             app.lyric_task(&id, cx, move |client| {
                                 let format = file.extension().and_then(|e| e.to_str()).unwrap_or_default();
                                 let format = format.to_ascii_lowercase();
                                 if !["lrc", "elrc", "txt"].contains(&format.as_str()) {
-                                    return Err(Error::Refused("Choose an LRC, ELRC or TXT file".into()));
+                                    return Err(Error::Refused(t!("Choose an LRC, ELRC or TXT file").into()));
                                 }
                                 let bytes = std::fs::read(file).map_err(|e| Error::Refused(e.to_string()))?;
                                 client.save_lyrics(&item_id, &format!("lyrics.{format}"), &bytes)
@@ -68,20 +70,22 @@ impl Desktop {
                     })),
                 )
                 .children((!lines.is_empty()).then(|| {
-                    button("delete-lyrics", if confirm { "Confirm delete" } else { "Delete" }).on_click(cx.listener(
-                        move |app, _, _, cx| {
-                            if !confirm {
-                                app.content.admin_edits.insert("Delete".into(), true.into());
-                                cx.notify();
-                                return;
-                            }
-                            let path = format!("Audio/{delete_id}/Lyrics");
-                            app.lyric_task(&delete_id, cx, move |client| {
-                                client.request("DELETE", &path, &[], None)?;
-                                Ok(Lyrics::default())
-                            });
-                        },
-                    ))
+                    button(
+                        "delete-lyrics",
+                        if confirm { t!("Confirm delete") } else { t!("Delete") },
+                    )
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if !confirm {
+                            app.content.admin_edits.insert("Delete".into(), true.into());
+                            cx.notify();
+                            return;
+                        }
+                        let path = format!("Audio/{delete_id}/Lyrics");
+                        app.lyric_task(&delete_id, cx, move |client| {
+                            client.request("DELETE", &path, &[], None)?;
+                            Ok(Lyrics::default())
+                        });
+                    }))
                 })),
         );
         if let Some(found) = data["Found"].as_array() {
@@ -92,8 +96,8 @@ impl Desktop {
                 };
                 let lines = result["Lyrics"]["Lyrics"].as_array().map_or(&[][..], Vec::as_slice);
                 let synced = lines.iter().any(|line| line["Start"].is_i64());
-                let provider = result["ProviderName"].as_str().unwrap_or("Unknown");
-                let title = format!("{provider} · {}", if synced { "Synced" } else { "Not synced" });
+                let provider = result["ProviderName"].as_str().unwrap_or(t!("Unknown"));
+                let title = format!("{provider} · {}", if synced { t!("Synced") } else { t!("Not synced") });
                 let preview = lines
                     .iter()
                     .filter_map(|line| line["Text"].as_str().filter(|text| !text.is_empty()))
@@ -105,7 +109,7 @@ impl Desktop {
                 results = results.child(
                     Self::file_row(title, preview).child(
                         Button::new(("download-lyrics", n))
-                            .label("Download")
+                            .label(t!("Download"))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 let path = path.clone();
                                 app.lyric_task(&id, cx, move |client| {
@@ -117,21 +121,21 @@ impl Desktop {
                 );
             }
             view = view.child(if found.is_empty() {
-                results.child("No lyrics found")
+                results.child(t!("No lyrics found"))
             } else {
                 results
             });
         }
-        view.children(self.loading.then(|| div().mt_3().child("Loading...")))
+        view.children(self.loading.then(|| div().mt_3().child(t!("Loading..."))))
             .child(
                 div()
                     .mt_5()
                     .children((data["Lyrics"]["OldInUse"] == true).then(|| {
                         div()
                             .mb_3()
-                            .child("The old lyrics are still in use. Delete them to use the new ones.")
+                            .child(t!("The old lyrics are still in use. Delete them to use the new ones."))
                     }))
-                    .children(lines.is_empty().then_some("No lyrics"))
+                    .children(lines.is_empty().then_some(t!("No lyrics")))
                     .children(lines.iter().map(|line| {
                         div()
                             .flex()

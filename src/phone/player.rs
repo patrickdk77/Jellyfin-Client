@@ -18,6 +18,7 @@ use gpui_kit::{
     *,
 };
 use jfc_core::{api::Item, mpv::State, session::NowPlaying};
+use jfc_text::{percent, plural, t};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -1295,7 +1296,8 @@ impl Desktop {
             let arrow = arrow.when(is_back, |icon| icon.rotate(radians(std::f32::consts::PI)));
             div().opacity(strength).child(arrow)
         });
-        let words = format!("{} seconds", seconds * f64::from(jump.count));
+        let words = seconds * f64::from(jump.count);
+        let words = plural!("%{count} second", "%{count} seconds", count = words);
         let arrows = div().flex().when(is_back, |d| d.flex_row_reverse()).children(arrows);
         div()
             .absolute()
@@ -1367,7 +1369,7 @@ impl Desktop {
                         .text_size(side(13.))
                         .line_height(side(17.5))
                         .opacity(0.6)
-                        .child(format!("Next episode in {left} s")),
+                        .child(t!("Next episode in %{seconds} s", seconds = left)),
                 )
                 .child(
                     div()
@@ -1379,13 +1381,15 @@ impl Desktop {
                         .child(episode_title(next)),
                 );
             let picture = self.phone_picture(next, size(side(112.), side(63.)), side(8.));
-            let hide = button("dismiss-next", HIDE, rgba(0xffffff1f)).flex_1().child("Hide");
+            let hide = button("dismiss-next", HIDE, rgba(0xffffff1f))
+                .flex_1()
+                .child(t!("Hide"));
             let hide = hide.on_click(cx.listener(|app, _, window, cx| app.phone_offer(Offer::Hide, window, cx)));
             let icon = filled(IconName::Play, "stroke-width=\"2\"").size(side(18.));
             let play = button("play-next", PLAY, rgb(FILL))
                 .flex_1()
                 .child(icon)
-                .child("Play now");
+                .child(t!("Play now"));
             let play = play.on_click(cx.listener(|app, _, window, cx| app.phone_offer(Offer::PlayNext, window, cx)));
             self.phone_over(div(), CARD, rgb(0x1e1f22))
                 .w(side(328.))
@@ -1472,15 +1476,15 @@ impl Desktop {
                     .text_size(side(18.))
                     .line_height(side(24.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Still watching?"),
+                    .child(t!("Still watching?")),
             )
             .child(
                 div()
                     .mt(side(18.))
                     .flex()
                     .gap(side(8.))
-                    .child(button("stop", "Stop", rgba(0xffffff1f)))
-                    .child(button("space", "Continue", rgb(FILL))),
+                    .child(button("stop", t!("Stop"), rgba(0xffffff1f)))
+                    .child(button("space", t!("Continue"), rgb(FILL))),
             );
         let below = picture.bottom() + side(29.);
         let place = div()
@@ -1570,7 +1574,7 @@ fn phone_sign(level: Level, is_muted: bool, picture: Bounds<Pixels>, screen: &Sc
             .bg(white()),
     );
     let value = div().w(side(42.)).text_right().font_weight(FontWeight::SEMIBOLD);
-    let value = value.child(format!("{:.0}%", level.value * 100.));
+    let value = value.child(percent((level.value * 100.).round()));
     let sign = div()
         .h(side(44.))
         .px(side(18.))

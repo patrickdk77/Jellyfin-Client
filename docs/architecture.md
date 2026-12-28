@@ -6,6 +6,7 @@ A native Jellyfin client in Rust and gpui. Themes and plugins run in the client,
 
 | Path | Name | Job | May depend on gpui |
 | --- | --- | --- | --- |
+| `crates/text` | `jfc-text` | The texts of the app in each language | No |
 | `crates/secret` | `jfc-secret` | Windows protection for server tokens and plugin secrets | No |
 | `crates/books` | `jfc-books` | Open EPUB, PDF and comic books | No |
 | `crates/css` | `jfc-css` | Parse CSS, match selectors, return computed styles | No |
@@ -47,10 +48,10 @@ A setting belongs to the user, so it lives in the Jellyfin profile on the server
 
 | Kind | Where | Examples |
 | --- | --- | --- |
-| Jellyfin has a field | User configuration | Audio and subtitle language, subtitle mode, libraries left out of Latest |
+| Jellyfin has a field | User configuration | Audio and subtitle language, subtitle mode, libraries left out of Recently Added |
 | Jellyfin Web has a key | Display preferences `usersettings`, client `emby` | `homesection0` to `homesection9`, `skipBackLength`, `skipForwardLength` |
 | Only this app has it | Display preferences `usersettings`, client `Jellyfin Client` | Subtitle style, header buttons, episode captions, sorting and filters of each library |
-| It depends on the computer | `settings.json` only | Device name, window, tray, scale, audio device, decoder, cache size, bitrate limit |
+| It depends on the computer | `settings.json` only | Language, device name, window, tray, scale, audio device, decoder, cache size, bitrate limit |
 
 The server says 10 seconds for `skipBackLength` when the user has never chosen it. The app takes 10 only if its own object has `seek_backward` too, and 30 otherwise. It writes both when the user changes the setting.
 
@@ -142,6 +143,17 @@ Every page takes the format from `clock_format`, which asks the system for 20:42
 - On macOS `NSDateFormatter` has the format of the current locale.
 
 The app asks Linux and macOS once, when it starts. The tables of the administration, like "Activity" and "Logs", show the time as the server sends it, in UTC.
+
+## Languages
+
+[Translations](translations.md) says how to translate the app and how to write a text in the code.
+
+- `jfc_text::set_language` takes the language of the settings, or the first language of the device that the app has. A language without a file falls back to its nearest relative: pt-PT to pt-BR, zh-HK to zh-TW, and the rest to English.
+- `sys-locale` knows the languages of the device on Linux, Windows and macOS. On Linux they come from `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG`. In the locale "C" the app is English, and `LANGUAGE` does not count. gettext does the same. On Android the app asks `LocaleList`, which also has the language that the user has chosen for this app alone. It asks again when Android tells it about another configuration.
+- `rust-i18n` builds the files into the program and holds the language of the process. gpui-component uses the same crate, so its own texts follow. `choose` also gives it the direction, left to right for every language so far. The keys that start with `gpui_component` are its texts in the languages that it does not have.
+- A new language takes effect at once. `follow_language` loads the open page again, because some texts come with its content. The rows of a page keep their English names in `Content`, where the code and the cache look for them, and `row_title` translates them on the screen. Only the list of a tab, like "Episodes", has its translated name there.
+- The clock follows the system and not the language, see above. A date format that the user has chosen stays. Without one, the date has the usual form of the language. `%m/%d/%Y` in a `settings.json` without a `language` counts as not chosen, because older versions wrote it into every file.
+- Lists of the server, like genres and the names of audio tracks, come in the language of the server.
 
 ## Phones and tablets
 

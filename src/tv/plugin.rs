@@ -44,13 +44,14 @@ impl Desktop {
                     field.update(cx, |field, cx| field.set_value("", window, cx));
                 }
             };
-            lines.push(Entry::field("New entry", field, add.clone()).about("Type it and go on to add it to the list."));
+            let new = Entry::field(t!("New entry"), field, add.clone());
+            lines.push(new.about(t!("Type it and go on to add it to the list.")));
             if !field.read(cx).value().trim().is_empty() {
-                lines.push(Entry::press("Add to the list", add));
+                lines.push(Entry::press(t!("Add to the list"), add));
             }
         }
         if !items.is_empty() {
-            lines.push(Entry::title("In the list"));
+            lines.push(Entry::title(t!("In the list")));
         }
         let entry = |(n, item): (usize, &Value)| {
             let text = item.as_str().map_or_else(|| item.to_string(), str::to_owned);
@@ -59,11 +60,11 @@ impl Desktop {
             let place = place.clone();
             let list = Entry::list(&text, move |_| {
                 let (rest, place) = (rest.clone(), place.clone());
-                let remove = Line::new("Remove", move |app, _, _| {
+                let remove = Line::new(t!("Remove"), move |app, _, _| {
                     app.tv.list = None;
                     app.tv_set_plugin(&place.0, &place.1, rest.clone());
                 });
-                vec![Line::new("Keep", |app, _, _| app.tv.list = None), remove]
+                vec![Line::new(t!("Keep"), |app, _, _| app.tv.list = None), remove]
             });
             Entry {
                 // Two entries can have the same text.
@@ -74,15 +75,15 @@ impl Desktop {
         lines.extend(items.iter().enumerate().map(entry));
         if value != setting.default {
             let default = setting.default.clone();
-            let list = Entry::list("Reset the list", move |_| {
+            let list = Entry::list(t!("Reset the list"), move |_| {
                 let (default, place) = (default.clone(), place.clone());
-                let reset = Line::new("Reset the list", move |app, _, _| {
+                let reset = Line::new(t!("Reset the list"), move |app, _, _| {
                     app.tv.list = None;
                     app.tv_set_plugin(&place.0, &place.1, default.clone());
                 });
-                vec![Line::new("Keep my list", |app, _, _| app.tv.list = None), reset]
+                vec![Line::new(t!("Keep my list"), |app, _, _| app.tv.list = None), reset]
             });
-            lines.push(list.about("The list is as it was at first."));
+            lines.push(list.about(t!("The list is as it was at first.")));
         }
         lines
     }

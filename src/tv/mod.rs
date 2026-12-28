@@ -46,7 +46,8 @@ const LETTER: Duration = Duration::from_millis(80);
 const CLOCK: f32 = 170.;
 const GROUP: f32 = 420.;
 /// Any error can be the reason, and the notice says which one it was.
-const NOT_LOADED: &str = "This could not be loaded";
+const NOT_LOADED: &str = texts!("This could not be loaded");
+
 /// An OK that comes this soon after another one was meant for what was selected before.
 const SECOND_PRESS: Duration = Duration::from_millis(700);
 

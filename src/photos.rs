@@ -373,7 +373,9 @@ impl Desktop {
                     .h(relative(photos.zoom))
                     .object_fit(ObjectFit::Contain)
             }))
-            .when(failed, |d| d.child(div().absolute().child("Could not load this photo")));
+            .when(failed, |d| {
+                d.child(div().absolute().child(t!("Could not load this photo")))
+            });
         if photos.controls {
             let control = |key: &'static str, icon: IconName, label: &'static str| {
                 div()
@@ -409,50 +411,58 @@ impl Desktop {
                         .p_3()
                         .map(clear_top)
                         .bg(rgba(0x090b10cc))
-                        .child(control("escape", IconName::ArrowLeft, "Back"))
+                        .child(control("escape", IconName::ArrowLeft, t!("Back")))
                         .child(div().flex_1().min_w_0().truncate().text_lg().child(item.name.clone()))
                         .when(many, |d| {
                             let playing = photos.slideshow.is_some();
-                            d.child(format!("{} of {}", photos.index + 1, photos.items.len()))
-                                .child(control(
-                                    "space",
-                                    if playing { IconName::Pause } else { IconName::Play },
-                                    if playing { "Pause slideshow" } else { "Play slideshow" },
-                                ))
+                            d.child(t!(
+                                "%{number} of %{count}",
+                                number = photos.index + 1,
+                                count = photos.items.len()
+                            ))
+                            .child(control(
+                                "space",
+                                if playing { IconName::Pause } else { IconName::Play },
+                                if playing {
+                                    t!("Pause slideshow")
+                                } else {
+                                    t!("Play slideshow")
+                                },
+                            ))
                         })
                         .child(
                             control(
                                 "favorite",
                                 if favorite { IconName::StarFill } else { IconName::Star },
                                 if favorite {
-                                    "Remove from favorites"
+                                    t!("Remove from favorites")
                                 } else {
-                                    "Add to favorites"
+                                    t!("Add to favorites")
                                 },
                             )
                             .when(favorite, |d| d.text_color(rgb(0xffcf57))),
                         )
                         .when(can_download(), |d| {
-                            d.child(control("download", IconName::Download, "Download"))
+                            d.child(control("download", IconName::Download, t!("Download")))
                         })
-                        .child(control("info", IconName::Info, "Details"))
+                        .child(control("info", IconName::Info, t!("Details")))
                         .when(!cfg!(mobile), |d| {
                             d.child(if window.is_fullscreen() {
-                                control("f11", IconName::Minimize, "Exit fullscreen")
+                                control("f11", IconName::Minimize, t!("Exit fullscreen"))
                             } else {
-                                control("f11", IconName::Maximize, "Fullscreen")
+                                control("f11", IconName::Maximize, t!("Fullscreen"))
                             })
                         }),
                 )
                 .when(many, |d| {
                     d.child(
-                        control("left", IconName::ChevronLeft, "Previous")
+                        control("left", IconName::ChevronLeft, t!("Previous"))
                             .absolute()
                             .left_3()
                             .bg(rgba(0x090b10cc)),
                     )
                     .child(
-                        control("right", IconName::ChevronRight, "Next")
+                        control("right", IconName::ChevronRight, t!("Next"))
                             .absolute()
                             .right_3()
                             .bg(rgba(0x090b10cc)),

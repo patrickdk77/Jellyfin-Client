@@ -13,6 +13,7 @@ use jfc_core::{
     themes::{self, ThemeStore, catalog},
 };
 use jfc_css as css;
+use jfc_text::{t, texts};
 use std::{cell::RefCell, sync::Arc, time::Duration};
 
 pub struct Styles {
@@ -478,7 +479,7 @@ impl Styles {
     pub fn active_name(&self) -> &str {
         let local = || self.local.iter().find(|t| t.source == self.active);
         catalog::find(&self.active).map_or_else(
-            || local().map_or("Default", |t| t.name.as_str()),
+            || local().map_or(t!("Default"), |t| t.name.as_str()),
             |(_, v)| v.name.as_str(),
         )
     }
@@ -526,9 +527,9 @@ impl Styles {
             .p_3()
             .bg(rgba(0x00000030));
         let entries = [
-            ("appearance", "Appearance"),
+            ("appearance", t!("Appearance")),
             ("css", "QuickCSS"),
-            ("local", "Local themes"),
+            ("local", t!("Local themes")),
         ]
         .into_iter()
         .chain(
@@ -585,11 +586,11 @@ impl Styles {
                 .child(div().flex_1().text_2xl().child(theme.map_or_else(
                     || {
                         if self.selected == "appearance" {
-                            "Appearance"
+                            t!("Appearance")
                         } else if self.selected == "css" {
                             "QuickCSS"
                         } else {
-                            "Local themes"
+                            t!("Local themes")
                         }
                     },
                     |t| t.name.as_str(),
@@ -605,10 +606,10 @@ impl Styles {
                     .items_center()
                     .gap_2()
                     .mb_5()
-                    .child(div().flex_1().min_w(rems(7.)).child("Interface scale"))
+                    .child(div().flex_1().min_w(rems(7.)).child(t!("Interface scale")))
                     .child(
                         Switch::new("auto-scale")
-                            .label("Auto")
+                            .label(t!("Auto"))
                             .checked(settings.ui.auto_scale)
                             .on_click(cx.listener(|app, auto, window, cx| {
                                 app.store.update(|s| s.ui.auto_scale = *auto);
@@ -625,24 +626,24 @@ impl Styles {
                                 super::ui::button("smaller", "-")
                                     .on_click(cx.listener(|app, _, window, cx| app.change_scale(-10, window, cx))),
                             )
-                            .child(div().w(rems(3.5)).text_center().child(format!("{scale}%")))
+                            .child(div().w(rems(3.5)).text_center().child(super::percent(scale)))
                             .child(
                                 super::ui::button("larger", "+")
                                     .on_click(cx.listener(|app, _, window, cx| app.change_scale(10, window, cx))),
                             )
                             .child(
-                                super::ui::button("reset-scale", "Reset")
+                                super::ui::button("reset-scale", t!("Reset"))
                                     .on_click(cx.listener(|app, _, window, cx| app.change_scale(0, window, cx))),
                             ),
                     ),
             );
             let name = self.active_name();
-            pane = pane.child(div().text_lg().mb_2().child(format!("{name} colors")));
+            pane = pane.child(div().text_lg().mb_2().child(t!("%{theme} colors", theme = name)));
             for (key, label) in [
-                ("background", "Background"),
-                ("header", "Header"),
-                ("accent", "Accent"),
-                ("text", "Text"),
+                ("background", texts!("Background")),
+                ("header", texts!("Header")),
+                ("accent", texts!("Accent")),
+                ("text", texts!("Text")),
             ] {
                 let value = self.custom_color(key);
                 let state = self
@@ -673,15 +674,15 @@ impl Styles {
                         .gap_2()
                         .py_2()
                         .items_center()
-                        .child(div().flex_1().min_w(rems(6.)).child(label))
+                        .child(div().flex_1().min_w(rems(6.)).child(t(label)))
                         .child(
                             div()
                                 .w(rems(11.))
                                 .max_w_full()
-                                .child(ColorSelect::new(&state).placeholder("Theme")),
+                                .child(ColorSelect::new(&state).placeholder(t!("Theme"))),
                         )
                         .child(
-                            super::ui::button(key, "Reset").on_click(cx.listener(move |app, _, window, cx| {
+                            super::ui::button(key, t!("Reset")).on_click(cx.listener(move |app, _, window, cx| {
                                 app.styles.set_color(key, None);
                                 state.update(cx, |s, cx| s.clear_value(window, cx));
                                 cx.notify();
@@ -691,7 +692,7 @@ impl Styles {
             }
         } else if self.selected == "css" {
             heading = heading.child(
-                super::ui::button("apply", "Apply")
+                super::ui::button("apply", t!("Apply"))
                     .bg(rgb(0x007fa9))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.styles.apply_css(cx);
@@ -705,20 +706,34 @@ impl Styles {
         } else {
             if theme.is_none() && !cfg!(mobile) {
                 heading = heading.child(
-                    super::ui::button("folder", "Open folder")
+                    super::ui::button("folder", t!("Open folder"))
                         .on_click(cx.listener(|app, _, _, cx| cx.open_with_system(&app.styles.themes.themes_dir()))),
                 );
             }
-            pane = pane.child(heading.child(
-                super::ui::button("refresh", if loaded.loading { "Loading..." } else { "Refresh" }).on_click(
-                    cx.listener(|app, _, _, cx| {
+            pane = pane.child(
+                heading.child(
+                    super::ui::button(
+                        "refresh",
+                        if loaded.loading {
+                            t!("Loading...")
+                        } else {
+                            t!("Refresh")
+                        },
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| {
                         app.styles.refresh(cx);
                         cx.notify();
-                    }),
+                    })),
                 ),
-            ));
+            );
             if let Some(t) = theme {
-                pane = pane.child(div().text_sm().opacity(0.75).mb_4().child(format!("By {}", t.author)));
+                pane = pane.child(
+                    div()
+                        .text_sm()
+                        .opacity(0.75)
+                        .mb_4()
+                        .child(t!("By %{author}", author = t.author)),
+                );
                 if let Some(image) = self.preview(t, cx) {
                     preview = Some(
                         img(image.clone())
@@ -729,7 +744,7 @@ impl Styles {
                             .object_fit(ObjectFit::Contain),
                     );
                 }
-                for (title, choices) in [("Variants", &t.variants), ("Add-ons", &t.addons)] {
+                for (title, choices) in [(texts!("Variants"), &t.variants), (texts!("Add-ons"), &t.addons)] {
                     sections.push((
                         title,
                         choices
@@ -740,10 +755,10 @@ impl Styles {
                 }
             } else {
                 if self.local.is_empty() {
-                    pane = pane.child("No local themes");
+                    pane = pane.child(t!("No local themes"));
                 }
                 sections.push((
-                    "Installed",
+                    texts!("Installed"),
                     self.local.iter().map(|t| (t.source.clone(), t.name.clone())).collect(),
                 ));
             }
@@ -754,7 +769,7 @@ impl Styles {
             }
             let base = title == "Variants";
             pane = pane
-                .child(div().mt_5().mb_2().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().mt_5().mb_2().font_weight(FontWeight::SEMIBOLD).child(t(title)))
                 .child(
                     div()
                         .grid()
