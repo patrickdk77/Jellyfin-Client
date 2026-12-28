@@ -60,6 +60,15 @@ pub fn original_label(source: &MediaSource, limit: Option<u64>) -> String {
     }
 }
 
+/// "Automatic" with what it does now. `chosen` is the speed that is on.
+pub fn automatic_label(source: &MediaSource, limit: Option<u64>, chosen: Option<Quality>) -> String {
+    match (chosen, limit.filter(|_| !source.is_direct() && !fits(source, limit))) {
+        (Some(chosen), _) => t!("Automatic (%{quality})", quality = chosen.label()),
+        (None, Some(limit)) => t!("Automatic (up to %{rate})", rate = bitrate(limit as f64)),
+        (None, None) => t!("Automatic (original)").to_owned(),
+    }
+}
+
 /// Equal versions get their name as well, and a number if they have the same name.
 pub fn version_labels(sources: &[MediaSource]) -> Vec<String> {
     let is_unique = |labels: &[String], label| labels.iter().filter(|other| *other == label).count() == 1;

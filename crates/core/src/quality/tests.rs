@@ -106,6 +106,18 @@ fn original_names_the_limit_when_the_server_converts() {
     assert_eq!(original_label(&source, None), "Original");
     assert_eq!(original_label(&source, Some(24_000_000)), "Original");
     assert_eq!(original_label(&source, Some(10_000_000)), "Up to 10 Mbps");
+    let automatic = [
+        (None, None),
+        (Some(10_000_000), None),
+        (Some(10_000_000), Some(Quality(8))),
+    ]
+    .map(|(limit, chosen)| automatic_label(&source, limit, chosen));
+    let names = [
+        "Automatic (original)",
+        "Automatic (up to 10 Mbps)",
+        "Automatic (8 Mbps)",
+    ];
+    assert_eq!(automatic, names);
     source.bitrate = None;
     assert_eq!(original_label(&source, Some(10_000_000)), "Up to 10 Mbps");
     source.supports_direct_play = true;

@@ -2,12 +2,14 @@ mod admin;
 mod ech;
 mod endpoints;
 pub use admin::AdminEditor;
+mod line;
 mod models;
 mod offline;
 mod relay;
 mod socket;
 
 use std::fmt;
+use std::io::Read;
 use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +27,7 @@ use ureq::unversioned::resolver::DefaultResolver;
 use url::Url;
 
 pub use endpoints::*;
+pub(crate) use line::{Line, Speed, bits};
 pub(crate) use models::lenient;
 pub use models::*;
 pub(crate) use offline::Part;
@@ -197,6 +200,7 @@ struct Inner {
     editing: Mutex<()>,
     is_away: AtomicBool,
     disk: ArcSwapOption<Disk>,
+    line: Line,
 }
 
 /// Where a picture is on the disk, by its address on the server.
@@ -287,6 +291,7 @@ impl Client {
                 editing: Mutex::new(()),
                 is_away: AtomicBool::new(false),
                 disk: ArcSwapOption::empty(),
+                line: Line::default(),
             }),
             agent: agent(None),
             is_closed: Default::default(),
@@ -534,20 +539,24 @@ impl Client {
     pub fn fetch(&self, url: &str) -> Result<Vec<u8>> {
         let url = Url::parse(url).map_err(|_| Error::InvalidAddress(url.to_owned()))?;
         let answer = self.follow(&Method::GET, url.clone(), None, true, None);
-        let answer = answer.and_then(|(_, mut response)| check(&mut response).map(|()| response));
+        let answer = answer.and_then(|(from, mut response)| check(&mut response).map(|()| (from, response)));
         if answer.as_ref().is_err_and(Error::is_away)
             && let Some(file) = self.inner.disk.load().as_ref().and_then(|disk| disk(&url))
             && let Ok(bytes) = std::fs::read(file)
         {
             return Ok(bytes);
         }
-        let mut response = answer?;
-        let bytes = response
-            .body_mut()
-            .with_config()
-            .limit(MAX_BODY)
-            .read_to_vec()
-            .map_err(|e| Error::Unreadable(e.to_string()))?;
+        let (url, mut response) = answer?;
+        // The length is missing if the answer was compressed on its way.
+        let is_plain = response.body().content_length().is_some();
+        let mut body = response.body_mut().with_config().limit(MAX_BODY).reader();
+        let mut bytes = Vec::new();
+        let read = if is_plain && self.owns(&url) {
+            self.line().read_picture(body).map(|read| bytes = read)
+        } else {
+            body.read_to_end(&mut bytes).map(drop)
+        };
+        read.map_err(|e| Error::Unreadable(e.to_string()))?;
         // A body without a length looks complete after `close`.
         if self.is_closed() {
             return Err(Error::Unreadable(t!("the connection was closed").to_owned()));

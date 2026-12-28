@@ -1,4 +1,5 @@
 pub mod api;
+mod automatic;
 pub mod discord;
 pub mod mpv;
 pub mod offline;

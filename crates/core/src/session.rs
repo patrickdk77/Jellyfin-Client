@@ -13,8 +13,9 @@ use jfc_text::{t, texts};
 
 use crate::api::{
     self, Client, ExternalSubtitle, Item, MediaSource, MediaStream, PlayMethod, PlaybackReport, PlaybackRequest, Relay,
-    TICKS_PER_SECOND,
+    Speed, TICKS_PER_SECOND,
 };
+use crate::automatic::{self, Start};
 use crate::mpv::{Event, Load, Player, State, SubtitleFile, TrackChoice};
 use crate::offline::{Media, Offline, Step, Title, Watch};
 use crate::quality::{self, Quality, same_version};
@@ -26,6 +27,10 @@ const REPORT_INTERVAL: Duration = Duration::from_secs(10);
 /// How many seconds before its end the next song is made ready.
 const PREPARE_NEXT: f64 = 20.;
 const VOLUME_REPORT_DELAY: Duration = Duration::from_millis(300);
+/// How long the start of a video waits at most until "Automatic" knows the connection and the account.
+const START_LIMIT: Duration = Duration::from_secs(1);
+/// How long a test may take while the video stands still. Its data waits behind what the video has already asked for.
+const STILL_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
 pub const NO_SUBTITLE: i32 = -1;
 
 pub const LANGUAGES: &[(&str, &[&str])] = &[
@@ -135,6 +140,8 @@ pub struct NowPlaying {
     pub item: Item,
     pub source: MediaSource,
     pub quality: Option<Quality>,
+    /// Whether the app has chosen `quality`.
+    pub is_automatic: bool,
     pub method: PlayMethod,
     pub play_session_id: String,
     pub audio_stream_index: Option<i32>,
@@ -270,6 +277,8 @@ enum Command {
     SecondSubtitle(i32),
     Version(String),
     Quality(Option<Quality>),
+    AutomaticQuality,
+    LeaveGroup,
     PluginSegments {
         plugin: String,
         item_id: String,
@@ -366,11 +375,13 @@ impl PlaybackSession {
             }
         });
         let (account, answer) = (client.clone(), shared.clone());
+        let (asking, asked) = flume::bounded(0);
         thread::spawn(move || {
             if let Ok(user) = account.me() {
                 let allowed = user.policy.enable_video_playback_transcoding;
                 answer.only_original.store(!allowed, Ordering::Relaxed);
             }
+            drop(asking);
         });
         let worker = Worker {
             events: backend.events(),
@@ -386,7 +397,9 @@ impl PlaybackSession {
             reports,
             current: None,
             last: last.clone(),
-            quality: None,
+            quality: Wanted::default(),
+            watch: automatic::Watch::default(),
+            account: asked,
             picked: BTreeMap::new(),
             intros: HashSet::new(),
             second_shown: false,
@@ -495,6 +508,16 @@ impl PlaybackSession {
         self.send(Command::Quality(quality));
     }
 
+    /// Lets the connection decide. That is on until the user chooses, unless the settings have a limit.
+    pub fn select_automatic_quality(&self) {
+        self.send(Command::AutomaticQuality);
+    }
+
+    /// What plays goes on without the SyncPlay group.
+    pub fn leave_group(&self) {
+        self.send(Command::LeaveGroup);
+    }
+
     pub fn stop_after_current(&self, stop: bool) {
         self.shared.stop_after_current.store(stop, Ordering::Relaxed);
         self.send(Command::CheckNext);
@@ -565,9 +588,16 @@ struct Next {
     loaded: Option<(u64, NowPlaying)>,
 }
 
+/// What the user has chosen in the list of speeds, and the speed that is on.
+#[derive(Clone, Copy, Default)]
+struct Wanted {
+    is_automatic: Option<bool>,
+    step: Option<Quality>,
+}
+
 struct Choice {
     options: PlayOptions,
-    quality: Option<Quality>,
+    quality: Wanted,
     forced: bool,
     from_server: Option<String>,
 }
@@ -588,7 +618,10 @@ struct Worker {
     reports: Sender<Report>,
     current: Option<Current>,
     last: Arc<LastPlayed>,
-    quality: Option<Quality>,
+    quality: Wanted,
+    watch: automatic::Watch,
+    /// Ends when the server has said whether the account may convert videos.
+    account: Receiver<()>,
     picked: BTreeMap<String, String>,
     /// What cinema mode has put before the item that was started.
     intros: HashSet<String>,
@@ -630,15 +663,17 @@ impl Worker {
                 })
                 .recv(&self.events, |event| event.map_or(Message::Closed, Message::Event))
                 .recv(&self.extras.1, |extra| extra.map_or(Message::Closed, Message::Extra))
-                .wait_deadline(self.next_report);
+                .wait_deadline(self.next_look());
             match message {
                 Ok(Message::Command(Command::Shutdown(done))) => break Some(done),
                 Ok(Message::Closed | Message::Event(Event::Closed)) => break None,
                 Ok(Message::Command(command)) => self.command(command),
                 Ok(Message::Event(event)) => self.event(event),
                 Ok(Message::Extra(extra)) => self.extra(extra),
-                Err(_) => self.progress(),
+                Err(_) if Instant::now() >= self.next_report => self.progress(),
+                Err(_) => {}
             }
+            self.keep_up();
         };
         self.stop();
         drop(self);
@@ -774,21 +809,39 @@ impl Worker {
                     media_source_id: Some(id),
                     ..Default::default()
                 };
-                self.switch_to(&options, self.quality, false, from_server);
-            }
-            Command::Quality(quality) => {
-                let Some(current) = &self.current else { return };
-                if quality == current.now.quality {
-                    // The server can have ignored the one that is on.
-                    self.quality = quality;
-                } else {
-                    let here = self.on_disk(&current.now.item.id);
-                    let here =
-                        here.filter(|title| title.quality == quality && title.source.id == current.now.source.id);
-                    let from_server = here.is_none().then(|| current.now.item.id.clone());
-                    let (options, forced) = self.resume_options();
-                    self.switch_to(&options, quality, forced, from_server);
+                let mut quality = self.quality;
+                if self.is_automatic() {
+                    quality.step = None;
+                    self.watch = automatic::Watch::default();
                 }
+                self.switch_to(&options, quality, false, from_server);
+            }
+            Command::Quality(step) => self.choose_quality(false, step),
+            Command::AutomaticQuality => {
+                let Some(current) = &self.current else { return };
+                if current.now.is_on_disk {
+                    // It does not need the connection.
+                    self.quality = Wanted {
+                        is_automatic: Some(true),
+                        step: None,
+                    };
+                    let now = NowPlaying {
+                        is_automatic: true,
+                        ..NowPlaying::clone(&current.now)
+                    };
+                    return self.show(now);
+                }
+                let step = self.first_step(&current.now.item, &current.now.source, false);
+                self.watch = automatic::Watch::default();
+                self.choose_quality(true, step);
+            }
+            Command::LeaveGroup => {
+                let Some(current) = &self.current else { return };
+                let now = NowPlaying {
+                    sync_entry: None,
+                    ..NowPlaying::clone(&current.now)
+                };
+                self.show(now);
             }
             Command::PluginSegments {
                 plugin,
@@ -801,6 +854,152 @@ impl Worker {
                 }
             }
             Command::Shutdown(_) => {}
+        }
+    }
+
+    fn choose_quality(&mut self, is_automatic: bool, step: Option<Quality>) {
+        let Some(current) = &self.current else { return };
+        let quality = Wanted {
+            is_automatic: Some(is_automatic),
+            step,
+        };
+        if step != current.now.quality {
+            let here = self.on_disk(&current.now.item.id);
+            let here = here.filter(|title| title.quality == step && title.source.id == current.now.source.id);
+            let from_server = here.is_none().then(|| current.now.item.id.clone());
+            let (options, forced) = self.resume_options();
+            return self.switch_to(&options, quality, forced, from_server);
+        }
+        // The server can have ignored the one that is on.
+        self.quality = quality;
+        if is_automatic != current.now.is_automatic {
+            let now = NowPlaying {
+                is_automatic,
+                ..NowPlaying::clone(&current.now)
+            };
+            self.show(now);
+        }
+    }
+
+    fn is_automatic(&self) -> bool {
+        let chosen = self.quality.is_automatic;
+        chosen.unwrap_or_else(|| self.store.get().playback.max_bitrate.is_none())
+    }
+
+    /// Whether "Automatic" can choose. Live TV has nothing that is loaded ahead, and the server has no other speed for a
+    /// video from another server.
+    fn has_steps(&self, item: &Item, source: &MediaSource) -> bool {
+        let is_live = item.kind == "TvChannel" || source.is_infinite_stream;
+        !is_live && !source.is_remote && !self.shared.only_original.load(Ordering::Relaxed)
+    }
+
+    /// The speed that "Automatic" starts with, nothing for the original.
+    fn first_step(&self, item: &Item, source: &MediaSource, may_test: bool) -> Option<Quality> {
+        match self.look_at_line(item, source, may_test.then_some(START_LIMIT)) {
+            Start::Step(step) => Some(step),
+            _ => None,
+        }
+    }
+
+    /// `test` is how long the app may load test data if it knows too little.
+    fn look_at_line(&self, item: &Item, source: &MediaSource, test: Option<Duration>) -> Start {
+        if !self.has_steps(item, source) {
+            return Start::Original;
+        }
+        let limit = self.store.get().playback.max_bitrate;
+        let steps = quality::steps(source, limit, None);
+        let needed = source.bitrate.map(|bits| bits as u64);
+        let needed = needed.map(|bits| limit.map_or(bits, |limit| limit.min(bits)));
+        let (line, end) = (self.client.line(), Instant::now() + test.unwrap_or(START_LIMIT));
+        let mut start = automatic::start(line.speed(), needed, &steps);
+        if start == Start::Test && test.is_some() {
+            let is_enough = |speed| needed.is_none_or(|needed| automatic::carries(speed, needed));
+            self.client.test_speed(end, is_enough);
+            start = automatic::start(line.speed(), needed, &steps);
+        }
+        if matches!(start, Start::Step(_)) {
+            // The server offers every speed to every account. It sends one that may not convert the video as it is.
+            let _ = self.account.recv_deadline(end);
+            if !self.has_steps(item, source) {
+                return Start::Original;
+            }
+        }
+        start
+    }
+
+    /// What plays, if "Automatic" can take a lower speed for it.
+    fn watched(&self) -> Option<&Current> {
+        self.current.as_ref().filter(|current| {
+            let now = &current.now;
+            // The others in a group would have to wait for a switch.
+            let is_alone = now.sync_entry.is_none();
+            let is_on = now.is_automatic && !now.is_on_disk && !self.watch.is_over;
+            is_alone && is_on && current.before_switch.is_none() && self.has_steps(&now.item, &now.source)
+        })
+    }
+
+    fn next_look(&self) -> Instant {
+        let is_playing = self.watched().is_some() && !self.backend.state().paused;
+        let look = is_playing.then(|| Instant::now() + automatic::Watch::INTERVAL);
+        look.map_or(self.next_report, |look| look.min(self.next_report))
+    }
+
+    /// Takes a lower speed when the connection is too slow for the video.
+    fn keep_up(&mut self) {
+        let state = self.backend.state();
+        let Some(current) = self.watched().filter(|current| current.id == state.id) else {
+            return;
+        };
+        let (now, entry) = (current.now.clone(), current.entry());
+        let (line, is_original) = (self.client.line(), now.quality.is_none());
+        let Some(speed) = self.watch.look(Instant::now(), &state, line, is_original) else {
+            return;
+        };
+        let step = if is_original {
+            // The disk of the server can be the slow part too. The test data does not come from there.
+            line.forget();
+            match self.look_at_line(&now.item, &now.source, Some(STILL_LIMIT)) {
+                Start::Step(step) => Some(step),
+                // The data came faster and faster, so nobody knows yet.
+                Start::Test if line.speed() != Speed::Unknown => return,
+                _ => None,
+            }
+        } else {
+            let limit = self.store.get().playback.max_bitrate;
+            let below = now.quality.map(|step| step.max_bitrate(limit)).or(limit);
+            automatic::fitting(&quality::steps(&now.source, below, None), speed)
+        };
+        let Some(step) = step else {
+            self.watch.is_over = true;
+            return;
+        };
+        let (options, forced) = self.resume_options();
+        let old = self.quality.step.replace(step);
+        match self.open(&entry, &options, forced) {
+            // The title can have come to the disk meanwhile.
+            Ok((now, mut load)) if now.is_on_disk || now.quality == Some(step) => {
+                let before = Choice {
+                    options: options.clone(),
+                    quality: Wanted {
+                        step: old,
+                        ..self.quality
+                    },
+                    forced,
+                    from_server: self.from_server.clone(),
+                };
+                let (latest, _) = self.resume_options();
+                (load.start, load.paused) = (latest.start, latest.paused);
+                let is_on_disk = now.is_on_disk;
+                self.replace(now, load, Some(before));
+                if !is_on_disk {
+                    self.notice(t!("The connection is slow, now %{quality}.", quality = step.label()));
+                }
+            }
+            // The server has no lower speed. If it did not answer, it can still have one.
+            answer => {
+                self.quality.step = old;
+                self.watch.is_over = !answer.is_err_and(|error| error.is_away());
+            }
         }
     }
 
@@ -821,7 +1020,10 @@ impl Worker {
                 self.prepare_next();
             }
             Event::Paused(_) => self.progress(),
-            Event::Seeked { id } if id == current.id => self.progress(),
+            Event::Seeked { id } if id == current.id => {
+                self.watch.restart();
+                self.progress();
+            }
             Event::Loaded { id } if id == current.id => self.show_second_subtitle(),
             Event::TracksChanged => {
                 self.show_second_subtitle();
@@ -862,6 +1064,8 @@ impl Worker {
                 }
             }
             Event::Failed { id, message } if id == current.id => {
+                let failed = &current.now;
+                let is_chosen_by_app = failed.is_automatic && failed.quality.is_some() && !failed.is_on_disk;
                 if let Some(before) = current.before_switch.take() {
                     self.notice(t!(
                         "Could not switch. The player could not play this: %{message}.",
@@ -870,12 +1074,21 @@ impl Worker {
                     let (latest, _) = self.resume_options();
                     self.quality = before.quality;
                     self.from_server = before.from_server;
+                    self.watch.is_over |= is_chosen_by_app;
                     let options = PlayOptions {
                         start: latest.start,
                         paused: latest.paused,
                         ..before.options
                     };
                     self.reopen(&options, before.forced);
+                } else if is_chosen_by_app && !current.now.fell_back {
+                    // The server cannot convert it, so the original has to do.
+                    let has_worked = current.started;
+                    let (options, forced) = self.resume_options();
+                    self.quality.step = None;
+                    self.watch.is_over = true;
+                    self.reopen(&options, forced);
+                    self.watch.is_over = !has_worked;
                 } else if current.now.fell_back || (current.now.is_on_disk && self.client.is_away()) {
                     let item = current.now.item.clone();
                     if !current.now.is_on_disk && self.files_on_disk(&item).is_some() {
@@ -1106,17 +1319,11 @@ impl Worker {
         offline.media(id).and_then(|_| offline.title(id))
     }
 
-    fn switch(&mut self, options: &PlayOptions, quality: Option<Quality>, forced: bool) {
+    fn switch(&mut self, options: &PlayOptions, quality: Wanted, forced: bool) {
         self.switch_to(options, quality, forced, self.from_server.clone());
     }
 
-    fn switch_to(
-        &mut self,
-        options: &PlayOptions,
-        quality: Option<Quality>,
-        forced: bool,
-        from_server: Option<String>,
-    ) {
+    fn switch_to(&mut self, options: &PlayOptions, quality: Wanted, forced: bool, from_server: Option<String>) {
         let Some(entry) = self.current.as_ref().map(Current::entry) else {
             return;
         };
@@ -1130,8 +1337,8 @@ impl Worker {
                 return self.notice(t!("Could not switch. %{error}", error = error));
             }
         };
-        if let Some(quality) = quality.filter(|_| now.quality.is_none() && !now.is_on_disk) {
-            self.quality = None;
+        if let Some(quality) = quality.step.filter(|_| now.quality.is_none() && !now.is_on_disk) {
+            self.quality.step = None;
             self.notice(t!(
                 "The server sent the original video instead of %{quality}.",
                 quality = quality.label()
@@ -1177,6 +1384,10 @@ impl Worker {
 
     fn start(&mut self, options: PlayOptions, forced: bool) {
         self.finish(false);
+        self.watch = automatic::Watch::default();
+        if self.quality.is_automatic != Some(false) {
+            self.quality.step = None;
+        }
         let Some(entry) = self.shared.queue(|queue| queue.current().cloned()) else {
             return self.stop();
         };
@@ -1253,6 +1464,10 @@ impl Worker {
         }
         let now = Arc::new(now);
         self.last.keep(&now);
+        self.watch.restart();
+        if now.is_automatic {
+            self.quality.step = now.quality;
+        }
         self.current = Some(Current {
             id,
             now: now.clone(),
@@ -1383,12 +1598,14 @@ impl Worker {
             has_other_colors: shown.is_some_and(is_other),
             ..Default::default()
         };
+        let is_automatic = self.is_automatic() && source.video().is_some();
         let mut now = NowPlaying {
             sync_entry: None,
             entry_id: entry.id,
             item,
             source,
             quality: title.quality,
+            is_automatic,
             method: PlayMethod::DirectPlay,
             play_session_id: String::new(),
             audio_stream_index: audio,
@@ -1403,6 +1620,23 @@ impl Worker {
     }
 
     fn open(&self, entry: &Entry, options: &PlayOptions, forced: bool) -> api::Result<(NowPlaying, Load)> {
+        let mut chosen = None;
+        let opened = self.open_with(entry, options, forced, Some(&mut chosen));
+        if opened.is_err() && chosen.is_some() {
+            // The server cannot convert it, so the original has to do.
+            return self.open_with(entry, options, forced, None);
+        }
+        opened
+    }
+
+    /// `chosen` gets the speed that the app has chosen. Without it the app does not choose one.
+    fn open_with(
+        &self,
+        entry: &Entry,
+        options: &PlayOptions,
+        forced: bool,
+        mut chosen: Option<&mut Option<Quality>>,
+    ) -> api::Result<(NowPlaying, Load)> {
         let here = self.choose_on_disk(&entry.item, options).filter(|_| !forced);
         if let Some((title, media)) = here {
             return Ok(self.open_file(entry, options, &title, media));
@@ -1414,13 +1648,15 @@ impl Worker {
         let last = last.as_deref();
         let picked = options.media_source_id.as_ref().or(self.picked.get(&item.id));
         let listed = picked.filter(|_| !item.media_sources.is_empty());
-        let limits = match self.quality {
-            Some(quality) => (Some(quality.max_bitrate(playback.max_bitrate)), true),
+        let limits_of = |step: Option<Quality>| match step {
+            Some(step) => (Some(step.max_bitrate(playback.max_bitrate)), true),
             None => (playback.max_bitrate, false),
         };
+        let mut step = self.quality.step;
+        let mut limits = limits_of(step);
         let all_chosen =
             listed.is_some() && options.audio_stream_index.is_some() && options.subtitle_stream_index.is_some();
-        let none_chosen = picked.is_none() && self.quality.is_none();
+        let none_chosen = picked.is_none() && step.is_none();
         // The server opens a channel once, there is no second request.
         let (max_bitrate, is_converted) = if all_chosen || none_chosen || item.kind == "TvChannel" {
             limits
@@ -1469,6 +1705,18 @@ impl Worker {
                 (source.supports_direct_play, source.supports_direct_stream) = (false, false);
             }
             let direct = source.is_direct();
+            if let Some(chosen) = chosen.as_mut()
+                && step.is_none()
+                && !asked_again
+                && self.is_automatic()
+                && !self.watch.is_over
+            {
+                // A test takes data away from a video that plays, and a group does not wait for it.
+                let may_test = self.current.is_none() && options.sync_entry.is_none();
+                step = self.first_step(&item, &source, may_test);
+                **chosen = step;
+                limits = limits_of(step);
+            }
             let chosen = (request.audio_stream_index, request.subtitle_stream_index);
             let (audio, subtitle) = self.last.tracks(&item, &source, playback, chosen.0, chosen.1);
             let agreed = request.audio_stream_index == audio && request.subtitle_stream_index == Some(subtitle);
@@ -1522,13 +1770,16 @@ impl Worker {
             let most = quality.max_bitrate(playback.max_bitrate);
             direct && (source.is_remote || source.bitrate.is_some_and(|bits| bits as u64 > most))
         };
-        let quality = self.quality.filter(|quality| !is_ignored(quality));
+        let is_automatic = self.is_automatic() && source.video().is_some();
+        // "Automatic" says what is there. With another version that can be the original.
+        let quality = step.filter(|step| !is_ignored(step) && !(is_automatic && direct));
         let mut now = NowPlaying {
             sync_entry: options.sync_entry.clone(),
             entry_id: entry.id,
             item,
             source,
             quality,
+            is_automatic,
             method: resolved.method,
             play_session_id,
             audio_stream_index: audio,

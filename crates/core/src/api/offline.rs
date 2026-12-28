@@ -4,6 +4,7 @@ use jiff::Timestamp;
 use jiff::fmt::rfc2822;
 use serde_json::Value;
 
+use super::line::Download;
 use super::*;
 
 /// A file from the server, or the rest of it.
@@ -133,7 +134,7 @@ impl Client {
             body: if is_over {
                 Box::new(std::io::empty())
             } else {
-                Box::new(response.into_body().into_reader())
+                Box::new(Download(self.clone(), response.into_body().into_reader()))
             },
         })
     }
@@ -181,7 +182,10 @@ impl Client {
         refuse_page(&response)?;
         let length = response.headers().get(header::CONTENT_LENGTH);
         let length = length.and_then(|value| value.to_str().ok()?.parse().ok());
-        Ok((length, Box::new(response.into_body().into_reader())))
+        Ok((
+            length,
+            Box::new(Download(self.clone(), response.into_body().into_reader())),
+        ))
     }
 
     /// The clock of the server.

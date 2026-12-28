@@ -359,6 +359,9 @@ impl Desktop {
                 Update::Left(reason) => {
                     if let Some(video) = &mut self.video {
                         video.sync = None;
+                        if let Some(session) = &video.session {
+                            session.leave_group();
+                        }
                     }
                     self.notice = reason;
                     cx.notify();

@@ -98,7 +98,8 @@ impl Client {
         answer.extend_from_slice(b"\r\n");
         connection.write_all(&answer)?;
         if method == Method::GET {
-            io::copy(&mut response.into_body().into_reader(), &mut connection)?;
+            let mut body = self.line().count(response.into_body().into_reader());
+            io::copy(&mut body, &mut connection)?;
         }
         Ok(())
     }
