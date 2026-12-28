@@ -88,7 +88,6 @@
     "%{percent} %": "%{percent} %",
     "%{plugin} needs version %{version} of the app or newer": "%{plugin} needs version %{version} of the app or newer",
     "%{provider} ID": "%{provider} ID",
-    "%{range} of %{count}": "%{range} of %{count}",
     "%{rate} Hz": "%{rate} Hz",
     "%{rate} Mbps": "%{rate} Mbps",
     "%{rate} fps": "%{rate} fps",

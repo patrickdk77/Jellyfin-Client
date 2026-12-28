@@ -10,6 +10,7 @@ mod downloads;
 mod egg;
 #[cfg(not(mobile))]
 mod gamepad;
+mod grid;
 mod guide;
 #[cfg(target_os = "linux")]
 mod hdr;
@@ -109,6 +110,7 @@ struct View {
     shelves: Vec<ScrollHandle>,
     scroll: ScrollHandle,
     top_card: ui::TopCard,
+    lines: grid::Lines,
     aimed: Point<Pixels>,
     place: tv::Place,
     known: Option<Item>,
@@ -233,6 +235,7 @@ struct Desktop {
     /// How far the page is scrolled.
     scroll: ScrollHandle,
     top_card: ui::TopCard,
+    lines: grid::Lines,
     /// Where the selection goes on a page that the user comes back to.
     aim_at: Option<Point<Pixels>>,
     /// Where the selection was when a video started.
@@ -639,6 +642,7 @@ impl Desktop {
             history: vec![],
             scroll: ScrollHandle::new(),
             top_card: Default::default(),
+            lines: Default::default(),
             aim_at: None,
             left_at: Default::default(),
             tv: Default::default(),
@@ -1161,8 +1165,11 @@ impl Desktop {
         });
         self.page = self.with_view(last.page.clone());
         let is_same = self.page == last.page;
-        self.offset = if is_same { last.offset } else { 0 };
-        self.load(last.view.filter(|_| is_same), cx);
+        let view = last.view.filter(|_| is_same);
+        // A list whose titles are gone starts at the top.
+        let has_place = is_same && (view.is_some() || !self.is_grid());
+        self.offset = if has_place { last.offset } else { 0 };
+        self.load(view, cx);
         self.show_word(cx);
     }
 
@@ -1210,6 +1217,7 @@ impl Desktop {
                 shelves: std::mem::take(&mut self.shelves),
                 scroll: std::mem::take(&mut self.scroll),
                 top_card: std::mem::take(&mut self.top_card),
+                lines: std::mem::take(&mut self.lines),
                 aimed: self.aimed,
                 place: std::mem::take(&mut self.tv.place),
                 known: self.tv.known.take(),
@@ -1320,7 +1328,11 @@ impl Desktop {
             // "Next" shows the ones that were loaded for it at once.
             let next = self.next.iter().filter(|_| self.client.is_some());
             let ahead: Vec<_> = next.flat_map(|next| &next.pictures).collect();
-            self.images.retain(|url, image| image.is_some() && ahead.contains(&url));
+            // The user can come back to the titles that are on the screen.
+            let near = self.tv.decoded.iter().filter(|_| self.client.is_some());
+            let near: Vec<&str> = near.map(|url| &**url).collect();
+            let is_kept = |url: &String| ahead.contains(&url) || near.contains(&url.as_str());
+            self.images.retain(|url, image| image.is_some() && is_kept(url));
         } else {
             self.images.retain(|url, image| image.is_some() && url.contains("tag="));
         }
@@ -1337,6 +1349,7 @@ impl Desktop {
             shelves: self.shelves,
             scroll: self.scroll,
             top_card: self.top_card,
+            lines: self.lines,
             place: self.tv.place,
             known: self.tv.known,
             is_complete: self.tv.is_complete,
@@ -1382,7 +1395,8 @@ impl Desktop {
             Page::Search(_) => self.start_search(&client),
             _ => client,
         };
-        let offset = self.tv_start().unwrap_or(self.offset);
+        let (offset, is_grid) = (self.tv_start().unwrap_or(self.offset), self.is_grid());
+        let seen = self.seen();
         if let Some(item) = self.content.item.clone() {
             self.opened(&item, cx);
         }
@@ -1417,7 +1431,7 @@ impl Desktop {
                 let _ = tx.send((Ok(content), true, false));
                 return;
             }
-            let result = page.load(&client, offset, &settings.ui, |content| {
+            let mut result = page.load(&client, offset, &settings.ui, |content| {
                 if cached {
                     !tx.is_disconnected()
                 } else {
@@ -1427,11 +1441,14 @@ impl Desktop {
             if tx.is_disconnected() {
                 return;
             }
-            // On a TV a part from the middle of the list is only there to refresh the page.
+            // A part from the middle of a list without pages is only there to refresh it.
             if let Ok(content) = &result
-                && (offset == 0 || !is_tv())
+                && (offset == 0 || !is_grid)
             {
                 cache::save_page(&dir, &page, offset, content);
+            }
+            if let (Some(seen), Ok(content)) = (seen, &mut result) {
+                seen.load(&client, &page, &settings.ui, offset, content, || !tx.is_disconnected());
             }
             let store = downloads.and_then(|downloads| downloads.store());
             let has_lost = |error| store.is_some_and(|store| store.has_lost(&client, error));

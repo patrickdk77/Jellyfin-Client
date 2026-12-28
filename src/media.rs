@@ -164,6 +164,16 @@ fn media_fields(data: &serde_json::Value) -> Vec<(&'static str, String)> {
 }
 
 pub(super) fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
+    let mut queue = titles_in(client, items)?;
+    let mut seen = std::collections::HashSet::new();
+    queue.retain(|item| item.location_type.as_deref() != Some("Virtual") && seen.insert(item.id.clone()));
+    if queue.is_empty() {
+        return Err(t!("No playable items").into());
+    }
+    Ok(queue)
+}
+
+fn titles_in(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
     let mut queue = Vec::new();
     for item in items {
         let episodes = match item.kind.as_str() {
@@ -209,6 +219,12 @@ pub(super) fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, Str
                 };
                 client.episodes(&series, Some(&item.id))
             }
+            "BoxSet" => {
+                let mut titles = browse::titles(client, &item.id).map_err(|e| e.to_string())?;
+                titles.retain(|title| title.kind != "BoxSet");
+                queue.extend(titles_in(client, titles)?);
+                continue;
+            }
             _ => {
                 queue.push(item);
                 continue;
@@ -216,11 +232,6 @@ pub(super) fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, Str
         }
         .map_err(|e| e.to_string())?;
         queue.extend(episodes);
-    }
-    let mut seen = std::collections::HashSet::new();
-    queue.retain(|item| item.location_type.as_deref() != Some("Virtual") && seen.insert(item.id.clone()));
-    if queue.is_empty() {
-        return Err(t!("No playable items").into());
     }
     Ok(queue)
 }
@@ -723,9 +734,6 @@ impl Desktop {
                             items = episodes.into_iter().skip(index).collect();
                         }
                     }
-                    if label == "Play All" && items.len() == 1 && items[0].kind == "BoxSet" {
-                        items = browse::titles(&client, &id).map_err(|e| e.to_string())?;
-                    }
                     Ok(Dialog::Queue(expand(&client, items)?))
                 }
             }
@@ -1223,6 +1231,30 @@ mod tests {
         // A season keeps the order of the server.
         let season = serde_json::json!({"Type": "Season", "Id": "s1", "SeriesId": "show"});
         assert_eq!(queue(season), ["s", "a", "between", "b"]);
+    }
+
+    #[test]
+    fn collections_play_their_titles() {
+        let client = crate::browse::tests::serve(|request, _| {
+            let items = match request {
+                request if request.contains("parentId=films") => {
+                    r#"{"Id":"a","Type":"Movie"},{"Id":"b","Type":"Movie"}"#
+                }
+                request if request.contains("parentId=mixed") => {
+                    r#"{"Id":"b","Type":"Movie"},{"Id":"show","Type":"Series"},{"Id":"films","Type":"BoxSet"}"#
+                }
+                // A show without files, and one that has some.
+                request if request.contains("parentId=planned") => r#"{"Id":"later","Type":"Series"}"#,
+                request if request.contains("/Shows/later/Episodes") => r#"{"Id":"x","LocationType":"Virtual"}"#,
+                request if request.contains("/Shows/show/Episodes") => r#"{"Id":"e","Type":"Episode"}"#,
+                _ => "",
+            };
+            ("200 OK", format!(r#"{{"Items":[{items}]}}"#))
+        });
+        let collection = |id| serde_json::json!({"Id": id, "Type": "BoxSet"});
+        let items = ["films", "empty", "planned", "mixed"].map(collection).to_vec();
+        let queue = expand(&client, serde_json::from_value(items.into()).unwrap()).unwrap();
+        assert_eq!(queue.iter().map(|item| &*item.id).collect::<Vec<_>>(), ["a", "b", "e"]);
     }
 
     #[test]

@@ -311,7 +311,7 @@ impl Desktop {
         self.offset..self.offset + len
     }
 
-    pub(super) fn tv_total(&self) -> usize {
+    pub(crate) fn tv_total(&self) -> usize {
         self.content.total.max(self.tv_here().end)
     }
 
@@ -368,12 +368,16 @@ impl Desktop {
             && self.tv_total() > 0
     }
 
-    pub(super) fn tv_item(&self, at: usize) -> Option<&Item> {
+    pub(crate) fn tv_item(&self, at: usize) -> Option<&Item> {
         self.content.rows.first()?.1.get(at.checked_sub(self.offset)?)
     }
 
     fn tv_letter(&self) -> Option<char> {
-        self.tv_item(self.tv.place.at).map(letter_of)
+        self.tv_letter_at(self.tv.place.at)
+    }
+
+    pub(crate) fn tv_letter_at(&self, at: usize) -> Option<char> {
+        self.tv_item(at).map(letter_of)
     }
 
     pub(super) fn tv_enter_chips(&mut self) -> bool {
@@ -544,6 +548,10 @@ impl Desktop {
         }
     }
 
+    pub(crate) fn tv_jump_to(&mut self, letter: char, cx: &mut Context<Self>) {
+        self.tv_jump(LETTERS.find(letter).unwrap_or(0), cx);
+    }
+
     /// Selects the first title with this letter, or the next one if there is none.
     fn tv_jump(&mut self, letter: usize, cx: &mut Context<Self>) {
         let (Page::Library(id, _, options), Some(client)) = (&self.page, self.client.clone()) else {
@@ -579,14 +587,18 @@ impl Desktop {
                 match at {
                     Ok(at) => {
                         // The user can have left the letters meanwhile.
-                        if app.tv.place.spot == Spot::Letters {
+                        if app.tv_form().is_none() || app.tv.place.spot == Spot::Letters {
                             app.stop_loading();
                             app.tv.place.at = at.min(app.tv_total().saturating_sub(1));
                             app.tv.place.spot = Spot::Cards;
+                            app.lines.jump(Some(app.tv.place.at));
                         }
                         app.tv_fill(cx);
                     }
-                    Err(e) => app.notice = e.to_string(),
+                    Err(e) => {
+                        app.lines.press(None);
+                        app.notice = e.to_string();
+                    }
                 }
                 cx.notify();
             });
@@ -607,10 +619,22 @@ impl Desktop {
         matches!(self.tv_form(), Some(Form::Grid | Form::Guide))
     }
 
+    /// Whether the page is one list whose parts join. On a desktop and a phone only the long ones are, and `at` is the
+    /// first title in the window.
+    pub(crate) fn is_grid(&self) -> bool {
+        match (self.tv_form(), &self.page) {
+            (Some(_), _) => self.tv_is_long(),
+            (None, Page::Library(_, _, options)) => !matches!(options.tab(), "Suggestions" | "Upcoming"),
+            (None, page) => *page == Page::Favorites,
+        }
+    }
+
     /// Where the server starts when the page is loaded again. The part around the selection is the one that matters.
     pub(crate) fn tv_start(&self) -> Option<usize> {
-        self.tv_form()?;
-        let is_shown = self.tv_is_long() && self.tv_has_parts() && !self.content.rows.is_empty();
+        if !self.is_grid() {
+            return self.tv_form().map(|_| 0);
+        }
+        let is_shown = self.tv_has_parts() && !self.content.rows.is_empty();
         let part = self.tv.place.at.saturating_sub(self.part_size() / 2).max(self.offset);
         // Without its titles a page starts at the top, where the selection is.
         Some(if is_shown { part } else { 0 })
@@ -618,19 +642,19 @@ impl Desktop {
 
     /// What a refresh has to ask for besides the page, so that the page can stay as it is.
     pub(crate) fn tv_rest(&self) -> Option<Rest> {
-        match self.tv_form()? {
-            Form::Title => {
-                let series = self.tv_opened().filter(|item| item.kind == "Series")?.id.clone();
-                let season = self.tv.place.shown.clone()?;
-                Some(Rest::Season { series, season })
-            }
-            Form::Grid | Form::Guide if self.tv_has_parts() => Some(Rest::Title {
+        if self.is_grid() && self.tv_has_parts() {
+            return Some(Rest::Title {
                 id: self.tv_item(self.tv.place.at)?.id.clone(),
                 at: self.tv.place.at,
                 total: self.tv_total(),
-            }),
-            _ => None,
+            });
         }
+        if self.tv_form()? != Form::Title {
+            return None;
+        }
+        let series = self.tv_opened().filter(|item| item.kind == "Series")?.id.clone();
+        let season = self.tv.place.shown.clone()?;
+        Some(Rest::Season { series, season })
     }
 
     /// The place of the selected title in a grid.
@@ -638,9 +662,13 @@ impl Desktop {
         self.tv.place.at
     }
 
+    pub(crate) fn tv_move_to(&mut self, at: usize) {
+        self.tv.place.at = at;
+    }
+
     /// Whether the user has gone on from this place to one that the answer does not have.
     pub(crate) fn tv_has_left(&self, content: &Content, start: usize, at: usize) -> bool {
-        let is_list = self.tv_is_long() && self.tv_has_parts();
+        let is_list = self.is_grid() && self.tv_has_parts();
         let items = content.rows.first().map_or(&[][..], |(_, items)| items);
         let now = self.tv.place.at;
         let selected = self.tv_item(now).map(|item| &item.id);
@@ -689,6 +717,7 @@ impl Desktop {
             }
         }
         match self.tv_form() {
+            None if self.is_grid() => {}
             None => return content,
             Some(Form::Settings | Form::Downloads | Form::SignIn) => return content,
             Some(form @ (Form::Rows | Form::Title | Form::Search)) => {
@@ -752,7 +781,7 @@ impl Desktop {
 
     /// Where the part starts that comes next around the selection.
     pub(crate) fn tv_next_start(&self) -> Option<usize> {
-        if !self.tv_is_long() {
+        if !self.is_grid() {
             return None;
         }
         let (at, size) = (self.tv.place.at, self.part_size());
@@ -1004,6 +1033,12 @@ impl Desktop {
         });
         let ahead: Vec<_> = ahead.collect();
         self.tv_prepare(&urls(next..end), window, cx);
+        self.keep_pictures(shown, &ahead, cx);
+        (self.tv.near, self.tv.ahead) = (near, ahead);
+    }
+
+    /// Drops the decoded pictures that are not in `shown`, and all that are far away if there are many.
+    fn keep_pictures(&mut self, shown: Vec<Arc<str>>, ahead: &[(f32, Arc<str>)], cx: &mut Context<Self>) {
         let image = |url: &Arc<str>| self.images.get(&**url).cloned().flatten();
         let kept: Vec<_> = shown.iter().filter_map(image).map(|image| image.id()).collect();
         for image in self.tv.decoded.iter().filter_map(image) {
@@ -1019,7 +1054,27 @@ impl Desktop {
                 near.any(|near| **near == **url) || Some(url) == avatar
             });
         }
-        (self.tv.near, self.tv.decoded, self.tv.ahead) = (near, shown, ahead);
+        self.tv.decoded = shown;
+    }
+
+    /// Loads the titles near the window of a desktop or a phone, and drops the pictures that are far away.
+    pub(crate) fn tv_follow(&mut self, near: Range<usize>, wide: bool, cx: &mut Context<Self>) {
+        if self.tv.near == near {
+            return;
+        }
+        let kept = &self.tv.kept;
+        if self.tv.near.is_empty() || near.start < kept.start || near.end > kept.end {
+            // It takes time to find the pictures, so the ones around stay until the page is that far.
+            let kept = near.start.saturating_sub(AHEAD)..near.end + AHEAD;
+            let titles = kept.clone().filter_map(|at| self.tv_item(at));
+            let shown = titles.filter_map(|item| self.picture_url(item, wide)).map(Arc::from);
+            self.keep_pictures(shown.collect(), &[], cx);
+            self.tv.kept = kept;
+        }
+        self.tv.near = near;
+        if self.tv_lacks_titles() {
+            self.tv_fill(cx);
+        }
     }
 
     /// Decodes pictures that are not on the screen yet.

@@ -39,7 +39,6 @@
     "%{path} has the unsupported version %{version}": "%{path} は非対応のバージョン %{version} です",
     "%{plugin} needs version %{version} of the app or newer": "%{plugin}にはバージョン%{version}以降のアプリが必要です",
     "%{provider} ID": "%{provider} ID",
-    "%{range} of %{count}": "%{count} 中 %{range}",
     "%{rate} Hz": "%{rate} Hz",
     "%{rate} Mbps": "%{rate} Mbps",
     "%{rate} fps": "%{rate} fps",

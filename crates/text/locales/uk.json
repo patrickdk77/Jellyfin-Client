@@ -57,7 +57,6 @@
     "%{path} has the unsupported version %{version}": "%{path}: непідтримувана версія %{version}",
     "%{plugin} needs version %{version} of the app or newer": "%{plugin} потребує застосунок версії %{version} або новіший",
     "%{provider} ID": "%{provider} Ідентифікатор",
-    "%{range} of %{count}": "%{range} з %{count}",
     "%{rate} Hz": "%{rate} Гц",
     "%{rate} Mbps": "%{rate} Мбіт/с",
     "%{rate} fps": "%{rate} к/с",
