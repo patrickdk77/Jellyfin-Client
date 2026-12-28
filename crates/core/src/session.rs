@@ -1515,6 +1515,7 @@ impl Worker {
             subtitle_files,
             segments: Vec::new(),
             has_other_colors: shown.is_some_and(|shown| has_other_colors(&shown, &source)),
+            is_converted: !direct,
         };
         // Jellyfin has no limit for a video that comes from another server.
         let is_ignored = |quality: &Quality| {

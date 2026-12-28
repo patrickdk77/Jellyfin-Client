@@ -559,3 +559,12 @@ fn video_moves_between_windows() {
         assert_eq!(failed, Event::WindowFailed);
     }
 }
+
+#[test]
+fn a_converted_video_ends_when_it_starts_again() {
+    let end = Some(120.);
+    // As Jellyfin 10.11 does it when the sound is longer than the pictures.
+    assert!(starts_again(119.9, 112., end));
+    // Pictures out of order, a jump back in the middle, and a video without an end.
+    assert!(!starts_again(119.9, 119.5, end) && !starts_again(60., 52., end) && !starts_again(119.9, 112., None));
+}
