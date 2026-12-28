@@ -2116,9 +2116,9 @@ fn a_title_that_is_here_plays_from_the_disk() {
 fn a_file_that_is_gone_is_not_watched_to_its_end() {
     let (s, _, offline) = setup_here(Default::default(), &["e0", "e1"], answer);
     let play = || {
+        let loads = s.loads();
         s.session
             .play(vec![episode("e0"), episode("e1")], 0, PlayOptions::default());
-        let loads = s.loads();
         until("the file is open", || s.loads() > loads);
         let id = s.player.state.lock().unwrap().id;
         s.player.emit(Event::Started { id });
