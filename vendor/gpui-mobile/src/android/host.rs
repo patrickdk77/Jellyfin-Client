@@ -426,6 +426,7 @@ pub fn key(key_code: i32, action: i32, meta_state: i32) {
         action,
         meta_state,
         unicode_char,
+        is_repeat: false,
     }));
 }
 

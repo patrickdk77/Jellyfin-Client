@@ -75,9 +75,9 @@ const OBSERVED: &[(&str, i32)] = &[
     ("frame-drop-count", ffi::FORMAT_INT64),
     ("decoder-frame-drop-count", ffi::FORMAT_INT64),
     #[cfg(target_os = "android")]
-    ("sub-text", ffi::FORMAT_STRING),
+    ("sub-text/ass", ffi::FORMAT_STRING),
     #[cfg(target_os = "android")]
-    ("secondary-sub-text", ffi::FORMAT_STRING),
+    ("secondary-sub-text/ass", ffi::FORMAT_STRING),
     #[cfg(target_os = "android")]
     ("sub-start", ffi::FORMAT_DOUBLE),
     #[cfg(target_os = "android")]
@@ -424,7 +424,7 @@ pub struct State {
     pub video_output: Option<String>,
     pub dropped_frames: i64,
     pub decoder_dropped_frames: i64,
-    /// The text subtitles of this moment, on Android only.
+    /// The text subtitles of this moment with their ASS tags, on Android only.
     pub subtitle: String,
     pub second_subtitle: String,
     /// The picture subtitles of this moment, for the area from `set_subtitle_area`.
@@ -453,6 +453,26 @@ pub struct SubtitleArea {
     pub upper_bar: i32,
 }
 
+/// The size of the first subtitle next to the one in the settings. mpv has a single number for these two.
+struct SubtitleScale {
+    /// What the app needs for the place where the words are.
+    own: f64,
+    /// What a plugin has chosen.
+    chosen: f64,
+}
+
+impl Default for SubtitleScale {
+    fn default() -> Self {
+        Self { own: 1., chosen: 1. }
+    }
+}
+
+impl SubtitleScale {
+    fn value(&self) -> Value {
+        json!(self.own * self.chosen)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Loaded { id: u64 },
@@ -479,6 +499,7 @@ struct Shared {
     chosen_tracks: Mutex<[TrackChoice; 2]>,
     subtitle_files: Mutex<Vec<SubtitleFile>>,
     subtitle_area: Mutex<Option<SubtitleArea>>,
+    subtitle_scale: Mutex<SubtitleScale>,
     secrets: Mutex<Vec<String>>,
     answers: Mutex<HashMap<u64, Sender<Value>>>,
     requested: AtomicU64,
@@ -709,6 +730,7 @@ impl Player {
             chosen_tracks: Mutex::default(),
             subtitle_files: Mutex::default(),
             subtitle_area: Mutex::default(),
+            subtitle_scale: Mutex::default(),
             secrets: Mutex::default(),
             answers: Mutex::default(),
             requested: AtomicU64::new(0),
@@ -921,6 +943,21 @@ impl Player {
         self.inner.core.set("secondary-sub-pos", &json!(second));
     }
 
+    /// Which of the two subtitles mpv draws, and how large each of them is next to the size in the settings.
+    pub fn set_subtitles_drawn(&self, drawn: [bool; 2], sizes: [f64; 2]) {
+        self.inner.core.set("sub-visibility", &json!(drawn[0]));
+        self.inner.core.set("secondary-sub-visibility", &json!(drawn[1]));
+        let mut scale = lock(&self.inner.shared.subtitle_scale);
+        scale.own = sizes[0];
+        self.inner.core.set("sub-scale", &scale.value());
+        self.inner.core.set("secondary-sub-scale", &json!(sizes[1]));
+    }
+
+    /// How large a plugin wants the first subtitle.
+    pub fn chosen_subtitle_scale(&self) -> f64 {
+        lock(&self.inner.shared.subtitle_scale).chosen
+    }
+
     pub fn set_fit(&self, stretch: bool, crop: bool) {
         self.inner.core.set("keepaspect", &json!(!stretch));
         self.inner.core.set("panscan", &json!(if crop { 1.0 } else { 0.0 }));
@@ -1010,6 +1047,13 @@ impl Player {
         let scalar = matches!(value, Value::Bool(_) | Value::Number(_) | Value::String(_));
         if !scalar || !PLUGIN_WRITABLE.contains(&name) {
             return Err(Error::NotAllowed(name.to_owned()));
+        }
+        let number = value.as_f64().or_else(|| value.as_str()?.parse().ok());
+        if let Some(number) = number.filter(|_| name == "sub-scale") {
+            let mut scale = lock(&self.inner.shared.subtitle_scale);
+            scale.chosen = number;
+            self.inner.core.set(name, &scale.value());
+            return Ok(());
         }
         self.inner.core.set(name, value);
         Ok(())
@@ -1324,8 +1368,8 @@ impl EventLoop {
             "decoder-frame-drop-count" => {
                 shared.update(|state| state.decoder_dropped_frames = integer.unwrap_or_default());
             }
-            "sub-text" => shared.update(|state| state.subtitle = value.as_str().unwrap_or_default().to_owned()),
-            "secondary-sub-text" => {
+            "sub-text/ass" => shared.update(|state| state.subtitle = value.as_str().unwrap_or_default().to_owned()),
+            "secondary-sub-text/ass" => {
                 shared.update(|state| state.second_subtitle = value.as_str().unwrap_or_default().to_owned());
             }
             _ => {}

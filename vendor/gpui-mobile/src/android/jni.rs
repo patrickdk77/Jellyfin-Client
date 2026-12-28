@@ -495,6 +495,7 @@ fn process_input_events(app: &AndroidApp) {
                                         action: i32::from(!pulled),
                                         meta_state: 0,
                                         unicode_char: 0,
+                                        is_repeat: false,
                                     });
                                 }
                             }
@@ -610,7 +611,8 @@ fn process_input_events(app: &AndroidApp) {
                             {
                                 return android_activity::InputStatus::Handled;
                             }
-                            if key_event.repeat_count() > 0
+                            let is_repeat = key_event.repeat_count() > 0;
+                            if is_repeat
                                 && matches!(key_code, 4 | 23 | 66 | 79 | 85..=88 | 96..=101 | 104..=110 | 126 | 127)
                             {
                                 return android_activity::InputStatus::Handled;
@@ -638,6 +640,7 @@ fn process_input_events(app: &AndroidApp) {
                                 action,
                                 meta_state: meta_state as i32,
                                 unicode_char,
+                                is_repeat,
                             };
 
                             super::window::LAST_KEY_CONSUMED.store(false, Ordering::Release);

@@ -90,6 +90,23 @@ fn plugin_properties_are_limited() {
 }
 
 #[test]
+#[ignore = "needs libmpv"]
+fn every_subtitle_has_its_own_size() {
+    let player = quiet_player();
+    let size = |name| player.get(name).ok().and_then(|size| size.as_f64());
+    // Older versions of mpv have no size for the second one.
+    let sizes = || [size("sub-scale"), size("secondary-sub-scale").or(Some(0.75))];
+    let drawn = || ["sub-visibility", "secondary-sub-visibility"].map(|name| player.get(name).unwrap());
+    player.set_subtitles_drawn([true, false], [0.5, 0.75]);
+    assert_eq!((sizes(), drawn()), ([0.5, 0.75].map(Some), [json!(true), json!(false)]));
+    // The app and a plugin do not undo what the other one has set.
+    player.plugin_set("sub-scale", &json!("3")).unwrap();
+    assert_eq!((sizes(), player.chosen_subtitle_scale()), ([1.5, 0.75].map(Some), 3.));
+    player.set_subtitles_drawn([true; 2], [1., 0.75]);
+    assert_eq!(sizes(), [3., 0.75].map(Some));
+}
+
+#[test]
 #[ignore = "needs libmpv and ffmpeg"]
 fn plays_a_clip() {
     let dir = tempfile::tempdir().unwrap();

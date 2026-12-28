@@ -46,6 +46,7 @@ struct LoadedFontKey {
     font: FontKey,
     /// The weight a variable face is loaded at; a face's own weight otherwise.
     weight: u16,
+    italic: bool,
 }
 
 struct CosmicTextSystemState {
@@ -77,8 +78,11 @@ struct LoadedFont {
     weight: cosmic_text::Weight,
     /// Whether the face has a weight axis, so `weight` is applied to it.
     variable: bool,
-    /// The variation coordinates `weight` is drawn with; none for a face
-    /// without a weight axis.
+    /// Whether these are the italics of a variable face, which has both in
+    /// one file and counts as upright.
+    italic: bool,
+    /// The variation coordinates `weight` and `italic` are drawn with; none
+    /// for a face without these axes.
     coords: Vec<swash::NormalizedCoord>,
 }
 
@@ -87,18 +91,23 @@ fn coords_of(
     font: &CosmicTextFont,
     weight: cosmic_text::Weight,
     variable: bool,
+    italic: bool,
 ) -> Vec<swash::NormalizedCoord> {
-    if !variable {
+    if !variable && !italic {
         return Vec::new();
     }
+    let weight = variable.then_some((WGHT, weight.0 as f32));
+    let italic = italic.then_some((ITAL, 1.0));
     font.as_swash()
         .variations()
-        .normalized_coords([(WGHT, weight.0 as f32)])
+        .normalized_coords(weight.into_iter().chain(italic))
         .collect()
 }
 
 /// The weight axis of a variable font.
 const WGHT: swash::Tag = swash::Tag::from_be_bytes(*b"wght");
+/// The axis from upright to italic.
+const ITAL: swash::Tag = swash::Tag::from_be_bytes(*b"ital");
 
 struct FontMatchProperties {
     primary_family_name: SharedString,
@@ -138,8 +147,8 @@ impl CosmicTextSystem {
             .face(font.font.id())
             .context("font face not found")?;
         let style = match face.style {
-            cosmic_text::Style::Normal => gpui::FontStyle::Normal,
-            cosmic_text::Style::Italic => gpui::FontStyle::Italic,
+            cosmic_text::Style::Normal if !font.italic => gpui::FontStyle::Normal,
+            cosmic_text::Style::Normal | cosmic_text::Style::Italic => gpui::FontStyle::Italic,
             cosmic_text::Style::Oblique => gpui::FontStyle::Oblique,
         };
         Ok((gpui::FontWeight(font.weight.0 as f32), style))
@@ -423,24 +432,30 @@ impl CosmicTextSystemState {
 
         // Load a variable face once per named instance weight, so that
         // asking for bold picks the Bold instance instead of drawing the
-        // default instance for every weight.
+        // default instance for every weight. A face with an italic axis comes
+        // a second time for its italics.
         let families = families
             .into_iter()
             .flat_map(|(id, name)| {
-                self.weights_of(id)
-                    .into_iter()
-                    .map(move |w| (id, name.clone(), w))
+                let weights = self.weights_of(id);
+                let italics = self.has_italics(id).then(|| weights.clone());
+                let upright = weights.into_iter().map(|w| (w, false));
+                let italics = italics.into_iter().flatten().map(|w| (w, true));
+                upright
+                    .chain(italics)
+                    .map(move |(w, italic)| (id, name.clone(), w, italic))
             })
             .collect::<SmallVec<[_; 4]>>();
 
         let cosmic_features = cosmic_font_features(features)?;
 
         let mut loaded_font_ids = SmallVec::new();
-        for (database_id, postscript_name, (weight, variable)) in families {
+        for (database_id, postscript_name, (weight, variable), italic) in families {
             let key = LoadedFontKey {
                 database_id,
                 font: loaded_font_key.clone(),
                 weight: weight.0,
+                italic,
             };
             if let Some(&font_id) = self.loaded_font_ids_by_key.get(&key) {
                 self.loaded_fonts[font_id.0].user_fallback_chain = Arc::clone(&user_fallback_chain);
@@ -482,7 +497,7 @@ impl CosmicTextSystemState {
 
             let font_id = FontId(self.loaded_fonts.len());
             loaded_font_ids.push(font_id);
-            let coords = coords_of(&font, weight, variable);
+            let coords = coords_of(&font, weight, variable, italic);
             self.loaded_fonts.push(LoadedFont {
                 font,
                 features: cosmic_features.clone(),
@@ -490,12 +505,26 @@ impl CosmicTextSystemState {
                 user_fallback_chain: Arc::clone(&user_fallback_chain),
                 weight,
                 variable,
+                italic,
                 coords,
             });
             self.loaded_font_ids_by_key.insert(key, font_id);
         }
 
         Ok(loaded_font_ids)
+    }
+
+    /// Whether an upright face has an axis for its italics.
+    fn has_italics(&mut self, id: cosmic_text::fontdb::ID) -> bool {
+        let face = self.font_system.db().face(id);
+        if face.is_none_or(|face| face.style != cosmic_text::Style::Normal) {
+            return false;
+        }
+        let font = self.font_system.get_font(id, cosmic_text::Weight::NORMAL);
+        font.is_some_and(|font| {
+            let mut axes = font.as_swash().variations();
+            axes.any(|axis| axis.tag() == ITAL && axis.max_value() >= 1.0)
+        })
     }
 
     /// Returns the weights to load a face at, and whether it has a weight
@@ -665,7 +694,9 @@ impl CosmicTextSystemState {
             return Ok(font_id);
         }
         if let Some(ix) = self.loaded_fonts.iter().position(|loaded_font| {
-            loaded_font.font.id() == id && (!loaded_font.variable || loaded_font.weight == weight)
+            loaded_font.font.id() == id
+                && !loaded_font.italic
+                && (!loaded_font.variable || loaded_font.weight == weight)
         }) {
             self.font_ids_by_cosmic_id
                 .insert((id, weight.0), FontId(ix));
@@ -691,7 +722,7 @@ impl CosmicTextSystemState {
 
             let font_id = FontId(self.loaded_fonts.len());
             let weight = if variable { weight } else { face_weight };
-            let coords = coords_of(&font, weight, variable);
+            let coords = coords_of(&font, weight, variable, false);
             self.loaded_fonts.push(LoadedFont {
                 font,
                 features: CosmicFontFeatures::new(),
@@ -699,6 +730,7 @@ impl CosmicTextSystemState {
                 user_fallback_chain: Arc::from(Vec::new()),
                 weight,
                 variable,
+                italic: false,
                 coords,
             });
             self.font_ids_by_cosmic_id.insert((id, asked.0), font_id);
@@ -1084,6 +1116,9 @@ fn find_best_match(
                 .context("font face not found in database")?;
             let mut properties = face_info_into_properties(face_info);
             properties.weight = font_kit::properties::Weight(loaded.weight.0.into());
+            if loaded.italic {
+                properties.style = font_kit::properties::Style::Italic;
+            }
             Ok(properties)
         })
         .collect::<Result<SmallVec<[_; 4]>>>()?;
@@ -1128,7 +1163,7 @@ fn find_best_match(
         let is_italic = matches!(
             face_info.style,
             cosmic_text::Style::Italic | cosmic_text::Style::Oblique
-        );
+        ) || state.loaded_font(*font_id).italic;
         let style_penalty: u32 = if is_italic == target_italic { 0 } else { 1000 };
         let weight = state.loaded_font(*font_id).weight;
         let weight_diff = (weight.0 as i32 - target_weight as i32).unsigned_abs();

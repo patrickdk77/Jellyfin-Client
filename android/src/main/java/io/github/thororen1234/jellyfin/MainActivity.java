@@ -1,24 +1,34 @@
 package io.github.thororen1234.jellyfin;
 
 import android.app.DownloadManager;
+import android.content.pm.ActivityInfo;
 import android.database.Cursor;
 import android.graphics.PixelFormat;
 import android.graphics.Region;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import dev.gpui.mobile.GpuiInputActivity;
 import java.io.File;
 
 public class MainActivity extends GpuiInputActivity {
     private SurfaceView video;
+    /** The rotation before {@code turn}, and how wide the narrower side of the screen was. */
+    private int before;
+    private int width;
+    /** The screen that does not turn has this width. The other one of a foldable phone can. */
+    private volatile int stuckWidth;
+    private final Runnable checkTurn = this::checkTurn;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -27,9 +37,11 @@ public class MainActivity extends GpuiInputActivity {
         getWindow().setFormat(PixelFormat.TRANSLUCENT);
     }
 
-    public void showVideo(int width, int height) {
+    /** {@code shift} is how far the middle of the video is below the one of the window. */
+    public void showVideo(int width, int height, int shift) {
         runOnUiThread(() -> {
             FrameLayout.LayoutParams size = new FrameLayout.LayoutParams(width, height, Gravity.CENTER);
+            size.topMargin = shift;
             if (video != null) {
                 video.setLayoutParams(size);
                 return;
@@ -106,6 +118,70 @@ public class MainActivity extends GpuiInputActivity {
         if (focused) getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+
+    /** The brightness that the user has set in the system. */
+    public float brightness() {
+        return Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128) / 255f;
+    }
+
+    /** Changes the brightness of this window only. -1 is the one of the system. */
+    public void setBrightness(float level) {
+        runOnUiThread(() -> {
+            WindowManager.LayoutParams window = getWindow().getAttributes();
+            window.screenBrightness = level;
+            getWindow().setAttributes(window);
+        });
+    }
+
+    public float volume() {
+        AudioManager audio = getSystemService(AudioManager.class);
+        return audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                / (float) audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+    }
+
+    public void setVolume(float level) {
+        AudioManager audio = getSystemService(AudioManager.class);
+        int step = Math.round(level * audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0);
+    }
+
+    /**
+     * Turns the screen. Many tablets do not turn it for an app. They only give the app a smaller window, and then it
+     * gets the whole screen back.
+     */
+    public void turn(int orientation) {
+        runOnUiThread(() -> {
+            // The app can ask twice before it knows its new size.
+            if (orientation == getRequestedOrientation()) return;
+            View view = getWindow().getDecorView();
+            view.removeCallbacks(checkTurn);
+            // The smaller window has another width.
+            if (getRequestedOrientation() == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) width = narrowSide();
+            before = getWindowManager().getDefaultDisplay().getRotation();
+            setRequestedOrientation(orientation);
+            if (orientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) view.postDelayed(checkTurn, 1000);
+        });
+    }
+
+    private void checkTurn() {
+        // While another app is in front, the screen turns for that one.
+        if (!hasWindowFocus() || getWindowManager().getDefaultDisplay().getRotation() != before) return;
+        stuckWidth = width;
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+    }
+
+    private int narrowSide() {
+        return getResources().getConfiguration().smallestScreenWidthDp;
+    }
+
+    /**
+     * Whether the screen stays as it is when the user turns the phone, and {@code turn} can change that. Beside another
+     * app the window has the shape that the user gives it.
+     */
+    public boolean isRotationLocked() {
+        return narrowSide() != stuckWidth && !isInMultiWindowMode()
+                && Settings.System.getInt(getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 1) == 0;
     }
 
     /** Android would end the activity, and the app cannot start a second one in the same process. */
