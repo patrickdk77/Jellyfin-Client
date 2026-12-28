@@ -21,6 +21,7 @@ Modified for this project:
 - `set_keyboard_input` in `gpui-mobile` works on Android, too. The activity asks for a keyboard without suggestions for a password, and the return key of a field with an action arrives as the key `enter`. A new setting also reaches a keyboard that is open already. The app builds its own copy of the activity, `android/src/main/java/dev/gpui/mobile/GpuiInputActivity.java`. A change belongs into both files.
 - In `gpui-mobile`, a window is visible from onStart to onStop of the activity, and draws as long as it is. Before, it was hidden as soon as it lost the focus, and `set_hidden_without_focus` keeps it that way for a TV. This is for `run_event_loop`. With the loop in `host.rs` a window is always visible.
 - In `gpui-mobile`, the space bar is the key `space` as on every other system, and still types a space. `is_held` says that a key only comes again because it is down.
+- The activity of `gpui-mobile` drops an event of AccessKit that comes after the last screen reader has left. Android throws for it, and AccessKit ended the app because of that.
 - `open_url` in `gpui-mobile` opens links on Android, with its own package `url_launcher`. `can_launch_url` does not count the stub that Google TV has in place of a browser.
 - In `gpui-mobile`, names for gamepad, media and color keys, triggers as keys, and volume keys left to Android. `set_high_frame_rate` lets a video on another layer decide about the refresh rate. Android gets grayscale text, because subpixel text has no opacity of its own.
 

@@ -11,6 +11,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
+import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
@@ -93,6 +94,21 @@ public class GpuiInputActivity extends NativeActivity {
         a11yHostLayout = () -> reportA11yHostOffset(host);
         host.getViewTreeObserver().addOnGlobalLayoutListener(a11yHostLayout);
         reportA11yHostOffset(host);
+        ignoreLateA11yEvents((ViewGroup) host.getParent());
+    }
+
+    /**
+     * AccessKit sends its events a moment after the tree has changed. Android throws when the
+     * last client has left until then, and AccessKit ends the app because of that.
+     */
+    private void ignoreLateA11yEvents(ViewGroup parent) {
+        AccessibilityManager manager = (AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
+        parent.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public boolean onRequestSendAccessibilityEvent(
+                    ViewGroup parent, View child, AccessibilityEvent event) {
+                return manager.isEnabled();
+            }
+        });
     }
 
     private void reportA11yHostOffset(View host) {
