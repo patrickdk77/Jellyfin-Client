@@ -875,9 +875,13 @@ impl Desktop {
     }
 
     /// The colors of the player. Over a video they are always bright on dark, also with a bright theme.
-    fn tv_player_paint(&self) -> Paint {
+    pub(super) fn tv_player_paint(&self) -> Paint {
         let paint = self.tv_paint();
-        let is_song = self.video.as_ref().is_some_and(|video| video.track.is_some());
+        // A photo can be open while a song plays small.
+        let is_song = self
+            .video
+            .as_ref()
+            .is_some_and(|video| video.track.is_some() && !video.minimized);
         if is_song || (paint.paper.l < 0.3 && paint.ink.l > 0.6) {
             return paint;
         }

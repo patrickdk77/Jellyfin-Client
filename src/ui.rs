@@ -1905,7 +1905,8 @@ impl Desktop {
             page = page.child(links);
         }
         let mut credits = div().flex().flex_col().gap_1().text_sm().mt_3();
-        for (label, values) in Self::credits(&item) {
+        let facts = photos::facts(&item, &ui.date_format, clock_format());
+        for (label, values) in facts.into_iter().chain(Self::credits(&item)) {
             if is_here && !values.is_empty() && show(label) {
                 credits = credits.child(
                     div()

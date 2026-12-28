@@ -37,7 +37,7 @@ pub(super) const SHADOW: f32 = 40.;
 
 /// Titles of these kinds show their usual page.
 pub(super) fn has_form(item: &Item) -> bool {
-    !matches!(item.kind.as_str(), "Photo" | "PhotoAlbum" | "Program" | "TvChannel")
+    !matches!(item.kind.as_str(), "Photo" | "Program" | "TvChannel")
 }
 
 /// The buttons of a title.
@@ -229,6 +229,9 @@ impl Desktop {
         if let Some((_, albums)) = content.rows.iter_mut().find(|(name, _)| name == "Albums") {
             songs::newest_first(albums);
         }
+        for (_, items) in content.rows.iter_mut().filter(|(_, items)| photos::are_photos(items)) {
+            items.sort_by_key(|item| !item.is_folder);
+        }
         if let Some((_, seasons)) = content.rows.iter_mut().find(|(name, _)| name == "Seasons") {
             // The specials come last.
             seasons.sort_by_key(|season| season.index_number == Some(0));
@@ -366,6 +369,10 @@ impl Desktop {
                 });
                 continue;
             }
+            if name == "Items" && self.tv_has_photos() {
+                shelves.extend(photos::album_rows(index, items, self.tv.screen.0));
+                continue;
+            }
             let is_season = name == EPISODES;
             let is_wide = is_season || name.starts_with(SEASON) || name == "Extras";
             let shelf = Shelf {
@@ -416,7 +423,7 @@ impl Desktop {
             "Season" => !is_loaded || !self.tv_list_of(EPISODES).is_empty(),
             "Playlist" => !is_loaded || !self.tv_list_of("Playlist").is_empty(),
             "MusicAlbum" => !is_loaded || !self.tv_list_of("Tracks").is_empty(),
-            "BoxSet" | "Folder" => !is_loaded || !self.tv_list_of("Items").is_empty(),
+            "BoxSet" | "Folder" | "PhotoAlbum" => !is_loaded || !self.tv_list_of("Items").is_empty(),
             _ => !self.tv_list_of("Items").is_empty(),
         };
         let path = item.raw.get("Path").and_then(|path| path.as_str());
@@ -430,7 +437,7 @@ impl Desktop {
                 has_file && (is_file || is_book) && item.resume_position() > 0.,
             ),
             (Press::Trailer, item.local_trailer_count > 0),
-            (Press::Watched, has_mark(item)),
+            (Press::Watched, has_mark(item) && !self.tv_has_photos()),
             (Press::Favorite, true),
             (Press::Download, self.mark_of(&item.id).is_some()),
             (Press::More, true),
@@ -504,6 +511,7 @@ impl Desktop {
         };
         let piece = |icon, size, name: &str| Piece::new(Some((icon, size)), name.to_owned());
         let button = |press: Press| match press {
+            Press::Play if self.tv_has_photos() => piece(IconName::Play, 34., t!("Slideshow")),
             Press::Play => {
                 let next = self.tv_to_play();
                 let left = item.duration().map(|time| time - item.resume_position());
@@ -702,6 +710,7 @@ impl Desktop {
         match press {
             Press::Play if is_file => self.play_title(&item, false, window, cx),
             Press::Play if is_show => self.play_next(item, window, cx),
+            Press::Play if self.tv_has_photos() => self.media_action("Slideshow", list, false, window, cx),
             Press::Play => self.media_action("Play All", list, false, window, cx),
             Press::Read => self.open_reader(item, false, window, cx),
             Press::Mix => self.media_action("Instant Mix", vec![item], true, window, cx),
@@ -981,6 +990,10 @@ impl Desktop {
                 let date = browse::release_date(item, &ui.date_format).filter(|_| is_shown("Release date"));
                 facts.extend(date.map(Fact::Text));
             }
+            _ if self.tv_has_photos() => {
+                let items = self.tv_list_of("Items");
+                facts.extend(photos::album_facts(items, &ui.date_format).into_iter().map(Fact::Text));
+            }
             _ if item.is_folder => facts
                 .extend((titles > 0).then(|| Fact::Text(plural!("%{count} title", "%{count} titles", count = titles)))),
             _ => facts.extend(item.production_year.map(|year| Fact::Text(year.to_string()))),
@@ -1073,8 +1086,11 @@ impl Desktop {
         let mut words = self.tv_title_words(item);
         words.logo = self.tv_logo(item, window, cx);
         let is_music = songs::is_music(item);
+        let has_photos = self.tv_has_photos();
         let space = if is_music {
             songs::space(self.tv.screen, &words)
+        } else if has_photos && words.plot.is_empty() {
+            photos::space(self.tv.screen.0, &words)
         } else {
             space(self.tv.screen, &words, is_show, lines.len())
         };
@@ -1085,6 +1101,7 @@ impl Desktop {
         let end = end
             + match (has_head, last) {
                 (true, _) => 62.,
+                (false, 0) if has_photos => photos::BUTTONS_END,
                 (false, 0) => 64.,
                 (false, _) => 34.,
             };
@@ -1114,7 +1131,8 @@ impl Desktop {
                 .look(name, "skinHeader > headerTop > headerLeft > <h3 pageTitle");
             // Without a title of its own the row sits at the same height.
             let selected = shelves.get(self.tv.place.row);
-            let head = selected.map_or(0., |shelf| if shelf.lines > 0 { 0. } else { TITLE - shelf.head() });
+            let head = selected.filter(|_| !has_photos);
+            let head = head.map_or(0., |shelf| if shelf.lines > 0 { 0. } else { TITLE - shelf.head() });
             let rows = self.tv_rows(ROW + head, window, cx);
             return page.child(name).children(rows);
         }
@@ -1212,7 +1230,8 @@ impl Desktop {
         let has_own = item.image_tags.contains_key("Primary");
         // A song has the cover of its album.
         let has_cover = item.kind == "Audio" && item.album_primary_image_tag.is_some();
-        if self.tv.screen.0 < 1700. || !(has_own || has_cover || poster_of_season(item).is_some()) {
+        let has_picture = has_own || has_cover || poster_of_season(item).is_some();
+        if self.tv.screen.0 < 1700. || self.tv_has_photos() || !has_picture {
             return None;
         }
         // Without a picture of its own a season has the poster of the show.
@@ -1564,10 +1583,11 @@ mod tests {
             "Audio",
             "AudioBook",
             "Book",
+            "PhotoAlbum",
         ] {
             assert!(has(kind), "{kind}");
         }
-        for kind in ["Photo", "PhotoAlbum", "Program", "TvChannel"] {
+        for kind in ["Photo", "Program", "TvChannel"] {
             assert!(!has(kind), "{kind}");
         }
     }

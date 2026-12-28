@@ -250,7 +250,7 @@ impl Desktop {
         let is_busy = (self.loading && self.tv_form().is_none())
             || self.waits_for_title()
             || self.watching()
-            || self.photos.is_some()
+            || self.photo_has_keys()
             || self.reader.is_some()
             || self.screensaver_view(window).is_some()
             || window.has_focused_input(cx)
@@ -509,7 +509,7 @@ impl Desktop {
             cx.notify();
             return;
         }
-        if self.photos.is_some() {
+        if self.photo_has_keys() {
             match key {
                 "left" | "right" | "enter" if !steering => {
                     self.photo_key(if key == "enter" { "space" } else { key }, window, cx);

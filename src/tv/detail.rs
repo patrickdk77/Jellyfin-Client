@@ -4,6 +4,7 @@ use super::{
     home::plot,
     *,
 };
+use crate::photos::date_taken;
 
 /// From the picture to the text.
 pub(super) const GAP: f32 = 40.;
@@ -35,7 +36,12 @@ impl Desktop {
     ) -> Option<AnyElement> {
         const LINES: usize = 2;
         let item = self.tv_item(at)?;
-        let [name, note] = caption(item, self.settings.ui.episode_format.as_ref(), false);
+        let [name, note] = if item.kind == "Photo" {
+            let time = date_taken(item, &self.settings.ui.date_format, clock_format());
+            [item.name.clone(), time.unwrap_or_default()]
+        } else {
+            caption(item, self.settings.ui.episode_format.as_ref(), false)
+        };
         // More than there is room for, by the usual width of a letter.
         let letters = (size.0 * 0.08) as usize * (LINES + 1);
         let text: String = plot(item).chars().take(letters).collect();

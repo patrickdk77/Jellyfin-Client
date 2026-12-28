@@ -1974,7 +1974,10 @@ gpui_kit::assets::icon_assets!(
         Unplug,
         X,
         Play,
-        Disc3
+        Disc3,
+        ZoomIn,
+        ChevronsLeft,
+        ChevronsRight
     ]
 );
 

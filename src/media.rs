@@ -657,7 +657,9 @@ impl Desktop {
             return;
         }
         let library = match &self.page {
-            Page::Library(id, _, options) if label == "Play library" => Some((id.clone(), options.clone())),
+            Page::Library(id, _, options) if matches!(label, "Play library" | "Slideshow") => {
+                Some((id.clone(), options.clone()))
+            }
             _ => None,
         };
         let generation = self.generation.clone();
@@ -719,7 +721,10 @@ impl Desktop {
                                 return Err(t!("Library changed").into());
                             }
                             let page = client
-                                .page(options.path(), &options.query(&parent, items.len()))
+                                .page(
+                                    options.path(),
+                                    &options.query_with_albums(&parent, items.len(), label == "Slideshow"),
+                                )
                                 .map_err(|e| e.to_string())?;
                             if page.items.is_empty() {
                                 break;
@@ -755,9 +760,15 @@ impl Desktop {
                     return;
                 }
                 match result {
-                    Ok(Dialog::Queue(items)) if items[0].kind == "Photo" => {
-                        let id = items[0].id.clone();
-                        app.open_photos(items, &id, true, window, cx);
+                    Ok(Dialog::Queue(items)) if items[0].kind == "Photo" || label == "Slideshow" => {
+                        match items
+                            .iter()
+                            .find(|item| item.kind == "Photo")
+                            .map(|item| item.id.clone())
+                        {
+                            Some(id) => app.open_photos(items, &id, true, window, cx),
+                            None => app.notice = t!("There are no photos here").into(),
+                        }
                     }
                     Ok(Dialog::Queue(mut items)) => {
                         items.retain(|item| item.kind != "Photo");
@@ -872,6 +883,7 @@ impl Desktop {
                 let views = app.history.iter_mut().filter_map(|visited| visited.view.as_mut());
                 views.for_each(|view| view.content.remove(&deleted));
                 app.change_rows(|content| content.remove(&deleted));
+                app.forget_photos(&deleted, cx);
                 if gone(&app.page) {
                     app.back(cx);
                 } else if app.page == page {

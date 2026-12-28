@@ -8,7 +8,7 @@ use jfc_text::{t, texts};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::{is_tv, language, reader::PREFERENCES};
+use crate::{is_tv, language, photos, reader::PREFERENCES};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
@@ -161,10 +161,9 @@ const MAPS: [&str; 3] = ["pinned_libraries", "library_views", "theme_colors"];
 pub const DATE_FORMATS: &[&str] = &["%m/%d/%Y", "%d/%m/%Y", "%Y-%m-%d", "%B %-d, %Y", "%-d %B %Y", "%Y"];
 
 pub fn release_date(item: &Item, format: &str) -> Option<String> {
-    item.premiere_date
-        .as_deref()
-        .and_then(|date| date.get(..10))
-        .and_then(|date| date.parse::<jiff::civil::Date>().ok())
+    let taken = photos::taken(item).map(|time| time.date());
+    taken
+        .or_else(|| item.premiere_date.as_deref()?.get(..10)?.parse().ok())
         // The server sends 0001-01-01 for a song without a date.
         .filter(|date| date.year() > 1)
         .map(|date| {
@@ -304,6 +303,11 @@ pub fn series_caption(item: &Item, updated: bool) -> Option<String> {
 }
 
 impl LibraryOptions {
+    /// Whether the library can have photos.
+    pub fn may_have_photos(&self) -> bool {
+        matches!(self.kind.as_str(), "homevideos" | "photos")
+    }
+
     pub fn tabs(&self) -> &'static [&'static str] {
         match self.kind.as_str() {
             "movies" if is_tv() => texts!(&["Movies", "Suggestions", "Genres", "Collections", "Studios"]),
@@ -398,6 +402,15 @@ impl LibraryOptions {
         }
     }
 
+    /// The same query with the folders first. A library with photos on a TV starts with its albums.
+    pub fn query_with_albums(&self, id: &str, start: usize, has_albums: bool) -> ItemsQuery {
+        let mut query = self.query(id, start);
+        if has_albums {
+            query.sort_by.insert(0, "IsFolder".into());
+        }
+        query
+    }
+
     pub fn query(&self, id: &str, start: usize) -> ItemsQuery {
         let mut query = ItemsQuery {
             parent_id: Some(id.to_owned()),
@@ -471,6 +484,8 @@ pub struct Content {
     pub programs: Vec<Item>,
     pub total: usize,
     pub more: bool,
+    /// How many albums a library with photos starts with on a TV. `None` for a library without photos.
+    pub albums: Option<usize>,
     /// The rows that an error has kept away.
     pub lost: Vec<Lost>,
     /// The open season of a show on a TV, and its episodes. Only a refresh brings them.
@@ -549,6 +564,10 @@ impl Content {
 
     /// Takes titles out of all rows.
     pub fn remove(&mut self, ids: &[String]) {
+        if let (Some(albums), Some((_, titles))) = (&mut self.albums, self.rows.first()) {
+            let gone = titles.iter().filter(|title| title.is_folder && ids.contains(&title.id));
+            *albums = albums.saturating_sub(gone.count());
+        }
         for (_, titles) in &mut self.rows {
             titles.retain(|title| !ids.contains(&title.id));
         }
@@ -1250,6 +1269,10 @@ impl Page {
                 if !publish(&content) {
                     return Ok(content);
                 }
+                if item.kind == "Photo" {
+                    item = photos::with_size(client, item);
+                    content.item = Some(item.clone());
+                }
                 if item.kind == "Episode"
                     && let (Some(series), Some(season)) = (item.series_id.as_deref(), item.season_id.as_deref())
                     && !series.is_empty()
@@ -1628,7 +1651,19 @@ impl Page {
                         texts!("Favorites").into()
                     }
                 };
-                let result = client.page(path, &query)?;
+                let photos = match self {
+                    Self::Library(id, _, options) if is_tv() && options.may_have_photos() => {
+                        photos::library(client, id, options, start)?
+                    }
+                    _ => None,
+                };
+                let result = match photos {
+                    Some((albums, page)) => {
+                        content.albums = albums;
+                        page
+                    }
+                    None => client.page(path, &query)?,
+                };
                 content.total = result.total_record_count as usize;
                 content.more =
                     !result.items.is_empty() && start + result.items.len() < result.total_record_count as usize;

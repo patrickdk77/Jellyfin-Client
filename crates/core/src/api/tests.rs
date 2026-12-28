@@ -574,6 +574,34 @@ fn a_download_gives_the_token_only_to_the_own_server() {
 }
 
 #[test]
+fn folders_stay_first_and_a_file_says_its_size() {
+    let (base, log) = fake_server(|line, _| match line {
+        "GET /stable/Items/photo/File HTTP/1.1" => reply("200 OK", &"x".repeat(300)),
+        _ => reply("200 OK", "{}"),
+    });
+    let client = signed_in(&base);
+    for (sort, descending) in [("SortName", true), ("IsFolder", false), ("IsFolder", true)] {
+        let query = ItemsQuery {
+            sort_by: vec![sort.into(), "DateCreated".into()],
+            descending,
+            ..Default::default()
+        };
+        client.page("Items", &query).unwrap();
+    }
+    let orders = [
+        "sortOrder=Descending",
+        "Ascending%2CAscending",
+        "Ascending%2CDescending",
+    ];
+    for (line, order) in log.lock().unwrap().iter().zip(orders) {
+        let line = line.lines().next().unwrap();
+        assert!(line.contains(order), "{line}");
+    }
+    assert_eq!(client.file_size("photo").unwrap(), Some(300));
+    assert!(client.file_size("../photo").is_err());
+}
+
+#[test]
 fn errors_are_told_apart() {
     let (base, _) = fake_server(|line, _| {
         let status = ["401 Unauthorized", "403 Forbidden", "404 Not Found", "500 Broken"]
