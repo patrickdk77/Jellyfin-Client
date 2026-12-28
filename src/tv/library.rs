@@ -744,6 +744,33 @@ impl Desktop {
         item.map(|item| item.id.clone())
     }
 
+    /// After the viewer the photo that was `shown` last is the selected one, and not the one that has opened it.
+    pub(crate) fn tv_select_photo(&mut self, shown: &[Item], index: usize, window: &Window, cx: &mut Context<Self>) {
+        if self.tv_form().is_none() || self.tv.place.spot != Spot::Cards {
+            return;
+        }
+        if self.is_grid() {
+            let items = self.content.rows.first().map_or(&[][..], |(_, items)| items);
+            if let Some(at) = place_of_shown(items, self.offset, self.tv.place.at, shown, index) {
+                self.tv.place.at = at.min(self.tv_total().saturating_sub(1));
+                self.tv_show_row(&self.tv_grid(window));
+                self.tv_fill(cx);
+            }
+            return;
+        }
+        let (shelves, row) = (self.tv_shelves(), self.tv.place.row);
+        // On the page of an album the lines are parts of one list.
+        let own = shelves.get(row).map(|shelf| shelf.index);
+        let mut lines = shelves.iter().enumerate().filter(|(_, shelf)| Some(shelf.index) == own);
+        let is_shown = |item: &Item| item.id == shown[index].id;
+        let found = lines.find_map(|(n, shelf)| Some((n, shelf.items(&self.content).iter().position(is_shown)?)));
+        if let Some((row, at)) = found {
+            self.tv.place.row = row;
+            self.tv.place.cards.resize(shelves.len(), (0, 0));
+            self.tv.place.cards[row].0 = at;
+        }
+    }
+
     /// Something was selected that the user has not gone to.
     pub(crate) fn tv_note_move(&mut self) {
         self.tv.moved_at = Some(Instant::now());
@@ -1336,11 +1363,20 @@ impl Desktop {
     }
 }
 
+/// Where the photo that was `shown` last stands in a list that has only some of its `items` here, from `offset` on. One
+/// that is not here is as far from the one that was opened, the selected title `at`, as in the viewer.
+fn place_of_shown(items: &[Item], offset: usize, at: usize, shown: &[Item], index: usize) -> Option<usize> {
+    let opened = &items.get(at.checked_sub(offset)?)?.id;
+    let opened = shown.iter().position(|item| item.id == *opened)?;
+    let here = items.iter().position(|item| item.id == shown[index].id);
+    Some(here.map_or((at + index).saturating_sub(opened), |here| offset + here))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         Content, Item, KEPT, Page, Range, Rest, Step, Titles, Ui, clear_filters, count, is_filtered, join, letter_of,
-        next_start, step, trim,
+        next_start, place_of_shown, step, trim,
     };
     use serde_json::json;
 
@@ -1371,6 +1407,24 @@ mod tests {
         assert_eq!(go("left", 0), Step::Menu);
         assert_eq!(step("down", 0, 7, 0, 0), Step::Below);
         assert_eq!(step("up", 0, 7, 0, 0), Step::Above);
+    }
+
+    #[test]
+    fn the_photo_that_was_shown_last_is_selected() {
+        // Two albums and a video stand in the list, too, and the viewer has only the photos.
+        let shown = items((2..600).filter(|n| *n != 6));
+        let place = |here: std::ops::Range<usize>, opened: usize, id: usize| {
+            let index = shown.iter().position(|item| item.id == id.to_string()).unwrap();
+            place_of_shown(&items(here.clone()), here.start, opened, &shown, index)
+        };
+        assert_eq!(place(0..100, 4, 4), Some(4));
+        assert_eq!(place(0..100, 4, 9), Some(9));
+        assert_eq!(place(0..100, 9, 3), Some(3));
+        // It is not here yet.
+        assert_eq!(place(0..100, 50, 170), Some(170));
+        assert_eq!(place(200..400, 250, 20), Some(20));
+        // The viewer has photos of another list, as after "Slideshow" on an album.
+        assert_eq!(place(0..100, 1, 9), None);
     }
 
     #[test]
