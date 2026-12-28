@@ -117,6 +117,10 @@ pub(super) const ICONS: &[IconName] = &[
     IconName::Download,
     IconName::Pencil,
     IconName::Trash,
+    IconName::Languages,
+    IconName::ArrowLeft,
+    IconName::ArrowRight,
+    IconName::Image,
 ];
 
 /// The color of what the server records.
@@ -247,7 +251,7 @@ impl Second {
 }
 
 impl Cards {
-    fn height(&self) -> f32 {
+    pub(super) fn height(&self) -> f32 {
         if self.text == 0. {
             return self.shape.height(self.width);
         }
@@ -280,6 +284,19 @@ pub(super) enum Seat {
     },
     /// A picture that is no card.
     Still,
+    /// The first entry on the screen of a list on a page that changes a title.
+    Entry {
+        row: usize,
+        first: usize,
+    },
+}
+
+/// A card for something that is no title, like an image of a provider.
+pub(super) struct Plain {
+    pub(super) url: Option<String>,
+    /// A smaller copy to draw instead, or `None` in it while that is not ready.
+    pub(super) small: Option<Option<Arc<RenderImage>>>,
+    pub(super) lines: [String; 2],
 }
 
 impl Desktop {
@@ -370,35 +387,95 @@ impl Desktop {
                     progress: item.filter(|_| is_card).and_then(progress),
                     icon: item.filter(|_| !has_url).map(icon),
                     image,
+                    small: None,
                     cards,
+                    is_whole: false,
                     is_selected: selected == Some(column),
                     paint: self.tv.paint,
                     finish: self.tv.finish[cards.shape as usize].clone(),
                 },
             );
             let pictures: std::rc::Rc<[Picture]> = pictures.collect();
-            move |_, _, cx| {
-                let pictures = pictures.clone();
-                let paint = move |row: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
-                    let (base, step) = (window.text_style(), u(step).to_pixels(window.rem_size()));
-                    for (column, picture) in pictures.iter().enumerate() {
-                        picture.paint(row.origin + point(step * column as f32, px(0.)), &base, window, cx);
-                    }
-                };
-                div()
-                    .size_full()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |app, event: &MouseDownEvent, window, cx| {
-                            let x = event.position.x / window.rem_size() * 32.;
-                            app.tv_press_card(seat, ((x - left) / step).max(0.) as usize, window, cx);
-                            cx.notify();
-                        }),
-                    )
-                    .child(canvas(|_, _, _| (), paint).size_full())
-                    .into_any_element()
-            }
+            move |_, _, cx| Self::tv_draw_pictures(pictures.clone(), step, (seat, left), cx)
         })
+    }
+
+    /// Draws a row of cards for what is no title. `row` is its place on the screen.
+    pub(super) fn tv_plain_cards(
+        &self,
+        (row, seat): (usize, Seat),
+        plain: Vec<Plain>,
+        selected: Option<usize>,
+        cards: Cards,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let has_failed = |url: &String| matches!(self.images.get(url), Some(None));
+        let icons = plain.iter().map(|card| card.url.as_ref().is_none_or(has_failed));
+        let icons: Vec<_> = icons.collect();
+        let small: Vec<_> = plain.iter().map(|card| card.small.clone().flatten()).collect();
+        let images = plain.iter().map(|card| {
+            let image = self.artwork(card.url.clone()?);
+            image.filter(|_| card.small.is_none())
+        });
+        let images: Vec<_> = images.collect();
+        let lines: Vec<_> = plain.iter().map(|card| &card.lines).collect();
+        let ids: Vec<_> = images.iter().flatten().map(|image| image.id()).collect();
+        let small_ids: Vec<_> = small.iter().map(|image| image.as_ref().map(|image| image.id)).collect();
+        let look = (selected, cards.shape as u8, cards.width.to_bits());
+        let key = key((look, lines, ids, small_ids, &icons));
+        let step = cards.width + cards.gap;
+        let (size, left) = ((step * plain.len() as f32, cards.height()), self.tv_left());
+        self.tv_part(("plain", row), key, size, cx, || {
+            let pictures = plain
+                .into_iter()
+                .zip(images.into_iter().zip(small))
+                .zip(icons)
+                .enumerate();
+            let pictures = pictures.map(|(column, ((card, (image, small)), has_icon))| Picture {
+                lines: card.lines.map(SharedString::from),
+                is_chosen: false,
+                is_recording: false,
+                mark: None,
+                download: None,
+                progress: None,
+                icon: has_icon.then_some(IconName::Image),
+                image,
+                small,
+                cards,
+                is_whole: true,
+                is_selected: selected == Some(column),
+                paint: self.tv.paint,
+                finish: self.tv.finish[cards.shape as usize].clone(),
+            });
+            let pictures: std::rc::Rc<[Picture]> = pictures.collect();
+            move |_, _, cx| Self::tv_draw_pictures(pictures.clone(), step, (seat, left), cx)
+        })
+    }
+
+    fn tv_draw_pictures(
+        pictures: std::rc::Rc<[Picture]>,
+        step: f32,
+        (seat, left): (Seat, f32),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let paint = move |row: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+            let (base, step) = (window.text_style(), u(step).to_pixels(window.rem_size()));
+            for (column, picture) in pictures.iter().enumerate() {
+                picture.paint(row.origin + point(step * column as f32, px(0.)), &base, window, cx);
+            }
+        };
+        div()
+            .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                    let x = event.position.x / window.rem_size() * 32.;
+                    app.tv_press_card(seat, ((x - left) / step).max(0.) as usize, window, cx);
+                    cx.notify();
+                }),
+            )
+            .child(canvas(|_, _, _| (), paint).size_full())
+            .into_any_element()
     }
 
     /// Whether "Select" has put the title into the bar above the page.
@@ -534,7 +611,10 @@ struct Picture {
     progress: Option<f32>,
     icon: Option<IconName>,
     image: Option<Arc<Image>>,
+    small: Option<Arc<RenderImage>>,
     cards: Cards,
+    /// Shows all of a picture with another shape instead of its middle.
+    is_whole: bool,
     is_selected: bool,
     paint: Paint,
     finish: std::rc::Rc<Finish>,
@@ -553,10 +633,18 @@ impl Picture {
         } = self.cards;
         let frame = Bounds::new(origin, size(p(width), p(shape.height(width))));
         let image = self.image.clone().and_then(|image| image.use_render_image(window, cx));
+        let image = self.small.clone().or(image);
         let corners = self.finish.frame.corner_radii.to_pixels(rem);
         self.finish.frame.paint(frame, window, cx, |window, cx| {
             if let Some(image) = image {
-                let whole = ObjectFit::Cover.get_bounds(frame, image.size(0));
+                let ratio = image.size(0).width.0 as f32 / image.size(0).height.0.max(1) as f32;
+                let is_other = !(0.95..1.05).contains(&(ratio * frame.size.height / frame.size.width));
+                let fit = if self.is_whole && is_other {
+                    ObjectFit::Contain
+                } else {
+                    ObjectFit::Cover
+                };
+                let whole = fit.get_bounds(frame, image.size(0));
                 let _ = window.paint_image(frame, whole, corners, image, 0, false);
             } else if let Some(icon) = self.icon {
                 let side = p(72.);

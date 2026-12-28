@@ -18,6 +18,8 @@ pub enum Page {
     Admin(&'static str),
     Editor(jfc_core::api::AdminEditor, String),
     Metadata(String),
+    /// Only a TV has this page. The others ask in a dialog.
+    Identify(String),
     Images(String),
     Subtitles(String),
     Lyrics(String),
@@ -1138,6 +1140,7 @@ impl Page {
             Self::Admin(_)
             | Self::Editor(..)
             | Self::Metadata(_)
+            | Self::Identify(_)
             | Self::Images(_)
             | Self::Subtitles(_)
             | Self::Lyrics(_) => "admin",
@@ -1446,6 +1449,15 @@ impl Page {
                 content.admin_edits.insert("People".into(), people.into());
                 let editor = client.request("GET", &format!("Items/{id}/MetadataEditor"), &[], None)?;
                 content.server_data = serde_json::json!({"Item": item, "Editor": editor});
+            }
+            Self::Identify(id) => {
+                let user = [("userId".into(), "{userId}".into())];
+                let item = client.request("GET", &format!("Items/{id}"), &user, None)?;
+                let ids = client.request("GET", &format!("Items/{id}/ExternalIdInfos"), &[], None)?;
+                for (field, key) in [("Name", "Name"), ("Year", "ProductionYear")] {
+                    content.admin_edits.insert(field.into(), item[key].clone());
+                }
+                content.server_data = serde_json::json!({"Item": item, "Ids": ids});
             }
             Self::Images(id) => {
                 let user = [("userId".into(), "{userId}".into())];

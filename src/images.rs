@@ -7,7 +7,7 @@ use gpui_kit::{
 use jfc_core::api::{Error, ImageKind, ImageOptions};
 use serde_json::Value;
 
-const KINDS: &[(ImageKind, &str)] = &[
+pub(super) const KINDS: &[(ImageKind, &str)] = &[
     (ImageKind::Primary, texts!("Primary")),
     (ImageKind::Backdrop, texts!("Backdrop")),
     (ImageKind::Logo, texts!("Logo")),
@@ -28,7 +28,56 @@ pub(super) fn preview(image: &Value) -> Option<String> {
     Some(text("ThumbnailUrl").unwrap_or(url).to_owned())
 }
 
+/// How the server calls an image of a title. Backdrops have a number.
+pub(super) fn image_path(kind: &str, index: Option<u64>) -> String {
+    match index {
+        Some(index) => format!("{kind}/{index}"),
+        None => kind.to_owned(),
+    }
+}
+
 impl Desktop {
+    /// The address of an image that a title has.
+    pub(super) fn own_image(&self, id: &str, kind: ImageKind, image: &Value, width: u32) -> Option<String> {
+        let format = if matches!(kind, ImageKind::Logo | ImageKind::Art | ImageKind::Disc) {
+            "Png"
+        } else {
+            "Jpg"
+        };
+        let options = ImageOptions {
+            tag: image["ImageTag"].as_str().map(str::to_owned),
+            index: image["ImageIndex"].as_u64().map(|index| index as u32),
+            max_width: Some(width),
+            format: Some(format.into()),
+            ..Default::default()
+        };
+        self.client.as_ref()?.image_url(id, kind, &options).ok()
+    }
+
+    pub(super) fn move_backdrop(&mut self, id: &str, index: u64, to: u64, cx: &mut Context<Self>) {
+        let path = format!("Items/{id}/Images/Backdrop/{index}/Index");
+        self.image_task(id, "Images", Vec::new(), cx, move |client| {
+            let query = [("newIndex".to_owned(), to.to_string())];
+            client.request("POST", &path, &query, None).map(drop)
+        });
+    }
+
+    pub(super) fn delete_image(&mut self, id: &str, image: &str, cx: &mut Context<Self>) {
+        let path = format!("Items/{id}/Images/{image}");
+        self.image_task(id, "Images", Vec::new(), cx, move |client| {
+            client.request("DELETE", &path, &[], None).map(drop)
+        });
+    }
+
+    /// The server loads an image of a provider and gives it to the title.
+    pub(super) fn take_image(&mut self, id: &str, kind: String, url: String, cx: &mut Context<Self>) {
+        let path = format!("Items/{id}/RemoteImages/Download");
+        let query = [("type".to_owned(), kind), ("imageUrl".to_owned(), url)];
+        self.image_task(id, "Images", Vec::new(), cx, move |client| {
+            client.request("POST", &path, &query, None).map(drop)
+        });
+    }
+
     fn image_task(
         &mut self,
         id: &str,
@@ -134,30 +183,12 @@ impl Desktop {
             let kind_name = format!("{kind:?}");
             for image in images.iter().filter(|image| image["ImageType"] == kind_name.as_str()) {
                 let index = image["ImageIndex"].as_u64();
-                let format = if matches!(kind, ImageKind::Logo | ImageKind::Art | ImageKind::Disc) {
-                    "Png"
-                } else {
-                    "Jpg"
-                };
-                let options = ImageOptions {
-                    tag: image["ImageTag"].as_str().map(str::to_owned),
-                    index: index.map(|index| index as u32),
-                    max_width: Some(480),
-                    format: Some(format.into()),
-                    ..Default::default()
-                };
-                let url = self
-                    .client
-                    .as_ref()
-                    .and_then(|client| client.image_url(id, kind, &options).ok());
+                let url = self.own_image(id, kind, image, 480);
                 let title = match index {
                     Some(index) if backdrops > 1 => format!("{} {}", t(name), index + 1),
                     _ => t(name).to_owned(),
                 };
-                let target = match index {
-                    Some(index) => format!("{kind_name}/{index}"),
-                    None => kind_name.clone(),
-                };
+                let target = image_path(&kind_name, index);
                 let confirm = edits.get("Delete").and_then(Value::as_str) == Some(&target);
                 let mut actions = div().mt_1().flex().gap_2();
                 if let Some(index) = index.filter(|_| kind == ImageKind::Backdrop) {
@@ -176,12 +207,8 @@ impl Desktop {
                                 .icon(icon)
                                 .tooltip(t(label))
                                 .on_click(cx.listener(move |app, _, _, cx| {
-                                    let path = format!("Items/{id}/Images/Backdrop/{index}/Index");
                                     app.content.admin_edits.remove("Delete");
-                                    app.image_task(&id, "Images", Vec::new(), cx, move |client| {
-                                        let query = [("newIndex".to_owned(), to.to_string())];
-                                        client.request("POST", &path, &query, None).map(drop)
-                                    });
+                                    app.move_backdrop(&id, index, to, cx);
                                 })),
                         );
                     }
@@ -197,10 +224,7 @@ impl Desktop {
                                 return;
                             }
                             app.content.admin_edits.remove("Delete");
-                            let path = format!("Items/{id}/Images/{target}");
-                            app.image_task(&id, "Images", Vec::new(), cx, move |client| {
-                                client.request("DELETE", &path, &[], None).map(drop)
-                            });
+                            app.delete_image(&id, &target, cx);
                         })),
                 );
                 current = current.child(card(url, title, image).child(actions));
@@ -315,11 +339,7 @@ impl Desktop {
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(0x404040)))
                         .on_click(cx.listener(move |app, _, _, cx| {
-                            let path = format!("Items/{id}/RemoteImages/Download");
-                            let query = [("type".to_owned(), kind.clone()), ("imageUrl".to_owned(), url.clone())];
-                            app.image_task(&id, "Images", Vec::new(), cx, move |client| {
-                                client.request("POST", &path, &query, None).map(drop)
-                            });
+                            app.take_image(&id, kind.clone(), url.clone(), cx);
                         })),
                 );
             }

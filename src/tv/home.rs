@@ -286,7 +286,7 @@ impl Space {
 }
 
 /// Moves the selection in a row, and the row only as far as the card needs it to be complete.
-fn slide((at, first): (usize, usize), key: &str, len: usize, fitting: usize) -> (usize, usize) {
+pub(super) fn slide((at, first): (usize, usize), key: &str, len: usize, fitting: usize) -> (usize, usize) {
     if key == "left" {
         let at = at.saturating_sub(1);
         (at, first.min(at))
@@ -815,6 +815,7 @@ impl Desktop {
                 self.tv_grid_key("enter", window, cx);
             }
             Seat::Still => {}
+            Seat::Entry { row, first } => self.tv_click_edit(row, first + column, cx),
             Seat::Shelf { row, first } => {
                 let rows = self.tv_shelves().len();
                 let place = &mut self.tv.place;

@@ -2,9 +2,44 @@ use super::*;
 use crate::{player::timestamp, ui::button};
 use gpui_kit::component::button::Button;
 use jfc_core::api::{Error, Lyrics};
-use serde_json::json;
+use serde_json::{Value, json};
+
+/// What the providers of the server have for a song.
+pub(super) fn find_lyrics(client: &Client, id: &str) -> jfc_core::api::Result<Value> {
+    client.request("GET", &format!("Audio/{id}/RemoteSearch/Lyrics"), &[], None)
+}
+
+/// The first words, for a list.
+pub(super) fn preview(lines: &[Value]) -> String {
+    let words = lines
+        .iter()
+        .filter_map(|line| line["Text"].as_str().filter(|text| !text.is_empty()));
+    words.take(8).collect::<Vec<_>>().join(" / ")
+}
+
+/// Whether they follow the song.
+pub(super) fn are_synced(lines: &[Value]) -> bool {
+    lines.iter().any(|line| line["Start"].is_i64())
+}
 
 impl Desktop {
+    /// The server loads lyrics of a provider and keeps them.
+    pub(super) fn take_lyrics(&mut self, id: &str, found: &str, cx: &mut Context<Self>) {
+        let path = format!("Audio/{id}/RemoteSearch/Lyrics/{found}");
+        self.lyric_task(id, cx, move |client| {
+            let saved = client.request("POST", &path, &[], None)?;
+            Ok(serde_json::from_value(saved).unwrap_or_default())
+        });
+    }
+
+    pub(super) fn delete_lyrics(&mut self, id: &str, cx: &mut Context<Self>) {
+        let path = format!("Audio/{id}/Lyrics");
+        self.lyric_task(id, cx, move |client| {
+            client.request("DELETE", &path, &[], None)?;
+            Ok(Lyrics::default())
+        });
+    }
+
     fn lyric_task(
         &mut self,
         id: &str,
@@ -48,8 +83,8 @@ impl Desktop {
                 .gap_3()
                 .child(
                     button("find-lyrics", t!("Search")).on_click(cx.listener(move |app, _, _, cx| {
-                        let path = format!("Audio/{find_id}/RemoteSearch/Lyrics");
-                        app.page_task("Found", cx, move |client| client.request("GET", &path, &[], None));
+                        let id = find_id.clone();
+                        app.page_task("Found", cx, move |client| find_lyrics(client, &id));
                     })),
                 )
                 .child(
@@ -80,11 +115,7 @@ impl Desktop {
                             cx.notify();
                             return;
                         }
-                        let path = format!("Audio/{delete_id}/Lyrics");
-                        app.lyric_task(&delete_id, cx, move |client| {
-                            client.request("DELETE", &path, &[], None)?;
-                            Ok(Lyrics::default())
-                        });
+                        app.delete_lyrics(&delete_id, cx);
                     }))
                 })),
         );
@@ -95,27 +126,17 @@ impl Desktop {
                     continue;
                 };
                 let lines = result["Lyrics"]["Lyrics"].as_array().map_or(&[][..], Vec::as_slice);
-                let synced = lines.iter().any(|line| line["Start"].is_i64());
+                let synced = are_synced(lines);
                 let provider = result["ProviderName"].as_str().unwrap_or(t!("Unknown"));
                 let title = format!("{provider} · {}", if synced { t!("Synced") } else { t!("Not synced") });
-                let preview = lines
-                    .iter()
-                    .filter_map(|line| line["Text"].as_str().filter(|text| !text.is_empty()))
-                    .take(8)
-                    .collect::<Vec<_>>()
-                    .join(" / ");
-                let id = id.to_owned();
-                let path = format!("Audio/{id}/RemoteSearch/Lyrics/{lyric_id}");
+                let preview = preview(lines);
+                let (id, lyric_id) = (id.to_owned(), lyric_id.to_owned());
                 results = results.child(
                     Self::file_row(title, preview).child(
                         Button::new(("download-lyrics", n))
                             .label(t!("Download"))
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                let path = path.clone();
-                                app.lyric_task(&id, cx, move |client| {
-                                    let saved = client.request("POST", &path, &[], None)?;
-                                    Ok(serde_json::from_value(saved).unwrap_or_default())
-                                });
+                                app.take_lyrics(&id, &lyric_id, cx);
                             })),
                     ),
                 );

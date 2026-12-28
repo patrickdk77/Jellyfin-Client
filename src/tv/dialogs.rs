@@ -145,7 +145,7 @@ fn level(codec: &str, level: f64) -> String {
 }
 
 /// What the server knows about a track, except for what it is not.
-struct Track<'a>(&'a Value);
+pub(super) struct Track<'a>(pub(super) &'a Value);
 
 impl Track<'_> {
     /// Also without the words that stand for nothing.
@@ -163,7 +163,7 @@ impl Track<'_> {
     }
 
     /// The title that the server made. The marks at its end have words of their own here.
-    fn title(&self) -> String {
+    pub(super) fn title(&self) -> String {
         let marks = ["Default", "Forced", "External", "HearingImpaired"];
         let marks = marks.map(|mark| self.text(&format!("Localized{mark}")).unwrap_or_default());
         let title = self.text("DisplayTitle").or_else(|| self.text("Title"));
@@ -300,7 +300,7 @@ impl Track<'_> {
     }
 }
 
-fn joined(facts: impl IntoIterator<Item = String>) -> String {
+pub(super) fn joined(facts: impl IntoIterator<Item = String>) -> String {
     let facts = facts.into_iter().filter(|fact| !fact.is_empty());
     facts.collect::<Vec<_>>().join(", ")
 }
@@ -521,6 +521,7 @@ impl Desktop {
                 };
                 (names.join(", "), text.into())
             }
+            (Kind::Page(ask), _) => self.tv_ask_text(ask),
             (Kind::AddTo(_) | Kind::Info, None) => (String::new(), t!("Loading").into()),
             (Kind::Name(_), _) => (String::new(), t!("Name").into()),
             (Kind::Groups, _) => match (&self.group, &self.tv.groups) {
