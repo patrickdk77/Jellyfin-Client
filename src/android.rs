@@ -18,6 +18,7 @@ use gpui_mobile::{
     packages::url_launcher,
 };
 use jfc_core::mpv::Player;
+use jfc_text::t;
 use std::collections::VecDeque;
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -109,6 +110,7 @@ pub(super) fn ask_system() {
         })
     });
     HAS_24_HOURS.store(has_24_hours.unwrap_or(true), Ordering::Relaxed);
+    find_places();
 }
 
 /// The user can have chosen another language.
@@ -178,6 +180,99 @@ pub(super) fn download(address: &str, authorization: &str, name: &str) -> Result
 /// Before Android 10 an app needs a permission to save a file in the public folder.
 pub(super) fn can_download() -> bool {
     !is_tv() && AndroidApp::sdk_version() >= 29
+}
+
+/// Whether the network costs money. None without one.
+pub(super) fn has_free_network() -> Option<bool> {
+    let cost = ask(jni_str!("networkCost"), jni_sig!("()I"), &[], |cost| cost.i())?;
+    (cost >= 0).then_some(cost == 0)
+}
+
+static PLACES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// The disks where downloads can be besides the device itself, by the folder of the app on them.
+pub(super) fn download_places() -> Vec<(String, String)> {
+    PLACES.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+fn find_places() {
+    let text = jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let signature = jni_sig!("()Ljava/lang/String;");
+        let text = env.call_method(&activity, jni_str!("downloadPlaces"), signature, &[]);
+        let text = text.and_then(|text| {
+            let text = text.l()?;
+            env.cast_local::<::jni::objects::JString>(text)?.try_to_string(env)
+        });
+        text.map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })
+    });
+    let text = text.unwrap_or_default();
+    let lines: Vec<_> = text.lines().collect();
+    let places = lines
+        .chunks_exact(2)
+        .map(|place| (place[0].to_owned(), place[1].to_owned()));
+    *PLACES.lock().unwrap_or_else(PoisonError::into_inner) = places.collect();
+}
+
+/// Android asks the user once whether the app may show notifications.
+pub(super) fn ask_for_notices() {
+    call(jni_str!("askForNotices"), jni_sig!("()V"), &[]);
+}
+
+fn with_texts(name: &JNIStr, signature: MethodSignature, texts: &[&str], more: &[JValue]) {
+    let done = jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let texts = texts
+            .iter()
+            .map(|text| env.new_string(text))
+            .collect::<Result<Vec<_>, _>>();
+        let done = texts.and_then(|texts| {
+            let mut all: Vec<_> = texts.iter().map(|text| JValue::Object(text)).collect();
+            all.extend_from_slice(more);
+            env.call_method(&activity, name, signature, &all).map(drop)
+        });
+        done.map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })
+    });
+    if let Err(error) = done {
+        log::error!("The activity could not do that: {error}");
+    }
+}
+
+/// Shows how far the downloads are, and keeps the app running for them. `percent` is -1 if nobody knows.
+pub(super) fn show_downloads(title: &str, text: &str, percent: i32, only_free: bool) {
+    with_texts(
+        jni_str!("showDownloads"),
+        jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IZ)V"),
+        &[t!("Downloads"), title, text, t!("Stop")],
+        &[JValue::Int(percent), JValue::Bool(only_free)],
+    );
+}
+
+/// Nothing loads any more. An empty title shows nothing.
+pub(super) fn end_downloads(title: &str, text: &str) {
+    with_texts(
+        jni_str!("endDownloads"),
+        jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+        &[title, text],
+        &[],
+    );
+}
+
+/// The user has pressed "Stop" in the notification.
+pub(super) static IS_STOPPED: AtomicBool = AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Java_io_github_thororen1234_jellyfin_DownloadJob_stopDownloads(
+    _env: *mut c_void,
+    _class: *mut c_void,
+) {
+    IS_STOPPED.store(true, Ordering::Release);
 }
 
 /// Whether the clock of the device shows 20:42 and not 8:42 PM.

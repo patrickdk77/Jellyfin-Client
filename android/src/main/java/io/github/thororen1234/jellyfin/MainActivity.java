@@ -2,6 +2,7 @@ package io.github.thororen1234.jellyfin;
 
 import android.app.DownloadManager;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.PixelFormat;
@@ -9,11 +10,15 @@ import android.graphics.Region;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.net.ConnectivityManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.Surface;
@@ -139,6 +144,42 @@ public class MainActivity extends GpuiInputActivity {
             }
         }
         return false;
+    }
+
+    /** Whether the network costs money, or -1 without one. */
+    public int networkCost() {
+        ConnectivityManager networks = getSystemService(ConnectivityManager.class);
+        if (networks.getActiveNetwork() == null) return -1;
+        return networks.isActiveNetworkMetered() ? 1 : 0;
+    }
+
+    /** The disks that can be taken out: path, name and whether it is there now, one after the other in lines. */
+    public String downloadPlaces() {
+        StringBuilder places = new StringBuilder();
+        StorageManager storage = getSystemService(StorageManager.class);
+        File[] folders = getExternalFilesDirs(null);
+        for (int n = 1; n < folders.length; n++) {
+            if (folders[n] == null) continue;
+            StorageVolume volume = storage.getStorageVolume(folders[n]);
+            String name = volume == null ? folders[n].getPath() : volume.getDescription(this);
+            places.append(folders[n].getPath()).append('\n').append(name).append('\n');
+        }
+        return places.toString();
+    }
+
+    /** Android asks the user once. Without the permission the downloads work, only nothing is shown. */
+    public void askForNotices() {
+        String permission = "android.permission.POST_NOTIFICATIONS";
+        if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return;
+        runOnUiThread(() -> requestPermissions(new String[] {permission}, 1));
+    }
+
+    public void showDownloads(String channel, String title, String text, String stop, int percent, boolean isFree) {
+        DownloadJob.show(this, channel, title, text, stop, percent, isFree);
+    }
+
+    public void endDownloads(String title, String text) {
+        DownloadJob.end(this, title, text);
     }
 
     @Override

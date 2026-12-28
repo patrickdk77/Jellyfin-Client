@@ -80,7 +80,7 @@ pub const APP_SETTINGS: [&str; 38] = [
     "screensaver_library",
 ];
 /// Settings that stay on this computer.
-pub const LOCAL_SETTINGS: [&str; 36] = [
+pub const LOCAL_SETTINGS: [&str; 37] = [
     "device_id",
     "device_name",
     "language",
@@ -109,6 +109,7 @@ pub const LOCAL_SETTINGS: [&str; 36] = [
     "download_limit",
     "download_quality",
     "downloads_stopped",
+    "download_on_wifi_only",
     "auto_scale",
     "scale",
     "media_columns",
@@ -259,6 +260,8 @@ pub struct Playback {
     /// What the dialog suggests. None is the original.
     pub download_quality: Option<Quality>,
     pub downloads_stopped: bool,
+    /// Whether a phone waits for a network that costs nothing.
+    pub download_on_wifi_only: bool,
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -317,6 +320,7 @@ impl Default for Playback {
             download_limit: None,
             download_quality: None,
             downloads_stopped: false,
+            download_on_wifi_only: true,
             other: Map::new(),
         }
     }

@@ -536,6 +536,38 @@ impl Desktop {
                 column.child(title).child(room)
             }
         };
+        #[cfg(target_os = "android")]
+        if overview.waits_for == WaitsFor::Network && !is_tv() {
+            let icon = Icon::new(IconName::Wifi).size(rems(1.2)).text_color(rgb(0xffb86b));
+            let allow = button("mobile-data", t!("Use mobile data"))
+                .text_size(rems(0.85))
+                .px(rems(0.7))
+                .flex_shrink_0();
+            let card = div()
+                .mx(side)
+                .mt(rems(0.9))
+                .px(rems(0.9))
+                .py(rems(0.7))
+                .rounded_lg()
+                .bg(rgb(0x222326))
+                .flex()
+                .items_center()
+                .gap(rems(0.8))
+                .child(icon.flex_shrink_0())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(rems(0.9))
+                        .line_height(relative(1.35))
+                        .child(t!("No Wi-Fi. The downloads go on when it is back.")),
+                )
+                .child(allow.on_click(cx.listener(|_, _, _, cx| {
+                    keeper::MAY_COST.store(true, std::sync::atomic::Ordering::Relaxed);
+                    cx.notify();
+                })));
+            column = column.child(card);
+        }
         let mut n = 0;
         for part in parts {
             if !part.name.is_empty() {
@@ -889,11 +921,10 @@ impl Desktop {
     /// The section of the settings. Every line says what it does.
     pub(crate) fn download_settings(&self, panel: Div, groups: Vec<settings::Group>, cx: &mut Context<Self>) -> Div {
         let line = |name: &'static str, about: String| {
-            let about = div()
-                .text_size(rems(0.8))
-                .line_height(relative(1.35))
-                .text_color(rgb(0xa9a9a9))
-                .child(about);
+            let about = (!about.is_empty()).then(|| {
+                let text = div().text_size(rems(0.8)).line_height(relative(1.35));
+                text.text_color(rgb(0xa9a9a9)).child(about)
+            });
             let name = div().text_sm().opacity(0.8).child(name);
             div()
                 .min_h(rems(2.5))
@@ -902,7 +933,7 @@ impl Desktop {
                 .items_center()
                 .justify_between()
                 .gap_4()
-                .child(div().flex_1().min_w_0().child(name).child(about))
+                .child(div().flex_1().min_w_0().child(name).children(about))
         };
         let folder = self.download_dir().filter(|_| !cfg!(mobile)).map(|dir| {
             let text = self.downloads.moving.clone().unwrap_or_else(|| short_path(&dir));
@@ -910,13 +941,14 @@ impl Desktop {
             line(t!("Folder"), text).child(self.folder_button(change, cx))
         });
         let settings = groups.into_iter().flat_map(|group| group.settings).map(|setting| {
+            let about = self.about_setting(&setting);
             let choices = (setting.choices)();
             let names = choices.iter().map(|choice| choice.name.clone()).enumerate().collect();
             let current = choices.iter().position(|choice| choice.is_on).unwrap_or(usize::MAX);
             let changes: std::rc::Rc<[_]> = choices.into_iter().map(|choice| choice.change).collect();
             let select = move |app: &mut Self, n: usize| app.change_setting(&*changes[n]);
             let list = Self::dropdown(format!("selector-{}", setting.name), names, current, select, cx);
-            line(t(setting.name), setting.about.to_owned()).child(list)
+            line(t(setting.name), about).child(list)
         });
         panel.children(folder).children(settings.collect::<Vec<_>>())
     }

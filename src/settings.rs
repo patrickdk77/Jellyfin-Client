@@ -38,6 +38,10 @@ pub(super) struct Known<'a> {
     /// The monitors for fullscreen, by name.
     pub(super) monitors: Vec<(String, String)>,
     pub(super) libraries: &'a [browse::Library],
+    /// The disks where downloads can be besides the device itself.
+    pub(super) places: &'a [(String, String)],
+    /// The downloads are on the way to another place.
+    pub(super) is_moving: bool,
 }
 
 impl Setting {
@@ -97,7 +101,7 @@ pub(super) fn of(section: SettingsSection, known: &Known) -> Vec<Group> {
         SettingsSection::Media => vec![group(None, media(known.settings))],
         SettingsSection::Display => display(known),
         SettingsSection::Playback => playback(known),
-        SettingsSection::Downloads => vec![group(None, downloads(known.settings))],
+        SettingsSection::Downloads => vec![group(None, downloads(known))],
         _ => Vec::new(),
     }
 }
@@ -150,7 +154,31 @@ fn next_up(settings: &Settings) -> Vec<Setting> {
     ]
 }
 
-fn downloads(settings: &Settings) -> Vec<Setting> {
+/// The disks of an Android device, and the device itself.
+fn place(known: &Known) -> Setting {
+    let Known { settings, places, .. } = known;
+    let folder = settings.playback.download_folder.clone();
+    let own = downloads::by_device([t!("This computer"), t!("This phone"), t!("This TV")]);
+    let mut choices = vec![(String::new(), own.to_owned())];
+    choices.extend(
+        places
+            .iter()
+            .map(|(dir, name)| (format!("{dir}/downloads"), name.clone())),
+    );
+    if !choices.iter().any(|(dir, _)| *dir == folder) {
+        choices.push((folder.clone(), t!("Not connected").to_owned()));
+    }
+    let about = if known.is_moving {
+        choices.retain(|(dir, _)| *dir == folder);
+        t!("Your downloads are on the way. You can choose another place when they are there.")
+    } else {
+        t!("Your downloads move along when you choose another place.")
+    };
+    Setting::new(texts!("Place"), about, choices, folder, offline::choose_folder)
+}
+
+fn downloads(known: &Known) -> Vec<Setting> {
+    let settings = known.settings;
     const GB: u64 = 1_000_000_000;
     let limits = [10, 25, 50, 100, 250].map(|size| (Some(size * GB), t!("%{size} GB", size = size)));
     let limits: Vec<_> = std::iter::once((None, t!("No limit").to_owned()))
@@ -160,10 +188,16 @@ fn downloads(settings: &Settings) -> Vec<Setting> {
     let qualities: Vec<_> = std::iter::once((None, t!("Original", context = "quality").to_owned()))
         .chain(steps)
         .collect();
-    vec![
+    let has_place = !known.places.is_empty() || (cfg!(mobile) && !settings.playback.download_folder.is_empty());
+    let mut list: Vec<_> = has_place.then(|| place(known)).into_iter().collect();
+    list.extend([
         Setting::new(
             texts!("Use at most"),
-            t!("1 GB always stays free on the disk."),
+            downloads::by_device([
+                t!("1 GB always stays free on the disk."),
+                t!("1 GB always stays free on the phone."),
+                t!("1 GB always stays free on the disk."),
+            ]),
             limits,
             settings.playback.download_limit,
             |s, limit| s.playback.download_limit = limit,
@@ -175,7 +209,16 @@ fn downloads(settings: &Settings) -> Vec<Setting> {
             settings.playback.download_quality,
             |s, quality| s.playback.download_quality = quality,
         ),
-    ]
+    ]);
+    if cfg!(mobile) && !is_tv() {
+        list.push(Setting::switch(
+            texts!("Only over Wi-Fi"),
+            "",
+            settings.playback.download_on_wifi_only,
+            |s, on| s.playback.download_on_wifi_only = on,
+        ));
+    }
+    list
 }
 
 fn details(settings: &Settings) -> Vec<Setting> {
@@ -897,11 +940,14 @@ fn advanced(playback: &jfc_core::store::Playback) -> Vec<Setting> {
 
 impl Desktop {
     pub(super) fn settings_of(&self, section: SettingsSection, monitors: Vec<(String, String)>) -> Vec<Group> {
+        let places = download_places();
         let known = Known {
             settings: &self.store.get(),
             audio_devices: &self.audio_devices,
             monitors,
             libraries: &self.home.libraries,
+            places: &places,
+            is_moving: self.downloads.moving.is_some(),
         };
         of(section, &known)
     }
@@ -924,6 +970,34 @@ mod tests {
     }
 
     #[test]
+    fn the_downloads_move_to_one_place_at_a_time() {
+        let mut settings = Settings::default();
+        settings.playback.download_folder = "/card/downloads".into();
+        let places = [("/card".to_owned(), "SD card".to_owned())];
+        let place = |is_moving| {
+            let known = Known {
+                settings: &settings,
+                audio_devices: &[],
+                monitors: Vec::new(),
+                libraries: &[],
+                places: &places,
+                is_moving,
+            };
+            super::place(&known)
+        };
+        let names = |is_moving| {
+            let choices = (place(is_moving).choices)();
+            choices.into_iter().map(|choice| choice.name).collect::<Vec<_>>()
+        };
+        assert_eq!((names(false).len(), names(true)), (2, vec!["SD card".to_owned()]));
+        // The place before is not forgotten.
+        let mut changed = settings.clone();
+        (place(false).choices)()[0].change.as_ref()(&mut changed);
+        assert_eq!(changed.playback.download_folder, "");
+        assert_eq!(changed.playback.download_folders_before, ["/card/downloads"]);
+    }
+
+    #[test]
     fn a_library_that_is_gone_is_not_the_same_library() {
         let mut settings = Settings::default();
         let films = browse::Library {
@@ -940,6 +1014,8 @@ mod tests {
                 audio_devices: &[],
                 monitors: Vec::new(),
                 libraries: std::slice::from_ref(&films),
+                places: &[],
+                is_moving: false,
             };
             let groups = of(SettingsSection::Display, &known);
             let mut all = groups.into_iter().flat_map(|group| group.settings);

@@ -43,6 +43,8 @@ pub(super) struct Downloads {
     is_behind: bool,
     /// The title that played at the last look.
     played: Option<String>,
+    /// Where they are.
+    dir: Option<PathBuf>,
     /// Signing out deletes them.
     is_deleted: bool,
     /// Folders from before that are not there. When one is back, the rest of the downloads comes along.
@@ -63,6 +65,8 @@ type Change = Box<dyn FnOnce(&Offline) -> std::io::Result<Option<String>> + Send
 #[derive(Default)]
 pub(super) struct Opened {
     store: Option<Offline>,
+    /// Where they are.
+    dir: Option<PathBuf>,
     gone: Option<PathBuf>,
     problem: Option<String>,
     /// Folders from before that are not there. Some downloads can still be in them.
@@ -142,7 +146,7 @@ impl Opened {
 }
 
 /// The folder of the downloads, as the user wants it.
-fn folder(settings: &Settings) -> Option<PathBuf> {
+pub(super) fn folder(settings: &Settings) -> Option<PathBuf> {
     match settings.playback.download_folder.as_str() {
         "" => jfc_core::store::download_dir().ok(),
         dir => Some(dir.into()),
@@ -188,7 +192,11 @@ pub(super) fn open(
     let Some(mut dir) = folder(&settings) else {
         return Opened::default();
     };
-    // The app makes its own folder. One that the user has chosen can be on a disk that is not connected.
+    // The app makes its own folder. One that the user has chosen can be on a disk that is not connected. If it is there, a
+    // new folder comes up on it.
+    if moves == Moves::Chosen && dir.parent().is_some_and(Path::is_dir) {
+        let _ = std::fs::create_dir_all(&dir);
+    }
     let is_missing = |dir: &Path| !settings.playback.download_folder.is_empty() && !dir.is_dir();
     // The last one has the most.
     let old = settings
@@ -253,6 +261,7 @@ pub(super) fn open(
         }
     }
     opened.store = Offline::open(&dir, store.dir(), &server.id, &server.user_id).ok();
+    opened.dir = Some(dir.clone());
     if let Some(offline) = &opened.store {
         offline.set_limit(settings.playback.download_limit);
         offline.stop_all(settings.playback.downloads_stopped);
@@ -573,7 +582,17 @@ impl Desktop {
         if let Some(problem) = opened.problem {
             self.notice = problem;
         }
+        if let Some(dir) = &opened.dir {
+            downloads::CHOSEN
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone_from(dir);
+        }
+        // The user can have chosen another one since. Then they move once more.
+        self.downloads.dir = opened.dir;
         if let Some(store) = &self.downloads.store {
+            #[cfg(target_os = "android")]
+            keeper::keep_running(store, self.store.clone());
             store.show_pictures(client);
             let may_load = !is_away && self.downloads.gone.is_none();
             store.connect(may_load.then_some(client));
@@ -794,6 +813,10 @@ impl Desktop {
             self.do_changes(store.clone(), cx);
         }
         self.downloads.is_new |= store.changes().try_recv().is_ok();
+        // The user has chosen another place in the settings.
+        if self.downloads.moving.is_none() && self.downloads.dir != folder(&self.store.get()) {
+            return self.reopen_downloads(Moves::Chosen, cx);
+        }
         let is_due = |at: &Instant| at.elapsed() >= AGAIN[0];
         // A disk can be pulled out and put back at any time.
         let is_chosen = !self.store.get().playback.download_folder.is_empty();
@@ -1150,6 +1173,9 @@ mod tests {
         };
         let titles = |moves: Moves| {
             let opened = open(&store, &server, None, moves, &|_, _| {});
+            // The start can have opened the folder from before, and the app knows that.
+            let is_right = opened.dir == super::folder(&store.get());
+            assert_eq!(is_right, moves != Moves::Later);
             let offline = opened.store.unwrap();
             let ids: Vec<_> = offline.titles().iter().map(|title| title.item.id.clone()).collect();
             offline.close().wait(Duration::from_secs(5));
