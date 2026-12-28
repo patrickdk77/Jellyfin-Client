@@ -1154,8 +1154,9 @@ impl Desktop {
             .cursor_pointer()
             .child(sign)
             .child(
+                // A long word like the French one for "Libraries" is a little wider than its place.
                 words(side(size), 1.35)
-                    .max_w_full()
+                    .mx(side(-4.))
                     .font_weight(weight)
                     .text_color(ink)
                     .child(t(name)),

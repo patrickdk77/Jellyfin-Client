@@ -961,6 +961,8 @@ impl Desktop {
         let is_menu = is_player && list.kind != Kind::Player(player::Menu::More);
         let size = match letters(&title) {
             letters if letters > 28 && list.kind.is_step() => 28.,
+            letters if letters > 35 && list.kind == Kind::Choice => 28.,
+            letters if letters > 27 && list.kind == Kind::Choice => 32.,
             letters if letters > 22 && (is_menu || list.kind.is_step()) => 34.,
             _ => 40.,
         };
