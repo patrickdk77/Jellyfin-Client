@@ -17,34 +17,34 @@ use gpui_kit::assets::IconName;
 /// How far outside the window cards are built, in rems.
 const NEARBY: f32 = 19.;
 const SHORTCUTS: &[(&str, IconName, Placement)] = &[
-    ("Home", IconName::House, Placement::Text),
-    ("Favorites", IconName::Star, Placement::Text),
-    ("Playlists", IconName::ListMusic, Placement::Menu),
-    ("Themes", IconName::Palette, Placement::Text),
-    ("Plugins", IconName::Puzzle, Placement::Text),
-    ("Settings", IconName::Settings, Placement::Text),
-    ("Client Settings", IconName::MonitorCog, Placement::Menu),
-    ("Play on", IconName::Cast, Placement::BesideAvatar),
+    (texts!("Home"), IconName::House, Placement::Text),
+    (texts!("Favorites"), IconName::Star, Placement::Text),
+    (texts!("Playlists"), IconName::ListMusic, Placement::Menu),
+    (texts!("Themes"), IconName::Palette, Placement::Text),
+    (texts!("Plugins"), IconName::Puzzle, Placement::Text),
+    (texts!("Settings"), IconName::Settings, Placement::Text),
+    (texts!("Client Settings"), IconName::MonitorCog, Placement::Menu),
+    (texts!("Play on"), IconName::Cast, Placement::BesideAvatar),
     // Android has no windows.
     #[cfg(not(mobile))]
-    ("Fullscreen", IconName::Maximize, Placement::BesideAvatar),
-    ("Search", IconName::Search, Placement::BesideAvatar),
+    (texts!("Fullscreen"), IconName::Maximize, Placement::BesideAvatar),
+    (texts!("Search"), IconName::Search, Placement::BesideAvatar),
 ];
 
 /// What can be hidden on the page of an episode.
 pub(super) const EPISODE_INFO: [&str; 12] = [
-    "Season and episode",
-    "Release date",
-    "Runtime",
-    "Ends at",
-    "Age rating",
-    "Rating",
-    "Directors",
-    "Studios",
-    "Tags",
-    "Genres",
-    "Description",
-    "Provider links",
+    texts!("Season and episode"),
+    texts!("Release date"),
+    texts!("Runtime"),
+    texts!("Ends at"),
+    texts!("Age rating"),
+    texts!("Rating"),
+    texts!("Directors"),
+    texts!("Studios"),
+    texts!("Tags"),
+    texts!("Genres"),
+    texts!("Description"),
+    texts!("Provider links"),
 ];
 
 fn placement(ui: &jfc_core::store::Ui, label: &str, default: Placement) -> Placement {
@@ -279,25 +279,27 @@ impl Desktop {
     fn library_settings(&self, cx: &Context<Self>) -> Div {
         let libraries = &self.home.libraries;
         let list = div().flex().flex_col().gap_2();
-        let list = list.child(div().mt_5().mb_1().text_lg().child("Libraries"));
+        let list = list.child(div().mt_5().mb_1().text_lg().child(t!("Libraries")));
         let rows = libraries.iter().enumerate().map(|(i, library)| {
-            let name = div().flex_1().min_w_0().truncate().child(library.name.clone());
+            let name = div().flex_1().min_w_24().truncate().child(library.name.clone());
             let id = library.id.clone();
             let my_media = Switch::new(format!("{id}-my-media"))
-                .label("My Media")
+                .label(t!("My Media"))
                 .checked(library.my_media)
                 .on_click(cx.listener(move |app, shown, _, cx| {
                     app.sync_home(Some(ProfileEdit::MyMedia(id.clone(), *shown)), cx);
                 }));
             let id = library.id.clone();
             let latest = Switch::new(format!("{id}-latest"))
-                .label("Latest")
+                .label(t!("Latest"))
                 .checked(library.latest == Some(true))
                 .disabled(!library.my_media || library.latest.is_none())
                 .on_click(cx.listener(move |app, shown, _, cx| {
                     app.sync_home(Some(ProfileEdit::Latest(id.clone(), *shown)), cx);
                 }));
-            let row = div().flex().items_center().gap_2();
+            let latest = div().when(library.latest.is_none(), |d| d.invisible()).child(latest);
+            // On a phone the switches go below the name.
+            let row = div().flex().flex_wrap().items_center().gap_2();
             row.child(name.when(!library.my_media, |d| d.opacity(0.5)))
                 .children(
                     [
@@ -316,8 +318,7 @@ impl Desktop {
                             }))
                     }),
                 )
-                .child(my_media)
-                .child(div().when(library.latest.is_none(), |d| d.invisible()).child(latest))
+                .child(div().flex().flex_wrap().gap_2().child(my_media).child(latest))
         });
         let hide = Switch::new("hide-watched").checked(self.home.hide_watched);
         let hide = hide.on_click(cx.listener(|app, hide, _, cx| {
@@ -328,7 +329,7 @@ impl Desktop {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child("Hide watched items in Latest")
+                .child(div().min_w_0().child(t!("Hide watched items in Latest")))
                 .child(hide),
         )
     }
@@ -566,13 +567,13 @@ impl Desktop {
                     } else {
                         IconName::Star
                     },
-                    ["Add to favorites", "Remove from favorites"],
+                    [t!("Add to favorites"), t!("Remove from favorites")],
                 ),
                 (
                     false,
                     Self::watched(item).1,
                     IconName::Check,
-                    ["Mark watched", "Mark unwatched"],
+                    [t!("Mark watched"), t!("Mark unwatched")],
                 ),
             ] {
                 if !is_favorite && !tv::has_mark(item) {
@@ -592,12 +593,16 @@ impl Desktop {
             return menu;
         };
         menu = menu.separator();
-        for (label, direction) in [("Move up", -1), ("Move down", 1), ("Remove from playlist", 0)] {
+        for (label, direction) in [
+            (texts!("Move up"), -1),
+            (texts!("Move down"), 1),
+            (texts!("Remove from playlist"), 0),
+        ] {
             if at.1 == 0 && direction < 0 {
                 continue;
             }
             let (app, playlist, entry) = (app.clone(), playlist.id.clone(), entry.clone());
-            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            menu = menu.item(PopupMenuItem::new(t(label)).on_click(move |_, _, cx| {
                 let _ = app.update(cx, |app, cx| app.change_playlist(&playlist, &entry, at, direction, cx));
             }));
         }
@@ -705,7 +710,7 @@ impl Desktop {
                                 br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 4L22 12L7 20Z"/></svg>"#,
                             ))
                             .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(if resume { "Resume" } else { "Play" })
+                                gpui_kit::component::tooltip::Tooltip::new(if resume { t!("Resume") } else { t!("Play") })
                                     .build(window, cx)
                             })
                             .on_click(cx.listener(move |app, _, window, cx| {
@@ -755,9 +760,9 @@ impl Desktop {
                     favorite,
                     Icon::new(if favorite { IconName::StarFill } else { IconName::Star }),
                     if favorite {
-                        "Remove from favorites"
+                        t!("Remove from favorites")
                     } else {
-                        "Add to favorites"
+                        t!("Add to favorites")
                     },
                 ),
                 (
@@ -766,7 +771,7 @@ impl Desktop {
                     Icon::default().data(
                         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 12L10 18L20 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
                     ),
-                    if played { "Mark unwatched" } else { "Mark watched" },
+                    if played { t!("Mark unwatched") } else { t!("Mark watched") },
                 ),
             ] {
                 if key == "watched" && !tv::has_mark(item) {
@@ -908,10 +913,10 @@ impl Desktop {
         let directors = directors.map(|person| person.name.as_str()).collect::<Vec<_>>();
         let studios = item.studios.iter().map(|studio| studio.name.as_str());
         [
-            ("Directors", directors.join(", ")),
-            ("Studios", studios.collect::<Vec<_>>().join(", ")),
-            ("Genres", item.genres.join(", ")),
-            ("Tags", item.tags.join(", ")),
+            (texts!("Directors"), directors.join(", ")),
+            (texts!("Studios"), studios.collect::<Vec<_>>().join(", ")),
+            (texts!("Genres"), item.genres.join(", ")),
+            (texts!("Tags"), item.tags.join(", ")),
         ]
     }
 
@@ -939,9 +944,9 @@ impl Desktop {
 
     /// The tracks of a kind, by the names that the server gives them.
     pub(super) fn track_choices(streams: &[jfc_core::api::MediaStream], kind: &str) -> Vec<(Option<i32>, String)> {
-        let mut choices = vec![(None, "Auto".to_string())];
+        let mut choices = vec![(None, t!("Auto").to_string())];
         if kind == "Subtitle" {
-            choices.push((Some(jfc_core::session::NO_SUBTITLE), "Off".into()));
+            choices.push((Some(jfc_core::session::NO_SUBTITLE), t!("Off").into()));
         }
         choices.extend(streams.iter().filter(|s| s.kind == kind).map(|s| {
             (
@@ -1019,7 +1024,7 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let app = cx.weak_entity();
-        Button::new(id)
+        let button = Button::new(id)
             .label(name)
             .max_w(rems(31.))
             .min_w_0()
@@ -1053,15 +1058,16 @@ impl Desktop {
                     }));
                 }
                 menu
-            })
+            });
+        // Without room for a long name it gets shorter.
+        div().min_w_0().child(button)
     }
 
     fn selector_line(label: &'static str) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().min_w_24().flex_shrink_0().text_sm().opacity(0.8).child(label))
+        // Its words can go to a second line, and what is chosen has only one. If that loses even a part of a pixel, it
+        // ends with "...".
+        let name = div().min_w_24().flex_shrink(1e9).text_sm().opacity(0.8);
+        div().flex().items_center().gap_2().child(name.child(label))
     }
 
     fn setting(setting: settings::Setting, cx: &Context<Self>) -> Div {
@@ -1070,12 +1076,12 @@ impl Desktop {
         let current = choices.iter().position(|choice| choice.is_on);
         let changes: std::rc::Rc<[_]> = choices.into_iter().map(|choice| choice.change).collect();
         let select = move |app: &mut Self, n: usize| app.change_setting(&*changes[n]);
-        Self::media_selector(setting.name, names, current.unwrap_or(usize::MAX), select, cx).justify_between()
+        Self::media_selector(t(setting.name), names, current.unwrap_or(usize::MAX), select, cx).justify_between()
     }
 
     fn settings_panel(panel: Div, groups: Vec<settings::Group>, cx: &Context<Self>) -> Div {
         groups.into_iter().fold(panel, |panel, group| {
-            let title = group.title.map(|title| div().mt_5().mb_1().text_lg().child(title));
+            let title = group.title.map(|title| div().mt_5().mb_1().text_lg().child(t(title)));
             let settings = group.settings.into_iter().map(|setting| Self::setting(setting, cx));
             panel.children(title).children(settings)
         })
@@ -1108,8 +1114,8 @@ impl Desktop {
                     return;
                 }
                 app.notice = match result {
-                    Ok(true) => "Device approved".into(),
-                    Ok(false) | Err(jfc_core::api::Error::NotFound) => "Invalid or expired code".into(),
+                    Ok(true) => t!("Device approved").into(),
+                    Ok(false) | Err(jfc_core::api::Error::NotFound) => t!("Invalid or expired code").into(),
                     Err(e) => e.to_string(),
                 };
                 cx.notify();
@@ -1132,9 +1138,9 @@ impl Desktop {
         let [current, new, confirm] = fields.each_ref().map(|f| f.read(cx).value().to_string());
         if new.is_empty() || new != confirm {
             self.notice = if new.is_empty() {
-                "Enter a new password"
+                t!("Enter a new password")
             } else {
-                "New passwords do not match"
+                t!("New passwords do not match")
             }
             .into();
             cx.notify();
@@ -1161,9 +1167,11 @@ impl Desktop {
                     clear(window, cx);
                 }
                 app.notice = match result {
-                    Ok(()) => "Password updated".into(),
-                    Err(jfc_core::api::Error::Forbidden) => "Check your current password or account permissions".into(),
-                    Err(_) => "Password update failed. Check your connection and password.".into(),
+                    Ok(()) => t!("Password updated").into(),
+                    Err(jfc_core::api::Error::Forbidden) => {
+                        t!("Check your current password or account permissions").into()
+                    }
+                    Err(_) => t!("Password update failed. Check your connection and password.").into(),
                 };
                 cx.notify();
             });
@@ -1184,7 +1192,7 @@ impl Desktop {
         for name in EPISODE_INFO {
             let visible = !hidden.iter().any(|s| s == name);
             let app = app.clone();
-            menu = menu.item(PopupMenuItem::new(name).checked(visible).on_click(move |_, _, cx| {
+            menu = menu.item(PopupMenuItem::new(t(name)).checked(visible).on_click(move |_, _, cx| {
                 let _ = app.update(cx, |app, cx| {
                     app.show_info(name, !visible);
                     cx.notify();
@@ -1205,8 +1213,8 @@ impl Desktop {
             && let Some(n) = item.index_number
         {
             meta.push(match item.parent_index_number {
-                Some(season) => format!("Season {season} · Episode {n}"),
-                None => format!("Episode {n}"),
+                Some(season) => t!("Season %{season} · Episode %{number}", season = season, number = n),
+                None => t!("Episode %{number}", number = n),
             });
         }
         if show("Release date")
@@ -1227,7 +1235,7 @@ impl Desktop {
                 .or_else(|| item.duration())
         {
             if show("Runtime") {
-                meta.push(format!("{} min", (duration / 60.).round() as u64))
+                meta.push(t!("%{minutes} min", minutes = (duration / 60.).round() as u64))
             }
             if !item.is_folder
                 && show("Ends at")
@@ -1240,7 +1248,7 @@ impl Desktop {
         if show("Rating")
             && let Some(score) = item.community_rating
         {
-            meta.push(format!("★ {score:.1}"))
+            meta.push(format!("★ {}", number(score, 1)))
         }
         let scale = window.rem_size() / px(16.);
         let width = f32::from(window.viewport_size().width) / scale;
@@ -1266,9 +1274,9 @@ impl Desktop {
                     .cursor_pointer()
                     .hover(|d| d.bg(rgba(0xffffff30)))
                     .child(Icon::new(icon).size_5())
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(t(tip)).build(window, cx))
             } else {
-                button(label, label).when(centered, |d| d.rounded_full())
+                button(label, t(label)).when(centered, |d| d.rounded_full())
             }
         };
         // On a TV the selection starts at the button that plays, and never at one that marks the title.
@@ -1285,11 +1293,11 @@ impl Desktop {
                 }
                 let media = item.clone();
                 let label = if restart {
-                    "Start over"
+                    texts!("Start over")
                 } else if start > 0. {
-                    "Resume"
+                    texts!("Resume")
                 } else {
-                    "Play"
+                    texts!("Play")
                 };
                 let control = action(label, if restart { IconName::RotateCw } else { IconName::Play }, label);
                 actions = actions.child(
@@ -1313,15 +1321,15 @@ impl Desktop {
                 let open = selected.id.clone();
                 let select = Self::select_version;
                 let list = Self::noted_dropdown("selector-Video".into(), name, choices, open, select, cx);
-                selectors.push(Self::selector_line("Video").child(list));
+                selectors.push(Self::selector_line(t!("Video")).child(list));
             } else if let Some(video) = streams.iter().find(|s| s.kind == "Video") {
                 let label = selected.filter(|source| source.video().is_some());
                 let label = label.and_then(|source| version_labels(std::slice::from_ref(source)).pop());
                 let label = label.or_else(|| video.display_title.clone());
                 let name = label.unwrap_or_else(|| video.codec.to_uppercase());
-                selectors.push(Self::media_selector("Video", vec![((), name)], (), |_, _| {}, cx));
+                selectors.push(Self::media_selector(t!("Video"), vec![((), name)], (), |_, _| {}, cx));
             }
-            for (kind, label) in [("Audio", "Audio"), ("Subtitle", "Subtitles")] {
+            for (kind, label) in [("Audio", texts!("Audio")), ("Subtitle", texts!("Subtitles"))] {
                 let audio = kind == "Audio";
                 if !streams.iter().any(|s| s.kind == kind) {
                     continue;
@@ -1354,15 +1362,19 @@ impl Desktop {
                     select,
                     cx,
                 );
-                selectors.push(Self::selector_line(label).child(list));
+                selectors.push(Self::selector_line(t(label)).child(list));
             }
         }
         if matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio") {
             let media = item.clone();
             actions = actions.child(
-                start_here(action("Instant Mix", IconName::ListMusic, "Instant Mix"), false).on_click(cx.listener(
-                    move |app, _, window, cx| app.media_action("Instant Mix", vec![media.clone()], true, window, cx),
-                )),
+                start_here(
+                    action(texts!("Instant Mix"), IconName::ListMusic, texts!("Instant Mix")),
+                    false,
+                )
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    app.media_action("Instant Mix", vec![media.clone()], true, window, cx)
+                })),
             );
         }
         let path = item.raw.get("Path").and_then(|path| path.as_str());
@@ -1374,11 +1386,11 @@ impl Desktop {
                 }
                 let media = item.clone();
                 let label = if restart {
-                    "Start over"
+                    texts!("Start over")
                 } else if started {
-                    "Continue"
+                    texts!("Continue")
                 } else {
-                    "Read"
+                    texts!("Read")
                 };
                 let icon = if restart {
                     IconName::RotateCw
@@ -1398,7 +1410,7 @@ impl Desktop {
         }
         if item.kind == "Photo" {
             let media = item.clone();
-            let view = start_here(action("View", IconName::Image, "View"), true);
+            let view = start_here(action(texts!("View"), IconName::Image, texts!("View")), true);
             actions = actions.child(view.on_click(cx.listener(move |app, _, window, cx| {
                 app.open_photos(vec![media.clone()], &media.id, false, window, cx)
             })));
@@ -1407,7 +1419,10 @@ impl Desktop {
             item.kind.as_str(),
             "Series" | "Season" | "Playlist" | "MusicAlbum" | "PhotoAlbum"
         ) {
-            let actions_here = [("Play All", IconName::Play), ("Shuffle", IconName::Shuffle)];
+            let actions_here = [
+                (texts!("Play All"), IconName::Play),
+                (texts!("Shuffle"), IconName::Shuffle),
+            ];
             let count = if Self::can_shuffle(&item.kind) { 2 } else { 1 };
             for (label, icon) in actions_here.into_iter().take(count) {
                 let media = item.clone();
@@ -1422,27 +1437,27 @@ impl Desktop {
             (
                 false,
                 item.user_data.played,
-                "Watched",
+                texts!("Watched"),
                 IconName::Check,
                 if item.user_data.played {
-                    "Mark unwatched"
+                    texts!("Mark unwatched")
                 } else {
-                    "Mark watched"
+                    texts!("Mark watched")
                 },
             ),
             (
                 true,
                 item.user_data.is_favorite,
-                "Favorite",
+                texts!("Favorite"),
                 if item.user_data.is_favorite {
                     IconName::StarFill
                 } else {
                     IconName::Star
                 },
                 if item.user_data.is_favorite {
-                    "Remove from favorites"
+                    texts!("Remove from favorites")
                 } else {
-                    "Add to favorites"
+                    texts!("Add to favorites")
                 },
             ),
         ] {
@@ -1480,14 +1495,14 @@ impl Desktop {
                                     .rounded_full()
                                     .size_10()
                             },
-                            |b| b.label("More"),
+                            |b| b.label(t!("More")),
                         )
                         .dropdown_menu(move |menu, window, _| {
                             let target = app.clone();
                             let menu = Self::media_menu(fitted(menu, window), app.clone(), &title, None, &offered);
                             let menu = Self::manage_menu(menu, app.clone(), &title, None, &manage);
                             menu.separator()
-                                .item(PopupMenuItem::new("Settings").icon(IconName::Settings).on_click(
+                                .item(PopupMenuItem::new(t!("Settings")).icon(IconName::Settings).on_click(
                                     move |_, _, cx| {
                                         let _ = target.update(cx, |app, cx| {
                                             app.section = SettingsSection::Details;
@@ -1676,7 +1691,7 @@ impl Desktop {
                                 .mt_4()
                                 .w_full()
                                 .when(centered, |d| d.text_center())
-                                .child(overview.unwrap_or("No episode description available").to_owned()),
+                                .child(overview.unwrap_or(t!("No episode description available")).to_owned()),
                             "#itemDetailPage > detailPageContent > overview",
                         ),
                     )
@@ -1715,7 +1730,7 @@ impl Desktop {
                     div()
                         .flex()
                         .gap_3()
-                        .child(div().w_24().flex_shrink_0().opacity(0.72).child(label))
+                        .child(div().w_24().flex_shrink_0().opacity(0.72).child(t(label)))
                         .child(div().min_w_0().flex_1().font_weight(FontWeight::MEDIUM).child(values)),
                 );
             }
@@ -1737,7 +1752,7 @@ impl Desktop {
         cx.open_url(url);
         #[cfg(mobile)]
         if !mobile::open_url(url) {
-            self.notice = "No app on this device opens the link".into();
+            self.notice = t!("No app on this device opens the link").into();
             cx.notify();
         }
     }
@@ -1857,7 +1872,7 @@ impl Desktop {
                 let mut tabs = div().flex().flex_wrap().gap_2().pt_3();
                 for (i, &label) in options.tabs().iter().enumerate() {
                     tabs = tabs.child(
-                        button(("section-tab", i), label)
+                        button(("section-tab", i), t(label))
                             .h_8()
                             .text_sm()
                             .rounded_full()
@@ -1883,13 +1898,7 @@ impl Desktop {
             let mut toolbar = div().flex().flex_wrap().items_center().gap_2().pt_3();
             let total = self.content.total;
             let size = self.content.rows.iter().map(|r| r.1.len()).sum::<usize>();
-            let number = |n: usize| {
-                let mut text = n.to_string();
-                for index in (1..=text.len().saturating_sub(3)).rev().step_by(3) {
-                    text.insert(index, ',');
-                }
-                text
-            };
+            let number = grouped;
             let range = if size == 0 {
                 "0".into()
             } else {
@@ -1901,8 +1910,8 @@ impl Desktop {
                 .overflow_hidden()
                 .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x007ea5)));
             for (label, icon, command) in [
-                ("Play All", IconName::Play, "Play library"),
-                ("Shuffle", IconName::Shuffle, "Shuffle library"),
+                (texts!("Play All"), IconName::Play, "Play library"),
+                (texts!("Shuffle"), IconName::Shuffle, "Shuffle library"),
             ]
             .into_iter()
             .take(if can_shuffle { 2 } else { 1 })
@@ -1919,11 +1928,11 @@ impl Desktop {
                         .text_sm()
                         .text_color(white())
                         .child(Icon::new(icon).size_4())
-                        .when(label == "Play All", |d| d.child(label))
+                        .when(label == "Play All", |d| d.child(t(label)))
                         .when(label == "Play All" && can_shuffle, |d| {
                             d.border_r_1().border_color(rgba(0x00000044))
                         })
-                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx))
+                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(t(label)).build(w, cx))
                         .when_else(
                             size > 0,
                             |d| {
@@ -1946,40 +1955,40 @@ impl Desktop {
                 .px_3()
                 .py_1()
                 .text_sm()
-                .child(format!("{range} of {}", number(total)));
+                .child(t!("%{range} of %{count}", range = range, count = number(total)));
             toolbar = toolbar
                 .child(count)
                 .child(div().flex_1())
                 .children(playable.then_some(play));
             for (name, icon, choices, selected) in [
                 (
-                    "Filter",
+                    texts!("Filter"),
                     IconName::Funnel,
                     browse::FILTERS
                         .iter()
                         .map(|v| v.0)
-                        .chain(["More filters"])
+                        .chain([texts!("More filters")])
                         .collect::<Vec<_>>(),
                     options.filter,
                 ),
                 (
-                    "Sort",
+                    texts!("Sort"),
                     IconName::ArrowDownAZ,
                     browse::SORTS
                         .iter()
                         .map(|v| v.0)
-                        .chain(["Ascending", "Descending"])
+                        .chain([texts!("Ascending"), texts!("Descending")])
                         .collect(),
                     options.sort,
                 ),
                 (
-                    "View",
+                    texts!("View"),
                     if options.list {
                         IconName::List
                     } else {
                         IconName::Grid2x2
                     },
-                    vec!["Grid", "List"],
+                    vec![texts!("Grid"), texts!("List")],
                     usize::from(options.list),
                 ),
             ]
@@ -1992,12 +2001,16 @@ impl Desktop {
                 toolbar = toolbar.child(
                     Button::new(name)
                         .icon(icon)
-                        .tooltip(name)
+                        .tooltip(if name == "View" {
+                            t!("View", context = "noun")
+                        } else {
+                            t(name)
+                        })
                         .when(name == "Filter" && (selected != 0 || facets > 0), |b| {
                             b.label(match (selected, facets) {
-                                (0, _) => "Filtered".to_owned(),
-                                (_, 0) => choices[selected].to_owned(),
-                                _ => format!("{} +{facets}", choices[selected]),
+                                (0, _) => t!("Filtered").to_owned(),
+                                (_, 0) => t(choices[selected]).to_owned(),
+                                _ => format!("{} +{facets}", t(choices[selected])),
                             })
                         })
                         .dropdown_menu(move |mut menu, _, _| {
@@ -2012,8 +2025,8 @@ impl Desktop {
                                     i == selected
                                 };
                                 let app = app.clone();
-                                menu =
-                                    menu.item(PopupMenuItem::new(label).checked(checked).on_click(move |_, _, cx| {
+                                menu = menu.item(PopupMenuItem::new(t(label)).checked(checked).on_click(
+                                    move |_, _, cx| {
                                         if checked {
                                             return;
                                         }
@@ -2035,17 +2048,18 @@ impl Desktop {
                                                 _ => options.sort = i,
                                             });
                                         });
-                                    }));
+                                    },
+                                ));
                             }
                             menu
                         }),
                 );
             }
             for (label, icon, enabled) in [
-                ("Previous", IconName::ChevronLeft, self.offset > 0),
-                ("Next", IconName::ChevronRight, self.content.more),
+                (texts!("Previous"), IconName::ChevronLeft, self.offset > 0),
+                (texts!("Next"), IconName::ChevronRight, self.content.more),
             ] {
-                toolbar = toolbar.child(Button::new(label).icon(icon).tooltip(label).when_else(
+                toolbar = toolbar.child(Button::new(label).icon(icon).tooltip(t(label)).when_else(
                     enabled,
                     |b| {
                         b.on_click(cx.listener(move |app, _, _, cx| {
@@ -2066,7 +2080,7 @@ impl Desktop {
                 .min_h_full()
                 .py_1();
             for (i, letter) in [None, Some('#')].into_iter().chain(('A'..='Z').map(Some)).enumerate() {
-                let label = letter.map_or_else(|| "All".to_owned(), |c| c.to_string());
+                let label = letter.map_or_else(|| t!("All", context = "letters").to_owned(), |c| c.to_string());
                 bar = bar.child(
                     button(("letter", i), label)
                         .flex_shrink_0()
@@ -2105,23 +2119,25 @@ impl Desktop {
                     .mt_4()
                     .flex()
                     .gap_2()
-                    .child(button("tv-guide", "TV Guide").on_click(cx.listener(|app, _, _, cx| {
-                        app.go(
-                            Page::Guide(jiff::Timestamp::now().as_second().div_euclid(1800) * 1800),
-                            cx,
-                        )
-                    })))
                     .child(
-                        button("recordings", "Recordings")
+                        button("tv-guide", t!("TV Guide")).on_click(cx.listener(|app, _, _, cx| {
+                            app.go(
+                                Page::Guide(jiff::Timestamp::now().as_second().div_euclid(1800) * 1800),
+                                cx,
+                            )
+                        })),
+                    )
+                    .child(
+                        button("recordings", t!("Recordings"))
                             .on_click(cx.listener(|app, _, _, cx| app.go(Page::Recordings, cx))),
                     )
                     .when(self.policy.enable_live_tv_management, |d| {
                         d.child(
-                            button("tv-schedule", "Schedule")
+                            button("tv-schedule", t!("Schedule"))
                                 .on_click(cx.listener(|app, _, _, cx| app.go(Page::Timers(false), cx))),
                         )
                     })
-                    .child(button("tv-reload", "Refresh").on_click(cx.listener(|app, _, _, cx| app.reload(cx)))),
+                    .child(button("tv-reload", t!("Refresh")).on_click(cx.listener(|app, _, _, cx| app.reload(cx)))),
             );
         }
         if self.page == Page::Home {
@@ -2189,12 +2205,12 @@ impl Desktop {
                         .child(face)
                         .child(div().max_w_full().text_ellipsis().text_sm().child(person.name.clone()))
                         .child(
-                            div()
-                                .max_w_full()
-                                .text_ellipsis()
-                                .text_xs()
-                                .opacity(0.7)
-                                .child(person.role.clone().unwrap_or_else(|| person.kind.clone())),
+                            div().max_w_full().text_ellipsis().text_xs().opacity(0.7).child(
+                                person
+                                    .role
+                                    .clone()
+                                    .unwrap_or_else(|| language::server_word(&person.kind)),
+                            ),
                         ),
                 );
             }
@@ -2202,7 +2218,7 @@ impl Desktop {
                 div()
                     .child(
                         self.styles
-                            .apply(div().mt_6().text_xl().child("Cast & Crew"), "sectionTitle"),
+                            .apply(div().mt_6().text_xl().child(t!("Cast & Crew")), "sectionTitle"),
                     )
                     .child(cast),
             );
@@ -2226,7 +2242,7 @@ impl Desktop {
         if let Page::Search(term) = &self.page {
             order.retain(|(_, (_, items))| !items.is_empty());
             if order.is_empty() && self.tv.is_complete && !self.tv_has_old_results() {
-                view = view.child(format!("Nothing found for \"{term}\""));
+                view = view.child(t!("Nothing found for \"%{term}\"", term = term));
             }
         }
         let tab = match &self.page {
@@ -2248,7 +2264,7 @@ impl Desktop {
             let wide = live
                 || library
                 || season_row
-                || matches!(tab, "Upcoming" | "Studios")
+                || matches!(tab, "Upcoming" | "Studios" | "Episodes")
                 || (is_search && tv::WIDE.contains(&name.as_str()))
                 || matches!(
                     name.as_str(),
@@ -2323,10 +2339,10 @@ impl Desktop {
                 |d| d.flex_wrap(),
             );
             if items.is_empty() {
-                row = row.child("No results")
+                row = row.child(t!("No results"))
             }
             for (n, item) in items.iter().enumerate() {
-                let title = item.name.clone();
+                let title = browse::card_name(item);
                 let (caption, sub) = if live {
                     (
                         (title.clone(), vec![]),
@@ -2501,13 +2517,20 @@ impl Desktop {
                     row.child(card)
                 };
             }
+            // Without a tab the row has the name of its library.
+            let title = match &self.page {
+                Page::Library(_, _, options) if options.tab == 0 => name.clone(),
+                Page::Search(_) => known(name),
+                _ => browse::row_title(name),
+            };
             let mut heading = div().id(("heading", index)).mt_5().flex().items_center().child(
                 self.styles.apply(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .text_xl()
                         .font_weight(FontWeight::MEDIUM)
-                        .child(name.clone()),
+                        .child(title),
                     "sectionTitle",
                 ),
             );
@@ -2542,9 +2565,9 @@ impl Desktop {
         self.content.rows = rows;
         if !matches!(self.page, Page::Library(..)) && (self.offset > 0 || self.content.more) {
             let mut pager = div().flex().gap_3().mt_4();
-            for (label, next) in [("Previous", false), ("Next", true)] {
+            for (label, next) in [(texts!("Previous"), false), (texts!("Next"), true)] {
                 if if next { self.content.more } else { self.offset > 0 } {
-                    pager = pager.child(button(label, label).on_click(cx.listener(move |app, _, _, cx| {
+                    pager = pager.child(button(label, t(label)).on_click(cx.listener(move |app, _, _, cx| {
                         app.turn(next, cx);
                     })));
                 }
@@ -2554,7 +2577,7 @@ impl Desktop {
         }
         if self.loading {
             drawn.push(None);
-            view = view.child(div().py_4().text_color(rgb(0xaaaaaa)).child("Loading..."))
+            view = view.child(div().py_4().text_color(rgb(0xaaaaaa)).child(t!("Loading...")))
         }
         self.live.drawn = drawn;
         div()
@@ -2689,7 +2712,7 @@ impl Render for Desktop {
                 let center_width: usize = shortcuts
                     .iter()
                     .map(|(label, _, pos)| match pos {
-                        Placement::Text => 48 + label.len() * 9,
+                        Placement::Text => 48 + letters(t(label)) * 9,
                         Placement::Icon => 56,
                         _ => 0,
                     })
@@ -2764,24 +2787,27 @@ impl Render for Desktop {
                         .when(active, |d| self.styles.accent(d))
                         .when(compact, |d| d.px_2().text_sm())
                 };
-                let mut entries = vec![Some(("Profile", IconName::CircleUser))];
+                let mut entries = vec![Some((texts!("Profile"), IconName::CircleUser))];
                 if self.policy.sync_play_access != "None" {
                     entries.push(Some(("SyncPlay", IconName::Users)));
                 }
                 if self.policy.enable_live_tv_access {
-                    entries.push(Some(("Live TV", IconName::Tv)));
+                    entries.push(Some((texts!("Live TV"), IconName::Tv)));
                 }
                 if self.policy.is_administrator {
-                    entries.push(Some(("Admin Panel", IconName::Server)));
+                    entries.push(Some((texts!("Admin Panel"), IconName::Server)));
                 }
                 #[cfg(any(windows, target_os = "linux"))]
                 if let Some(version) = self.update.as_ref().map(|update| update.version.to_string()) {
                     let (glyph, tip) = if self.downloading {
-                        (IconName::LoaderCircle, format!("Updating to {version}"))
+                        (IconName::LoaderCircle, t!("Updating to %{version}", version = version))
                     } else if self.installer.is_some() {
-                        (IconName::RotateCw, format!("Restart and install {version}"))
+                        (
+                            IconName::RotateCw,
+                            t!("Restart and install %{version}", version = version),
+                        )
                     } else {
-                        (IconName::Download, format!("Download {version}"))
+                        (IconName::Download, t!("Download %{version}", version = version))
                     };
                     right = right.child(
                         button("update", "")
@@ -2821,7 +2847,7 @@ impl Render for Desktop {
                                                     cx.set_restart_path(super::update::INSTALLED.into());
                                                     cx.restart()
                                                 }
-                                                Err(e) => app.notice = format!("Update failed. {e}"),
+                                                Err(e) => app.notice = t!("Update failed. %{error}", error = e),
                                             }
                                             cx.notify();
                                         });
@@ -2837,7 +2863,7 @@ impl Render for Desktop {
                                             app.downloading = false;
                                             match result {
                                                 Ok(installer) => app.installer = Some(installer),
-                                                Err(e) => app.notice = format!("Update failed. {e}"),
+                                                Err(e) => app.notice = t!("Update failed. %{error}", error = e),
                                             }
                                             cx.notify();
                                         });
@@ -2875,7 +2901,7 @@ impl Render for Desktop {
                                 .bg(transparent_black())
                                 .child(Icon::new(glyph).size_5())
                                 .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                                    gpui_kit::component::tooltip::Tooltip::new(t(label)).build(window, cx)
                                 })
                                 .on_click(cx.listener(move |app, _, window, cx| app.shortcut(label, window, cx))),
                         );
@@ -2897,10 +2923,10 @@ impl Render for Desktop {
                         button(label, "")
                             .child(Icon::new(glyph).size_5())
                             .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                                gpui_kit::component::tooltip::Tooltip::new(t(label)).build(window, cx)
                             })
                     } else {
-                        button(label, label)
+                        button(label, t(label))
                     };
                     tabs = tabs.child(
                         style_tab(tab, active)
@@ -2909,10 +2935,10 @@ impl Render for Desktop {
                 }
                 entries.extend([
                     None,
-                    Some(("Select Server", IconName::Server)),
-                    Some(("Sign Out", IconName::LogOut)),
+                    Some((texts!("Select Server"), IconName::Server)),
+                    Some((texts!("Sign Out"), IconName::LogOut)),
                     None,
-                    Some(("Exit Application", IconName::Power)),
+                    Some((texts!("Exit Application"), IconName::Power)),
                 ]);
                 let target = cx.weak_entity();
                 let username = settings.active().map(|s| s.user_name.clone()).unwrap_or_default();
@@ -2945,7 +2971,7 @@ impl Render for Desktop {
                             for entry in &entries {
                                 if let Some((label, glyph)) = *entry {
                                     let target = target.clone();
-                                    menu = menu.item(PopupMenuItem::new(label).icon(glyph).on_click(
+                                    menu = menu.item(PopupMenuItem::new(t(label)).icon(glyph).on_click(
                                         move |_, window, cx| {
                                             let _ = target.update(cx, |app, cx| match label {
                                                 "Sign Out" => app.ask(tv::Question::SignOut),
@@ -3026,8 +3052,8 @@ impl Render for Desktop {
                     .max_w_full()
                     .gap_4()
                     .child(div().flex().justify_center().mb_5().child(brand(window, cx, "Kasafin")))
-                    .child(div().text_center().child(format!("Connecting to {name}")))
-                    .child(button("stop-sign-in", "Cancel").on_click(stop));
+                    .child(div().text_center().child(t!("Connecting to %{server}", server = name)))
+                    .child(button("stop-sign-in", t!("Cancel")).on_click(stop));
                 div()
                     .size_full()
                     .flex()
@@ -3057,13 +3083,20 @@ impl Render for Desktop {
                 }
                 if let Some((_, file)) = &self.reset {
                     form = form
-                        .child("Enter the PIN from this file on the server:")
+                        .child(t!("Enter the PIN from this file on the server:"))
                         .child(div().text_sm().text_color(rgb(0xcacaca)).child(file.clone()));
                 }
                 let fields = [
-                    ("Server", &self.address),
-                    ("Username", &self.username),
-                    (if self.reset.is_some() { "PIN" } else { "Password" }, &self.password),
+                    (texts!("Server"), &self.address),
+                    (texts!("Username"), &self.username),
+                    (
+                        if self.reset.is_some() {
+                            texts!("PIN")
+                        } else {
+                            texts!("Password")
+                        },
+                        &self.password,
+                    ),
                 ];
                 for (label, input) in fields.into_iter().skip(if self.reset.is_some() { 2 } else { 0 }) {
                     form = form.child(
@@ -3071,7 +3104,7 @@ impl Render for Desktop {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_sm().text_color(rgb(0xcacaca)).child(label))
+                            .child(div().text_sm().text_color(rgb(0xcacaca)).child(t(label)))
                             .child(Input::new(input)),
                     );
                     if label != "Server" {
@@ -3099,22 +3132,24 @@ impl Render for Desktop {
                 }
                 if let Some(code) = &self.quick_code {
                     form = form
-                        .child(div().mt_3().text_center().child("Quick Connect"))
+                        .child(div().mt_3().text_center().child(t!("Quick Connect")))
                         .child(div().text_3xl().text_center().child(if code.is_empty() {
-                            "Connecting...".into()
+                            t!("Connecting...").into()
                         } else {
                             code.clone()
                         }))
                         .children(self.quick_url.clone().filter(|_| has_browser()).map(|url| {
-                            button("quick-browser", "Open Browser")
+                            button("quick-browser", t!("Open Browser"))
                                 .on_click(cx.listener(move |app, _, _, cx| app.open_link(&url, cx)))
                         }))
-                        .child(button("cancel-quick", "Cancel").on_click(cx.listener(|app, _, _, cx| {
-                            app.request = None;
-                            app.quick_code = None;
-                            app.loading = false;
-                            cx.notify();
-                        })));
+                        .child(
+                            button("cancel-quick", t!("Cancel")).on_click(cx.listener(|app, _, _, cx| {
+                                app.request = None;
+                                app.quick_code = None;
+                                app.loading = false;
+                                cx.notify();
+                            })),
+                        );
                 } else if self.reset.is_some() {
                     form = form
                         .child(
@@ -3123,9 +3158,9 @@ impl Render for Desktop {
                                     button(
                                         "redeem",
                                         if self.loading {
-                                            "Connecting..."
+                                            t!("Connecting...")
                                         } else {
-                                            "Reset Password"
+                                            t!("Reset Password")
                                         },
                                     )
                                     .mt_3()
@@ -3135,7 +3170,7 @@ impl Render for Desktop {
                                 .on_click(cx.listener(|app, _, window, cx| app.redeem_pin(window, cx))),
                         )
                         .child(
-                            button("cancel-reset", "Cancel").on_click(cx.listener(|app, _, window, cx| {
+                            button("cancel-reset", t!("Cancel")).on_click(cx.listener(|app, _, window, cx| {
                                 app.request = None;
                                 app.reset = None;
                                 app.loading = false;
@@ -3151,21 +3186,28 @@ impl Render for Desktop {
                         .child(
                             self.styles
                                 .apply(
-                                    button("login", if self.loading { "Connecting..." } else { "Sign In" })
-                                        .mt_3()
-                                        .bg(rgb(0x008cbf)),
+                                    button(
+                                        "login",
+                                        if self.loading {
+                                            t!("Connecting...")
+                                        } else {
+                                            t!("Sign In")
+                                        },
+                                    )
+                                    .mt_3()
+                                    .bg(rgb(0x008cbf)),
                                     "button-submit",
                                 )
                                 .on_click(cx.listener(|app, _, window, cx| app.login(None, false, window, cx))),
                         )
                         .child(
-                            button("quick", "Quick Connect").on_click(cx.listener(|app, _, window, cx| {
+                            button("quick", t!("Quick Connect")).on_click(cx.listener(|app, _, window, cx| {
                                 app.quick_browser = false;
                                 app.login(None, true, window, cx)
                             })),
                         )
                         .when(has_browser(), |form| {
-                            form.child(button("browser", "Sign In with Browser").on_click(cx.listener(
+                            form.child(button("browser", t!("Sign In with Browser")).on_click(cx.listener(
                                 |app, _, window, cx| {
                                     app.quick_browser = true;
                                     app.login(None, true, window, cx)
@@ -3173,7 +3215,7 @@ impl Render for Desktop {
                             )))
                         })
                         .child(
-                            button("forgot", "Forgot Password")
+                            button("forgot", t!("Forgot Password"))
                                 .on_click(cx.listener(|app, _, window, cx| app.forgot_password(window, cx))),
                         );
                 }
@@ -3219,19 +3261,20 @@ impl Render for Desktop {
                             .position(|(_, preset)| patterns == *preset);
                         let app = cx.weak_entity();
                         let presets = Button::new("episode-preset")
-                            .label(selected.map_or("Custom", |i| browse::EPISODE_PRESETS[i].0))
+                            .label(selected.map_or(t!("Custom"), |i| t(browse::EPISODE_PRESETS[i].0)))
                             .dropdown_caret(true)
                             .dropdown_menu(move |mut menu, _, _| {
                                 for (i, &(name, _)) in browse::EPISODE_PRESETS.iter().enumerate() {
                                     let app = app.clone();
-                                    menu = menu.item(PopupMenuItem::new(name).checked(selected == Some(i)).on_click(
-                                        move |_, window, cx| {
-                                            let _ = app.update(cx, |app, cx| {
-                                                app.set_episode_lines(i, window, cx);
-                                                cx.notify();
-                                            });
-                                        },
-                                    ));
+                                    menu =
+                                        menu.item(PopupMenuItem::new(t(name)).checked(selected == Some(i)).on_click(
+                                            move |_, window, cx| {
+                                                let _ = app.update(cx, |app, cx| {
+                                                    app.set_episode_lines(i, window, cx);
+                                                    cx.notify();
+                                                });
+                                            },
+                                        ));
                                 }
                                 menu
                             });
@@ -3239,7 +3282,7 @@ impl Render for Desktop {
                             .map(|pattern| browse::episode_label(&pattern, "Ghost Hunt", "Example Series", 2, 3).0);
                         let app = cx.weak_entity();
                         let hidden = settings.ui.hidden_episode_info.clone();
-                        let mut monitors = vec![(String::new(), "Where the window is".to_owned())];
+                        let mut monitors = vec![(String::new(), t!("Where the window is").to_owned())];
                         if section == Playback {
                             let connected = window.monitors().into_iter();
                             monitors.extend(connected.map(|(name, size)| {
@@ -3248,7 +3291,7 @@ impl Render for Desktop {
                             }));
                             let chosen = &settings.playback.fullscreen_monitor;
                             if !monitors.iter().any(|(name, _)| name == chosen) {
-                                monitors.push((chosen.clone(), format!("{chosen}, not connected")));
+                                monitors.push((chosen.clone(), t!("%{monitor}, not connected", monitor = chosen)));
                             }
                         }
                         let groups = self.settings_of(section, monitors);
@@ -3260,14 +3303,16 @@ impl Render for Desktop {
                                 sections
                                     .sort_by_key(|(key, _)| shown.iter().position(|s| s == key).unwrap_or(shown.len()));
                                 let order: Vec<_> = sections.iter().take(shown.len()).map(|(key, _)| *key).collect();
-                                let panel = panel.child(div().text_2xl().mb_3().child("Home")).children(
+                                let panel = panel.child(div().text_2xl().mb_3().child(t!("Home"))).children(
                                     sections.into_iter().enumerate().map(|(i, (key, label))| {
                                         let visible = i < shown.len();
-                                        let row = div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(div().flex_1().when(!visible, |d| d.opacity(0.5)).child(label));
+                                        let row = div().flex().items_center().gap_2().child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .when(!visible, |d| d.opacity(0.5))
+                                                .child(browse::row_title(label)),
+                                        );
                                         row.children(
                                             [
                                                 ("up", IconName::ArrowUp, order.iter().take(i).next_back()),
@@ -3299,51 +3344,55 @@ impl Render for Desktop {
                                     panel.when(!self.home.libraries.is_empty(), |d| d.child(self.library_settings(cx)));
                                 Self::settings_panel(panel, groups, cx)
                             }
-                            Details => {
-                                Self::settings_panel(panel.child(div().text_2xl().mb_3().child("Details")), groups, cx)
+                            Details => Self::settings_panel(
+                                panel.child(div().text_2xl().mb_3().child(t!("Details"))),
+                                groups,
+                                cx,
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(div().min_w_0().child(t!("Episode metadata")))
                                     .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child("Episode metadata")
-                                            .child(
-                                                Button::new("metadata")
-                                                    .label("Visible fields")
-                                                    .dropdown_caret(true)
-                                                    .dropdown_menu(move |menu, _, _| {
-                                                        Self::metadata_menu(menu, app.clone(), &hidden)
-                                                    }),
-                                            ),
-                                    )
-                            }
-                            Media => {
-                                Self::settings_panel(panel.child(div().text_2xl().mb_3().child("My Media")), groups, cx)
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(div().text_sm().opacity(0.8).child("Episode format"))
-                                            .child(presets),
-                                    )
-                                    .child(div().text_sm().opacity(0.75).child(
-                                        "{series}   {title}   {season}   {episode}   {season:02}   {episode:02}",
-                                    ))
-                                    .child(Input::new(&self.episode_lines[0]))
-                                    .child(Input::new(&self.episode_lines[1]))
-                                    .child(
-                                        div()
-                                            .px_3()
-                                            .py_2()
-                                            .rounded_md()
-                                            .bg(rgba(0xffffff0c))
-                                            .child(example[0].clone())
-                                            .child(div().text_sm().opacity(0.75).child(example[1].clone())),
-                                    )
-                            }
+                                        Button::new("metadata")
+                                            .label(t!("Visible fields"))
+                                            .dropdown_caret(true)
+                                            .dropdown_menu(move |menu, _, _| {
+                                                Self::metadata_menu(menu, app.clone(), &hidden)
+                                            }),
+                                    ),
+                            ),
+                            Media => Self::settings_panel(
+                                panel.child(div().text_2xl().mb_3().child(t!("My Media"))),
+                                groups,
+                                cx,
+                            )
+                            .child(
+                                Self::selector_line(t!("Episode format"))
+                                    .justify_between()
+                                    .child(presets),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .opacity(0.75)
+                                    .child("{series}   {title}   {season}   {episode}   {season:02}   {episode:02}"),
+                            )
+                            .child(Input::new(&self.episode_lines[0]))
+                            .child(Input::new(&self.episode_lines[1]))
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(rgba(0xffffff0c))
+                                    .child(example[0].clone())
+                                    .child(div().text_sm().opacity(0.75).child(example[1].clone())),
+                            ),
                             Profile => {
-                                let mut profile = panel.child(div().text_2xl().mb_3().child("Profile"));
+                                let mut profile = panel.child(div().text_2xl().mb_3().child(t!("Profile")));
                                 if let Some(server) = settings.active() {
                                     if let Some(image) = self.avatar.clone().and_then(|url| self.artwork(url)) {
                                         profile = profile
@@ -3355,89 +3404,104 @@ impl Render for Desktop {
                                         .child(div().text_sm().opacity(0.75).child(server.address.clone()));
                                 }
                                 let code = window.use_keyed_state("quick-connect-code", cx, |window, cx| {
-                                    InputState::new(window, cx).placeholder("Device code")
+                                    InputState::new(window, cx).placeholder(t!("Device code"))
                                 });
                                 profile =
                                     profile
-                                        .child(div().mt_4().text_lg().child("Quick Connect"))
+                                        .child(div().mt_4().text_lg().child(t!("Quick Connect")))
                                         .child(
                                             div()
                                                 .text_sm()
                                                 .opacity(0.8)
-                                                .child("Only enter a code from a device you want to sign in."),
+                                                .child(t!("Only enter a code from a device you want to sign in.")),
                                         )
                                         .child(div().flex().gap_2().items_center().child(Input::new(&code)).child(
-                                            button("authorize", "Approve device").on_click(cx.listener(
+                                            button("authorize", t!("Approve device")).on_click(cx.listener(
                                                 move |app, _, window, cx| app.approve_device(&code, window, cx),
                                             )),
                                         ));
                                 let inputs = window.use_keyed_state("profile-passwords", cx, |window, cx| {
-                                    ["Current password", "New password", "Confirm new password"].map(|label| {
-                                        cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(label))
-                                    })
+                                    [t!("Current password"), t!("New password"), t!("Confirm new password")].map(
+                                        |label| {
+                                            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(label))
+                                        },
+                                    )
                                 });
                                 let fields = inputs.read(cx).clone();
                                 profile
-                                    .child(button("avatar-upload", "Change avatar").mt_2().on_click(cx.listener(
-                                        |app, _, _, cx| {
-                                            if app.saving_profile {
-                                                return;
-                                            }
-                                            let Some(client) = app.client.clone() else { return };
-                                            let account = app.cache_dir.clone();
-                                            let picker = cx.prompt_for_paths(PathPromptOptions {
-                                                files: true,
-                                                directories: false,
-                                                multiple: false,
-                                                prompt: Some("Choose avatar".into()),
-                                            });
-                                            app.saving_profile = true;
-                                            cx.notify();
-                                            cx.spawn(async move |this, cx| {
-                                                let selection = picker.await;
-                                                let task = cx.background_spawn(async move {
-                                                    let path = match selection {
-                                                        Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
-                                                        Ok(Ok(_)) => return Ok(None),
-                                                        _ => return Err("Could not open the file picker".to_string()),
-                                                    };
-                                                    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-                                                    client.set_avatar(&bytes).map_err(|e| e.to_string())?;
-                                                    let url =
-                                                        client.me().ok().and_then(|user| client.user_image_url(&user));
-                                                    Ok(Some((url, art_image(bytes))))
+                                    .child(
+                                        button("avatar-upload", t!("Change avatar"))
+                                            .mt_2()
+                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                if app.saving_profile {
+                                                    return;
+                                                }
+                                                let Some(client) = app.client.clone() else { return };
+                                                let account = app.cache_dir.clone();
+                                                let picker = cx.prompt_for_paths(PathPromptOptions {
+                                                    files: true,
+                                                    directories: false,
+                                                    multiple: false,
+                                                    prompt: Some(t!("Choose avatar").into()),
                                                 });
-                                                let result = task.await;
-                                                let _ = this.update(cx, |app, cx| {
-                                                    if app.client.is_none() || !Arc::ptr_eq(&account, &app.cache_dir) {
-                                                        return;
-                                                    }
-                                                    app.saving_profile = false;
-                                                    match result {
-                                                        Ok(Some((url, image))) => {
-                                                            let key = url.unwrap_or_else(|| "profile-avatar".into());
-                                                            app.images.insert(key.clone(), image);
-                                                            app.avatar = Some(key);
-                                                            app.notice = "Avatar updated".into();
+                                                app.saving_profile = true;
+                                                cx.notify();
+                                                cx.spawn(async move |this, cx| {
+                                                    let selection = picker.await;
+                                                    let task = cx.background_spawn(async move {
+                                                        let path = match selection {
+                                                            Ok(Ok(Some(mut paths))) if !paths.is_empty() => {
+                                                                paths.remove(0)
+                                                            }
+                                                            Ok(Ok(_)) => return Ok(None),
+                                                            _ => {
+                                                                return Err(
+                                                                    t!("Could not open the file picker").to_string()
+                                                                );
+                                                            }
+                                                        };
+                                                        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+                                                        client.set_avatar(&bytes).map_err(|e| e.to_string())?;
+                                                        let url = client
+                                                            .me()
+                                                            .ok()
+                                                            .and_then(|user| client.user_image_url(&user));
+                                                        Ok(Some((url, art_image(bytes))))
+                                                    });
+                                                    let result = task.await;
+                                                    let _ = this.update(cx, |app, cx| {
+                                                        if app.client.is_none()
+                                                            || !Arc::ptr_eq(&account, &app.cache_dir)
+                                                        {
+                                                            return;
                                                         }
-                                                        Ok(None) => {}
-                                                        Err(e) => app.notice = e,
-                                                    }
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .detach();
-                                        },
-                                    )))
-                                    .child(div().mt_5().mb_1().text_lg().child("Change password"))
+                                                        app.saving_profile = false;
+                                                        match result {
+                                                            Ok(Some((url, image))) => {
+                                                                let key =
+                                                                    url.unwrap_or_else(|| "profile-avatar".into());
+                                                                app.images.insert(key.clone(), image);
+                                                                app.avatar = Some(key);
+                                                                app.notice = t!("Avatar updated").into();
+                                                            }
+                                                            Ok(None) => {}
+                                                            Err(e) => app.notice = e,
+                                                        }
+                                                        cx.notify();
+                                                    });
+                                                })
+                                                .detach();
+                                            })),
+                                    )
+                                    .child(div().mt_5().mb_1().text_lg().child(t!("Change password")))
                                     .children(fields.iter().map(Input::new))
                                     .child(
                                         button(
                                             "change-password",
                                             if self.saving_profile {
-                                                "Saving..."
+                                                t!("Saving...")
                                             } else {
-                                                "Update password"
+                                                t!("Update password")
                                             },
                                         )
                                         .on_click(cx.listener(
@@ -3445,39 +3509,44 @@ impl Render for Desktop {
                                         )),
                                     )
                             }
-                            Playback => {
-                                Self::settings_panel(panel.child(div().text_2xl().mb_3().child("Playback")), groups, cx)
-                                    .when(settings.playback.use_mpv_config && !cfg!(mobile), |d| {
-                                        d.child(div().flex().justify_end().child(
-                                            button("mpv-folder", "Open mpv folder").on_click(cx.listener(
-                                                |app, _, _, cx| {
-                                                    let dir = app.store.dir().join("mpv");
-                                                    match std::fs::create_dir_all(&dir) {
-                                                        Ok(()) => cx.open_with_system(&dir),
-                                                        Err(e) => {
-                                                            app.notice =
-                                                                format!("{} could not be created: {e}", dir.display())
-                                                        }
-                                                    }
-                                                    cx.notify();
-                                                },
-                                            )),
-                                        ))
-                                    })
-                            }
+                            Playback => Self::settings_panel(
+                                panel.child(div().text_2xl().mb_3().child(t!("Playback"))),
+                                groups,
+                                cx,
+                            )
+                            .when(settings.playback.use_mpv_config && !cfg!(mobile), |d| {
+                                d.child(div().flex().justify_end().child(
+                                    button("mpv-folder", t!("Open mpv folder")).on_click(cx.listener(
+                                        |app, _, _, cx| {
+                                            let dir = app.store.dir().join("mpv");
+                                            match std::fs::create_dir_all(&dir) {
+                                                Ok(()) => cx.open_with_system(&dir),
+                                                Err(e) => {
+                                                    app.notice = t!(
+                                                        "%{dir} could not be created: %{error}",
+                                                        dir = dir.display(),
+                                                        error = e
+                                                    )
+                                                }
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                ))
+                            }),
                             Keys => panel.child(self.key_settings(cx)),
                             Display => {
-                                let panel = panel.child(div().text_2xl().mb_3().child("Display"));
+                                let panel = panel.child(div().text_2xl().mb_3().child(t!("Display")));
                                 #[cfg(not(mobile))]
                                 let panel = panel.when(super::window::can_control(window), |d| {
                                     d.child(
                                         Self::media_selector(
                                             if cfg!(target_os = "macos") {
-                                                "Close to menu bar"
+                                                t!("Close to menu bar")
                                             } else {
-                                                "Close to tray"
+                                                t!("Close to tray")
                                             },
-                                            vec![(true, "On".into()), (false, "Off".into())],
+                                            vec![(true, t!("On").into()), (false, t!("Off").into())],
                                             settings.ui.close_to_tray,
                                             |app, on| app.store.update(|s| s.ui.close_to_tray = on),
                                             cx,
@@ -3486,8 +3555,8 @@ impl Render for Desktop {
                                     )
                                     .child(
                                         Self::media_selector(
-                                            "Always on top",
-                                            vec![(true, "On".into()), (false, "Off".into())],
+                                            t!("Always on top"),
+                                            vec![(true, t!("On").into()), (false, t!("Off").into())],
                                             settings.ui.always_on_top,
                                             |app, on| app.store.update(|s| s.ui.always_on_top = on),
                                             cx,
@@ -3499,27 +3568,27 @@ impl Render for Desktop {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(div().text_sm().opacity(0.8).child("Device name"))
+                                    .child(div().text_sm().opacity(0.8).child(t!("Device name")))
                                     .child(div().w(px(240.)).child(Input::new(&self.device_name)));
                                 Self::settings_panel(panel.child(name), groups, cx)
                             }
                             Header => {
-                                let mut panel = panel.child(div().text_2xl().mb_3().child("Header"));
+                                let mut panel = panel.child(div().text_2xl().mb_3().child(t!("Header")));
                                 for &(label, glyph, default) in SHORTCUTS {
                                     let selected = placement(&settings.ui, label, default);
                                     let options = [
-                                        (Placement::Text, "Text"),
-                                        (Placement::Icon, "Icon"),
-                                        (Placement::BesideAvatar, "Beside avatar"),
+                                        (Placement::Text, t!("Text")),
+                                        (Placement::Icon, t!("Icon")),
+                                        (Placement::BesideAvatar, t!("Beside avatar")),
                                         (
                                             Placement::Menu,
                                             if label == "Settings" {
-                                                "Menu + gear"
+                                                t!("Menu + gear")
                                             } else {
-                                                "User menu"
+                                                t!("User menu")
                                             },
                                         ),
-                                        (Placement::Hidden, "Hidden"),
+                                        (Placement::Hidden, t!("Hidden")),
                                     ];
                                     let choices = options
                                         .into_iter()
@@ -3538,7 +3607,7 @@ impl Render for Desktop {
                                             .child(Icon::new(glyph).size_4())
                                             .child(
                                                 Self::media_selector(
-                                                    label,
+                                                    t(label),
                                                     choices,
                                                     selected,
                                                     move |app, value| {
@@ -3553,9 +3622,9 @@ impl Render for Desktop {
                                             ),
                                     );
                                 }
-                                panel = panel.child(div().mt_5().mb_1().text_lg().child("Pin to header"));
+                                panel = panel.child(div().mt_5().mb_1().text_lg().child(t!("Pin to header")));
                                 if self.loading {
-                                    panel = panel.child("Loading...");
+                                    panel = panel.child(t!("Loading..."));
                                 }
                                 for (i, (id, name, _)) in self.libraries.iter().enumerate() {
                                     let pinned = settings
@@ -3631,19 +3700,19 @@ impl Render for Desktop {
                         .when(narrow, |d| d.w_full().overflow_x_scroll())
                         .when(!narrow, |d| d.flex_col().w(rems(sidebar_width)).overflow_y_scroll());
                     for (section, label) in [
-                        (Profile, "Profile"),
-                        (Display, "Display"),
-                        (Header, "Header"),
-                        (Playback, "Playback"),
-                        (SettingsSection::Home, "Home"),
-                        (Details, "Details"),
-                        (Media, "My Media"),
-                        (Themes, "Themes"),
-                        (Plugins, "Plugins"),
+                        (Profile, texts!("Profile")),
+                        (Display, texts!("Display")),
+                        (Header, texts!("Header")),
+                        (Playback, texts!("Playback")),
+                        (SettingsSection::Home, texts!("Home")),
+                        (Details, texts!("Details")),
+                        (Media, texts!("My Media")),
+                        (Themes, texts!("Themes")),
+                        (Plugins, texts!("Plugins")),
                         (Keys, super::keys::KEYS),
                     ] {
                         nav = nav.child(
-                            button(("section", section as usize), label)
+                            button(("section", section as usize), t(label))
                                 .flex_shrink_0()
                                 .justify_start()
                                 .bg(if self.section == section {

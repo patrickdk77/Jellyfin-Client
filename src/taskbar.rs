@@ -13,7 +13,11 @@ use windows::{
     core::w,
 };
 
-const BUTTONS: [(&str, &str); 3] = [("previous", "Previous"), ("space", "Play"), ("next", "Next")];
+const BUTTONS: [(&str, &str); 3] = [
+    ("previous", texts!("Previous")),
+    ("space", texts!("Play")),
+    ("next", texts!("Next")),
+];
 
 enum Message {
     Clicked(usize),
@@ -26,7 +30,8 @@ pub(super) struct Taskbar {
     icons: [HICON; 4],
     messages: flume::Receiver<Message>,
     added: bool,
-    shown: Option<(bool, u64)>,
+    /// `None` writes the tips of the buttons again.
+    pub(super) shown: Option<(bool, u64)>,
 }
 
 unsafe extern "system" fn listen(
@@ -130,9 +135,9 @@ impl Taskbar {
                 ..Default::default()
             };
             let tip = if index == 1 && !paused {
-                "Pause"
+                t!("Pause")
             } else {
-                BUTTONS[index].1
+                t(BUTTONS[index].1)
             };
             for (to, from) in button.szTip.iter_mut().zip(tip.encode_utf16()) {
                 *to = from;

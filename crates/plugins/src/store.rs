@@ -10,6 +10,7 @@ use serde_json::{Map, Value, value::RawValue};
 
 use crate::manifest::{Manifest, Setting, SettingKind};
 use jfc_secret::Secret;
+use jfc_text::t;
 
 pub const STORAGE_LIMIT: usize = 1024 * 1024;
 
@@ -78,7 +79,7 @@ impl Store {
             .and_then(|()| fs::rename(&temporary, &self.path))
             .map_err(|e| {
                 self.lock().dirty = true;
-                format!("Cannot save {}: {e}", self.path.display())
+                t!("Cannot save %{path}: %{error}", path = self.path.display(), error = e)
             })
     }
 }

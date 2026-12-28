@@ -109,16 +109,16 @@ pub(super) const ICONS: &[IconName] = &[
 pub(super) fn length(seconds: f64) -> String {
     let minutes = (seconds / 60.).round().max(1.) as u64;
     match (minutes / 60, minutes % 60) {
-        (0, minutes) => format!("{minutes} min"),
-        (hours, 0) => format!("{hours} h"),
-        (hours, minutes) => format!("{hours} h {minutes} min"),
+        (0, minutes) => t!("%{minutes} min", minutes = minutes),
+        (hours, 0) => t!("%{hours} h", hours = hours),
+        (hours, minutes) => t!("%{hours} h %{minutes} min", hours = hours, minutes = minutes),
     }
 }
 
 fn time_left(item: &Item) -> Option<String> {
     let position = item.resume_position();
     let left = item.duration()? - position;
-    (position > 0. && left > 0.).then(|| format!("{} left", length(left)))
+    (position > 0. && left > 0.).then(|| t!("%{time} left", time = length(left)))
 }
 
 /// "S2 E4"
@@ -144,7 +144,7 @@ pub(super) fn caption(item: &Item, episode_format: Option<&[String; 2]>, is_seas
             "Season" => item.series_name.clone(),
             _ => item.production_year.map(|year| year.to_string()),
         });
-        return [item.name.clone(), detail.unwrap_or_default()];
+        return [browse::card_name(item), detail.unwrap_or_default()];
     }
     let series = item.series_name.clone().unwrap_or_default();
     if let Some(lines) = episode_format {

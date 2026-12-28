@@ -18,6 +18,7 @@ use std::{
 
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use hmac::{Hmac, Mac, digest::KeyInit};
+use jfc_text::t;
 use md5::Md5;
 use rquickjs::{
     Context, Ctx, Exception, Function, Module, Object, Persistent, Promise, Runtime, TypedArray, Value as JsValue,
@@ -606,7 +607,7 @@ impl Worker {
     fn load(&mut self, id: u32, plugin: Arc<Plugin>, counters: Arc<Counters>) -> Result<(), String> {
         let name = plugin.manifest.id.clone();
         if counters.cancelled.load(Relaxed) {
-            return Err("Turned off while it was starting".into());
+            return Err(t!("Turned off while it was starting").into());
         }
         let _ = self.shared.send(
             Message::Enabled {
@@ -675,7 +676,12 @@ impl Worker {
             })
         });
         self.heap.current.set(0);
-        let instance = prepared.map_err(|e| format!("There is not enough plugin memory left to start it: {e}"))?;
+        let instance = prepared.map_err(|e| {
+            t!(
+                "There is not enough plugin memory left to start it: %{error}",
+                error = e
+            )
+        })?;
         self.instances.insert(id, instance);
 
         let file = source::resolve(&plugin.dir, "", &plugin.manifest.main)?;
@@ -689,10 +695,10 @@ impl Worker {
         });
         if outcome.late > 0 {
             let limit = self.shared.config.load_budget.as_millis();
-            return Err(format!("Loading took longer than {limit} ms"));
+            return Err(t!("Loading took longer than %{limit} ms", limit = limit));
         }
         if outcome.over_share || outcome.over_total {
-            return Err("It ran out of plugin memory while loading".into());
+            return Err(t!("It ran out of plugin memory while loading").into());
         }
         let rejected = match (evaluated, self.instances.get(&id)) {
             (Some(promise), Some(instance)) => instance.context.with(|ctx| {
@@ -702,7 +708,10 @@ impl Worker {
             _ => true,
         };
         if rejected {
-            return Err(outcome.errors.pop().unwrap_or_else(|| "It failed while loading".into()));
+            return Err(outcome
+                .errors
+                .pop()
+                .unwrap_or_else(|| t!("It failed while loading").into()));
         }
         for message in outcome.errors {
             self.shared.report(&name, message);
@@ -776,7 +785,7 @@ impl Worker {
                 .iter()
                 .max_by_key(|(_, other)| self.heap.used(other.scope.slot));
             if let Some(largest) = largest.map(|(id, _)| *id) {
-                let reason = "Turned off because all plugins together ran out of memory and it used the most";
+                let reason = t!("Turned off because all plugins together ran out of memory and it used the most");
                 self.unload(largest, Some(reason.into()));
             }
             return false;
@@ -786,9 +795,15 @@ impl Worker {
             return true;
         }
         let problem = if outcome.over_share {
-            format!("It used more than {} MiB of memory", self.heap.share() / (1024 * 1024))
+            t!(
+                "It used more than %{size} MiB of memory",
+                size = self.heap.share() / (1024 * 1024)
+            )
         } else {
-            format!("A call took longer than {} ms and was stopped", budget.as_millis())
+            t!(
+                "A call took longer than %{limit} ms and was stopped",
+                limit = budget.as_millis()
+            )
         };
         let count = scope.counters.violations.fetch_add(new, Relaxed) + new;
         let limit = self.shared.config.max_violations;
@@ -796,8 +811,10 @@ impl Worker {
         if count >= limit {
             self.unload(
                 id,
-                Some(format!(
-                    "Turned off after going over its limits {count} times. {problem}."
+                Some(t!(
+                    "Turned off after going over its limits %{count} times. %{problem}.",
+                    count = count,
+                    problem = problem
                 )),
             );
         }

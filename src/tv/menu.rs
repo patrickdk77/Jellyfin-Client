@@ -56,11 +56,16 @@ impl Desktop {
             entry(IconName::CircleUser, &user.unwrap_or_default(), Goal::Account, false),
             entry(
                 IconName::Search,
-                "Search",
+                t!("Search"),
                 Goal::Shortcut("Search"),
                 matches!(self.page, Page::Search(_)),
             ),
-            entry(IconName::House, "Home", Goal::Shortcut("Home"), self.page == Page::Home),
+            entry(
+                IconName::House,
+                t!("Home"),
+                Goal::Shortcut("Home"),
+                self.page == Page::Home,
+            ),
         ];
         if self.group.is_some() {
             let is_here = self.page == Page::SyncPlay;
@@ -80,11 +85,16 @@ impl Desktop {
         }
         let has_live = self.libraries.iter().any(|(.., kind)| kind == "livetv");
         if self.policy.enable_live_tv_access && !has_live && !self.libraries.is_empty() {
-            entries.push(entry(IconName::Radio, "Live TV", Goal::Shortcut("Live TV"), is_live));
+            entries.push(entry(
+                IconName::Radio,
+                t!("Live TV"),
+                Goal::Shortcut("Live TV"),
+                is_live,
+            ));
         }
         entries.push(entry(
             IconName::Heart,
-            "Favorites",
+            t!("Favorites"),
             Goal::Shortcut("Favorites"),
             self.page == Page::Favorites,
         ));
@@ -95,7 +105,7 @@ impl Desktop {
         }
         entries.push(entry(
             IconName::Settings,
-            "Settings",
+            t!("Settings"),
             Goal::Shortcut("Settings"),
             matches!(self.page, Page::Settings | Page::Themes | Page::Plugins),
         ));

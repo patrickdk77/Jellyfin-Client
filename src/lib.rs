@@ -14,6 +14,7 @@ mod guide;
 mod hdr;
 mod images;
 mod keys;
+mod language;
 mod live;
 mod lyrics;
 mod manage;
@@ -64,6 +65,7 @@ use jfc_core::{
     store::{Secret, Server, Settings, Store, Ui},
 };
 use jfc_plugins::Event;
+use jfc_text::{decimal, grouped, known, letters, number, percent, plural, t, texts};
 #[cfg(mobile)]
 use mobile::{can_download, has_24_hours, has_browser, is_tv};
 use player::Video;
@@ -323,7 +325,7 @@ impl Desktop {
         }
         let search = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Search movies, shows, music")
+                .placeholder(t!("Search movies, shows, music"))
                 .input_action(TextInputAction::Search)
         });
         let episode_lines = std::array::from_fn(|i| {
@@ -750,7 +752,7 @@ impl Desktop {
         let address = self.address.read(cx).value().trim().to_owned();
         let user = self.username.read(cx).value().trim().to_owned();
         if address.is_empty() || user.is_empty() {
-            self.notice = "Enter the server and your username first.".into();
+            self.notice = t!("Enter the server and your username first.").into();
             cx.notify();
             return;
         }
@@ -783,7 +785,7 @@ impl Desktop {
                     }
                     Ok(_) => {
                         app.notice =
-                            "The server refused. Check the username, and that you are on the server's home network."
+                            t!("The server refused. Check the username, and that you are on the server's home network.")
                                 .into()
                     }
                     Err(e) => app.notice = e.to_string(),
@@ -813,12 +815,12 @@ impl Desktop {
                             input.set_value(pin, window, cx);
                             input.set_masked(true, window, cx);
                         });
-                        app.notice = PIN_TAKEN.into();
+                        app.notice = t(PIN_TAKEN).into();
                         if is_tv() {
                             app.tv_follow_reset(window, cx);
                         }
                     }
-                    Err(jfc_core::api::Error::NotFound) => app.notice = "The PIN is wrong or has expired.".into(),
+                    Err(jfc_core::api::Error::NotFound) => app.notice = t!("The PIN is wrong or has expired.").into(),
                     Err(e) => app.notice = e.to_string(),
                 }
                 cx.notify();
@@ -888,18 +890,18 @@ impl Desktop {
             let user = if quick {
                 use jfc_core::api::Error;
                 if !client.quick_connect_enabled()? {
-                    return Err(Error::Refused("Quick Connect is disabled on this server".into()));
+                    return Err(Error::Refused(t!("Quick Connect is disabled on this server").into()));
                 }
                 let pending = client.quick_connect_start()?;
                 if pending.secret.is_empty() || pending.code.is_empty() {
-                    return Err(Error::Unreadable("Missing Quick Connect code".into()));
+                    return Err(Error::Unreadable(t!("Missing Quick Connect code").into()));
                 }
                 let _ = codes.send((client.quick_connect_url(&pending.code), pending.code));
                 let start = std::time::Instant::now();
                 loop {
                     std::thread::sleep(Duration::from_secs(3));
                     if codes.is_disconnected() || start.elapsed() >= Duration::from_secs(300) {
-                        return Err(Error::Refused("Quick Connect expired".into()));
+                        return Err(Error::Refused(t!("Quick Connect expired").into()));
                     }
                     match client.quick_connect_poll(&pending.secret) {
                         Ok(answer) if answer.authenticated && !codes.is_disconnected() => {
@@ -970,7 +972,7 @@ impl Desktop {
                         app.go(Page::Home, cx);
                     }
                     Err(jfc_core::api::Error::Unauthorized) if is_typed => {
-                        app.notice = "The name or the password is wrong.".into();
+                        app.notice = t!("The name or the password is wrong.").into();
                         app.find_servers(cx);
                     }
                     Err(e) => {
@@ -1210,10 +1212,10 @@ impl Desktop {
                             app.page = Page::Admin("Backups");
                             app.content = Content::default();
                             cx.notify();
-                            app.notice = "Restore requested. The server will restart.".into();
+                            app.notice = t!("Restore requested. The server will restart.").into();
                         }
                         Ok(()) if app.page == Page::Admin("Overview") => {
-                            app.notice = "Server power request accepted".into();
+                            app.notice = t!("Server power request accepted").into();
                             cx.notify();
                         }
                         Ok(()) if matches!(app.page, Page::Editor(..) | Page::Metadata(_)) => app.back(cx),
@@ -1410,7 +1412,7 @@ impl Desktop {
                                     app.content.rows.clear();
                                 }
                                 app.notice = if app.tv_lacks_results() {
-                                    format!("Some results are missing. {e}")
+                                    t!("Some results are missing. %{error}", error = e)
                                 } else {
                                     e.to_string()
                                 };
@@ -1522,7 +1524,12 @@ impl Desktop {
 
     fn settings_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.store.get();
+        #[cfg(target_os = "android")]
+        if mobile::is_configured() {
+            self.follow_language(window, cx);
+        }
         if !Arc::ptr_eq(&settings, &self.settings) {
+            self.follow_language(window, cx);
             follow_monitor(window, &settings);
             let lines = settings.ui.episode_format.clone();
             let lines = lines.unwrap_or(browse::EPISODE_PRESETS[0].1.map(str::to_owned));
@@ -1735,7 +1742,7 @@ impl Desktop {
                     }),
                 );
             } else {
-                self.notice = "Waiting for SyncPlay".into();
+                self.notice = t!("Waiting for SyncPlay").into();
                 cx.notify();
             }
             return;
@@ -1972,7 +1979,7 @@ fn can_download() -> bool {
     true
 }
 
-const PIN_TAKEN: &str = "The PIN is now your password. Change it in your profile after you sign in.";
+const PIN_TAKEN: &str = texts!("The PIN is now your password. Change it in your profile after you sign in.");
 
 /// The frame of a TV may hide 48 dp at the sides and 27 dp at the top and bottom.
 const TV_SIDE: f32 = 48.;
@@ -2002,6 +2009,8 @@ pub fn run(app: Application) {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         let store = Store::open().expect("Open settings");
+        gpui_kit::component::_rust_i18n_extend(jfc_text::component_texts(), "gpui_component");
+        language::choose(&store.get().ui, cx);
         // Older versions set this on every new TV. The buttons of the setting do not lead there from 100.
         if is_tv() && store.get().ui.scale == 115 {
             store.update(|s| s.ui.scale = 100);

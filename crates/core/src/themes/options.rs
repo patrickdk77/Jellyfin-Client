@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use cssparser::{ParseError, Parser, ParserInput, Token};
+use jfc_text::t;
 use serde::Serialize;
 
 const MAX_PARAMETERS: usize = 16;
@@ -167,7 +168,7 @@ pub fn theme_info(source: &str, css: &str) -> ThemeInfo {
         info.name = file.strip_suffix(".css").unwrap_or(file).to_owned();
     }
     if info.author.is_empty() {
-        info.author = "Unknown".to_owned();
+        info.author = t!("Unknown").to_owned();
     }
     info
 }

@@ -43,8 +43,8 @@ pub(super) enum Chip {
 
 pub(super) fn sort_name(sort: usize) -> &'static str {
     match browse::SORTS[sort].0 {
-        "Title" => "Name",
-        name => name,
+        "Title" => t!("Name"),
+        name => t(name),
     }
 }
 
@@ -72,7 +72,7 @@ pub(super) fn clear_filters(options: &mut browse::LibraryOptions) {
 /// How many titles a list has, and the place of the selected one once the first ones have left the screen.
 fn count(at: usize, total: usize, has_moved: bool) -> String {
     if has_moved {
-        format!("{} of {total}", at + 1)
+        t!("%{number} of %{count}", number = at + 1, count = total)
     } else {
         total.to_string()
     }
@@ -766,9 +766,9 @@ impl Desktop {
                 let name = parts.map(|(_, part)| part.as_str()).collect::<Vec<_>>().join(", ");
                 (name, self.tv_total())
             }
-            Page::Playlists => ("Playlists".into(), self.tv_total()),
-            Page::Extras(_, group) => (group.clone(), self.tv_total()),
-            _ => ("Favorites".into(), self.tv_total()),
+            Page::Playlists => (t!("Playlists").into(), self.tv_total()),
+            Page::Extras(_, group) => (browse::row_title(group), self.tv_total()),
+            _ => (t!("Favorites").into(), self.tv_total()),
         };
         let has_count = form == Form::Grid && (count > 0 || self.tv.is_complete);
         let has_moved = has_count && self.tv_first_row(&self.tv_grid(window)) > 0;
@@ -823,11 +823,11 @@ impl Desktop {
         if is_empty {
             let is_filtered = matches!(&self.page, Page::Library(_, _, options) if is_filtered(options));
             let text = if self.tv.has_failed {
-                NOT_LOADED
+                t(NOT_LOADED)
             } else if is_filtered {
-                "No title matches the filter"
+                t!("No title matches the filter")
             } else {
-                "Nothing here yet"
+                t!("Nothing here yet")
             };
             return page.child(
                 div()
@@ -1048,26 +1048,34 @@ impl Desktop {
             let (icon, name, look) = match chip {
                 Chip::Tab(tab) => {
                     let name = options.tabs()[*tab];
-                    let name = if *tab == 0 {
-                        format!("All {}", name.to_lowercase())
-                    } else {
-                        name.to_owned()
+                    let name = match (*tab, name) {
+                        (0, "Movies") => t!("All movies"),
+                        (0, "Shows") => t!("All shows"),
+                        (0, "Albums") => t!("All albums"),
+                        _ => t(name),
                     };
+                    let name = name.to_owned();
                     (None, name, if options.tab == *tab { OPEN_TAB } else { TAB })
                 }
                 Chip::Sort => (Some(IconName::ArrowDownUp), sort_name(options.sort).to_owned(), TOOL),
                 Chip::Filter => {
                     let name = match (options.filter, facets) {
-                        (0, 0) => "Filter".to_owned(),
-                        (0, facets) => format!("Filter, {facets}"),
-                        (filter, 0) => browse::FILTERS[filter].0.to_owned(),
-                        (filter, facets) => format!("{} and {facets}", browse::FILTERS[filter].0),
+                        (0, 0) => t!("Filter").to_owned(),
+                        (0, facets) => t!("Filter, %{count}", count = facets),
+                        (filter, 0) => t(browse::FILTERS[filter].0).to_owned(),
+                        (filter, facets) => {
+                            t!(
+                                "%{filter} and %{count}",
+                                filter = t(browse::FILTERS[filter].0),
+                                count = facets
+                            )
+                        }
                     };
                     (Some(IconName::Funnel), name, TOOL)
                 }
                 // The names of six tabs leave no room for this one.
                 Chip::Shuffle if options.tabs().len() > 5 => (Some(IconName::Shuffle), String::new(), TOOL),
-                Chip::Shuffle => (Some(IconName::Shuffle), "Shuffle".to_owned(), TOOL),
+                Chip::Shuffle => (Some(IconName::Shuffle), t!("Shuffle").to_owned(), TOOL),
                 Chip::Play => (Some(IconName::Play), String::new(), TOOL),
             };
             let is_on = match chip {

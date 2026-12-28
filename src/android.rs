@@ -111,6 +111,40 @@ pub(super) fn ask_system() {
     HAS_24_HOURS.store(has_24_hours.unwrap_or(true), Ordering::Relaxed);
 }
 
+/// The user can have chosen another language.
+static IS_CONFIGURED: AtomicBool = AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+extern "C" fn Java_io_github_thororen1234_jellyfin_MainActivity_configurationChanged(_: *mut c_void, _: *mut c_void) {
+    IS_CONFIGURED.store(true, Ordering::Relaxed);
+}
+
+/// Whether the configuration of Android is another one since the last call.
+pub(super) fn is_configured() -> bool {
+    IS_CONFIGURED.swap(false, Ordering::Relaxed)
+}
+
+/// The languages of the device, or the one that the user has chosen for this app in the settings of Android.
+pub(super) fn languages() -> Vec<String> {
+    let tags = jni::with_env(|env| {
+        let list = env.call_static_method(
+            jni_str!("android/os/LocaleList"),
+            jni_str!("getAdjustedDefault"),
+            jni_sig!("()Landroid/os/LocaleList;"),
+            &[],
+        );
+        let tags = list.and_then(|list| list.l()).and_then(|list| {
+            let name = jni_str!("toLanguageTags");
+            env.call_method(&list, name, jni_sig!("()Ljava/lang/String;"), &[])?.l()
+        });
+        tags.map(|tags| jni::get_string(env, &tags)).map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })
+    });
+    tags.unwrap_or_default().split(',').map(str::to_owned).collect()
+}
+
 /// Most TVs have no browser.
 pub(super) fn has_browser() -> bool {
     HAS_BROWSER.load(Ordering::Relaxed)

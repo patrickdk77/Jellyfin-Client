@@ -43,9 +43,9 @@ impl Question {
     /// The question, the answer that changes nothing, and the other one.
     pub(crate) fn words(self) -> [&'static str; 3] {
         match self {
-            Self::SignOut => ["Sign out?", "Stay signed in", "Sign out"],
-            Self::Keys => ["Reset keys?", "Keep my keys", "Reset keys"],
-            Self::Plugin => ["Reset settings?", "Keep my settings", "Reset settings"],
+            Self::SignOut => [t!("Sign out?"), t!("Stay signed in"), t!("Sign out")],
+            Self::Keys => [t!("Reset keys?"), t!("Keep my keys"), t!("Reset keys")],
+            Self::Plugin => [t!("Reset settings?"), t!("Keep my settings"), t!("Reset settings")],
         }
     }
 
@@ -280,17 +280,17 @@ impl Desktop {
                 let policy = &self.policy;
                 let group = self.group.as_ref().map(|group| group.name.clone().into());
                 [
-                    ("Profile", IconName::CircleUser, true),
-                    ("Playlists", IconName::ListMusic, true),
+                    (texts!("Profile"), IconName::CircleUser, true),
+                    (texts!("Playlists"), IconName::ListMusic, true),
                     ("SyncPlay", IconName::Users, policy.sync_play_access != "None"),
-                    ("Play on", IconName::Cast, true),
-                    ("Themes", IconName::Palette, true),
-                    ("Plugins", IconName::Puzzle, true),
-                    ("Admin Panel", IconName::Server, policy.is_administrator),
-                    ("Last message", IconName::Info, !self.tv.message.is_empty()),
-                    ("Select Server", IconName::ArrowLeftRight, true),
-                    ("Sign Out", IconName::LogOut, true),
-                    ("Exit Application", IconName::Power, true),
+                    (texts!("Play on"), IconName::Cast, true),
+                    (texts!("Themes"), IconName::Palette, true),
+                    (texts!("Plugins"), IconName::Puzzle, true),
+                    (texts!("Admin Panel"), IconName::Server, policy.is_administrator),
+                    (texts!("Last message"), IconName::Info, !self.tv.message.is_empty()),
+                    (texts!("Select Server"), IconName::ArrowLeftRight, true),
+                    (texts!("Sign Out"), IconName::LogOut, true),
+                    (texts!("Exit Application"), IconName::Power, true),
                 ]
                 .into_iter()
                 .filter(|(.., is_shown)| *is_shown)
@@ -298,7 +298,7 @@ impl Desktop {
                     icon: Some(icon),
                     value: group.clone().filter(|_| name == "SyncPlay").unwrap_or_default(),
                     is_apart: name == "Select Server",
-                    ..Line::new(name, move |app, window, cx| {
+                    ..Line::new(t(name), move |app, window, cx| {
                         app.tv.list = None;
                         match name {
                             "Sign Out" => app.tv_open_list(Kind::Ask(Question::SignOut), cx),
@@ -317,15 +317,19 @@ impl Desktop {
                         app.tv_change(cx, |options| options.sort = n);
                     })
                 });
-                let directions = [("Ascending", false), ("Descending", true)].map(|(name, descending)| Line {
-                    is_checked: options.descending == descending,
-                    is_apart: !descending,
-                    ..Line::new(name, move |app, _, cx| {
-                        app.tv.list = None;
-                        app.tv_change(cx, |options| options.descending = descending);
-                    })
-                });
-                let views = [("Show as a grid", false), ("Show as a list with descriptions", true)];
+                let directions =
+                    [(texts!("Ascending"), false), (texts!("Descending"), true)].map(|(name, descending)| Line {
+                        is_checked: options.descending == descending,
+                        is_apart: !descending,
+                        ..Line::new(t(name), move |app, _, cx| {
+                            app.tv.list = None;
+                            app.tv_change(cx, |options| options.descending = descending);
+                        })
+                    });
+                let views = [
+                    (t!("Show as a grid"), false),
+                    (t!("Show as a list with descriptions"), true),
+                ];
                 let views = views.map(|(name, list)| Line {
                     is_checked: options.list == list,
                     is_apart: !list,
@@ -340,7 +344,7 @@ impl Desktop {
             }
             Kind::Filter => {
                 let clear = library::is_filtered(&options).then(|| {
-                    Line::new("Clear filters", |app, _, cx| {
+                    Line::new(t!("Clear filters"), |app, _, cx| {
                         app.tv.list = None;
                         app.tv_change(cx, library::clear_filters);
                     })
@@ -348,14 +352,16 @@ impl Desktop {
                 let filters = browse::FILTERS.iter().enumerate().map(|(n, (name, _))| Line {
                     is_checked: options.filter == n,
                     is_apart: n == 0 && clear.is_some(),
-                    ..Line::new(name, move |app, _, cx| app.tv_change(cx, |options| options.filter = n))
+                    ..Line::new(t(name), move |app, _, cx| {
+                        app.tv_change(cx, |options| options.filter = n)
+                    })
                 });
                 let facets = browse::FACETS.iter().enumerate().filter_map(|(n, (name, _))| {
                     let choices = media::filter_choices(n, self.tv.facets.as_deref()?, options.item_kind());
                     let value = choices.iter().find(|(value, _)| *value == options.facets[n]);
                     (choices.len() > 1).then(|| Line {
                         value: value.map_or(&options.facets[n], |(_, name)| name).clone().into(),
-                        ..Line::new(name, move |app, _, cx| app.tv_open_list(Kind::Facet(n), cx))
+                        ..Line::new(t(name), move |app, _, cx| app.tv_open_list(Kind::Facet(n), cx))
                     })
                 });
                 let facets = facets.enumerate().map(|(n, line)| Line {
@@ -373,7 +379,7 @@ impl Desktop {
                     ..Line::new(&name, move |app, _, cx| {
                         let value = value.clone();
                         app.tv_change(cx, |options| options.facets[facet] = value);
-                        app.tv_open_list_on(Kind::Filter, browse::FACETS[facet].0, cx);
+                        app.tv_open_list_on(Kind::Filter, t(browse::FACETS[facet].0), cx);
                     })
                 };
                 choices.into_iter().flatten().map(line).collect()
@@ -382,7 +388,7 @@ impl Desktop {
             Kind::More => self.tv_more_lines(),
             Kind::About => Vec::new(),
             Kind::Card => self.tv_card_lines(),
-            Kind::Message => vec![Line::new("Close", |app, _, _| app.tv.list = None)],
+            Kind::Message => vec![Line::new(t!("Close"), |app, _, _| app.tv.list = None)],
             Kind::Player(menu) => self.tv_player_lines(menu),
             Kind::Choice => self.tv_choice(cx).map(|(_, lines)| lines).unwrap_or_default(),
             Kind::Ask(question) => self.tv_answers(question),
@@ -405,7 +411,7 @@ impl Desktop {
     fn tv_device_lines(&self) -> Vec<Line> {
         let current = self.target.as_ref().map(|target| target.id.clone());
         let own = current.as_ref().map(|_| {
-            Line::new("This device", |app, _, _| {
+            Line::new(t!("This device"), |app, _, _| {
                 app.tv.list = None;
                 app.target = None;
             })
@@ -455,7 +461,7 @@ impl Desktop {
         let lines =
             pressed.map(|(name, pressed)| Line::new(&name, move |app, _, cx| app.press_in_dialog(&pressed, cx)));
         lines
-            .chain([Line::new("Close", |app, _, _| app.plugins.close_dialog(None))])
+            .chain([Line::new(t!("Close"), |app, _, _| app.plugins.close_dialog(None))])
             .collect()
     }
 
@@ -474,9 +480,9 @@ impl Desktop {
     /// What a list says above its lines.
     fn tv_list_text(&self) -> String {
         match self.tv.list.as_ref().map(|list| list.kind) {
-            Some(Kind::Devices) if self.tv.devices.is_none() => "Looking for devices".into(),
+            Some(Kind::Devices) if self.tv.devices.is_none() => t!("Looking for devices").into(),
             Some(Kind::Devices) if self.tv.devices.as_ref().is_some_and(Vec::is_empty) => {
-                "No other device can play now".into()
+                t!("No other device can play now").into()
             }
             Some(Kind::Dialog) => self.plugins.dialog_parts().map(|parts| parts.text).unwrap_or_default(),
             Some(Kind::Message) => self.tv.message.clone(),
@@ -513,8 +519,10 @@ impl Desktop {
             }
             "left" | "escape" => match kind {
                 // Goes back to the line that has opened it.
-                Kind::Facet(facet) => self.tv_open_list_on(Kind::Filter, browse::FACETS[facet].0, cx),
-                Kind::About if self.tv.place.spot != Spot::Words => self.tv_open_list_on(Kind::More, title::ABOUT, cx),
+                Kind::Facet(facet) => self.tv_open_list_on(Kind::Filter, t(browse::FACETS[facet].0), cx),
+                Kind::About if self.tv.place.spot != Spot::Words => {
+                    self.tv_open_list_on(Kind::More, t(title::ABOUT), cx)
+                }
                 Kind::Player(menu) => self.tv_leave_player_list(menu, cx),
                 Kind::Dialog => {
                     self.plugins.close_dialog(None);
@@ -538,19 +546,19 @@ impl Desktop {
                     .map(|server| server.user_name.clone())
                     .unwrap_or_default()
             }
-            Kind::Sort => "Sort by".into(),
-            Kind::Filter => "Filter".into(),
-            Kind::Facet(n) => browse::FACETS[n].0.into(),
-            Kind::Version => "Version".into(),
-            Kind::Audio => "Audio".into(),
-            Kind::Subtitles => "Subtitles".into(),
+            Kind::Sort => t!("Sort by").into(),
+            Kind::Filter => t!("Filter").into(),
+            Kind::Facet(n) => t(browse::FACETS[n].0).into(),
+            Kind::Version => t!("Version").into(),
+            Kind::Audio => t!("Audio").into(),
+            Kind::Subtitles => t!("Subtitles").into(),
             Kind::More | Kind::About => self.tv_opened().map(|item| item.name.clone()).unwrap_or_default(),
             Kind::Card => self.tv_card_name(),
             Kind::Player(menu) => menu.title().into(),
             Kind::Choice => list.setting.clone(),
             Kind::Ask(question) => question.words()[0].into(),
-            Kind::Message => "Last message".into(),
-            Kind::Devices => "Play on".into(),
+            Kind::Message => t!("Last message").into(),
+            Kind::Devices => t!("Play on").into(),
             Kind::Dialog => self.plugins.dialog_parts().map(|parts| parts.title).unwrap_or_default(),
         };
         let paint = self.tv.paint;
@@ -559,9 +567,7 @@ impl Desktop {
         let text = is_text.then(|| self.tv_about(&list.text));
         let note = Some(self.tv_list_text()).filter(|text| !text.is_empty());
         let note_lines = note.iter().flat_map(|text| text.lines());
-        let note_lines: usize = note_lines
-            .map(|line| line.chars().count().div_ceil(LETTERS).max(1))
-            .sum();
+        let note_lines: usize = note_lines.map(|line| letters(line).div_ceil(LETTERS).max(1)).sum();
         let note_lines = note_lines.min(MOST_LINES);
         let note_height = if note_lines == 0 {
             0.
@@ -601,10 +607,12 @@ impl Desktop {
             .look(panel, "dialogContainer > focuscontainer dialog actionSheet");
         let mut panel = over(panel, &paint);
         on_page(panel.text_style(), &paint);
+        // The name of a list of the player is whole in every language. The name of a title can be cut.
+        let size = if is_player && letters(&title) > 22 { 34. } else { 40. };
         let title = div()
             .mx(u(32.))
             .mb(u(24.))
-            .text_size(u(40.))
+            .text_size(u(size))
             .line_height(u(54.))
             .font_weight(FontWeight::BOLD)
             .when(!is_text, |d| d.truncate())
@@ -686,7 +694,7 @@ impl Desktop {
                     )
                     .children(line.icon.map(|icon| Icon::new(icon).size(u(34.))))
                     .map(|d| {
-                        if !is_selected && line.name.len() + line.value.len() <= ONE_LINE {
+                        if !is_selected && letters(&line.name) + letters(&line.value) <= ONE_LINE {
                             let text = Painted {
                                 name: line.name.clone(),
                                 value: line.value.clone(),
@@ -701,7 +709,7 @@ impl Desktop {
                             .line_clamp(2)
                             .text_ellipsis()
                             // The names of tracks often differ at the end only.
-                            .when(line.name.len() > TWO_LINES, |d| d.text_ellipsis_middle())
+                            .when(letters(&line.name) > TWO_LINES, |d| d.text_ellipsis_middle())
                             .child(line.name.clone());
                         d.child(name).when(!line.value.is_empty(), |d| d.child(value))
                     })

@@ -3,24 +3,24 @@ use gpui_kit::component::{WindowExt, input::AnyInputState};
 use std::collections::BTreeMap;
 
 pub(super) const ACTIONS: [(&str, &[&str]); 15] = [
-    ("Select", &["gamepad a"]),
-    ("Back", &["gamepad b"]),
+    (texts!("Select"), &["gamepad a"]),
+    (texts!("Back"), &["gamepad b"]),
     (
-        "Play or pause",
+        texts!("Play or pause"),
         &["gamepad x", "media play pause", "media play", "media pause", "headset"],
     ),
-    ("Stop", &["media stop"]),
-    ("Rewind", &["gamepad l1", "media rewind"]),
-    ("Fast forward", &["gamepad r1", "media fast forward"]),
-    ("Previous", &["gamepad l2", "media previous"]),
-    ("Next", &["gamepad r2", "media next"]),
-    ("Subtitles", &["gamepad left stick", "captions"]),
-    ("Audio track", &["gamepad right stick", "media audio track"]),
-    ("Playback info", &["info"]),
-    ("Home", &["gamepad select"]),
-    ("Search", &["gamepad y", "search"]),
-    ("Settings", &["gamepad start", "menu"]),
-    ("Favorites", &[]),
+    (texts!("Stop"), &["media stop"]),
+    (texts!("Rewind"), &["gamepad l1", "media rewind"]),
+    (texts!("Fast forward"), &["gamepad r1", "media fast forward"]),
+    (texts!("Previous"), &["gamepad l2", "media previous"]),
+    (texts!("Next"), &["gamepad r2", "media next"]),
+    (texts!("Subtitles"), &["gamepad left stick", "captions"]),
+    (texts!("Audio track"), &["gamepad right stick", "media audio track"]),
+    (texts!("Playback info"), &["info"]),
+    (texts!("Home"), &["gamepad select"]),
+    (texts!("Search"), &["gamepad y", "search"]),
+    (texts!("Settings"), &["gamepad start", "menu"]),
+    (texts!("Favorites"), &[]),
 ];
 
 /// What the keyboard on the screen is for.
@@ -34,7 +34,11 @@ pub(super) struct Typing {
 }
 
 /// The desktop has the keyboard for the rest.
-pub(super) const KEYS: &str = if cfg!(mobile) { "Keys" } else { "Gamepad" };
+pub(super) const KEYS: &str = if cfg!(mobile) {
+    texts!("Keys")
+} else {
+    texts!("Gamepad")
+};
 
 fn action(keys: &BTreeMap<String, String>, key: &str) -> Option<&'static str> {
     ACTIONS
@@ -63,7 +67,7 @@ pub(super) fn shown(keys: &BTreeMap<String, String>, name: &str) -> String {
     let mut keys = bound(keys, name);
     keys.retain(|key| cfg!(mobile) || key.starts_with("gamepad"));
     if keys.is_empty() {
-        "None".into()
+        t!("None").into()
     } else {
         keys.join(", ")
     }
@@ -678,7 +682,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_2xl().mb_3().child(KEYS))
+            .child(div().text_2xl().mb_3().child(t(KEYS)))
             .children(ACTIONS.map(|(name, _)| {
                 div()
                     .id(name)
@@ -694,9 +698,9 @@ impl Desktop {
                         app.binding = Some(name);
                         cx.notify();
                     }))
-                    .child(name)
+                    .child(div().min_w_0().child(t(name)))
                     .child(if self.binding == Some(name) {
-                        "Press a button to add or remove it".into()
+                        t!("Press a button to add or remove it").into()
                     } else {
                         shown(&settings.ui.keys, name)
                     })
@@ -713,7 +717,7 @@ impl Desktop {
                         app.ask(tv::Question::Keys);
                         cx.notify();
                     }))
-                    .child("Reset keys"),
+                    .child(t!("Reset keys")),
             )
     }
 }

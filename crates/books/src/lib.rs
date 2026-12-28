@@ -4,6 +4,7 @@ mod text;
 pub use pages::{Page, Pages};
 pub use text::{Contents, Text};
 
+use jfc_text::t;
 use std::{fs::File, io::Read, path::Path};
 
 pub enum Book {
@@ -29,13 +30,13 @@ pub fn open(path: &Path) -> Result<Book, String> {
     }
     if start.starts_with(b"PK") {
         let file = File::open(path).map_err(|e| e.to_string())?;
-        let mut archive = zip::ZipArchive::new(file).map_err(|_| "This book is damaged")?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|_| t!("This book is damaged"))?;
         if archive.by_name("META-INF/container.xml").is_ok() {
             if ["META-INF/rights.xml", "META-INF/sinf.xml"]
                 .iter()
                 .any(|name| archive.by_name(name).is_ok())
             {
-                return Err("This book is protected with DRM".into());
+                return Err(t!("This book is protected with DRM").into());
             }
             return Text::open(path).map(Box::new).map(Book::Text);
         }

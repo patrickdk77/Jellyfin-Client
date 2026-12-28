@@ -1,0 +1,20 @@
+[package]
+name = "jfc-text"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+fixed_decimal = "0.7"
+icu_locale_core = "2"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+icu_plurals = "2"
+rust-i18n = "4"
+sys-locale = "0.3"
+unicode-width = "0.2"
+
+[dev-dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+serde = "1"
+serde_json = "1"
+syn = { version = "2", default-features = false, features = ["parsing"] }

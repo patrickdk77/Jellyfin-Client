@@ -101,9 +101,9 @@ impl Entry {
                     until.max(now + SHORTEST_TTL)
                 }
                 Lookup::Failed if self.key.is_none() => {
-                    return Err(io::Error::other(
-                        "the DNS server cannot confirm if this server has an ECH key",
-                    ));
+                    return Err(io::Error::other(t!(
+                        "the DNS server cannot confirm if this server has an ECH key"
+                    )));
                 }
                 Lookup::Failed | Lookup::Unknown => now + FAILED_LOOKUP_TTL,
             });
@@ -125,7 +125,7 @@ impl Entry {
             }
         }
         if new.is_none() && !lists.is_empty() {
-            return Err(io::Error::other("the ECH key of this server cannot be used"));
+            return Err(io::Error::other(t!("the ECH key of this server cannot be used")));
         }
         self.key = new;
         Ok(())
@@ -203,7 +203,7 @@ impl Hidden {
             match &entry.key {
                 None => return Ok(None),
                 Some(_) if renewed => {
-                    return Err(io::Error::other("the server refused the ECH key that it sent"));
+                    return Err(io::Error::other(t!("the server refused the ECH key that it sent")));
                 }
                 Some(key) => config = key.config.clone(),
             }

@@ -14,14 +14,14 @@ use jfc_core::{
     session::NO_SUBTITLE,
 };
 
-pub(super) const ABOUT: &str = "Description and credits";
-const EPISODES: &str = "Episodes";
-const CAST: &str = "Cast & Crew";
-const SIMILAR: &str = "More Like This";
+pub(super) const ABOUT: &str = texts!("Description and credits");
+const EPISODES: &str = texts!("Episodes");
+const CAST: &str = texts!("Cast & Crew");
+const SIMILAR: &str = texts!("More Like This");
 /// The button that plays and the row of seasons show these.
 const HIDDEN: [&str; 2] = ["Next Up", "Seasons"];
 /// The rows from top to bottom. What is not listed comes after them.
-const ORDER: [&str; 5] = [EPISODES, CAST, "Extras", "Collections", SIMILAR];
+const ORDER: [&str; 5] = [EPISODES, CAST, texts!("Extras"), texts!("Collections"), SIMILAR];
 /// The lists that can be long. They get a new row when one is full.
 const LONG: [&str; 3] = ["Items", "Playlist", "Appears in"];
 /// Where the selected row starts, below the small name of the title.
@@ -172,11 +172,7 @@ pub(crate) fn has_mark(item: &Item) -> bool {
 /// How many episodes of a show or a season are left.
 fn unwatched(item: &Item) -> Option<String> {
     let count = item.user_data.unplayed_item_count.filter(|count| *count > 0)?;
-    Some(format!("{count} unwatched"))
-}
-
-fn count(number: usize, one: &str) -> String {
-    format!("{number} {one}{}", if number == 1 { "" } else { "s" })
+    Some(plural!("%{count} unwatched", "%{count} unwatched", count = count))
 }
 
 impl Desktop {
@@ -234,7 +230,7 @@ impl Desktop {
                     id: person.id.clone(),
                     name: person.name.clone(),
                     kind: "Person".into(),
-                    taglines: vec![role.unwrap_or_else(|| person.kind.clone())],
+                    taglines: vec![role.unwrap_or_else(|| crate::language::server_word(&person.kind))],
                     image_tags: tag.map(|tag| ("Primary".into(), tag)).into_iter().collect(),
                     ..Default::default()
                 },
@@ -334,6 +330,7 @@ impl Desktop {
             let is_wide = is_season || name.starts_with(SEASON) || name == "Extras";
             let shelf = Shelf {
                 title: (!is_season).then(|| name.clone()),
+
                 is_season,
                 // An empty row is still on its way.
                 has_plots: is_season && (items.is_empty() || items.iter().any(|item| item.overview.is_some())),
@@ -419,12 +416,12 @@ impl Desktop {
             tracks.push((Kind::Version, piece(IconName::Layers, name)));
         }
         if streams.iter().any(|stream| stream.kind == "Audio") {
-            let name = chosen_track(streams, "Audio", audio).unwrap_or_else(|| "Audio".into());
+            let name = chosen_track(streams, "Audio", audio).unwrap_or_else(|| t!("Audio").into());
             tracks.push((Kind::Audio, piece(IconName::AudioLines, name)));
         }
         if streams.iter().any(|stream| stream.kind == "Subtitle") {
             let name = chosen_track(streams, "Subtitle", Some(subtitle)).filter(|_| subtitle != NO_SUBTITLE);
-            let name = name.unwrap_or_else(|| "Subtitles off".into());
+            let name = name.unwrap_or_else(|| t!("Subtitles off").into());
             tracks.push((Kind::Subtitles, piece(IconName::Captions, name)));
         }
         tracks
@@ -450,27 +447,29 @@ impl Desktop {
                 let next = self.tv_next();
                 let started = next.unwrap_or(item);
                 let is_started = !is_played(started) && started.resume_position() > 0.;
-                let name = if is_started { "Resume" } else { "Play" };
-                let number = next.and_then(episode_number);
+                let name = match (next.and_then(episode_number), is_started) {
+                    (Some(episode), true) => t!("Resume %{episode}", episode = episode),
+                    (Some(episode), false) => t!("Play %{episode}", episode = episode),
+                    (None, true) => t!("Resume").to_owned(),
+                    (None, false) => t!("Play").to_owned(),
+                };
                 let left = started.duration().map(|time| time - started.resume_position());
                 let left = left.filter(|left| is_started && *left > 0. && !item.is_folder);
                 Piece {
                     progress: progress(item).filter(|_| left.is_some()),
-                    note: left.map(|left| format!("{} left", length(left))).unwrap_or_default(),
-                    ..piece(
-                        IconName::Play,
-                        34.,
-                        &number.map_or_else(|| name.to_owned(), |number| format!("{name} {number}")),
-                    )
+                    note: left
+                        .map(|left| t!("%{time} left", time = length(left)))
+                        .unwrap_or_default(),
+                    ..piece(IconName::Play, 34., &name)
                 }
             }
-            Press::Restart => piece(IconName::RotateCcw, 32., "From the start"),
-            Press::Shuffle => piece(IconName::Shuffle, 32., "Shuffle"),
+            Press::Restart => piece(IconName::RotateCcw, 32., t!("From the start")),
+            Press::Shuffle => piece(IconName::Shuffle, 32., t!("Shuffle")),
             Press::Trailer => {
                 let name = if item.local_trailer_count > 1 {
-                    "Trailers"
+                    t!("Trailers")
                 } else {
-                    "Trailer"
+                    t!("Trailer")
                 };
                 piece(IconName::Film, 32., name)
             }
@@ -717,7 +716,7 @@ impl Desktop {
         };
         let action = |(name, icon): (&'static str, IconName)| Line {
             icon: Some(icon),
-            ..Line::new(name, move |app, window, cx| {
+            ..Line::new(t(name), move |app, window, cx| {
                 app.tv.list = None;
                 app.run_action(name, None, window, cx);
             })
@@ -726,7 +725,9 @@ impl Desktop {
             let id = id.to_owned();
             Line {
                 icon: Some(icon),
-                ..Line::new(&format!("Go to {name}"), move |app, _, cx| app.open(id.clone(), cx))
+                ..Line::new(&t!("Go to %{name}", name = name), move |app, _, cx| {
+                    app.open(id.clone(), cx)
+                })
             }
         };
         let is_chosen = self.selected_items.iter().any(|chosen| chosen.id == item.id);
@@ -756,7 +757,7 @@ impl Desktop {
         if !self.tv_about_parts(item).is_empty() {
             lines.push(Line {
                 icon: Some(IconName::Info),
-                ..Line::new(ABOUT, |app, _, cx| app.tv_open_list(Kind::About, cx))
+                ..Line::new(t(ABOUT), |app, _, cx| app.tv_open_list(Kind::About, cx))
             });
         }
         lines.extend(apart(others.into_iter().map(action)));
@@ -775,7 +776,7 @@ impl Desktop {
         lines.push(Line {
             icon: Some(IconName::Settings),
             is_apart: true,
-            ..Line::new("Settings", |app, _, cx| {
+            ..Line::new(t!("Settings"), |app, _, cx| {
                 app.section = SettingsSection::Details;
                 app.go(Page::Settings, cx);
             })
@@ -804,10 +805,14 @@ impl Desktop {
         parts.extend(
             self.original_title(item)
                 .filter(|name| *name != item.name)
-                .map(|name| ("Original title", name)),
+                .map(|name| (t!("Original title"), name)),
         );
         let date = browse::release_date(item, &ui.date_format).filter(|_| is_shown("Release date"));
-        let label = if item.kind == "Person" { "Born" } else { "Released" };
+        let label = if item.kind == "Person" {
+            t!("Born")
+        } else {
+            t!("Released")
+        };
         parts.extend(date.map(|date| (label, date)));
         parts.extend(Self::credits(item).into_iter().filter(|(name, _)| is_shown(name)));
         parts.retain(|(_, text)| !text.trim().is_empty());
@@ -826,7 +831,7 @@ impl Desktop {
                 .text_size(u(24.))
                 .line_height(u(34.))
                 .text_color(paint.dim(0.6))
-                .child(name);
+                .child(t(name));
             div()
                 .mb(u(28.))
                 .children((!name.is_empty()).then_some(heading))
@@ -866,22 +871,32 @@ impl Desktop {
         let seasons = self.tv_list_of("Seasons").iter();
         match item.kind.as_str() {
             "Series" => {
-                let years = browse::series_caption(item, false).map(|years| years.replace(" - ", " to "));
+                let years = browse::series_years(item, |start, end| match end {
+                    Some(end) => t!("%{first} to %{last}", first = start, last = end),
+                    None => t!("%{year} to Present", year = start),
+                });
+
                 facts.extend(years.map(Fact::Text));
                 let seasons = seasons.filter(|season| season.index_number != Some(0)).count();
-                facts.extend((seasons > 0).then(|| Fact::Text(count(seasons, "season"))));
+                facts.extend(
+                    (seasons > 0).then(|| Fact::Text(plural!("%{count} season", "%{count} seasons", count = seasons))),
+                );
                 facts.extend(unwatched(item).map(Fact::Text));
             }
             "Season" => {
                 let episodes = self.tv_list_of(EPISODES).len();
-                facts.extend((episodes > 0).then(|| Fact::Text(count(episodes, "episode"))));
+                facts.extend(
+                    (episodes > 0)
+                        .then(|| Fact::Text(plural!("%{count} episode", "%{count} episodes", count = episodes))),
+                );
                 facts.extend(unwatched(item).map(Fact::Text));
             }
             "Episode" | "Movie" | "Person" => {
                 let date = browse::release_date(item, &ui.date_format).filter(|_| is_shown("Release date"));
                 facts.extend(date.map(Fact::Text));
             }
-            _ if item.is_folder => facts.extend((titles > 0).then(|| Fact::Text(count(titles, "title")))),
+            _ if item.is_folder => facts
+                .extend((titles > 0).then(|| Fact::Text(plural!("%{count} title", "%{count} titles", count = titles)))),
             _ => facts.extend(item.production_year.map(|year| Fact::Text(year.to_string()))),
         }
         let source = self.opened_source(item);
@@ -902,7 +917,7 @@ impl Desktop {
             facts.extend(quality(item, range == Some("HDR")).map(Fact::Tag));
         }
         let rating = item.community_rating.filter(|_| is_shown("Rating"));
-        facts.extend(rating.map(|rating| Fact::Rating(format!("{rating:.1}"))));
+        facts.extend(rating.map(|rating| Fact::Rating(number(rating, 1))));
         if !item.genres.is_empty() && !is_episode {
             let first: Vec<_> = item.genres.iter().take(3).map(String::as_str).collect();
             facts.push(Fact::Long(first.join(", ")));
@@ -960,7 +975,7 @@ impl Desktop {
                 .text_size(u(32.))
                 .line_height(u(44.))
                 .text_color(self.tv.paint.dim(0.6))
-                .child(NOT_LOADED);
+                .child(t(NOT_LOADED));
             return page.children(self.tv.has_failed.then_some(text));
         };
         let shelves = self.tv_shelves();

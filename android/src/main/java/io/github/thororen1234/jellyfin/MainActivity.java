@@ -2,6 +2,7 @@ package io.github.thororen1234.jellyfin;
 
 import android.app.DownloadManager;
 import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.PixelFormat;
 import android.graphics.Region;
@@ -41,6 +42,14 @@ public class MainActivity extends GpuiInputActivity {
         // NativeActivity asks for a format without alpha, which would hide the video behind the window.
         getWindow().setFormat(PixelFormat.TRANSLUCENT);
     }
+
+    @Override
+    public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        configurationChanged();
+    }
+
+    private static native void configurationChanged();
 
     /** {@code shift} is how far the middle of the video is below the one of the window. */
     public void showVideo(int width, int height, int shift) {

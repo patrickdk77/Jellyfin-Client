@@ -667,7 +667,7 @@ impl Desktop {
                     .items_center()
                     .justify_center()
                     .children(image.map(|image| img(image).size_full()))
-                    .when(failed, |d| d.child("Could not show this page")),
+                    .when(failed, |d| d.child(t!("Could not show this page"))),
             );
         }
         book.spare = point(
@@ -761,9 +761,14 @@ impl Desktop {
             return Some(stage);
         }
         let label = if shown.len() > 1 {
-            format!("{}-{} of {count}", shown.start + 1, shown.end)
+            t!(
+                "%{first}-%{last} of %{count}",
+                first = shown.start + 1,
+                last = shown.end,
+                count = count
+            )
         } else {
-            format!("{} of {count}", shown.end)
+            t!("%{number} of %{count}", number = shown.end, count = count)
         };
         let bar = div()
             .absolute()
@@ -776,7 +781,7 @@ impl Desktop {
             .p_3()
             .map(clear_top)
             .bg(rgba(0x090b10cc))
-            .child(Self::reader_control("escape", IconName::ArrowLeft, "Back", cx))
+            .child(Self::reader_control("escape", IconName::ArrowLeft, t!("Back"), cx))
             .child(
                 div()
                     .flex_1()
@@ -788,19 +793,19 @@ impl Desktop {
             .child(label)
             .when(count > 1, |d| {
                 d.child(
-                    Self::reader_control("direction", IconName::ArrowLeftRight, "Right to left", cx)
+                    Self::reader_control("direction", IconName::ArrowLeftRight, t!("Right to left"), cx)
                         .when(look.right_to_left, |d| d.bg(rgba(0xffffff30))),
                 )
                 .child(
-                    Self::reader_control("two", IconName::Columns2, "Two pages", cx)
+                    Self::reader_control("two", IconName::Columns2, t!("Two pages"), cx)
                         .when(look.two_pages, |d| d.bg(rgba(0xffffff30))),
                 )
             })
             .children(Self::fullscreen_control(window, cx));
         let labels = if look.right_to_left {
-            ["Next", "Previous"]
+            [t!("Next"), t!("Previous")]
         } else {
-            ["Previous", "Next"]
+            [t!("Previous"), t!("Next")]
         };
         Some(stage.child(bar).when(count > 1, |d| {
             d.child(
@@ -820,9 +825,9 @@ impl Desktop {
 
     fn fullscreen_control(window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (icon, label) = if window.is_fullscreen() {
-            (IconName::Minimize, "Exit fullscreen")
+            (IconName::Minimize, t!("Exit fullscreen"))
         } else {
-            (IconName::Maximize, "Fullscreen")
+            (IconName::Maximize, t!("Fullscreen"))
         };
         (!cfg!(mobile)).then(|| Self::reader_control("f11", icon, label, cx))
     }
@@ -933,12 +938,12 @@ impl Desktop {
             .map(clear_top)
             .border_b_1()
             .border_color(ink.opacity(0.15))
-            .child(Self::reader_control("escape", IconName::ArrowLeft, "Back", cx))
+            .child(Self::reader_control("escape", IconName::ArrowLeft, t!("Back"), cx))
             .when(!text.contents.is_empty(), |d| {
                 d.child(Self::reader_control(
                     "contents",
                     IconName::TableOfContents,
-                    "Contents",
+                    t!("Contents"),
                     cx,
                 ))
             })
@@ -954,14 +959,14 @@ impl Desktop {
                 d.child(Self::reader_control(
                     "backspace",
                     IconName::Undo2,
-                    "Back to where you were",
+                    t!("Back to where you were"),
                     cx,
                 ))
             })
-            .child(format!("{percent}%"))
-            .child(Self::reader_control("-", IconName::AArrowDown, "Smaller text", cx))
-            .child(Self::reader_control("+", IconName::AArrowUp, "Larger text", cx))
-            .child(Self::reader_control("theme", IconName::Palette, "Page color", cx))
+            .child(super::percent(percent))
+            .child(Self::reader_control("-", IconName::AArrowDown, t!("Smaller text"), cx))
+            .child(Self::reader_control("+", IconName::AArrowUp, t!("Larger text"), cx))
+            .child(Self::reader_control("theme", IconName::Palette, t!("Page color"), cx))
             .children(Self::fullscreen_control(window, cx));
         let font_size = rems(f32::from(reader.look.font_size) / 16.);
         Some(
@@ -995,8 +1000,8 @@ impl Desktop {
         let reader = self.reader.as_mut()?;
         reader.report();
         let message = match &reader.state {
-            State::Loading(0) => Some("Loading book".to_owned()),
-            State::Loading(size) => Some(format!("Loading book, {size} MB")),
+            State::Loading(0) => Some(t!("Loading book").to_owned()),
+            State::Loading(size) => Some(t!("Loading book, %{size} MB", size = size)),
             State::Failed(error) => Some(error.clone()),
             _ => None,
         };
@@ -1013,7 +1018,7 @@ impl Desktop {
                 .text_color(white())
                 .child(message)
                 .child(
-                    Self::reader_control("escape", IconName::ArrowLeft, "Back", cx)
+                    Self::reader_control("escape", IconName::ArrowLeft, t!("Back"), cx)
                         .absolute()
                         .top_3()
                         .left_3(),

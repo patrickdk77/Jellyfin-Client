@@ -223,7 +223,7 @@ pub(super) const PLOT_LINE: f32 = 42.;
 impl Space {
     /// The size and the number of lines of the name.
     fn name(&self, words: &Words) -> (f32, usize) {
-        if words.name.chars().count() > self.most {
+        if letters(&words.name) > self.most {
             (self.small, 2)
         } else {
             (self.size, 1)
@@ -249,7 +249,7 @@ impl Space {
     /// How many lines the plot takes, by the usual width of a letter.
     pub(super) fn plot_lines(&self, words: &Words) -> usize {
         let letters = (self.width * 0.07).max(1.) as usize;
-        words.plot.chars().count().div_ceil(letters).min(self.lines)
+        jfc_text::letters(&words.plot).div_ceil(letters).min(self.lines)
     }
 }
 
@@ -322,10 +322,8 @@ impl Desktop {
                 || (is_home && index == 0)
                 || matches!(name.as_str(), "Continue Watching" | "Next Up" | "On Now");
             Shelf {
-                title: Some(match name.strip_prefix("Latest ") {
-                    Some(library) if is_home => format!("Recently Added in {library}"),
-                    _ => name.clone(),
-                }),
+                title: Some(name.clone()),
+
                 ..Shelf::new(index, items.len(), Shape::of(items, is_wide))
             }
         };
@@ -642,8 +640,9 @@ impl Desktop {
                 .text_size(u(32.))
                 .line_height(u(44.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(title.to_owned());
+                .child(browse::row_title(title));
             marked(self.styles.look(
+
                 title,
                 "homeSectionsContainer > verticalSection > sectionTitleContainer sectionTitleContainer-cards > <h2 sectionTitle sectionTitle-cards",
             ))
@@ -684,9 +683,9 @@ impl Desktop {
             let season = self.tv.season.as_ref().filter(|season| season.is_here);
             if let Some(season) = season.filter(|_| items.is_empty()) {
                 let text = if season.has_failed {
-                    NOT_LOADED
+                    t(NOT_LOADED)
                 } else {
-                    "No episodes yet"
+                    t!("No episodes yet")
                 };
                 let line = div().text_size(u(28.)).line_height(u(42.));
                 let text = line.text_color(self.tv.paint.dim(0.6)).child(text);
@@ -823,7 +822,7 @@ impl Desktop {
         let rating = show.official_rating.clone().filter(|rating| !rating.is_empty());
         facts.extend(rating.map(Fact::Tag));
         facts.extend(quality(item, is_hdr).map(Fact::Tag));
-        facts.extend(show.community_rating.map(|rating| Fact::Rating(format!("{rating:.1}"))));
+        facts.extend(show.community_rating.map(|rating| Fact::Rating(number(rating, 1))));
         Words {
             name: series.unwrap_or_else(|| show.name.clone()),
             second: String::new(),

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use flume::{RecvTimeoutError, Sender};
 pub use jfc_secret::Secret;
+use jfc_text::t;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
@@ -78,9 +79,10 @@ pub const APP_SETTINGS: [&str; 38] = [
     "screensaver_library",
 ];
 /// Settings that stay on this computer.
-pub const LOCAL_SETTINGS: [&str; 30] = [
+pub const LOCAL_SETTINGS: [&str; 31] = [
     "device_id",
     "device_name",
+    "language",
     "servers",
     "active_server",
     "themes",
@@ -365,6 +367,8 @@ pub enum Placement {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ui {
+    /// The language of the app, like "pt-BR". Empty is the one of the device.
+    pub language: String,
     pub auto_scale: bool,
     pub scale: u16,
     pub episode_list: bool,
@@ -376,6 +380,7 @@ pub struct Ui {
     pub action_icons: bool,
     pub classic_details: bool,
     pub original_title: OriginalTitle,
+    /// For `strftime`. Empty is the usual one in the language of the app.
     pub date_format: String,
     pub hidden_episode_info: Vec<String>,
     pub episode_format: Option<[String; 2]>,
@@ -417,6 +422,7 @@ pub struct Ui {
 impl Default for Ui {
     fn default() -> Self {
         Self {
+            language: String::new(),
             auto_scale: true,
             scale: 100,
             episode_list: false,
@@ -428,7 +434,7 @@ impl Default for Ui {
             action_icons: true,
             classic_details: false,
             original_title: OriginalTitle::Original,
-            date_format: "%m/%d/%Y".into(),
+            date_format: String::new(),
             hidden_episode_info: Vec::new(),
             episode_format: None,
             media_columns: None,
@@ -540,7 +546,7 @@ pub fn data_dir() -> io::Result<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".config")))
     };
-    let missing = "No settings folder was found. Set JELLYFIN_CLIENT_DIR to a folder to use.";
+    let missing = t!("No settings folder was found. Set JELLYFIN_CLIENT_DIR to a folder to use.");
     base.map(|base| base.join("jellyfin-client"))
         .ok_or_else(|| io::Error::new(ErrorKind::NotFound, missing))
 }
@@ -632,10 +638,14 @@ fn parse(text: &str) -> Option<(Settings, bool)> {
     {
         playback.entry("seek_backward").or_insert(back);
     }
-    if let Some(ui) = value.get_mut("ui").and_then(Value::as_object_mut)
-        && let Some(scale) = ui.get("scale").and_then(Value::as_u64)
-    {
-        ui.entry("auto_scale").or_insert(Value::Bool(scale == 100));
+    if let Some(ui) = value.get_mut("ui").and_then(Value::as_object_mut) {
+        if let Some(scale) = ui.get("scale").and_then(Value::as_u64) {
+            ui.entry("auto_scale").or_insert(Value::Bool(scale == 100));
+        }
+        // Before the app had languages this was the default, and it was in every file.
+        if !ui.contains_key("language") && ui.get("date_format").and_then(Value::as_str) == Some("%m/%d/%Y") {
+            ui.remove("date_format");
+        }
     }
     if let Ok(settings) = Settings::deserialize(&value) {
         return Some((settings, false));
@@ -757,7 +767,7 @@ impl Shared {
         *self.save_error.lock().unwrap_or_else(PoisonError::into_inner) = result
             .as_ref()
             .err()
-            .map(|e| format!("Your settings could not be saved: {e}"));
+            .map(|e| t!("Your settings could not be saved: %{error}", error = e));
         result
     }
 }
@@ -834,6 +844,16 @@ mod tests {
                 .seek_back,
             15.
         );
+    }
+
+    #[test]
+    fn an_american_date_that_nobody_chose_follows_the_language() {
+        let format = |text: &str| super::parse(text).unwrap().0.ui.date_format;
+        assert_eq!(format(r#"{"ui":{"date_format":"%m/%d/%Y"}}"#), "");
+        assert_eq!(format(r#"{"ui":{"date_format":"%Y-%m-%d"}}"#), "%Y-%m-%d");
+        let mut settings = super::Settings::default();
+        settings.ui.date_format = "%m/%d/%Y".into();
+        assert_eq!(format(&serde_json::to_string(&settings).unwrap()), "%m/%d/%Y");
     }
 
     #[test]

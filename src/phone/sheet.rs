@@ -7,6 +7,7 @@ use crate::{
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_core::{mpv::State, queue::Repeat, session::NowPlaying};
+use jfc_text::t;
 
 /// The list with the second subtitles. It has no button of its own.
 pub(super) const SECOND: &str = "Second";
@@ -47,8 +48,8 @@ fn parent(kind: &str) -> Option<&'static str> {
 fn heading(kind: &str) -> Option<&'static str> {
     match kind {
         MORE => None,
-        SECOND => Some("Second subtitle, at the top"),
-        STATS => Some("Statistics"),
+        SECOND => Some(t!("Second subtitle, at the top")),
+        STATS => Some(t!("Statistics")),
         _ => Some(menu_face(kind).0),
     }
 }
@@ -309,11 +310,11 @@ impl Desktop {
         }
         let entries = video.choices(kind, now, state).into_iter();
         let switches = entries.filter_map(|entry| match entry.choice {
-            Choice::Shuffle => Some(("Shuffle", IconName::Shuffle, entry.is_on, entry.choice)),
+            Choice::Shuffle => Some((t!("Shuffle"), IconName::Shuffle, entry.is_on, entry.choice)),
             Choice::Repeat => {
                 let is_one = video.listed().repeat == Repeat::One;
                 let icon = if is_one { IconName::Repeat1 } else { IconName::Repeat };
-                Some(("Repeat", icon, entry.is_on, entry.choice))
+                Some((t!("Repeat"), icon, entry.is_on, entry.choice))
             }
             _ => None,
         });
@@ -478,7 +479,7 @@ impl Desktop {
         if kind == "Subtitle" {
             let second = video.phone_choices(SECOND, now, state).into_iter();
             others.extend(second.filter(|entry| entry.is_on).map(|entry| {
-                let words = ["Second subtitle, at the top".into(), entry.name];
+                let words = [t!("Second subtitle, at the top").into(), entry.name];
                 let line = self.phone_line(screen, SECOND, None, words, End::Arrow);
                 line.on_click(cx.listener(|app, _, window, cx| app.phone_open(SECOND, window, cx)))
                     .into_any_element()

@@ -107,7 +107,7 @@ impl Desktop {
                     Ok(Ok(Some(mut paths))) if !paths.is_empty() => done(app, paths.remove(0), cx),
                     Ok(Ok(_)) => {}
                     _ => {
-                        app.notice = "Could not open the file picker".into();
+                        app.notice = t!("Could not open the file picker").into();
                         cx.notify();
                     }
                 }
@@ -128,7 +128,7 @@ impl Desktop {
                     .gap_4()
                     .items_center()
                     .mb_4()
-                    .child(button("back", "Back").on_click(cx.listener(|app, _, _, cx| app.back(cx))))
+                    .child(button("back", t!("Back")).on_click(cx.listener(|app, _, _, cx| app.back(cx))))
                     .child(
                         div().text_xl().flex_1().truncate().child(
                             self.content.server_data["Item"]["Name"]
@@ -176,10 +176,10 @@ impl Desktop {
                         | "AudioBook"
                 )
             }) {
-                actions.push(("Add to collection", IconName::FolderPlus));
+                actions.push((texts!("Add to collection"), IconName::FolderPlus));
             }
             if card && self.content.item.as_ref().is_some_and(|i| i.kind == "BoxSet") {
-                actions.push(("Remove from collection", IconName::FolderMinus));
+                actions.push((texts!("Remove from collection"), IconName::FolderMinus));
             }
         }
         if self.policy.is_administrator {
@@ -197,7 +197,7 @@ impl Desktop {
                         | "MusicVideo"
                 )
             {
-                actions.push(("Identify", IconName::FileSearch));
+                actions.push((texts!("Identify"), IconName::FileSearch));
             }
             if !items.iter().any(|item| {
                 matches!(
@@ -206,12 +206,12 @@ impl Desktop {
                 )
             }) {
                 if let [item] = items {
-                    actions.push(("Edit metadata", IconName::Pencil));
+                    actions.push((texts!("Edit metadata"), IconName::Pencil));
                     if item.kind != "Photo" {
-                        actions.push(("Edit images", IconName::Image));
+                        actions.push((texts!("Edit images"), IconName::Image));
                     }
                 }
-                actions.push(("Refresh metadata", IconName::RefreshCw));
+                actions.push((texts!("Refresh metadata"), IconName::RefreshCw));
             }
         }
         if (self.policy.is_administrator || self.policy.enable_subtitle_management)
@@ -222,16 +222,16 @@ impl Desktop {
             )
             && item.location_type.as_deref() != Some("Virtual")
         {
-            actions.push(("Edit subtitles", IconName::Captions));
+            actions.push((texts!("Edit subtitles"), IconName::Captions));
         }
         if (self.policy.is_administrator || self.policy.enable_lyric_management)
             && let [item] = items
             && item.kind == "Audio"
         {
-            actions.push(("Edit lyrics", IconName::MicVocal));
+            actions.push((texts!("Edit lyrics"), IconName::MicVocal));
         }
         if items.iter().all(|item| item.can_delete) {
-            actions.push(("Delete", IconName::Trash));
+            actions.push((texts!("Delete"), IconName::Trash));
         }
         actions
     }
@@ -248,7 +248,7 @@ impl Desktop {
         }
         for &(label, icon) in actions {
             let (app, id) = (app.clone(), id.to_owned());
-            menu = menu.item(PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
+            menu = menu.item(PopupMenuItem::new(t(label)).icon(icon).on_click(move |_, window, cx| {
                 let _ = app.update(cx, |app, cx| {
                     if let Some(at) = app.place_of(&id, at)
                         && let Some(item) = app.media_item(at).cloned()
@@ -319,14 +319,13 @@ impl Desktop {
         refresh: &Refresh,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let mut panel = panel
-            .child(div().text_xl().child("Refresh metadata"))
-            .child(Self::media_selector(
-                "Mode",
+        let mut panel = panel.child(div().text_xl().child(t!("Refresh metadata"))).child(
+            Self::media_selector(
+                t!("Mode"),
                 vec![
-                    ("scan", "Scan for new and updated files".into()),
-                    ("missing", "Search for missing metadata".into()),
-                    ("all", "Replace all metadata".into()),
+                    ("scan", t!("Scan for new and updated files").into()),
+                    ("missing", t!("Search for missing metadata").into()),
+                    ("all", t!("Replace all metadata").into()),
                 ],
                 refresh.mode,
                 |app, mode| {
@@ -335,11 +334,13 @@ impl Desktop {
                     }
                 },
                 cx,
-            ));
+            )
+            .flex_wrap(),
+        );
         if refresh.mode != "scan" {
             panel = panel.child(
                 Checkbox::new("refresh-images")
-                    .label("Replace existing images")
+                    .label(t!("Replace existing images"))
                     .checked(refresh.images)
                     .on_click(cx.listener(|app, on: &bool, _, cx| {
                         if let Some(Dialog::Refresh(refresh)) = &mut app.media_dialog {
@@ -356,7 +357,7 @@ impl Desktop {
             }) {
                 panel = panel.child(
                     Checkbox::new("refresh-trickplay")
-                        .label("Replace existing trickplay images")
+                        .label(t!("Replace existing trickplay images"))
                         .checked(refresh.trickplay)
                         .on_click(cx.listener(|app, on: &bool, _, cx| {
                             if let Some(Dialog::Refresh(refresh)) = &mut app.media_dialog {
@@ -368,7 +369,7 @@ impl Desktop {
             }
         }
         panel.child(
-            button("refresh-items", "Refresh")
+            button("refresh-items", t!("Refresh"))
                 .flex_shrink_0()
                 .on_click(cx.listener(|app, _, _, cx| {
                     let Some(Dialog::Refresh(refresh)) = app.media_dialog.take() else {
@@ -389,7 +390,7 @@ impl Desktop {
                             })
                         },
                         |app, (), _| {
-                            app.notice = "Refresh queued".into();
+                            app.notice = t!("Refresh queued").into();
                             app.selected_items.clear();
                         },
                     );
@@ -405,17 +406,17 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let item = &identify.item;
-        let mut panel = panel.child(div().text_xl().child(format!("Identify {}", item.name)));
-        let mut fields = vec![("Name".to_owned(), "Name".to_owned(), item.name.clone())];
+        let mut panel = panel.child(div().text_xl().child(t!("Identify %{name}", name = item.name)));
+        let mut fields = vec![("Name".to_owned(), t!("Name").to_owned(), item.name.clone())];
         if !matches!(item.kind.as_str(), "Person" | "BoxSet") {
             let year = item.production_year.map(|y| y.to_string()).unwrap_or_default();
-            fields.push(("Year".into(), "Year".into(), year));
+            fields.push(("Year".into(), t!("Year").into(), year));
         }
         fields.extend(identify.ids.iter().map(|id| {
             let kind = id.kind.as_deref().unwrap_or_default();
             (
                 format!("id-{}", id.key),
-                format!("{} {kind}", id.name).trim().to_owned() + " ID",
+                t!("%{provider} ID", provider = format!("{} {kind}", id.name).trim()),
                 String::new(),
             )
         }));
@@ -440,7 +441,11 @@ impl Desktop {
         panel = panel.child(
             button(
                 "identify-search",
-                if identify.searching { "Searching..." } else { "Search" },
+                if identify.searching {
+                    t!("Searching...")
+                } else {
+                    t!("Search")
+                },
             )
             .flex_shrink_0()
             .on_click(cx.listener(move |app, _, _, cx| {
@@ -478,7 +483,7 @@ impl Desktop {
                         {
                             identify.searching = false;
                             identify.results = match results {
-                                Ok(found) if found.is_empty() => Err("No results".into()),
+                                Ok(found) if found.is_empty() => Err(t!("No results").into()),
                                 results => results,
                             };
                         }
@@ -545,7 +550,7 @@ impl Desktop {
         panel
             .child(
                 Checkbox::new("identify-images")
-                    .label("Replace existing images")
+                    .label(t!("Replace existing images"))
                     .checked(identify.images)
                     .on_click(cx.listener(|app, on: &bool, _, cx| {
                         if let Some(Dialog::Identify(identify)) = &mut app.media_dialog {
@@ -555,7 +560,7 @@ impl Desktop {
                     })),
             )
             .child(
-                button("identify-apply", "Apply")
+                button("identify-apply", t!("Apply"))
                     .flex_shrink_0()
                     .on_click(cx.listener(|app, _, _, cx| {
                         let Some(Dialog::Identify(identify)) = app.media_dialog.take() else {
@@ -573,7 +578,7 @@ impl Desktop {
                         };
                         let result = results.swap_remove(n);
                         let page = app.page.clone();
-                        app.notice = format!("Identifying {}", item.name);
+                        app.notice = t!("Identifying %{name}", name = item.name);
                         app.run_task(
                             cx,
                             move |client| client.apply_identity(&item.id, &result, images),
@@ -581,7 +586,7 @@ impl Desktop {
                                 if app.page == page {
                                     app.refresh(cx);
                                 }
-                                app.notice = "Identified".into();
+                                app.notice = t!("Identified").into();
                             },
                         );
                     })),

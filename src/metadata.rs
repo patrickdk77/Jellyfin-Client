@@ -20,63 +20,93 @@ enum Field {
 }
 
 const FIELDS: &[(&str, &str, Field, &str)] = &[
-    ("Title", "Name", Field::Text, ""),
+    (texts!("Title"), "Name", Field::Text, ""),
     (
-        "Original title",
+        texts!("Original title"),
         "OriginalTitle",
         Field::Text,
         "Movie Series Season Episode Trailer Video MusicVideo BoxSet Book",
     ),
-    ("Sort title", "ForcedSortName", Field::Text, ""),
-    ("Album", "Album", Field::Text, "Audio MusicVideo"),
-    ("Album artists", "AlbumArtists", Field::Names, "Audio MusicAlbum"),
-    ("Artists", "ArtistItems", Field::Names, "Audio MusicVideo"),
-    ("Season number", "ParentIndexNumber", Field::Integer, "Episode"),
-    ("Episode number", "IndexNumber", Field::Integer, "Episode"),
-    ("Season number", "IndexNumber", Field::Integer, "Season"),
-    ("Disc number", "ParentIndexNumber", Field::Integer, "Audio"),
-    ("Track number", "IndexNumber", Field::Integer, "Audio"),
+    (texts!("Sort title"), "ForcedSortName", Field::Text, ""),
+    (texts!("Album"), "Album", Field::Text, "Audio MusicVideo"),
     (
-        "Airs before season",
+        texts!("Album artists"),
+        "AlbumArtists",
+        Field::Names,
+        "Audio MusicAlbum",
+    ),
+    (texts!("Artists"), "ArtistItems", Field::Names, "Audio MusicVideo"),
+    (texts!("Season number"), "ParentIndexNumber", Field::Integer, "Episode"),
+    (texts!("Episode number"), "IndexNumber", Field::Integer, "Episode"),
+    (texts!("Season number"), "IndexNumber", Field::Integer, "Season"),
+    (texts!("Disc number"), "ParentIndexNumber", Field::Integer, "Audio"),
+    (texts!("Track number"), "IndexNumber", Field::Integer, "Audio"),
+    (
+        texts!("Airs before season"),
         "AirsBeforeSeasonNumber",
         Field::Integer,
         "Episode",
     ),
-    ("Airs after season", "AirsAfterSeasonNumber", Field::Integer, "Episode"),
     (
-        "Airs before episode",
+        texts!("Airs after season"),
+        "AirsAfterSeasonNumber",
+        Field::Integer,
+        "Episode",
+    ),
+    (
+        texts!("Airs before episode"),
         "AirsBeforeEpisodeNumber",
         Field::Integer,
         "Episode",
     ),
-    ("Tagline", "Taglines", Field::Tagline, "Movie Series Trailer"),
-    ("Overview", "Overview", Field::Area, ""),
-    ("Status", "Status", Field::Choice, "Series"),
-    ("Air time", "AirTime", Field::Text, "Series"),
-    ("Release date", "PremiereDate", Field::Date, "!Person"),
-    ("Born", "PremiereDate", Field::Date, "Person"),
-    ("End date", "EndDate", Field::Date, "Series"),
-    ("Died", "EndDate", Field::Date, "Person"),
-    ("Birthplace", "ProductionLocations", Field::Lines, "Person"),
-    ("Year", "ProductionYear", Field::Integer, "!Person"),
-    ("Date added", "DateCreated", Field::Date, ""),
-    ("Community rating", "CommunityRating", Field::Number, "!Person"),
-    ("Critic rating", "CriticRating", Field::Number, "Movie Series Trailer"),
-    ("Parental rating", "OfficialRating", Field::Choice, "!Person"),
-    ("Custom rating", "CustomRating", Field::Choice, "!Person"),
-    ("Display order", "DisplayOrder", Field::Choice, "Series BoxSet"),
+    (texts!("Tagline"), "Taglines", Field::Tagline, "Movie Series Trailer"),
+    (texts!("Overview"), "Overview", Field::Area, ""),
+    (texts!("Status"), "Status", Field::Choice, "Series"),
+    (texts!("Air time"), "AirTime", Field::Text, "Series"),
+    (texts!("Release date"), "PremiereDate", Field::Date, "!Person"),
+    (texts!("Born"), "PremiereDate", Field::Date, "Person"),
+    (texts!("End date"), "EndDate", Field::Date, "Series"),
+    (texts!("Died"), "EndDate", Field::Date, "Person"),
+    (texts!("Birthplace"), "ProductionLocations", Field::Lines, "Person"),
+    (texts!("Year"), "ProductionYear", Field::Integer, "!Person"),
+    (texts!("Date added"), "DateCreated", Field::Date, ""),
+    (texts!("Community rating"), "CommunityRating", Field::Number, "!Person"),
     (
-        "3D format",
+        texts!("Critic rating"),
+        "CriticRating",
+        Field::Number,
+        "Movie Series Trailer",
+    ),
+    (texts!("Parental rating"), "OfficialRating", Field::Choice, "!Person"),
+    (texts!("Custom rating"), "CustomRating", Field::Choice, "!Person"),
+    (texts!("Display order"), "DisplayOrder", Field::Choice, "Series BoxSet"),
+    (
+        texts!("3D format"),
         "Video3DFormat",
         Field::Choice,
         "Movie Episode Video MusicVideo Trailer",
     ),
-    ("Genres", "Genres", Field::Lines, "!Person"),
-    ("Studios", "Studios", Field::Names, "!Person"),
-    ("Tags", "Tags", Field::Lines, ""),
-    ("Countries", "ProductionLocations", Field::Lines, "Movie Series Trailer"),
-    ("Metadata language", "PreferredMetadataLanguage", Field::Choice, ""),
-    ("Metadata country", "PreferredMetadataCountryCode", Field::Choice, ""),
+    (texts!("Genres"), "Genres", Field::Lines, "!Person"),
+    (texts!("Studios"), "Studios", Field::Names, "!Person"),
+    (texts!("Tags"), "Tags", Field::Lines, ""),
+    (
+        texts!("Countries"),
+        "ProductionLocations",
+        Field::Lines,
+        "Movie Series Trailer",
+    ),
+    (
+        texts!("Metadata language"),
+        "PreferredMetadataLanguage",
+        Field::Choice,
+        "",
+    ),
+    (
+        texts!("Metadata country"),
+        "PreferredMetadataCountryCode",
+        Field::Choice,
+        "",
+    ),
 ];
 
 fn field_text(value: &Value, field: Field) -> String {
@@ -123,7 +153,9 @@ impl Desktop {
         let edits = &self.content.admin_edits;
         let mut view = self.item_page("metadata-editor", cx);
         if item.is_null() {
-            return view.children(self.loading.then_some("Loading...")).into_any_element();
+            return view
+                .children(self.loading.then_some(t!("Loading...")))
+                .into_any_element();
         }
         let row = |label: String| {
             div()
@@ -160,28 +192,28 @@ impl Desktop {
                     "PreferredMetadataLanguage" => listed("Cultures", "TwoLetterISOLanguageName", "DisplayName"),
                     "PreferredMetadataCountryCode" => listed("Countries", "TwoLetterISORegionName", "DisplayName"),
                     "Status" => ["Continuing", "Ended", "Unreleased"]
-                        .map(|v| (v.to_owned(), v.to_owned()))
+                        .map(|v| (v.to_owned(), language::server_word(v)))
                         .to_vec(),
                     "Video3DFormat" => [
-                        ("HalfSideBySide", "Half side by side"),
-                        ("FullSideBySide", "Full side by side"),
-                        ("HalfTopAndBottom", "Half top and bottom"),
-                        ("FullTopAndBottom", "Full top and bottom"),
+                        ("HalfSideBySide", t!("Half side by side")),
+                        ("FullSideBySide", t!("Full side by side")),
+                        ("HalfTopAndBottom", t!("Half top and bottom")),
+                        ("FullTopAndBottom", t!("Full top and bottom")),
                         ("MVC", "MVC"),
                     ]
                     .map(|(v, name)| (v.to_owned(), name.to_owned()))
                     .to_vec(),
-                    _ if kind == "BoxSet" => [("SortName", "Title"), ("PremiereDate", "Release date")]
+                    _ if kind == "BoxSet" => [("SortName", t!("Title")), ("PremiereDate", t!("Release date"))]
                         .map(|(v, name)| (v.to_owned(), name.to_owned()))
                         .to_vec(),
                     _ => [
-                        ("originalAirDate", "Original air date"),
-                        ("absolute", "Absolute"),
-                        ("dvd", "DVD"),
-                        ("digital", "Digital"),
-                        ("storyArc", "Story arc"),
-                        ("production", "Production"),
-                        ("tv", "TV"),
+                        ("originalAirDate", t!("Original air date")),
+                        ("absolute", t!("Absolute")),
+                        ("dvd", t!("DVD")),
+                        ("digital", t!("Digital")),
+                        ("storyArc", t!("Story arc")),
+                        ("production", t!("Production")),
+                        ("tv", t!("TV")),
                     ]
                     .map(|(v, name)| (v.to_owned(), name.to_owned()))
                     .to_vec(),
@@ -190,12 +222,12 @@ impl Desktop {
                     choices.insert(0, (current.to_owned(), current.to_owned()));
                 }
                 let unset = if matches!(key, "OfficialRating" | "CustomRating" | "Status" | "Video3DFormat") {
-                    "None"
+                    t!("None")
                 } else {
-                    "Default"
+                    t!("Default")
                 };
                 choices.insert(0, (String::new(), unset.into()));
-                view = view.child(row(label.into()).child(Self::dropdown(
+                view = view.child(row(t(label).into()).child(Self::dropdown(
                     key.to_owned(),
                     choices,
                     current.to_owned(),
@@ -219,7 +251,7 @@ impl Desktop {
                     TextareaState::new(window, cx).default_value(initial.clone())
                 });
                 view = view.child(
-                    row(label.into())
+                    row(t(label).into())
                         .items_start()
                         .child(div().flex_1().child(Textarea::new(&area).h(rems(height)))),
                 );
@@ -227,7 +259,7 @@ impl Desktop {
             } else {
                 let placeholder = match key {
                     "ForcedSortName" => item["SortName"].as_str().unwrap_or_default().to_owned(),
-                    _ if field == Field::Date => "YYYY-MM-DD".into(),
+                    _ if field == Field::Date => t!("YYYY-MM-DD").into(),
                     _ => String::new(),
                 };
                 let input = window.use_keyed_state(state, cx, |window, cx| {
@@ -235,7 +267,7 @@ impl Desktop {
                         .placeholder(placeholder)
                         .default_value(initial.clone())
                 });
-                view = view.child(row(label.into()).child(div().flex_1().child(Input::new(&input))));
+                view = view.child(row(t(label).into()).child(div().flex_1().child(Input::new(&input))));
                 inputs.push((label, key, field, initial, input));
             }
         }
@@ -249,13 +281,15 @@ impl Desktop {
                 |window, cx| InputState::new(window, cx).default_value(initial),
             );
             let name = [&info["Name"], &info["Type"]].map(|v| v.as_str().unwrap_or_default());
-            view = view
-                .child(row(name.join(" ").trim().to_owned() + " ID").child(div().flex_1().child(Input::new(&input))));
+            view = view.child(
+                row(t!("%{provider} ID", provider = name.join(" ").trim()))
+                    .child(div().flex_1().child(Input::new(&input))),
+            );
             ids.push((key.to_owned(), input));
         }
         let toggles = |label: &'static str, key: &'static str, options: &[(&'static str, &'static str)]| {
             let selected = edits[key].as_array().cloned().unwrap_or_default();
-            row(label.into())
+            row(t(label).into())
                 .items_start()
                 .child(
                     div()
@@ -264,7 +298,7 @@ impl Desktop {
                         .gap_4()
                         .children(options.iter().map(|&(value, name)| {
                             Checkbox::new(SharedString::from(format!("{key}-{value}")))
-                                .label(name)
+                                .label(t(name))
                                 .checked(selected.iter().any(|v| v == value))
                                 .on_click(cx.listener(move |app, on: &bool, _, cx| {
                                     if let Some(list) = app.content.admin_edits[key].as_array_mut() {
@@ -280,85 +314,85 @@ impl Desktop {
         };
         if kind == "Series" {
             view = view.child(toggles(
-                "Air days",
+                t!("Air days"),
                 "AirDays",
                 &[
-                    ("Monday", "Monday"),
-                    ("Tuesday", "Tuesday"),
-                    ("Wednesday", "Wednesday"),
-                    ("Thursday", "Thursday"),
-                    ("Friday", "Friday"),
-                    ("Saturday", "Saturday"),
-                    ("Sunday", "Sunday"),
+                    ("Monday", texts!("Monday")),
+                    ("Tuesday", texts!("Tuesday")),
+                    ("Wednesday", texts!("Wednesday")),
+                    ("Thursday", texts!("Thursday")),
+                    ("Friday", texts!("Friday")),
+                    ("Saturday", texts!("Saturday")),
+                    ("Sunday", texts!("Sunday")),
                 ],
             ));
         }
         let locked = edits["LockData"] == true;
         if !locked {
             view = view.child(toggles(
-                "Locked fields",
+                texts!("Locked fields"),
                 "LockedFields",
                 &[
-                    ("Name", "Title"),
-                    ("Overview", "Overview"),
-                    ("Genres", "Genres"),
-                    ("OfficialRating", "Parental rating"),
-                    ("Cast", "People"),
-                    ("Studios", "Studios"),
-                    ("Tags", "Tags"),
-                    ("ProductionLocations", "Countries"),
-                    ("Runtime", "Runtime"),
+                    ("Name", texts!("Title")),
+                    ("Overview", texts!("Overview")),
+                    ("Genres", texts!("Genres")),
+                    ("OfficialRating", texts!("Parental rating")),
+                    ("Cast", texts!("People")),
+                    ("Studios", texts!("Studios")),
+                    ("Tags", texts!("Tags")),
+                    ("ProductionLocations", texts!("Countries")),
+                    ("Runtime", texts!("Runtime")),
                 ],
             ));
         }
         view = view.child(
-            row("Lock all metadata".into()).child(Checkbox::new("lock-data").checked(locked).on_click(cx.listener(
-                |app, on: &bool, _, cx| {
+            row(t!("Lock all metadata").into()).child(Checkbox::new("lock-data").checked(locked).on_click(
+                cx.listener(|app, on: &bool, _, cx| {
                     app.content.admin_edits.insert("LockData".into(), (*on).into());
                     cx.notify();
-                },
-            ))),
+                }),
+            )),
         );
         let mut people = Vec::new();
         if kind != "Person" {
-            view = view.child(div().mt_5().mb_1().text_lg().child("People"));
+            view = view.child(div().mt_5().mb_1().text_lg().child(t!("People")));
             for person in edits["People"].as_array().into_iter().flatten() {
                 let number = person["Row"].as_u64().unwrap_or_default();
-                let [name, role] = ["Name", "Role"].map(|key| {
+                let [name, role] = [("Name", t!("Name")), ("Role", t!("Role"))].map(|(key, label)| {
                     let initial = person[key].as_str().unwrap_or_default().to_owned();
                     window.use_keyed_state(
                         SharedString::from(format!("metadata-{generation}-{key}-{number}")),
                         cx,
-                        |window, cx| InputState::new(window, cx).placeholder(key).default_value(initial),
+                        |window, cx| InputState::new(window, cx).placeholder(label).default_value(initial),
                     )
                 });
                 let choices = [
-                    ("Actor", "Actor"),
-                    ("GuestStar", "Guest star"),
-                    ("Director", "Director"),
-                    ("Writer", "Writer"),
-                    ("Producer", "Producer"),
-                    ("Creator", "Creator"),
-                    ("Composer", "Composer"),
-                    ("Conductor", "Conductor"),
-                    ("Lyricist", "Lyricist"),
-                    ("Arranger", "Arranger"),
-                    ("Engineer", "Engineer"),
-                    ("Mixer", "Mixer"),
-                    ("Remixer", "Remixer"),
-                    ("Artist", "Artist"),
-                    ("AlbumArtist", "Album artist"),
-                    ("Author", "Author"),
-                    ("Illustrator", "Illustrator"),
-                    ("Penciller", "Penciller"),
-                    ("Inker", "Inker"),
-                    ("Colorist", "Colorist"),
-                    ("Letterer", "Letterer"),
-                    ("CoverArtist", "Cover artist"),
-                    ("Editor", "Editor"),
-                    ("Translator", "Translator"),
-                    ("Narrator", "Narrator"),
-                    ("Unknown", "Unknown"),
+                    ("Actor", t!("Actor")),
+                    ("GuestStar", t!("Guest star")),
+                    ("Director", t!("Director")),
+                    ("Writer", t!("Writer")),
+                    ("Producer", t!("Producer")),
+                    ("Creator", t!("Creator")),
+                    ("Composer", t!("Composer")),
+                    ("Conductor", t!("Conductor")),
+                    ("Lyricist", t!("Lyricist")),
+                    ("Arranger", t!("Arranger")),
+                    ("Engineer", t!("Engineer")),
+                    ("Mixer", t!("Mixer")),
+                    ("Remixer", t!("Remixer")),
+                    ("Artist", t!("Artist")),
+                    ("AlbumArtist", t!("Album artist")),
+                    ("Author", t!("Author")),
+                    ("Illustrator", t!("Illustrator")),
+                    ("Penciller", t!("Penciller")),
+                    ("Inker", t!("Inker")),
+                    ("Colorist", t!("Colorist")),
+                    ("Letterer", t!("Letterer")),
+                    ("CoverArtist", t!("Cover artist")),
+                    ("Editor", t!("Editor")),
+                    ("Translator", t!("Translator")),
+                    ("Narrator", t!("Narrator")),
+                    ("Unknown", t!("Unknown")),
                 ]
                 .map(|(value, name)| (value.to_owned(), name.to_owned()))
                 .to_vec();
@@ -382,7 +416,7 @@ impl Desktop {
                             cx,
                         )))
                         .child(div().flex_1().child(Input::new(&role)))
-                        .child(button(("remove-person", number), "Remove").on_click(cx.listener(
+                        .child(button(("remove-person", number), t!("Remove")).on_click(cx.listener(
                             move |app, _, _, cx| {
                                 if let Some(people) = app.content.admin_edits["People"].as_array_mut() {
                                     people.retain(|p| p["Row"] != number);
@@ -395,7 +429,7 @@ impl Desktop {
             }
             view = view.child(
                 div().flex().child(
-                    button("add-person", "Add person").on_click(cx.listener(|app, _, _, cx| {
+                    button("add-person", t!("Add person")).on_click(cx.listener(|app, _, _, cx| {
                         if let Some(people) = app.content.admin_edits["People"].as_array_mut() {
                             let next = people
                                 .iter()
@@ -410,7 +444,7 @@ impl Desktop {
             );
         }
         if self.loading {
-            return view.child("Saving...").into_any_element();
+            return view.child(t!("Saving...")).into_any_element();
         }
         let id = id.to_owned();
         view.child(
@@ -418,7 +452,7 @@ impl Desktop {
                 .flex()
                 .mt_5()
                 .child(
-                    button("save-metadata", "Save to server").on_click(cx.listener(move |app, _, _, cx| {
+                    button("save-metadata", t!("Save to server")).on_click(cx.listener(move |app, _, _, cx| {
                         let mut edited = app.content.server_data["Item"].clone();
                         if let Some(fields) = edited.as_object_mut() {
                             fields.remove("Trickplay");
@@ -432,7 +466,7 @@ impl Desktop {
                             match field_value(&text, *field) {
                                 Some(value) if *key != "Name" || !value.is_null() => edited[key] = value,
                                 _ => {
-                                    app.notice = format!("Check {label}");
+                                    app.notice = t!("Check %{field}", field = t(label));
                                     cx.notify();
                                     return;
                                 }

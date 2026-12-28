@@ -1,4 +1,5 @@
 use crate::api::{MediaSource, MediaStream};
+use jfc_text::{number, t};
 
 const CLASSES: [(i32, i32, &str); 9] = [
     (426, 240, "240p"),
@@ -26,7 +27,7 @@ impl Quality {
     }
 
     pub fn label(self) -> String {
-        format!("{} Mbps", self.0)
+        t!("%{rate} Mbps", rate = self.0)
     }
 }
 
@@ -47,8 +48,8 @@ fn fits(source: &MediaSource, limit: Option<u64>) -> bool {
 
 pub fn original_label(source: &MediaSource, limit: Option<u64>) -> String {
     match limit.filter(|_| !source.is_direct() && !fits(source, limit)) {
-        Some(limit) => format!("Up to {}", bitrate(limit as f64)),
-        None => "Original".to_owned(),
+        Some(limit) => t!("Up to %{rate}", rate = bitrate(limit as f64)),
+        None => t!("Original", context = "quality").to_owned(),
     }
 }
 
@@ -68,7 +69,7 @@ pub fn version_labels(sources: &[MediaSource]) -> Vec<String> {
         if is_unique(&named, label) {
             label.clone()
         } else {
-            format!("{label}, version {}", n + 1)
+            t!("%{name}, version %{number}", name = label, number = n + 1)
         }
     });
     numbered.collect()
@@ -140,11 +141,11 @@ fn class(width: i32, height: i32) -> Option<usize> {
 fn bitrate(bits: f64) -> String {
     let mbps = bits / 1e6;
     if mbps < 1.0 {
-        format!("{:.0} kbps", mbps * 1000.0)
+        t!("%{rate} kbps", rate = number(mbps * 1000.0, 0))
     } else if mbps < 10.0 {
-        format!("{mbps:.1} Mbps")
+        t!("%{rate} Mbps", rate = number(mbps, 1))
     } else {
-        format!("{mbps:.0} Mbps")
+        t!("%{rate} Mbps", rate = number(mbps, 0))
     }
 }
 

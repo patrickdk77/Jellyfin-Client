@@ -43,7 +43,7 @@ enum Which {
     Other,
 }
 
-const OTHER: &str = "Another server";
+const OTHER: &str = texts!("Another server");
 const REST: Duration = Duration::from_millis(600);
 /// The lines at the left side start here, and their heights with the space between them.
 const TOP: f32 = 270.;
@@ -59,15 +59,15 @@ const CODE: f32 = 164.;
 const NARROW: f32 = 1900.;
 const TITLE_LOOK: &str = "#loginPage page libraryPage standalonePage > padded-left padded-right padded-bottom-page margin-auto-y > <h1 sectionTitle";
 
-const SIGN_IN: &str = "Sign in";
-const PASSWORD: &str = "Name and password";
-const QUICK: &str = "Quick Connect";
-const ADDRESS: &str = "Address";
-const NAME: &str = "Name";
-const SECRET: &str = "Password";
-const FORGOT: &str = "Forgot password";
+const SIGN_IN: &str = texts!("Sign in");
+const PASSWORD: &str = texts!("Name and password");
+const QUICK: &str = texts!("Quick Connect");
+const ADDRESS: &str = texts!("Address");
+const NAME: &str = texts!("Name");
+const SECRET: &str = texts!("Password");
+const FORGOT: &str = texts!("Forgot password");
 const PIN: &str = "PIN";
-const REDEEM: &str = "Reset password";
+const REDEEM: &str = texts!("Reset password");
 
 impl Host {
     fn height(&self) -> f32 {
@@ -95,7 +95,7 @@ impl Desktop {
         if !hosts.is_empty() && found.peek().is_some() {
             hosts.push(Host {
                 id: String::new(),
-                name: "Servers in your network".into(),
+                name: t!("Servers in your network").into(),
                 detail: String::new(),
                 what: Which::Title,
             });
@@ -108,7 +108,7 @@ impl Desktop {
         }));
         hosts.push(Host {
             id: OTHER.into(),
-            name: OTHER.into(),
+            name: t(OTHER).into(),
             detail: String::new(),
             what: Which::Other,
         });
@@ -214,6 +214,16 @@ impl Desktop {
 
     /// What can be selected at the right side.
     fn tv_sign_in_lines(&self) -> Vec<Entry> {
+        // The English names find the lines again.
+        let lines = self.tv_sign_in_entries().into_iter();
+        let translated = lines.map(|line| Entry {
+            name: known(&line.name),
+            ..line
+        });
+        translated.collect()
+    }
+
+    fn tv_sign_in_entries(&self) -> Vec<Entry> {
         // Another OK on the button does nothing until the server has answered. On a field it would stop the request.
         let ask = |app: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             app.tv_go_to(QUICK);
@@ -239,7 +249,7 @@ impl Desktop {
             return vec![
                 Entry::field(PIN, &self.password, redeem),
                 Entry::press(REDEEM, redeem),
-                Entry::press("Cancel", cancel),
+                Entry::press(texts!("Cancel"), cancel),
             ];
         }
         if self.tv.sign_in.step == Step::Password {
@@ -262,8 +272,8 @@ impl Desktop {
             lines.push(Entry::field(ADDRESS, &self.address, ask));
         }
         let name = match host {
-            Some(Which::Other) => "Connect",
-            Some(Which::Found(_)) if !self.notice.is_empty() => "Try again",
+            Some(Which::Other) => texts!("Connect"),
+            Some(Which::Found(_)) if !self.notice.is_empty() => texts!("Try again"),
             _ => QUICK,
         };
         // It is the same line with every name, so the selection stays on it until the code or an error is here.
@@ -448,7 +458,7 @@ impl Desktop {
             return place.child(
                 text(36., 50.)
                     .text_color(paint.dim(0.72))
-                    .child(format!("Connecting to {name}")),
+                    .child(t!("Connecting to %{server}", server = name)),
             );
         }
         self.tv_keep_host(window, cx);
@@ -482,9 +492,9 @@ impl Desktop {
         let is_here = self.tv_selects(Spot::Groups);
         let has_saved = matches!(hosts[0].what, Which::Saved(_));
         let about = match (has_saved, self.found.is_empty()) {
-            (true, _) => "Go on as",
-            (false, false) => "Servers in your network",
-            (false, true) => "Looking for servers in your network",
+            (true, _) => t!("Go on as"),
+            (false, false) => t!("Servers in your network"),
+            (false, true) => t!("Looking for servers in your network"),
         };
         let heights: Vec<_> = hosts.iter().map(Host::height).collect();
         let shown = shown(&heights, at, bottom - TOP - 54.);
@@ -518,7 +528,7 @@ impl Desktop {
             .text_size(u(56.))
             .line_height(u(76.))
             .font_weight(FontWeight::BOLD)
-            .child("Welcome");
+            .child(t!("Welcome"));
         let about = div()
             .absolute()
             .left(u(LEFT))
@@ -541,7 +551,7 @@ impl Desktop {
         let width = width.max(1.);
         let room = self.tv.screen.1 - self.tv_side_top() - 54.;
         let text = |size: f32, height: f32| div().text_size(u(size)).line_height(u(height));
-        let rows = |text: &str| (text.chars().count() as f32 / (width * 0.07)).ceil().clamp(1., 3.);
+        let rows = |text: &str| (letters(text) as f32 / (width * 0.07)).ceil().clamp(1., 3.);
         let hosts = self.tv_hosts();
         let (title, about) = self.tv_sign_in_words(&hosts[self.tv.place.at], cx);
         let title = text(40., HEAD).truncate().font_weight(FontWeight::BOLD).child(title);
@@ -556,19 +566,19 @@ impl Desktop {
         // What the server has answered goes away while the user types something else.
         let (answer, answer_height) = match &self.quick_code {
             _ if is_typing => (Vec::new(), 0.),
-            Some(code) if code.is_empty() => (vec![state("Connecting...")], STATE),
+            Some(code) if code.is_empty() => (vec![state(t!("Connecting..."))], STATE),
             Some(code) => (
-                vec![self.tv_draw_code(code), state("Waiting for the code")],
+                vec![self.tv_draw_code(code), state(t!("Waiting for the code"))],
                 CODE + STATE,
             ),
             None if !self.notice.is_empty() => {
                 let height = 24. + 40. * rows(&self.notice);
-                let is_good = self.notice == PIN_TAKEN;
+                let is_good = self.notice == t(PIN_TAKEN);
                 let color = if is_good { paint.dim(0.72) } else { paint.error() };
                 let answer = text(28., 40.).h(u(height)).pt(u(24.)).line_clamp(3).text_color(color);
                 (vec![answer.child(self.notice.clone())], height)
             }
-            None if self.loading => (vec![state("Connecting...")], STATE),
+            None if self.loading => (vec![state(t!("Connecting..."))], STATE),
             None => (Vec::new(), 0.),
         };
         let heights = lines.iter().map(|line| if line.typed().is_some() { 106. } else { 94. });
@@ -609,31 +619,33 @@ impl Desktop {
     /// The title at the right side and what to do there.
     fn tv_sign_in_words(&self, host: &Host, cx: &App) -> (String, String) {
         if let Some((_, file)) = &self.reset {
-            let text = format!("Enter the PIN from this file on the server: {file}");
-            return ("New password".into(), text);
+            let text = t!("Enter the PIN from this file on the server: %{file}", file = file);
+            return (t!("New password").into(), text);
         }
         if self.tv.sign_in.step == Step::Password {
             let address = self.address.read(cx).value();
-            return (PASSWORD.into(), format!("Your account on {address}"));
+            return (t(PASSWORD).into(), t!("Your account on %{address}", address = address));
         }
-        let phone = "Open Jellyfin on a phone or computer where you are signed in. Go to your profile, Quick Connect, and \
-                     enter this code.";
+        let phone = t!(
+            "Open Jellyfin on a phone or computer where you are signed in. Go to your profile, Quick Connect, and \
+                     enter this code."
+        );
         match &host.what {
-            _ if self.quick_code.is_some() => ("Sign in with your phone".into(), phone.into()),
+            _ if self.quick_code.is_some() => (t!("Sign in with your phone").into(), phone.into()),
             Which::Saved(server) => {
-                let text = format!(
-                    "Press OK to go on as {}. For another account use one of these.",
-                    server.user_name
+                let text = t!(
+                    "Press OK to go on as %{user}. For another account use one of these.",
+                    user = server.user_name
                 );
                 (host.name.clone(), text)
             }
             Which::Other => {
-                let text = "Enter the address that you use in a browser, like jellyfin.example.com or 192.0.2.10.";
-                (OTHER.into(), text.into())
+                let text = t!("Enter the address that you use in a browser, like jellyfin.example.com or 192.0.2.10.");
+                (t(OTHER).into(), text.into())
             }
             _ => (
                 host.name.clone(),
-                "Sign in with a phone, or with your name and password.".into(),
+                t!("Sign in with a phone, or with your name and password.").into(),
             ),
         }
     }
@@ -733,11 +745,15 @@ impl Desktop {
 
     fn tv_draw_press(&self, n: usize, entry: &Entry, is_selected: bool, cx: &mut Context<Self>) -> Div {
         const LOOK: &str = "#loginPage page libraryPage standalonePage > padded-left padded-right padded-bottom-page margin-auto-y > <button raised cancel block btnManual emby-button";
-        let icon = match entry.name.as_str() {
-            PASSWORD | SIGN_IN => IconName::Users,
-            QUICK | "Connect" => IconName::Tv,
-            "Cancel" => IconName::Close,
-            _ => IconName::RotateCcw,
+        let is_one_of = |names: [&'static str; 2]| names.iter().any(|name| entry.name == t(name));
+        let icon = if is_one_of([PASSWORD, SIGN_IN]) {
+            IconName::Users
+        } else if is_one_of([QUICK, "Connect"]) {
+            IconName::Tv
+        } else if entry.name == t!("Cancel") {
+            IconName::Close
+        } else {
+            IconName::RotateCcw
         };
         let piece = Piece::new(Some((icon, 34.)), entry.name.clone());
         let press = cx.listener(move |app: &mut Self, _: &MouseDownEvent, window, cx| {

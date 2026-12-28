@@ -1,4 +1,5 @@
 use cssparser::{ParseError, Parser, ParserInput, Token};
+use jfc_text::t;
 use url::Url;
 
 pub const MAX_CSS_BYTES: usize = 2 << 20;
@@ -254,7 +255,7 @@ impl<L: FnMut(&str) -> Option<Loaded>> Builder<L> {
         if self.visited > MAX_SHEETS || self.bytes > MAX_TOTAL_BYTES {
             self.problems.push((
                 base.to_string(),
-                "The enabled themes load too many style sheets.".to_owned(),
+                t!("The enabled themes load too many style sheets.").to_owned(),
             ));
             return;
         }
@@ -262,7 +263,7 @@ impl<L: FnMut(&str) -> Option<Loaded>> Builder<L> {
         for import in imports {
             let Some(url) = base.join(&import.url).ok().and_then(|url| normalize_link(url.as_str())) else {
                 self.problems
-                    .push((import.url, "Themes can only import https links.".to_owned()));
+                    .push((import.url, t!("Themes can only import https links.").to_owned()));
                 continue;
             };
             if parents.contains(&url) {
@@ -270,7 +271,7 @@ impl<L: FnMut(&str) -> Option<Loaded>> Builder<L> {
             }
             if parents.len() > MAX_IMPORT_DEPTH {
                 self.problems
-                    .push((url, "The theme nests its imports too deeply.".to_owned()));
+                    .push((url, t!("The theme nests its imports too deeply.").to_owned()));
                 continue;
             }
             let Some(loaded) = (self.load)(&url) else { continue };

@@ -16,6 +16,10 @@ A setting belongs to the user's Jellyfin profile, unless it depends on the compu
 
 Put every new setting in one of the lists `JELLYFIN_SETTINGS`, `APP_SETTINGS` and `LOCAL_SETTINGS` in `crates/core/src/store.rs`. A test checks it.
 
+## Texts
+
+Every text for the user goes through `t!`, `plural!` or `texts!`. [Translations](docs/translations.md#texts-in-the-code) says how. A test finds most of the texts that do not.
+
 ## Code
 
 - `crates/` must not depend on gpui. Only `src` may.
@@ -27,7 +31,7 @@ Put every new setting in one of the lists `JELLYFIN_SETTINGS`, `APP_SETTINGS` an
 ## Before you send a change
 
 ```sh
-cargo fmt --check -p jellyfin-client -p jfc-books -p jfc-core -p jfc-css -p jfc-plugins -p jfc-secret
+cargo fmt --check -p jellyfin-client -p jfc-books -p jfc-core -p jfc-css -p jfc-plugins -p jfc-secret -p jfc-text
 cargo test --workspace
 cargo clippy --workspace --all-targets
 ```

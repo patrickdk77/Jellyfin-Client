@@ -37,6 +37,7 @@ libmpv is included. [The install guide](docs/install.md) has every step for each
 - Screensaver, always on top, closing to the tray, and playback controls on the Windows taskbar
 - Admin Panel for users, libraries, tasks, backups and server plugins
 - Encrypted Client Hello, which keeps the server's name out of the TLS handshake if the server's DNS has a key for it
+- 21 languages, by default the one of the device. [You can help to translate them](docs/translations.md). The first translations come from [Jellyfin Web](https://github.com/jellyfin/jellyfin-web), which is licensed under GPL-2.0-or-later
 - [Themes](docs/themes.md) written in CSS, including existing Jellyfin themes
 - [Plugins](docs/plugins.md) written in TypeScript or JavaScript
 

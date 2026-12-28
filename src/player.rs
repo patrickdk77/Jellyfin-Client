@@ -23,6 +23,7 @@ use jfc_core::{
     store::Store,
 };
 use jfc_plugins::{Engine, Event, PlayerCommand};
+use jfc_text::{decimal, number, percent, plural, t, texts};
 #[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
@@ -73,7 +74,7 @@ pub(super) fn stay_awake(display: bool) -> Awake {
         options
             .display(display)
             .idle(true)
-            .reason("Playing media")
+            .reason(t!("Playing media"))
             .app_name("Kasafin")
             .app_reverse_domain("io.github.thororen1234.jellyfin-client");
         let _guard = options.create().or_else(|_| options.display(false).create());
@@ -103,7 +104,7 @@ impl GpuSurface {
         let support = window
             .gpu_specs()
             .and_then(|specs| specs.dma_buf)
-            .ok_or_else(|| Error::Setup("the graphics driver cannot share video memory".into()))?;
+            .ok_or_else(|| Error::Setup(t!("the graphics driver cannot share video memory").into()))?;
         let share = |buffer: DmaBuf| DmaBufFrame {
             size: size((buffer.width as i32).into(), (buffer.height as i32).into()),
             fd: buffer.fd,
@@ -194,14 +195,14 @@ fn use_software(reason: &str, from_now_on: bool) {
 
 /// The sizes of subtitles in the settings, and what a TV calls them.
 pub(super) const SUBTITLE_SIZES: [(f64, &str); 8] = [
-    (24., "Tiny"),
-    (32., "Smaller"),
-    (38., "Small"),
-    (45., "Normal"),
-    (54., "Large"),
-    (64., "Larger"),
-    (72., "Very large"),
-    (90., "Huge"),
+    (24., texts!("Tiny")),
+    (32., texts!("Smaller")),
+    (38., texts!("Small")),
+    (45., texts!("Normal")),
+    (54., texts!("Large")),
+    (64., texts!("Larger")),
+    (72., texts!("Very large")),
+    (90., texts!("Huge")),
 ];
 
 const ANSWER_LIFETIME: Duration = Duration::from_secs(5);
@@ -461,7 +462,7 @@ impl Video {
         let (surface, player) = {
             let handle = HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?;
             let RawWindowHandle::Win32(h) = handle.as_raw() else {
-                return Err("Playback requires Windows".into());
+                return Err(t!("Playback requires Windows").into());
             };
             let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
             let host = unsafe {
@@ -986,7 +987,7 @@ impl Video {
         {
             self.sleep = None;
             self.pause();
-            self.notice = Some((Instant::now(), "Paused by the sleep timer".into()));
+            self.notice = Some((Instant::now(), t!("Paused by the sleep timer").into()));
         }
         #[cfg(target_os = "android")]
         {
@@ -1572,7 +1573,7 @@ impl Video {
                 .collect(),
         };
         for (i, (_, name)) in chapters.iter_mut().enumerate().filter(|(_, (_, name))| name.is_empty()) {
-            *name = format!("Chapter {}", i + 1);
+            *name = t!("Chapter %{number}", number = i + 1);
         }
         chapters
     }
@@ -1660,7 +1661,7 @@ impl Video {
             self.player.set_subtitle_area(None);
             self.layer = None;
             self.attach_software();
-            let message = "The graphics chip cannot show this video. The processor draws it, which is slow.";
+            let message = t!("The graphics chip cannot show this video. The processor draws it, which is slow.");
             self.notice = Some((Instant::now(), message.into()));
             return;
         }
@@ -1878,8 +1879,8 @@ impl Video {
         let is_shown = kind == "Subtitle" && now.subtitle_stream_index != NO_SUBTITLE;
         let has_size = kind == "Subtitle" && self.has_subtitle_size(now);
         let delay = |delay: f64, set: fn(&Self, f64)| Stepper {
-            label: "Delay",
-            value: format!("{} ms", (delay * 1000.).round() as i64),
+            label: t!("Delay"),
+            value: t!("%{time} ms", time = (delay * 1000.).round() as i64),
             steps: [Some(delay - 0.05), Some(0.), Some(delay + 0.05)],
             set,
         };
@@ -1897,7 +1898,7 @@ impl Video {
             let size = self.store.get().playback.subtitle_style.size;
             let mut sizes = SUBTITLE_SIZES.iter().map(|(size, _)| *size);
             steppers.push(Stepper {
-                label: "Size",
+                label: t!("Size"),
                 value: size_label(size),
                 steps: [
                     sizes.clone().rfind(|other| *other < size),
@@ -2089,16 +2090,16 @@ pub(super) const MORE: &str = "More";
 /// The name of a menu and its icon.
 pub(super) fn menu_face(kind: &str) -> (&'static str, IconName) {
     match kind {
-        "Version" => ("Version", IconName::Layers),
-        "Quality" => ("Quality", IconName::SlidersHorizontal),
-        "Audio" => ("Audio", IconName::AudioLines),
-        "Subtitle" => ("Subtitles", IconName::Captions),
-        "Chapters" => ("Chapters", IconName::BookOpen),
-        "Speed" => ("Playback speed", IconName::Gauge),
-        "Queue" => ("Play queue", IconName::ListVideo),
-        "Aspect" => ("Aspect ratio", IconName::Proportions),
-        "Sleep" => ("Sleep timer", IconName::Moon),
-        _ => (MORE, IconName::Ellipsis),
+        "Version" => (t!("Version"), IconName::Layers),
+        "Quality" => (t!("Quality"), IconName::SlidersHorizontal),
+        "Audio" => (t!("Audio"), IconName::AudioLines),
+        "Subtitle" => (t!("Subtitles"), IconName::Captions),
+        "Chapters" => (t!("Chapters"), IconName::BookOpen),
+        "Speed" => (t!("Playback speed"), IconName::Gauge),
+        "Queue" => (t!("Play queue"), IconName::ListVideo),
+        "Aspect" => (t!("Aspect ratio"), IconName::Proportions),
+        "Sleep" => (t!("Sleep timer"), IconName::Moon),
+        _ => (t!("More"), IconName::Ellipsis),
     }
 }
 
@@ -2260,14 +2261,22 @@ pub(super) fn jump_icon(icon: IconName, seconds: f64, side: f32) -> Div {
 
 pub(super) fn step_label(key: &str, is_paused: bool, playback: &jfc_core::store::Playback) -> String {
     match key {
-        "previous" => "Previous".into(),
-        "pagedown" => "Previous chapter".into(),
-        "space" if is_paused => "Play".into(),
-        "space" => "Pause".into(),
-        "left" => format!("Back {} seconds", playback.seek_back),
-        "right" => format!("Forward {} seconds", playback.seek_forward),
-        "pageup" => "Next chapter".into(),
-        _ => "Next".into(),
+        "previous" => t!("Previous").into(),
+        "pagedown" => t!("Previous chapter").into(),
+        "space" if is_paused => t!("Play").into(),
+        "space" => t!("Pause").into(),
+        "left" => plural!(
+            "Back %{count} second",
+            "Back %{count} seconds",
+            count = playback.seek_back
+        ),
+        "right" => plural!(
+            "Forward %{count} second",
+            "Forward %{count} seconds",
+            count = playback.seek_forward
+        ),
+        "pageup" => t!("Next chapter").into(),
+        _ => t!("Next").into(),
     }
 }
 
@@ -2544,19 +2553,19 @@ fn playback_stats(
     use jfc_core::api::PlayMethod;
     let converts = |now: &NowPlaying| now.method != PlayMethod::DirectPlay && now.source.transcoding_url.is_some();
     let transcoding = transcoding.filter(|_| now.is_some_and(converts));
-    let mut lines = vec![("Player", String::new())];
+    let mut lines = vec![(t!("Player"), String::new())];
     let mut server = Vec::new();
     let mut query = Vec::new();
     if let Some(now) = now {
         let method = match (now.method, transcoding) {
-            (_, Some(info)) if info.is_video_direct => "Direct stream",
-            (_, Some(_)) => "Transcoding",
-            (PlayMethod::DirectPlay, _) => "Direct play",
-            (PlayMethod::DirectStream, _) => "Direct stream",
-            (PlayMethod::Transcode, _) => "Transcoding",
+            (_, Some(info)) if info.is_video_direct => t!("Direct stream"),
+            (_, Some(_)) => t!("Transcoding"),
+            (PlayMethod::DirectPlay, _) => t!("Direct play"),
+            (PlayMethod::DirectStream, _) => t!("Direct stream"),
+            (PlayMethod::Transcode, _) => t!("Transcoding"),
         };
-        server.push(("Server", String::new()));
-        server.push(("Method", method.into()));
+        server.push((t!("Server"), String::new()));
+        server.push((t!("Method"), method.into()));
         if now.method != PlayMethod::DirectPlay
             && let Some((_, params)) = now
                 .source
@@ -2568,9 +2577,9 @@ fn playback_stats(
         }
     }
     for (kind, label, bitrate) in [
-        ("video", "Video", state.video_bitrate),
-        ("audio", "Audio", state.audio_bitrate),
-        ("sub", "Subtitles", None),
+        ("video", texts!("Video"), state.video_bitrate),
+        ("audio", texts!("Audio"), state.audio_bitrate),
+        ("sub", texts!("Subtitles"), None),
     ] {
         let Some(track) = state.tracks.iter().find(|t| t.selected && t.kind == kind) else {
             if kind == "sub"
@@ -2580,7 +2589,7 @@ fn playback_stats(
                     && query
                         .iter()
                         .any(|(k, v)| k.eq_ignore_ascii_case("SubtitleMethod") && v.eq_ignore_ascii_case("Encode"));
-                server.push((label, if burned { "Burned in" } else { "Off" }.into()));
+                server.push((t(label), if burned { t!("Burned in") } else { t!("Off") }.into()));
             }
             continue;
         };
@@ -2626,37 +2635,41 @@ fn playback_stats(
                     if copy {
                         track.codec.to_uppercase()
                     } else {
-                        "Unknown".into()
+                        t!("Unknown").into()
                     }
                 });
             let desc = if kind == "sub"
                 && track.external
                 && let Some((from, to)) = subtitle_conversion(now)
             {
-                format!("Transcoded, {from} to {to}")
+                t!("Transcoded, %{from} to %{to}", from = from, to = to)
             } else if kind == "sub" {
                 format!(
                     "{} {}",
-                    if track.external { "External" } else { "Embedded" },
+                    if track.external { t!("External") } else { t!("Embedded") },
                     track.codec.to_uppercase()
                 )
             } else if copy {
-                format!("Direct, {codec}")
+                t!("Direct, %{format}", format = codec)
             } else if let Some((_, to)) = answer {
-                format!("Transcoded, {codec} to {}", to.to_uppercase())
+                t!("Transcoded, %{from} to %{to}", from = codec, to = to.to_uppercase())
             } else if target.is_some() {
-                format!("Transcoded, {codec} to {}", track.codec.to_uppercase())
+                t!(
+                    "Transcoded, %{from} to %{to}",
+                    from = codec,
+                    to = track.codec.to_uppercase()
+                )
             } else {
-                format!("Source, {codec}")
+                t!("Source, %{format}", format = codec)
             };
-            server.push((label, desc));
+            server.push((t(label), desc));
         }
         if kind == "video" {
             if state.width > 0 {
                 parts.push(format!("{} × {}", state.width, state.height));
             }
             if let Some(depth) = source.and_then(|s| s.bit_depth) {
-                parts.push(format!("{depth}-bit"));
+                parts.push(t!("%{depth}-bit", depth = depth));
             }
             if let Some(range) = source.and_then(|s| s.video_range_type.as_ref().or(s.video_range.as_ref())) {
                 parts.push(range.clone());
@@ -2664,7 +2677,7 @@ fn playback_stats(
                 parts.push(transfer.to_uppercase());
             }
             if let Some(fps) = state.fps {
-                parts.push(format!("{fps:.3} fps"));
+                parts.push(t!("%{rate} fps", rate = number(fps, 3)));
             }
         } else if kind == "audio" {
             if let Some(layout) = state
@@ -2674,13 +2687,13 @@ fn playback_stats(
             {
                 parts.push(layout.clone());
             } else if track.demux_channel_count > 0 {
-                parts.push(format!("{} ch", track.demux_channel_count));
+                parts.push(t!("%{count} ch", count = track.demux_channel_count));
             }
             if let Some(rate) = state
                 .sample_rate
                 .or_else(|| source.and_then(|s| s.sample_rate.map(i64::from)))
             {
-                parts.push(format!("{rate} Hz"));
+                parts.push(t!("%{rate} Hz", rate = rate));
             }
         }
         if let Some(rate) = bitrate
@@ -2688,63 +2701,74 @@ fn playback_stats(
             .filter(|n| *n > 0.)
         {
             parts.push(if rate >= 1e6 {
-                format!("{:.2} Mbps", rate / 1e6)
+                t!("%{rate} Mbps", rate = number(rate / 1e6, 2))
             } else {
-                format!("{:.0} kbps", rate / 1e3)
+                t!("%{rate} kbps", rate = number(rate / 1e3, 0))
             });
         }
         parts.retain(|p| !p.is_empty());
         if !parts.is_empty() {
-            lines.push((label, parts.join(", ")));
+            lines.push((t(label), parts.join(", ")));
         }
     }
     if let Some(format) = &state.pixel_format {
-        lines.push(("Pixel format", format.clone()));
+        lines.push((t!("Pixel format"), format.clone()));
     }
     lines.push((
-        "Decoder",
+        t!("Decoder"),
         state
             .hwdec
             .as_ref()
             .map_or_else(|| "CPU".into(), |hw| format!("GPU ({hw})")),
     ));
     if let Some(vo) = &state.video_output {
-        lines.push(("Video output", vo.clone()));
+        lines.push((t!("Video output"), vo.clone()));
     }
     lines.push((
-        "Dropped frames",
-        format!(
-            "{} by decoder, {} by output",
-            state.decoder_dropped_frames, state.dropped_frames
+        t!("Dropped frames"),
+        t!(
+            "%{decoder} by decoder, %{output} by output",
+            decoder = state.decoder_dropped_frames,
+            output = state.dropped_frames
         ),
     ));
-    lines.push(("Speed", format!("{}×", state.rate)));
+    lines.push((t!("Speed"), format!("{}×", decimal(state.rate))));
     if let Some(end) = state.cached_until {
-        lines.push(("Buffered", format!("{:.1} s", (end - state.position).max(0.))));
+        lines.push((
+            t!("Buffered"),
+            t!("%{time} s", time = number((end - state.position).max(0.), 1)),
+        ));
     }
     if let Some(now) = now {
         let container = now.source.container.to_uppercase();
         if !container.is_empty() {
             let out = transcoding.map(|info| &info.container);
             let value = match out.or(now.source.transcoding_container.as_ref()) {
-                _ if now.method == PlayMethod::DirectPlay => format!("Direct, {container}"),
-                Some(out) if !out.is_empty() => format!("{container} to {}", out.to_uppercase()),
+                _ if now.method == PlayMethod::DirectPlay => t!("Direct, %{format}", format = container),
+                Some(out) if !out.is_empty() => t!("%{from} to %{to}", from = container, to = out.to_uppercase()),
                 _ => container,
             };
-            server.push(("Container", value));
+            server.push((t!("Container"), value));
         }
         if let Some(rate) = now.source.bitrate {
-            server.push(("Source bitrate", format!("{:.2} Mbps", rate as f64 / 1e6)));
+            server.push((
+                t!("Source bitrate"),
+                t!("%{rate} Mbps", rate = number(rate as f64 / 1e6, 2)),
+            ));
         }
     }
     if let Some(info) = transcoding {
         let hardware = info.hardware_acceleration_type.as_deref().unwrap_or("none");
         if !info.is_video_direct && hardware != "none" {
-            server.push(("Acceleration", hardware.to_owned()));
+            server.push((t!("Acceleration"), hardware.to_owned()));
         }
         if !info.transcode_reasons.is_empty() {
-            let reasons: Vec<_> = info.transcode_reasons.iter().map(|reason| words(reason)).collect();
-            server.push(("Reasons", reasons.join(", ")));
+            let reasons: Vec<_> = info
+                .transcode_reasons
+                .iter()
+                .map(|reason| super::language::server_word(&words(reason)))
+                .collect();
+            server.push((t!("Reasons"), reasons.join(", ")));
         }
     }
     lines.extend(server);
@@ -2771,7 +2795,7 @@ pub(super) fn track_lines(streams: &[MediaStream], kind: &str) -> Vec<(Option<i3
         let parts = title.split(" - ");
         let parts = parts.filter(|part| !part.eq_ignore_ascii_case(&stream.codec));
         let is_text = stream.is_text_subtitle_stream;
-        let value = if is_text { "Text" } else { "Picture" };
+        let value = if is_text { t!("Text") } else { t!("Picture") };
         (*index, parts.collect::<Vec<_>>().join(", "), value)
     };
     let lines: Vec<_> = choices.iter().map(short).collect();
@@ -2804,14 +2828,14 @@ pub(super) fn chapter_label(chapters: &[(f64, String)], position: f64) -> Option
     Some(if has_number {
         name
     } else {
-        format!("Chapter {number}, {name}")
+        t!("Chapter %{number}, %{name}", number = number, name = name)
     })
 }
 
 /// "Normal", or the number of a size that is not in the list.
 pub(super) fn size_label(size: f64) -> String {
     let known = SUBTITLE_SIZES.iter().find(|(other, _)| *other == size);
-    known.map_or_else(|| size.to_string(), |(_, name)| (*name).to_owned())
+    known.map_or_else(|| size.to_string(), |(_, name)| t(name).to_owned())
 }
 
 /// "S3 E1, The Ferry"
@@ -3088,9 +3112,9 @@ impl Video {
             "Queue" => {
                 let entries = &self.listed().entries;
                 let at = entries.iter().position(|(id, ..)| *id == now.entry_id);
-                at.map(|at| format!("{} of {}", at + 1, entries.len()))
+                at.map(|at| t!("%{number} of %{count}", number = at + 1, count = entries.len()))
             }
-            "Sleep" => self.sleep_label().or(Some("Off".into())),
+            "Sleep" => self.sleep_label().or(Some(t!("Off").into())),
             "Quality" | "Version" | "Speed" | "Aspect" => chosen(),
             _ => None,
         };
@@ -3099,7 +3123,7 @@ impl Video {
 
     /// What is behind the three dots: everything that is not `shown` elsewhere.
     pub(super) fn hidden(&self, shown: &[&str], now: &NowPlaying, state: &jfc_core::mpv::State) -> Vec<Hidden> {
-        let on = |is_on: bool| if is_on { "On" } else { "Off" }.to_owned();
+        let on = |is_on: bool| if is_on { t!("On") } else { t!("Off") }.to_owned();
         let menus = MENUS.into_iter().filter(|kind| !shown.contains(kind));
         let menus = menus.filter(|kind| self.has_menu(kind, Some(now), state)).map(|key| {
             let (name, icon) = menu_face(key);
@@ -3114,11 +3138,11 @@ impl Video {
         };
         let channel = self.last_channel().map(|channel| channel.name.clone());
         let others = [
-            channel.map(|name| line("backspace", IconName::Undo2, "Last channel", name)),
-            is_known("m", is_phone()).then(|| line("m", sound, "Mute", on(state.muted))),
-            (state.width > 0).then(|| line("decoder", IconName::Cpu, "Decoder", self.decoder_label(state))),
-            Some(line("i", IconName::ChartColumn, "Statistics", on(self.stats))),
-            (!cfg!(mobile)).then(|| line("f", IconName::Maximize, "Fullscreen", String::new())),
+            channel.map(|name| line("backspace", IconName::Undo2, t!("Last channel"), name)),
+            is_known("m", is_phone()).then(|| line("m", sound, t!("Mute"), on(state.muted))),
+            (state.width > 0).then(|| line("decoder", IconName::Cpu, t!("Decoder"), self.decoder_label(state))),
+            Some(line("i", IconName::ChartColumn, t!("Statistics"), on(self.stats))),
+            (!cfg!(mobile)).then(|| line("f", IconName::Maximize, t!("Fullscreen"), String::new())),
         ];
         let others = others.into_iter().flatten();
         menus.chain(others.filter(|line| !shown.contains(&line.key))).collect()
@@ -3127,7 +3151,7 @@ impl Video {
     /// The entries of a menu.
     pub(super) fn choices(&self, kind: &str, now: &NowPlaying, state: &jfc_core::mpv::State) -> Vec<Entry> {
         let entry = |choice: Choice, name: String, is_on: bool| Entry::new(choice, name, "", is_on);
-        let on = |is_on: bool| if is_on { "On" } else { "Off" };
+        let on = |is_on: bool| if is_on { t!("On") } else { t!("Off") };
         match kind {
             "Version" if self.sync.is_none() => {
                 let sources = &now.item.media_sources;
@@ -3149,7 +3173,7 @@ impl Video {
             "Speed" => {
                 let speed = |rate: f64| {
                     let is_on = (state.rate - rate).abs() < 0.001;
-                    entry(Choice::Speed(rate), format!("{rate}×"), is_on)
+                    entry(Choice::Speed(rate), format!("{}×", decimal(rate)), is_on)
                 };
                 [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2., 2.5, 3.].map(speed).into()
             }
@@ -3160,21 +3184,29 @@ impl Video {
                     let left = self.sleep_label().unwrap_or_default();
                     choices.push(entry(Choice::Sleep(self.sleep), left, true));
                 }
-                choices.push(entry(Choice::Sleep(None), "Off".into(), self.sleep.is_none()));
+                choices.push(entry(Choice::Sleep(None), t!("Off").into(), self.sleep.is_none()));
                 if state.duration.is_some() {
                     let end = Some(Sleep::End);
-                    choices.push(entry(Choice::Sleep(end), "When this ends".into(), self.sleep == end));
+                    choices.push(entry(
+                        Choice::Sleep(end),
+                        t!("When this ends").into(),
+                        self.sleep == end,
+                    ));
                 }
                 let now = Instant::now();
                 let after = |minutes: u64| {
                     let at = Sleep::At(now + Duration::from_secs(minutes * 60));
-                    entry(Choice::Sleep(Some(at)), format!("{minutes} minutes"), false)
+                    entry(
+                        Choice::Sleep(Some(at)),
+                        plural!("%{count} minute", "%{count} minutes", count = minutes),
+                        false,
+                    )
                 };
                 choices.extend([15, 30, 45, 60, 90, 120].map(after));
                 choices
             }
-            "Aspect" => ["Auto", "Cover", "Fill"]
-                .map(|fit| entry(Choice::Fit(fit), fit.into(), self.fit == fit))
+            "Aspect" => texts!(["Auto", "Cover", "Fill"])
+                .map(|fit| entry(Choice::Fit(fit), t(fit).into(), self.fit == fit))
                 .into(),
             "Chapters" => {
                 let chapters = self.chapters();
@@ -3188,11 +3220,15 @@ impl Video {
             "Queue" => {
                 // It can have hundreds of entries.
                 let queue = self.listed();
-                let repeat = format!("{:?}", queue.repeat);
+                let repeat = match queue.repeat {
+                    Repeat::Off => t!("Off"),
+                    Repeat::All => t!("All"),
+                    Repeat::One => t!("One"),
+                };
                 let is_on = queue.repeat != Repeat::Off;
-                let shuffle = Entry::new(Choice::Shuffle, "Shuffle", on(queue.is_shuffled), queue.is_shuffled);
+                let shuffle = Entry::new(Choice::Shuffle, t!("Shuffle"), on(queue.is_shuffled), queue.is_shuffled);
                 let mut choices: Vec<_> = queue.can_shuffle.then_some(shuffle).into_iter().collect();
-                choices.push(Entry::new(Choice::Repeat, "Repeat", repeat, is_on));
+                choices.push(Entry::new(Choice::Repeat, t!("Repeat"), repeat, is_on));
                 choices.extend(queue.entries.iter().map(|(id, name, number)| {
                     let number = number.clone().unwrap_or_default();
                     Entry::new(Choice::Queue(*id), name.clone(), number, *id == now.entry_id)
@@ -3201,7 +3237,7 @@ impl Video {
             }
             "Audio" => {
                 let is_on = self.store.get().playback.audio_night_mode;
-                let night = Entry::new(Choice::NightMode, "Night mode", on(is_on), is_on);
+                let night = Entry::new(Choice::NightMode, t!("Night mode"), on(is_on), is_on);
                 let tracks = track_lines(&now.source.media_streams, kind).into_iter();
                 let tracks = tracks.filter_map(|(index, name, value)| {
                     let index = index?;
@@ -3294,17 +3330,17 @@ impl Video {
         } else if let Some(hw) = &state.hwdec {
             format!("GPU ({hw})")
         } else {
-            "GPU auto (CPU fallback)".to_owned()
+            t!("GPU auto (CPU fallback)").to_owned()
         }
     }
 
     /// When the sleep timer stops playback, if it is on.
     pub(super) fn sleep_label(&self) -> Option<String> {
         Some(match self.sleep? {
-            Sleep::End => "when this ends".into(),
+            Sleep::End => t!("when this ends").into(),
             Sleep::At(at) => {
                 let left = at.saturating_duration_since(Instant::now()).as_secs().div_ceil(60);
-                format!("{left} min left")
+                t!("%{minutes} min left", minutes = left)
             }
         })
     }
@@ -3313,7 +3349,14 @@ impl Video {
     pub(super) fn skip_label(&self) -> Option<String> {
         let skip = self.skip.as_ref().filter(|_| self.sync.is_none())?;
         Some(if skip.label.is_empty() {
-            format!("Skip {}", skip.kind)
+            match skip.kind.as_str() {
+                "Intro" => t!("Skip Intro").into(),
+                "Outro" => t!("Skip Outro").into(),
+                "Recap" => t!("Skip Recap").into(),
+                "Preview" => t!("Skip Preview").into(),
+                "Commercial" => t!("Skip Commercial").into(),
+                kind => t!("Skip %{part}", part = kind),
+            }
         } else {
             skip.label.clone()
         })
@@ -3321,9 +3364,9 @@ impl Video {
 
     pub(super) fn status(&self, state: &jfc_core::mpv::State) -> String {
         if !state.loaded {
-            "Loading".into()
+            t!("Loading").into()
         } else if state.buffering {
-            format!("Buffering {}%", state.buffer_percent)
+            t!("Buffering %{percent}", percent = percent(state.buffer_percent))
         } else {
             String::new()
         }
@@ -3338,7 +3381,7 @@ impl Video {
         #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
         let mut lines = playback_stats(state, now.as_deref(), transcoding);
         #[cfg(target_os = "linux")]
-        if let Some((_, output)) = lines.iter_mut().find(|(name, _)| *name == "Video output") {
+        if let Some((_, output)) = lines.iter_mut().find(|(name, _)| *name == t!("Video output")) {
             output.push_str(if self.hdr.is_some() {
                 ", HDR (PQ, BT.2020)"
             } else {
@@ -3460,13 +3503,13 @@ impl Video {
         let now = now.as_deref();
         let (name, icon) = menu_face(key);
         let (icon, label) = match key {
-            "m" if state.muted => (IconName::VolumeX, "Unmute".into()),
-            "m" => (IconName::Volume2, "Mute".into()),
-            "f" if window.is_fullscreen() => (IconName::Minimize, "Exit fullscreen".into()),
-            "f" => (IconName::Maximize, "Fullscreen".into()),
+            "m" if state.muted => (IconName::VolumeX, t!("Unmute").into()),
+            "m" => (IconName::Volume2, t!("Mute").into()),
+            "f" if window.is_fullscreen() => (IconName::Minimize, t!("Exit fullscreen").into()),
+            "f" => (IconName::Maximize, t!("Fullscreen").into()),
             "backspace" => {
                 let channel = self.last_channel().map(|channel| channel.name.clone());
-                let label = format!("Last channel: {}", channel.unwrap_or_default());
+                let label = t!("Last channel: %{name}", name = channel.unwrap_or_default());
                 (IconName::Undo2, label)
             }
             "Sleep" => {
@@ -3495,8 +3538,8 @@ impl Video {
     }
 
     fn volume(&self, state: &jfc_core::mpv::State) -> [Div; 2] {
-        let slider = Slider::new(&self.volume).accessibility_label("Volume");
-        let number = format!("{:.0}%", state.volume);
+        let slider = Slider::new(&self.volume).accessibility_label(t!("Volume"));
+        let number = percent(state.volume.round());
         [div().w_24().child(slider), div().w_12().text_center().child(number)]
     }
 
@@ -3812,7 +3855,7 @@ impl Video {
                             } else {
                                 IconName::Volume2
                             },
-                            if state.muted { "Unmute" } else { "Mute" },
+                            if state.muted { t!("Unmute") } else { t!("Mute") },
                             cx,
                         ))
                     })
@@ -3821,10 +3864,10 @@ impl Video {
                         d.child(
                             div()
                                 .w_24()
-                                .child(Slider::new(&self.volume).accessibility_label("Volume")),
+                                .child(Slider::new(&self.volume).accessibility_label(t!("Volume"))),
                         )
                     })
-                    .child(self.button("stop", IconName::Close, "Stop", cx)),
+                    .child(self.button("stop", IconName::Close, t!("Stop"), cx)),
             )
             .into_any_element()
     }
@@ -4008,7 +4051,7 @@ impl Video {
                     .p_3()
                     .bg(rgba(0x090b10cc))
                     .child(self.bar_area(0))
-                    .child(self.button("back", IconName::ArrowLeft, "Back", cx))
+                    .child(self.button("back", IconName::ArrowLeft, t!("Back"), cx))
                     .child(
                         div()
                             .flex_1()
@@ -4019,16 +4062,17 @@ impl Video {
                             }),
                     )
                     .when(state.width > 0 && !row.has_dots, |d| {
-                        let label = format!("Decoder: {}", self.decoder_label(&state));
+                        let label = t!("Decoder: %{name}", name = self.decoder_label(&state));
                         d.child(self.button("decoder", IconName::Cpu, label, cx))
                     })
                     .when(!row.has_dots, |d| {
-                        d.child(self.button("i", IconName::ChartColumn, "Stats for Nerds (I)", cx))
+                        d.child(self.button("i", IconName::ChartColumn, t!("Stats for Nerds (I)"), cx))
                     })
                     .child(self.status(&state))
                     .child(
                         div()
                             .flex_none()
+                            .max_w(relative(0.4))
                             .text_right()
                             .child(div().text_lg().child(time))
                             .when(!end.is_empty(), |d| d.child(div().opacity(0.72).child(end))),
@@ -4151,21 +4195,27 @@ impl Video {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(div().opacity(0.8).child(format!("Next episode in {left:.0}s")))
+                        .child(
+                            div()
+                                .opacity(0.8)
+                                .child(t!("Next episode in %{seconds}s", seconds = left.round())),
+                        )
                         .child(div().truncate().text_lg().child(episode_title(next)))
                         .child(
                             div()
                                 .flex()
                                 .gap_2()
-                                .child(super::ui::button("play-next", "Play now").bg(rgb(0x007da9)).on_click(
-                                    cx.listener(|app, _, window, cx| {
-                                        if let Some(video) = app.video.as_mut() {
-                                            video.key("next", window);
-                                            cx.notify();
-                                        }
-                                    }),
-                                ))
-                                .child(super::ui::button("dismiss-next", "Hide").on_click(cx.listener(
+                                .child(
+                                    super::ui::button("play-next", t!("Play now"))
+                                        .bg(rgb(0x007da9))
+                                        .on_click(cx.listener(|app, _, window, cx| {
+                                            if let Some(video) = app.video.as_mut() {
+                                                video.key("next", window);
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                                .child(super::ui::button("dismiss-next", t!("Hide")).on_click(cx.listener(
                                     |app, _, _, cx| {
                                         if let Some(video) = app.video.as_mut() {
                                             video.next_dismissed = true;
@@ -4196,22 +4246,19 @@ impl Video {
                             .flex_col()
                             .items_center()
                             .gap_4()
-                            .child(div().text_xl().child("Still watching?"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .children([("space", "Continue"), ("stop", "Stop")].map(|(key, label)| {
-                                        super::ui::button(key, label)
-                                            .when(key == "space", |d| d.bg(rgb(0x007da9)))
-                                            .on_click(cx.listener(move |app, _, window, cx| {
-                                                if let Some(video) = app.video.as_mut() {
-                                                    video.key(key, window);
-                                                    cx.notify();
-                                                }
-                                            }))
-                                    })),
-                            ),
+                            .child(div().text_xl().child(t!("Still watching?")))
+                            .child(div().flex().gap_2().children(
+                                [("space", t!("Continue")), ("stop", t!("Stop"))].map(|(key, label)| {
+                                    super::ui::button(key, label)
+                                        .when(key == "space", |d| d.bg(rgb(0x007da9)))
+                                        .on_click(cx.listener(move |app, _, window, cx| {
+                                            if let Some(video) = app.video.as_mut() {
+                                                video.key(key, window);
+                                                cx.notify();
+                                            }
+                                        }))
+                                }),
+                            )),
                     ),
             );
         }
@@ -4238,8 +4285,8 @@ impl Video {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Stats for Nerds"))
-                        .child(self.button("i", IconName::Close, "Close stats", cx)),
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(t!("Stats for Nerds")))
+                        .child(self.button("i", IconName::Close, t!("Close stats"), cx)),
                 );
             for (label, value) in lines {
                 if value.is_empty() {
@@ -4287,7 +4334,7 @@ impl Video {
             if kind == MORE {
                 if is_known("m", is_phone()) {
                     let volume = div().flex().items_center().gap_1().pl_3().py_2();
-                    let volume = volume.child(div().flex_1().child("Volume"));
+                    let volume = volume.child(div().flex_1().child(t!("Volume")));
                     menu = menu.child(volume.children(self.volume(&state)));
                 }
                 list = list.children(self.dots(&row.buttons, now, &state, cx));
@@ -4298,7 +4345,14 @@ impl Video {
             }
             let choices = self.choices(kind, now, &state);
             if choices.is_empty() && kind != MORE {
-                list = list.child(format!("No {} available", kind.to_lowercase()));
+                list = list.child(match kind {
+                    "Audio" => t!("No audio available"),
+                    "Chapters" => t!("No chapters available"),
+                    "Quality" => t!("No quality available"),
+                    "Queue" => t!("No queue available"),
+                    "Subtitle" => t!("No subtitle available"),
+                    _ => t!("No version available"),
+                });
             }
             let is_second = |entry: &Entry| matches!(entry.choice, Choice::SecondSubtitle(_));
             let second = choices.iter().position(is_second);
@@ -4311,7 +4365,7 @@ impl Video {
                             .pb_1()
                             .text_sm()
                             .opacity(0.72)
-                            .child("Second subtitle, at the top"),
+                            .child(t!("Second subtitle, at the top")),
                     );
                 }
                 let Entry {
@@ -4362,7 +4416,7 @@ impl Video {
             }
         }
         if row.has_dots {
-            right.push(self.button(MORE, IconName::Ellipsis, "More", cx));
+            right.push(self.button(MORE, IconName::Ellipsis, t!("More"), cx));
         }
         let times = [self.osd_position(&state), state.duration.unwrap_or_default()].map(timestamp);
         let times = div().px_2().child(times.join(" / "));
