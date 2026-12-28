@@ -62,6 +62,8 @@ pub(super) enum Kind {
     Server,
     /// What the pages that change a title ask.
     Page(edit::Ask),
+    /// The chapters of the open book.
+    Contents,
 }
 
 impl Kind {
@@ -171,6 +173,8 @@ pub(super) struct Line {
     pub(super) icon: Option<IconName>,
     /// A line above it.
     pub(super) is_apart: bool,
+    /// How far its name is moved in, because it belongs to a line above it.
+    pub(super) depth: usize,
     pub(super) run: Rc<Action>,
 }
 
@@ -184,6 +188,7 @@ impl Line {
             is_checked: false,
             icon: None,
             is_apart: false,
+            depth: 0,
             run: Rc::new(run),
         }
     }
@@ -370,10 +375,18 @@ impl Desktop {
                 | Kind::Keep
                 | Kind::Server
                 | Kind::Page(_)
+                | Kind::Contents
         );
         self.tv.moved_at = is_new.then(Instant::now);
         if let Some(list) = &self.tv.list {
-            list.scroll.scroll_to_item(at, ScrollStrategy::Center);
+            if kind == Kind::Contents {
+                // In the middle of an even number of lines it would cut the first and the last one.
+                let above = (self.tv.screen.1 - ABOVE - BELOW) / HEIGHT / 2.;
+                let first = at.saturating_sub(above as usize);
+                list.scroll.scroll_to_item_strict(first, ScrollStrategy::Top);
+            } else {
+                list.scroll.scroll_to_item(at, ScrollStrategy::Center);
+            }
         }
     }
 
@@ -569,6 +582,7 @@ impl Desktop {
             Kind::Mark => self.tv_mark_lines(),
             Kind::Keep => self.tv_keep_lines(),
             Kind::Server => self.tv_server_lines(),
+            Kind::Contents => self.tv_contents_lines(),
             Kind::Devices => self.tv_device_lines(),
             Kind::Remote => self.tv_remote_lines(),
             Kind::Volume => self.tv_volume_lines(),
@@ -818,6 +832,7 @@ impl Desktop {
             Kind::Keep => t!("Keep the next here").into(),
             Kind::Server => self.tv_server_words()[0].clone(),
             Kind::Page(ask) => self.tv_ask_title(ask),
+            Kind::Contents => t!("Contents").into(),
         };
         let paint = self.tv.paint;
         let is_text = list.kind.is_text();
@@ -988,10 +1003,12 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Div {
         let run = line.run.clone();
+        let are_chapters = self.tv.list.as_ref().is_some_and(|list| list.kind == Kind::Contents);
         let row = div()
             .size_full()
             .rounded(u(16.))
             .px(u(32.))
+            .pl(u(32. + 36. * line.depth as f32))
             .gap(u(26.))
             .flex()
             .items_center()
@@ -1051,7 +1068,9 @@ impl Desktop {
                             .line_clamp(2)
                             .text_ellipsis()
                             // The names of tracks often differ at the end only.
-                            .when(letters(&line.name) > TWO_LINES, |d| d.text_ellipsis_middle())
+                            .when(letters(&line.name) > TWO_LINES && !are_chapters, |d| {
+                                d.text_ellipsis_middle()
+                            })
                             .child(line.name.clone());
                         let about = (!line.about.is_empty()).then(|| {
                             let about = div().truncate().text_size(u(24.)).line_height(u(32.));

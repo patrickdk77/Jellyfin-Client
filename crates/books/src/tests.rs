@@ -32,7 +32,7 @@ fn check_comic(data: &[u8]) {
     let Ok(Book::Pages(pages)) = open(&path) else {
         panic!("not a comic")
     };
-    assert!(pages.right_to_left);
+    assert!(pages.right_to_left && pages.are_upright());
     assert_eq!(pages.count(), 3);
     for (index, shade) in [1, 2, 10].into_iter().enumerate() {
         let page = pages.page(index, 40, 40).unwrap();
@@ -118,10 +118,16 @@ fn pdf_pages_are_drawn() {
         3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 100 200]/Contents 4 0 R>> endobj\n\
         4 0 obj <</Length 29>> stream\n1 0 0 rg 0 0 100 200 re f    \nendstream endobj\n\
         trailer <</Root 1 0 R>>";
-    std::fs::write(&path, pdf).unwrap();
-    let Ok(Book::Pages(pages)) = open(&path) else {
-        panic!("not a PDF")
+    let pages = |pdf: String| {
+        std::fs::write(&path, pdf).unwrap();
+        let Ok(Book::Pages(pages)) = open(&path) else {
+            panic!("not a PDF")
+        };
+        pages
     };
+    assert!(!pages(pdf.replace("100 200]", "300 200]")).are_upright());
+    let pages = pages(pdf.to_owned());
+    assert!(pages.are_upright());
     assert_eq!(pages.count(), 1);
     let page = pages.page(0, 1000, 400).unwrap();
     assert_eq!((page.width, page.height), (200, 400));
