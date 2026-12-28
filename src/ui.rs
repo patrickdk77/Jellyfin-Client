@@ -145,6 +145,19 @@ fn has_season(rows: &[(String, Vec<Item>)], next: Option<&String>) -> bool {
     rows.any(|(_, episodes)| next.is_none() || episodes.iter().any(is_next))
 }
 
+/// The line below the name of a title that is not an episode. The name of a season says nothing without its show, except
+/// on the page of that show.
+fn detail(item: &Item, tab: &str, is_updated: bool, is_show: bool) -> Option<String> {
+    if matches!(tab, "Songs" | "Albums") && item.album_artist.is_some() {
+        return item.album_artist.clone();
+    }
+    match item.kind.as_str() {
+        "Series" => browse::series_caption(item, is_updated),
+        "Season" if !is_show => item.series_name.clone(),
+        _ => item.production_year.map(|year| year.to_string()),
+    }
+}
+
 /// Whether a card of a row that scrolls is behind the next screen, or more than its width before this one. `view` is
 /// the place of the row, `offset` how far it is scrolled, and `screen` how wide the window is.
 fn is_far(card: Bounds<Pixels>, offset: Pixels, view: Bounds<Pixels>, screen: Pixels) -> bool {
@@ -2622,14 +2635,9 @@ impl Desktop {
                     }
                     (first, (!second.0.trim().is_empty()).then_some(second))
                 } else {
-                    let years = if matches!(tab, "Songs" | "Albums") && item.album_artist.is_some() {
-                        item.album_artist.clone()
-                    } else if item.kind == "Series" {
-                        browse::series_caption(item, home && name.starts_with("Latest ") && !settings.ui.hide_updated)
-                    } else {
-                        item.production_year.map(|v| v.to_string())
-                    };
-                    ((title.clone(), Vec::new()), years.map(|y| (y, Vec::new())))
+                    let is_updated = home && name.starts_with("Latest ") && !settings.ui.hide_updated;
+                    let detail = detail(item, tab, is_updated, is_show);
+                    ((title.clone(), Vec::new()), detail.map(|detail| (detail, Vec::new())))
                 };
                 let left = tv::time_left(item).filter(|_| !live);
                 let weak = cx.weak_entity();
@@ -4115,9 +4123,22 @@ impl Render for Desktop {
 #[cfg(test)]
 mod tests {
     use super::{
-        AssetSource, Bounds, ClientAssets, Item, Placement, SHORTCUTS, best_quality, distance, has_season, is_far,
-        placement, point, px, section_about, shortcut_about, size, top_card,
+        AssetSource, Bounds, ClientAssets, Item, Placement, SHORTCUTS, best_quality, detail, distance, has_season,
+        is_far, placement, point, px, section_about, shortcut_about, size, top_card,
     };
+
+    #[test]
+    fn a_season_names_its_show() {
+        let item = |kind: &str| -> Item {
+            serde_json::from_value(
+                serde_json::json!({"Type": kind, "Name": "Season 1", "SeriesName": "A show", "ProductionYear": 2012}),
+            )
+            .unwrap()
+        };
+        assert_eq!(detail(&item("Season"), "", false, false).as_deref(), Some("A show"));
+        assert_eq!(detail(&item("Season"), "", false, true).as_deref(), Some("2012"));
+        assert_eq!(detail(&item("Movie"), "", false, false).as_deref(), Some("2012"));
+    }
 
     #[test]
     fn the_next_screen_is_below_and_to_the_right() {
