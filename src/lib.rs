@@ -954,6 +954,9 @@ impl Desktop {
                         Err(e) => return Err(e),
                     }
                 }
+            } else if codes.is_disconnected() {
+                // The user does not wait for this server any more, so it does not get the password.
+                return Err(jfc_core::api::Error::Refused(String::new()));
             } else {
                 client.login(&user, &password)?
             };
@@ -1037,11 +1040,13 @@ impl Desktop {
         self.notice.clear();
     }
 
-    /// Stops signing in to a server where the user has signed in before, if the app is doing that.
+    /// Stops signing in or asking for a new password, if the app is doing that.
     fn stop_sign_in(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.signing_in.take().is_none() {
+        let is_waiting = self.client.is_none() && self.loading;
+        if is_tv() || !can_stop(is_waiting, self.quick_code.is_some(), self.reset.is_some()) {
             return false;
         }
+        self.signing_in = None;
         self.request = None;
         self.loading = false;
         self.find_servers(cx);
@@ -2135,6 +2140,12 @@ fn download_places() -> Vec<(String, String)> {
 
 const PIN_TAKEN: &str = texts!("The PIN is now your password. Change it in your profile after you sign in.");
 
+/// Whether Escape and "Cancel" on the page to sign in stop what waits for the server. Quick Connect and a new password
+/// have buttons of their own.
+fn can_stop(is_waiting: bool, has_code: bool, has_reset: bool) -> bool {
+    is_waiting && !has_code && !has_reset
+}
+
 /// The episode that has to be in view when another one comes next than `before`. After the last one it is the first.
 fn next_place(before: Option<&String>, next: Option<&String>, episodes: &[Item]) -> Option<usize> {
     let place = || episodes.iter().position(|episode| Some(&episode.id) == next);
@@ -2211,8 +2222,8 @@ pub fn run(app: Application) {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bounds, Item, Pixels, Ui, WindowBounds, first_bounds, interface_scale, next_place, point, px, saved_window,
-        size,
+        Bounds, Item, Pixels, Ui, WindowBounds, can_stop, first_bounds, interface_scale, next_place, point, px,
+        saved_window, size,
     };
 
     fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
@@ -2230,6 +2241,12 @@ mod tests {
         assert_eq!(next_place(Some(&gone), None, &episodes), Some(0));
         assert_eq!(next_place(None, Some(&b), &episodes), Some(1));
         assert_eq!(next_place(None, None, &episodes), None);
+    }
+
+    #[test]
+    fn a_sign_in_with_a_typed_address_can_be_stopped() {
+        assert!(can_stop(true, false, false));
+        assert!(!can_stop(false, false, false) && !can_stop(true, true, false) && !can_stop(true, false, true));
     }
 
     #[test]
