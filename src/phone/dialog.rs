@@ -632,6 +632,9 @@ impl Desktop {
             Some(Sheet::Wall) => return self.phone_wall_lines(screen, cx),
             Some(Sheet::Photo) => return self.phone_photo_facts(screen, cx),
             Some(Sheet::Contents) => return self.phone_book_contents(screen, cx),
+            Some(Sheet::List(choices)) => return Some(self.phone_list_sheet(choices, screen, cx)),
+            Some(Sheet::Text(ask)) => return Some(self.phone_text_sheet(ask, screen, window, cx)),
+            Some(Sheet::Color(color)) => return Some(self.phone_color_sheet(color, screen, window, cx)),
             None => {}
         }
         match self.media_dialog.as_ref()? {
@@ -683,7 +686,7 @@ impl Desktop {
         self.plugins.has_dialog()
             || matches!(
                 self.phone.sheet,
-                Some(Sheet::NewGroup | Sheet::NewList | Sheet::NewPlaylist)
+                Some(Sheet::NewGroup | Sheet::NewList | Sheet::NewPlaylist | Sheet::Text(_) | Sheet::Color(_))
             )
             || matches!(self.media_dialog, Some(Dialog::Identify(_)))
     }
@@ -711,6 +714,9 @@ impl Desktop {
             Sheet::Wall => 73,
             Sheet::Photo => 74,
             Sheet::Contents => 75,
+            Sheet::List(_) => 8,
+            Sheet::Text(_) => 9,
+            Sheet::Color(_) => 10,
         };
         let dialog = |dialog: &Dialog| match dialog {
             Dialog::Info(_) => 11,
@@ -744,6 +750,7 @@ impl Desktop {
             self.phone_place_list();
             self.phone_show_track();
             self.phone_show_filter(screen);
+            self.phone_show_pick();
         }
         let has_remote = self.phone.has_remote && !self.is_covered();
         let mut message = self.phone_message(screen, cx);

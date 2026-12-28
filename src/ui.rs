@@ -49,7 +49,7 @@ fn shortcut_about(label: &str) -> &'static str {
 }
 
 /// What the settings say about a row of Home.
-fn section_about(key: &str) -> &'static str {
+pub(super) fn section_about(key: &str) -> &'static str {
     match key {
         "views" => t!("Your libraries."),
         "resume" => t!("Films and episodes that you have started."),
@@ -1269,11 +1269,13 @@ impl Desktop {
                 if !Arc::ptr_eq(&profile, &app.cache_dir) {
                     return;
                 }
-                app.notice = match result {
-                    Ok(true) => t!("Device approved").into(),
-                    Ok(false) | Err(jfc_core::api::Error::NotFound) => t!("Invalid or expired code").into(),
-                    Err(e) => e.to_string(),
-                };
+                match result {
+                    Ok(true) => app.tell(t!("Device approved")),
+                    Ok(false) | Err(jfc_core::api::Error::NotFound) => {
+                        app.notice = t!("Invalid or expired code").into();
+                    }
+                    Err(e) => app.notice = e.to_string(),
+                }
                 cx.notify();
             });
         })
@@ -1322,13 +1324,70 @@ impl Desktop {
                 if result.is_ok() {
                     clear(window, cx);
                 }
-                app.notice = match result {
-                    Ok(()) => t!("Password updated").into(),
-                    Err(jfc_core::api::Error::Forbidden) => {
-                        t!("Check your current password or account permissions").into()
+                match result {
+                    Ok(()) => {
+                        app.tell(t!("Password updated"));
+                        app.phone_leave_password();
                     }
-                    Err(_) => t!("Password update failed. Check your connection and password.").into(),
+                    Err(jfc_core::api::Error::Forbidden) => {
+                        app.notice = t!("Check your current password or account permissions").into();
+                    }
+                    Err(_) => {
+                        app.notice = t!("Password update failed. Check your connection and password.").into();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Lets the user choose another picture of the profile.
+    pub(super) fn change_avatar(&mut self, cx: &mut Context<Self>) {
+        if self.saving_profile {
+            return;
+        }
+        let Some(client) = self.client.clone() else { return };
+        let account = self.cache_dir.clone();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("Choose avatar").into()),
+        });
+        self.saving_profile = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let selection = picker.await;
+            let task = cx.background_spawn(async move {
+                let path = match selection {
+                    Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
+                    Ok(Ok(_)) => return Ok(None),
+                    _ => {
+                        return Err(t!("Could not open the file picker").to_string());
+                    }
                 };
+                let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+                client.set_avatar(&bytes).map_err(|e| e.to_string())?;
+                let url = client.me().ok().and_then(|user| client.user_image_url(&user));
+                Ok(Some((url, art_image(bytes))))
+            });
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.client.is_none() || !Arc::ptr_eq(&account, &app.cache_dir) {
+                    return;
+                }
+                app.saving_profile = false;
+                match result {
+                    Ok(Some((url, image))) => {
+                        let key = url.unwrap_or_else(|| "profile-avatar".into());
+                        app.images.insert(key.clone(), image);
+                        app.avatar = Some(key);
+                        app.tell(t!("Avatar updated"));
+                    }
+                    Ok(None) => {}
+                    Err(e) => app.notice = e,
+                }
                 cx.notify();
             });
         })
@@ -3772,66 +3831,7 @@ impl Render for Desktop {
                                     .child(
                                         button("avatar-upload", t!("Change avatar"))
                                             .mt_2()
-                                            .on_click(cx.listener(|app, _, _, cx| {
-                                                if app.saving_profile {
-                                                    return;
-                                                }
-                                                let Some(client) = app.client.clone() else { return };
-                                                let account = app.cache_dir.clone();
-                                                let picker = cx.prompt_for_paths(PathPromptOptions {
-                                                    files: true,
-                                                    directories: false,
-                                                    multiple: false,
-                                                    prompt: Some(t!("Choose avatar").into()),
-                                                });
-                                                app.saving_profile = true;
-                                                cx.notify();
-                                                cx.spawn(async move |this, cx| {
-                                                    let selection = picker.await;
-                                                    let task = cx.background_spawn(async move {
-                                                        let path = match selection {
-                                                            Ok(Ok(Some(mut paths))) if !paths.is_empty() => {
-                                                                paths.remove(0)
-                                                            }
-                                                            Ok(Ok(_)) => return Ok(None),
-                                                            _ => {
-                                                                return Err(
-                                                                    t!("Could not open the file picker").to_string()
-                                                                );
-                                                            }
-                                                        };
-                                                        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-                                                        client.set_avatar(&bytes).map_err(|e| e.to_string())?;
-                                                        let url = client
-                                                            .me()
-                                                            .ok()
-                                                            .and_then(|user| client.user_image_url(&user));
-                                                        Ok(Some((url, art_image(bytes))))
-                                                    });
-                                                    let result = task.await;
-                                                    let _ = this.update(cx, |app, cx| {
-                                                        if app.client.is_none()
-                                                            || !Arc::ptr_eq(&account, &app.cache_dir)
-                                                        {
-                                                            return;
-                                                        }
-                                                        app.saving_profile = false;
-                                                        match result {
-                                                            Ok(Some((url, image))) => {
-                                                                let key =
-                                                                    url.unwrap_or_else(|| "profile-avatar".into());
-                                                                app.images.insert(key.clone(), image);
-                                                                app.avatar = Some(key);
-                                                                app.notice = t!("Avatar updated").into();
-                                                            }
-                                                            Ok(None) => {}
-                                                            Err(e) => app.notice = e,
-                                                        }
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .detach();
-                                            })),
+                                            .on_click(cx.listener(|app, _, _, cx| app.change_avatar(cx))),
                                     )
                                     .child(div().mt_5().mb_1().text_lg().child(t!("Change password")))
                                     .children(fields.iter().map(Input::new))

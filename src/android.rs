@@ -587,6 +587,11 @@ pub(super) fn is_rotation_locked() -> bool {
     ask(jni_str!("isRotationLocked"), jni_sig!("()Z"), &[], |answer| answer.z()).unwrap_or(false)
 }
 
+/// Whether somebody has connected a keyboard or a gamepad.
+pub(super) fn has_keys() -> bool {
+    ask(jni_str!("hasKeys"), jni_sig!("()Z"), &[], |answer| answer.z()).unwrap_or(false)
+}
+
 /// Turns the screen, whatever the phone says. `None` gives the rotation back to the system.
 pub(super) fn turn(is_upright: Option<bool>) {
     let orientation = match is_upright {

@@ -425,6 +425,12 @@ impl Styles {
         self.themes.configure(self.store.get().themes.clone());
     }
 
+    /// Turns every theme off, so that the app looks as it does without one.
+    pub fn choose_none(&self) {
+        self.store.update(|settings| settings.themes.enabled.clear());
+        self.themes.configure(self.store.get().themes.clone());
+    }
+
     /// Loads the themes from the Internet again.
     pub fn refresh(&mut self, cx: &mut App) {
         if let Some((_, Some(old))) = self.preview.take() {

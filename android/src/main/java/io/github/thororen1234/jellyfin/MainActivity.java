@@ -23,6 +23,7 @@ import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -297,6 +298,21 @@ public class MainActivity extends GpuiInputActivity {
 
     private int narrowSide() {
         return getResources().getConfiguration().smallestScreenWidthDp;
+    }
+
+    /** Whether a gamepad or a keyboard with letters is connected. The one on the screen does not count. */
+    public boolean hasKeys() {
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice device = InputDevice.getDevice(id);
+            if (device == null || device.isVirtual()) {
+                continue;
+            }
+            boolean isGamepad = device.supportsSource(InputDevice.SOURCE_GAMEPAD);
+            if (isGamepad || device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

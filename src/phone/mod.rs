@@ -3,6 +3,7 @@
 mod account;
 mod bars;
 mod card;
+mod choices;
 #[cfg(not(target_os = "android"))]
 mod device;
 mod dialog;
@@ -23,13 +24,18 @@ mod parts;
 mod photos;
 mod player;
 mod playlists;
+mod plugins;
+mod profile;
 mod reader;
 mod remote;
+mod rows;
 mod search;
+mod settings;
 mod sheet;
 mod sign_in;
 mod song;
 mod takes;
+mod themes;
 mod title;
 mod touch;
 mod tracks;
@@ -42,6 +48,7 @@ pub(super) use home::Spot;
 pub(super) use photos::Viewer;
 pub(super) use player::Controls;
 pub(super) use reader::{Reading, with_names};
+pub(super) use settings::Opened;
 pub(super) use title::Kept;
 
 use super::*;
@@ -150,6 +157,7 @@ mod tests {
             include_str!("menu.rs"),
             include_str!("music.rs"),
             include_str!("photos.rs"),
+            include_str!("plugins.rs"),
             include_str!("reader.rs"),
             include_str!("song.rs"),
         ];

@@ -3,6 +3,7 @@
 use super::{
     Screen,
     card::Drawn,
+    choices::{Ask, Choices, Color},
     device,
     episodes::Season,
     facts::Topic,
@@ -15,6 +16,9 @@ use super::{
     music::Music,
     parts::{Look, words},
     playlists::Editing,
+    plugins::Slides,
+    rows::Grip,
+    settings::Opened,
     sheet::Drawer,
     sign_in::SignIn,
     takes::List,
@@ -29,6 +33,7 @@ use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_text::{t, texts};
 use std::{
     cell::{Cell, RefCell},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -153,6 +158,10 @@ pub(super) enum Sheet {
     Photo,
     /// The chapters of the open book.
     Contents,
+    /// What a line of the settings opens: a list of values, a field, or colors.
+    List(Rc<Choices>),
+    Text(Rc<Ask>),
+    Color(Rc<Color>),
 }
 
 impl Sheet {
@@ -303,6 +312,14 @@ pub(crate) struct Frame {
     /// The field for a password that the user types into. It can be readable.
     pub(crate) secret: Cell<Option<EntityId>>,
     pub(super) sign_in: SignIn,
+    /// What is open on a page with settings, and the groups at the left side of a wide screen.
+    pub(crate) opened: Opened,
+    pub(super) groups_list: ScrollHandle,
+    pub(super) is_wide: bool,
+    /// The row of Home that a finger moves.
+    pub(super) grip: Option<Grip>,
+    /// The finger on a slider.
+    pub(super) slides: Option<Slides>,
     pub(super) devices: Option<Vec<serde_json::Value>>,
     pub(super) groups: Option<Vec<serde_json::Value>>,
     pub(super) asked_groups: Option<Instant>,
@@ -658,6 +675,9 @@ impl Desktop {
             self.phone_end_choice();
         } else if self.phone_ends_editing() {
             // The page itself stays.
+        } else if self.phone_close_part() {
+            // What was open on the page of the settings, and its message.
+            self.notice.clear();
         } else if !self.history.is_empty() {
             self.back(cx);
         } else if !self.phone_leaves_place(cx) {
@@ -761,6 +781,7 @@ impl Desktop {
         }
         let screen = &self.phone_screen(window);
         self.phone.is_over_picture = false;
+        self.phone.is_wide = screen.has_rail() && self.page == Page::Settings;
         let page = match &self.page {
             Page::Home => Some(self.phone_home(screen, window, cx)),
             Page::Libraries if self.is_away() => Some(self.phone_downloads(None, screen, window, cx)),
@@ -785,6 +806,9 @@ impl Desktop {
                 Some(self.phone_extras(&group, screen, window, cx))
             }
             Page::Search(_) => Some(self.phone_search(screen, window, cx)),
+            Page::Settings => Some(self.phone_settings(screen, window, cx)),
+            Page::Themes => Some(self.phone_themes(screen, window, cx)),
+            Page::Plugins => Some(self.phone_plugins(screen, window, cx)),
             _ => None,
         };
         self.phone_drop_far(cx);

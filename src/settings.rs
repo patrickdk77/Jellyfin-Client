@@ -217,7 +217,7 @@ fn downloads(known: &Known) -> Vec<Setting> {
     if cfg!(mobile) && !is_tv() {
         list.push(Setting::switch(
             texts!("Only over Wi-Fi"),
-            "",
+            t!("Downloads wait while there is no Wi-Fi."),
             settings.playback.download_on_wifi_only,
             |s, on| s.playback.download_on_wifi_only = on,
         ));
@@ -352,7 +352,11 @@ fn media(settings: &Settings) -> Vec<Setting> {
         ),
         Setting::new(
             texts!("Quick play"),
-            t!("What the button on a card does with a title that you have started."),
+            if phone::is_phone() {
+                t!("What the play sign on a picture does with a title that you have started.")
+            } else {
+                t!("What the button on a card does with a title that you have started.")
+            },
             [(true, t!("Resume")), (false, t!("Start from beginning"))],
             ui.resume_quick_play,
             |s, resume| s.ui.resume_quick_play = resume,
@@ -446,7 +450,7 @@ fn display(known: &Known) -> Vec<Group> {
     let channels = vec![
         Setting::switch(
             texts!("Favorite channels first"),
-            if is_tv() {
+            if is_tv() || phone::is_phone() {
                 t!("Puts the channels with a heart at the start of the list.")
             } else {
                 t!("Puts the channels with a star at the start of the list.")
@@ -538,13 +542,21 @@ fn playback(known: &Known) -> Vec<Group> {
     let mut first = vec![
         seek(
             texts!("Seek backward"),
-            t!("How far Left and the rewind button go back."),
+            if phone::is_phone() {
+                t!("How far the round arrow at the left goes back.")
+            } else {
+                t!("How far Left and the rewind button go back.")
+            },
             playback.seek_back,
             |s, seconds| s.playback.seek_back = seconds,
         ),
         seek(
             texts!("Seek forward"),
-            t!("How far Right and the fast forward button go ahead."),
+            if phone::is_phone() {
+                t!("How far the round arrow at the right goes ahead.")
+            } else {
+                t!("How far Right and the fast forward button go ahead.")
+            },
             playback.seek_forward,
             |s, seconds| s.playback.seek_forward = seconds,
         ),
@@ -670,7 +682,11 @@ fn playback(known: &Known) -> Vec<Group> {
         ),
         Setting::new(
             texts!("Ask if still watching"),
-            t!("Stops when nobody has pressed a button for this many episodes."),
+            if phone::is_phone() {
+                t!("Stops when nobody has touched the screen for this many episodes.")
+            } else {
+                t!("Stops when nobody has pressed a button for this many episodes.")
+            },
             [
                 (0, t!("Never")),
                 (2, t!("After 2 episodes")),

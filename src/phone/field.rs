@@ -156,6 +156,10 @@ impl Desktop {
     }
 
     fn phone_scroll_to(&mut self, id: EntityId, field: Bounds<Pixels>, window: &mut Window) {
+        // A sheet stands above the keyboard anyway, and the page below it stays where it is.
+        if self.phone_sheet_kind() != 0 {
+            return;
+        }
         let screen = self.phone_screen(window);
         let kept = Some((id, screen.keyboard));
         // The user can scroll on afterwards.
