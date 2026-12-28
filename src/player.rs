@@ -452,6 +452,9 @@ pub struct Video {
     awake: Option<Awake>,
     #[cfg(mobile)]
     sound: super::sound::Sound,
+    /// What Android shows about a song while the app is not on the screen.
+    #[cfg(target_os = "android")]
+    system: super::playback::Notice,
     controls: Option<MediaControls>,
     control_events: flume::Receiver<MediaControlEvent>,
     reported: Option<(Instant, bool)>,
@@ -549,6 +552,8 @@ impl Video {
         };
         let player = Arc::new(player);
         let (tx, control_events) = flume::unbounded();
+        #[cfg(target_os = "android")]
+        super::mobile::listen_to_media_keys(tx.clone());
         let controls = MediaControls::new(PlatformConfig {
             display_name: "Kasafin",
             dbus_name: "jellyfin-client",
@@ -671,6 +676,8 @@ impl Video {
             awake: None,
             #[cfg(mobile)]
             sound: Default::default(),
+            #[cfg(target_os = "android")]
+            system: Default::default(),
             controls,
             control_events,
             reported: None,
@@ -855,7 +862,10 @@ impl Video {
     pub(super) fn pause(&mut self) {
         self.player.set_paused(true);
         #[cfg(mobile)]
-        self.sound.stay_paused();
+        {
+            self.sound.stay_paused();
+            self.sound.pauses_next(true, self.player.state().ended);
+        }
     }
 
     /// Whether a call or another player has the sound that the video wants.
@@ -890,6 +900,8 @@ impl Video {
                 self.listed.take();
                 match event {
                     SessionEvent::Loading(item) => {
+                        #[cfg(mobile)]
+                        self.sound.load();
                         self.title = item.name.clone();
                         self.item = Some(item.clone());
                         self.track_request = None;
@@ -1045,6 +1057,10 @@ impl Video {
         }
         for event in self.control_events.try_iter().collect::<Vec<_>>() {
             let state = self.player.state();
+            #[cfg(mobile)]
+            if self.sync.is_none() && self.sound.pauses_next(event == MediaControlEvent::Pause, state.ended) {
+                continue;
+            }
             let position = match event {
                 MediaControlEvent::SetPosition(MediaPosition(position)) => position.as_secs_f64(),
                 MediaControlEvent::SeekBy(SeekDirection::Forward, by) => state.position + by.as_secs_f64(),
@@ -1146,6 +1162,8 @@ impl Video {
             #[cfg(target_os = "linux")]
             let _ = controls.set_volume(state.volume / 100.);
         }
+        #[cfg(target_os = "android")]
+        self.show_to_system(&state);
         let awake = (state.loaded && !state.paused).then_some(self.track.is_none());
         #[cfg(not(mobile))]
         if self.awake.as_ref().map(|(display, _)| *display) != awake {
@@ -1368,6 +1386,43 @@ impl Video {
             }
         }
         true
+    }
+
+    /// Tells Android which song is on. A video pauses when the app is not on the screen, so it has nothing there.
+    #[cfg(target_os = "android")]
+    fn show_to_system(&mut self, state: &jfc_core::mpv::State) {
+        let Some(track) = &self.track else {
+            if self.system.end() {
+                super::mobile::end_playback();
+            }
+            return;
+        };
+        // Between two songs the one before stays.
+        if !state.loaded || state.ended {
+            return;
+        }
+        let artists = track.artists.join(", ");
+        let is_group = self.sync.is_some();
+        let listed = self.listed();
+        let cover = self.track_info.art.as_ref().filter(|_| self.track_info.cover.is_some());
+        let song = super::playback::Song {
+            title: track.name.clone(),
+            artist: if artists.is_empty() {
+                track.album_artist.clone().unwrap_or_default()
+            } else {
+                artists
+            },
+            album: track.album.clone().unwrap_or_default(),
+            cover: cover.map(|path| path.display().to_string()).unwrap_or_default(),
+            length: state.duration.unwrap_or_default(),
+            speed: state.rate,
+            is_playing: !state.paused,
+            has_previous: is_group || listed.has_previous,
+            has_next: is_group || listed.has_next,
+        };
+        let position = state.position;
+        self.system
+            .follow(song, position, Instant::now(), super::mobile::show_playback);
     }
 
     /// The preview picture of the place that the user points at.
@@ -2034,6 +2089,10 @@ impl Video {
             key => key,
         };
         let percent = key.parse::<u8>().ok().filter(|n| *n < 10);
+        #[cfg(mobile)]
+        if matches!(key, "space" | "k" | "next" | "previous") {
+            self.sound.pauses_next(false, false);
+        }
         match key {
             "escape" if self.menu.is_some() => self.menu = None,
             "escape" if self.stats && self.has_phone_form() => self.stats = false,
