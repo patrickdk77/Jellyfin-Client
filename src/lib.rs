@@ -166,6 +166,8 @@ struct Desktop {
     plugins: Plugins,
     client: Option<Client>,
     loader: Option<Client>,
+    /// Has the connections for the results of a search.
+    finder: Option<Client>,
     remote: Option<remote::Remote>,
     live: live::Live,
     target: Option<remote::Target>,
@@ -364,14 +366,15 @@ impl Desktop {
                 InputEvent::PressEnter { .. } => {
                     *term = value;
                     this.offset = 0;
-                    this.reload(cx);
+                    this.renew(cx);
                 }
                 _ => {}
             }
         })
         .detach();
-        if is_tv() {
-            // The keyboard of a TV keeps a word open until it is closed, and the field reports no change until then.
+        if cfg!(mobile) || is_tv() {
+            // The keyboard on the screen keeps a word open until it is closed, and the field reports no change until
+            // then.
             let follow = |app: &mut Self, field: Entity<InputState>, cx: &mut Context<Self>| {
                 let value = field.read(cx).value().trim().to_owned();
                 app.search_for(value, cx);
@@ -532,6 +535,7 @@ impl Desktop {
             store,
             client: None,
             loader: None,
+            finder: None,
             remote: None,
             live: Default::default(),
             target: None,
@@ -1047,6 +1051,7 @@ impl Desktop {
         self.page = page;
         self.offset = 0;
         self.reload(cx);
+        self.show_word(cx);
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
@@ -1062,6 +1067,21 @@ impl Desktop {
         let is_same = self.page == last.page;
         self.offset = if is_same { last.offset } else { 0 };
         self.load(last.view.filter(|_| is_same), cx);
+        self.show_word(cx);
+    }
+
+    /// Puts the word of the search that was just opened into the field, which can have a newer one.
+    fn show_word(&self, cx: &mut Context<Self>) {
+        let Page::Search(term) = &self.page else { return };
+        if self.search.read(cx).value().trim() == term {
+            return;
+        }
+        let (field, term, id) = (self.search.clone(), term.clone(), cx.entity_id());
+        cx.defer(move |cx| {
+            cx.with_window(id, |window, cx| {
+                field.update(cx, |field, cx| field.set_value(term, window, cx));
+            });
+        });
     }
 
     /// Takes the page away, to show it again later. One that still loads has to be a page for a TV with something to
@@ -1079,7 +1099,9 @@ impl Desktop {
         );
         let is_list = is_list || (is_tv() && matches!(self.page, Page::Settings | Page::Themes | Page::Plugins));
         let is_empty = self.content.rows.is_empty() && self.content.item.is_none();
-        let is_ready = (!is_empty && !self.loading) || self.tv_is_usable();
+        // The results of a search come one kind after the other.
+        let is_loading = self.loading && !matches!(self.page, Page::Search(_));
+        let is_ready = (!is_empty && !is_loading) || self.tv_is_usable();
         (is_list && is_ready).then(|| {
             self.tv_come_back();
             View {
@@ -1163,9 +1185,10 @@ impl Desktop {
         self.load(None, cx);
     }
 
-    /// Loads the page again without a request of the user. On a TV the selection stays where it is.
+    /// Loads the page again without a request of the user. On a TV the selection stays where it is, and the results of
+    /// a search stay until there are new ones.
     fn renew(&mut self, cx: &mut Context<Self>) {
-        if is_tv() {
+        if is_tv() || matches!(self.page, Page::Search(_)) {
             self.refresh(cx);
         } else {
             self.reload(cx);
@@ -1258,6 +1281,8 @@ impl Desktop {
         {
             return;
         }
+        let mut search = matches!(page, Page::Search(_)).then(|| self.start_search(&client));
+        let client = search.as_ref().map_or(client, |search| search.client.clone());
         let offset = self.tv_start().unwrap_or(self.offset);
         if let Some(item) = self.content.item.clone() {
             self.opened(&item, cx);
@@ -1315,6 +1340,9 @@ impl Desktop {
                                     // The program whose details are open.
                                     content.item = app.content.item.clone();
                                 }
+                                if matches!(app.page, Page::Search(_)) && !app.tv_has_old_results() {
+                                    app.keep_shelves(&content);
+                                }
                                 app.take(content, serial, (offset, asked), done, cx);
                                 // The profile had other limits than this computer.
                                 if done
@@ -1330,6 +1358,9 @@ impl Desktop {
                             }
                             Err(e) => {
                                 app.tv.has_failed = true;
+                                if app.tv_has_old_results() {
+                                    app.content.rows.clear();
+                                }
                                 app.notice = if app.tv_lacks_results() {
                                     format!("Some results are missing. {e}")
                                 } else {
@@ -1342,6 +1373,9 @@ impl Desktop {
                     .is_err()
                 {
                     break;
+                }
+                if let Some(search) = &mut search {
+                    search.is_done = done;
                 }
             }
         }));

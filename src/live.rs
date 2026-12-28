@@ -214,7 +214,7 @@ impl Desktop {
         self.remote = None;
         self.client = self.client.take().map(|client| client.apart());
         self.stop_loading();
-        self.loader = None;
+        (self.loader, self.finder) = (None, None);
         self.live_miss(WAIT);
         cx.notify();
     }
@@ -369,7 +369,7 @@ impl Desktop {
     }
 
     /// Every row stays where the user has scrolled it to, and the page at the row that is at its upper end.
-    fn keep_shelves(&mut self, content: &Content) {
+    pub(super) fn keep_shelves(&mut self, content: &Content) {
         let (old, new) = (self.content.names(), content.names());
         if old == new {
             return;

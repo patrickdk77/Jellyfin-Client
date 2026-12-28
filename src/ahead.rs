@@ -37,6 +37,20 @@ pub(super) struct NextPart {
     pub(super) pictures: Vec<String>,
 }
 
+/// A search that somebody waits for. Its requests end when nobody does any more.
+pub(super) struct Search {
+    pub(super) client: Client,
+    pub(super) is_done: bool,
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        if !self.is_done {
+            self.client.close();
+        }
+    }
+}
+
 /// Picks what the free threads load.
 fn take<'a>(
     pending: &mut HashMap<String, bool>,
@@ -70,6 +84,15 @@ impl Desktop {
         Some(self.loader.get_or_insert_with(|| client.apart()).clone())
     }
 
+    /// The connections stay for the next search if this one ends by itself.
+    pub(super) fn start_search(&mut self, client: &Client) -> Search {
+        self.finder.take_if(|finder| finder.is_closed());
+        Search {
+            client: self.finder.get_or_insert_with(|| client.apart()).clone(),
+            is_done: false,
+        }
+    }
+
     /// Forgets the pictures and lists that are not here yet, and closes the requests for them.
     pub(super) fn stop_loading(&mut self) {
         let requests = self.requests.take();
@@ -81,7 +104,7 @@ impl Desktop {
             loader.close();
         }
         if self.client.is_none() {
-            self.loader = None;
+            (self.loader, self.finder) = (None, None);
         }
     }
 
@@ -244,7 +267,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::take;
+    use super::{Search, take};
 
     fn load(running: &[(&str, bool)], shown: &[&str], ahead: &[&str]) -> Vec<String> {
         let mut pending = running
@@ -272,6 +295,19 @@ mod tests {
             ),
             ["a"]
         );
+    }
+
+    #[test]
+    fn a_search_that_nobody_waits_for_ends() {
+        let client = jfc_core::api::Client::new("http://192.0.2.1", "test").unwrap();
+        let search = |is_done| Search {
+            client: client.clone(),
+            is_done,
+        };
+        drop(search(true));
+        assert!(!client.is_closed());
+        drop(search(false));
+        assert!(client.is_closed());
     }
 
     #[test]

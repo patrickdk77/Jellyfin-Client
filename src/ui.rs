@@ -2110,7 +2110,9 @@ impl Desktop {
         if self.page == Page::Home {
             view = view.child(self.plugins.slot("home", None, cx))
         }
-        if let Page::Search(_) = self.page {
+        let is_search = matches!(self.page, Page::Search(_));
+        if is_search {
+            self.tv_more_results(cx);
             view = view.child(
                 div()
                     .flex()
@@ -2204,6 +2206,12 @@ impl Desktop {
             order.retain(|(_, (name, _))| place(name).is_some());
             order.sort_by_key(|(_, (name, _))| place(name));
         }
+        if let Page::Search(term) = &self.page {
+            order.retain(|(_, (_, items))| !items.is_empty());
+            if order.is_empty() && self.tv.is_complete && !self.tv_has_old_results() {
+                view = view.child(format!("Nothing found for \"{term}\""));
+            }
+        }
         let tab = match &self.page {
             Page::Library(_, _, options) => options.tab(),
             _ => "",
@@ -2224,6 +2232,7 @@ impl Desktop {
                 || library
                 || season_row
                 || matches!(tab, "Upcoming" | "Studios")
+                || (is_search && tv::WIDE.contains(&name.as_str()))
                 || matches!(
                     name.as_str(),
                     "Continue Watching" | "Next Up" | "Episodes" | "Extras" | "Trailers" | "Special Features"
@@ -2242,9 +2251,9 @@ impl Desktop {
             let area = area - hidden - if is_tv() { tv::INSIDE * 16. } else { 0. };
             let list = match &self.page {
                 Page::Library(_, _, options) => options.list,
-                _ => name == "Tracks" || (name == "Episodes" && settings.ui.episode_list),
+                _ => name == "Tracks" || (name == "Episodes" && settings.ui.episode_list && !is_search),
             };
-            let shelf = home || season_row || recommendations || tab == "Suggestions";
+            let shelf = home || is_search || season_row || recommendations || tab == "Suggestions";
             let columns = settings.ui.media_columns;
             let cols = match (library, columns) {
                 (true, Some(n)) => {
@@ -2600,6 +2609,8 @@ impl Render for Desktop {
                     cx.notify();
                 } else if event.keystroke.key == "escape" && !app.history.is_empty() {
                     cx.stop_propagation();
+                    // The field of this page would keep the keys.
+                    app.focus.focus(window, cx);
                     app.back(cx)
                 }
             }))
