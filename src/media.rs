@@ -355,11 +355,6 @@ impl Desktop {
         cx.notify();
     }
 
-    /// Whether a title or a library can play in any order. People watch shows and series of films from first to last.
-    pub(super) fn can_shuffle(kind: &str) -> bool {
-        !matches!(kind, "Series" | "Season" | "BoxSet" | "tvshows" | "boxsets")
-    }
-
     /// What the menu of a title offers, on a card or on the page of the title.
     pub(super) fn media_actions(item: &Item, is_selected: bool, is_page: bool) -> Vec<(&'static str, IconName)> {
         let folder = matches!(item.kind.as_str(), "Season" | "Series" | "Playlist" | "MusicAlbum");
@@ -373,7 +368,6 @@ impl Desktop {
         }
         let actions = [
             (if folder { texts!("Play All") } else { texts!("Play") }, IconName::Play),
-            (texts!("Shuffle"), IconName::Shuffle),
             (texts!("Play all from here"), IconName::ListStart),
             (
                 if is_selected {
@@ -399,7 +393,6 @@ impl Desktop {
             "Download" | "Download All" => can_download(),
             "Copy Stream URL" => !folder,
             "Media Info" => stream_info,
-            "Shuffle" => folder && Self::can_shuffle(&item.kind),
             "Play all from here" => !is_page || item.kind == "Episode",
             _ => true,
         };
@@ -625,9 +618,7 @@ impl Desktop {
             return;
         }
         let library = match &self.page {
-            Page::Library(id, _, options) if matches!(label, "Play library" | "Shuffle library") => {
-                Some((id.clone(), options.clone()))
-            }
+            Page::Library(id, _, options) if label == "Play library" => Some((id.clone(), options.clone())),
             _ => None,
         };
         let generation = self.generation.clone();
@@ -705,14 +696,10 @@ impl Desktop {
                             items = episodes.into_iter().skip(index).collect();
                         }
                     }
-                    if matches!(label, "Play All" | "Shuffle") && items.len() == 1 && items[0].kind == "BoxSet" {
+                    if label == "Play All" && items.len() == 1 && items[0].kind == "BoxSet" {
                         items = browse::titles(&client, &id).map_err(|e| e.to_string())?;
                     }
-                    let mut queue = expand(&client, items)?;
-                    if matches!(label, "Shuffle" | "Shuffle library") {
-                        jfc_core::queue::shuffle_items(&mut queue);
-                    }
-                    Ok(Dialog::Queue(queue))
+                    Ok(Dialog::Queue(expand(&client, items)?))
                 }
             }
         });
@@ -1135,19 +1122,10 @@ mod tests {
             "Media Info",
         ];
         assert_eq!(names("Movie", "Video", true), film);
-        let show = ["Play All", "Select", "Add to playlist", "Download All"];
-        assert_eq!([names("Series", "", true), names("Season", "", true)], [show; 2]);
-        assert_eq!(names("MusicAlbum", "", true)[1], "Shuffle");
-        assert!(
-            !["Series", "BoxSet", "tvshows", "boxsets"]
-                .into_iter()
-                .any(Desktop::can_shuffle)
-        );
-        assert!(
-            ["Playlist", "MusicAlbum", "movies", "music"]
-                .into_iter()
-                .all(Desktop::can_shuffle)
-        );
+        let list = ["Play All", "Select", "Add to playlist", "Download All"];
+        for kind in ["Series", "Season", "Playlist", "MusicAlbum"] {
+            assert_eq!(names(kind, "", true), list);
+        }
         assert_eq!(names("Episode", "Video", true)[1], "Play all from here");
         assert_eq!(names("Movie", "Video", false)[1], "Play all from here");
         assert_eq!(names("Book", "Book", true), ["Download"]);

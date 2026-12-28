@@ -67,7 +67,6 @@ pub(super) const ICONS: &[IconName] = &[
     IconName::Music,
     IconName::ArrowDownUp,
     IconName::Funnel,
-    IconName::Shuffle,
     IconName::Heart,
     IconName::House,
     IconName::Star,
