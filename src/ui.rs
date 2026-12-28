@@ -2560,11 +2560,12 @@ impl Desktop {
             } else {
                 "card portraitCard"
             };
-            // A season can have hundreds of episodes. The ones that are far away only have a place, so the row has to
-            // stay as high as its highest card so far.
+            // A season can have hundreds of episodes, and a search can find more. The ones that are far away only have a
+            // place, so the row has to stay as high as its highest card so far.
+            let is_long = season_row || is_search;
             let (handle, screen) = (self.shelves[index].clone(), window.viewport_size().width);
             let is_same = |card: Bounds<Pixels>| (card.size.width - px(width * scale)).abs() < px(1.);
-            if season_row && handle.bounds_for_item(0).is_some_and(is_same) {
+            if is_long && handle.bounds_for_item(0).is_some_and(is_same) {
                 row = row.min_h(handle.bounds().size.height);
             }
             let mut cards = Vec::new();
@@ -2580,7 +2581,7 @@ impl Desktop {
                     cards.push(self.styles.apply(card, path).into_any_element());
                     continue;
                 };
-                let card = handle.bounds_for_item(n).filter(|_| season_row);
+                let card = handle.bounds_for_item(n).filter(|_| is_long);
                 if card.is_some_and(|card| is_far(card, handle.offset().x, handle.bounds(), screen)) {
                     let card = div().flex_shrink_0().w(px(width * scale));
                     cards.push(self.styles.apply(card, path).into_any_element());

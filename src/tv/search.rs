@@ -7,9 +7,8 @@ pub(crate) const WIDE: [&str; 4] = ["Episodes", "Videos", "Channels", "Programs"
 const TOP: f32 = 196.;
 /// Between two short rows that stand next to each other.
 const BESIDE: f32 = 72.;
-/// A row gets more titles when the selection comes at least this close to its end, up to `MOST`.
+/// A row gets more titles when the selection comes at least this close to its end.
 const AHEAD: usize = 20;
-const MOST: usize = 600;
 /// The size of the field.
 const WIDTH: f32 = 1200.;
 const HEIGHT: f32 = 92.;
@@ -34,6 +33,11 @@ fn after(old: &[Item], part: &[Item]) -> Vec<Item> {
     let from = part.iter().rev().find_map(place).map_or(old.len(), |last| last + 1);
     let is_new = |item: &&Item| !part.iter().any(|other| other.id == item.id);
     old[from..].iter().filter(is_new).cloned().collect()
+}
+
+/// Whether the server can have more titles for a row that has this many. After its last answer the row is whole.
+fn goes_on(titles: usize, is_whole: bool) -> bool {
+    !is_whole && titles >= browse::results_size()
 }
 
 /// Whether a row that the user has scrolled has less than two more screens. A row that fits on the screen cannot be
@@ -111,7 +115,7 @@ impl Desktop {
         let is_free = self.tv.part.is_none() && !self.is_covered();
         let is_part = |row: &usize| {
             let (name, titles) = &self.content.rows[*row];
-            (browse::results_size()..MOST).contains(&titles.len()) && !self.tv.whole.contains(name)
+            goes_on(titles.len(), self.tv.whole.contains(name))
         };
         let row = if is_tv() {
             self.tv_ending_row().filter(is_part)
@@ -285,7 +289,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, Shape, Shelf, after, ends_soon, px, stand_beside};
+    use super::{Item, Shape, Shelf, after, browse, ends_soon, goes_on, px, stand_beside};
     use serde_json::json;
 
     #[test]
@@ -322,6 +326,13 @@ mod tests {
         assert!(!ends(1000., 900., 0.) && ends(1000., 0., 0.));
         // The row was not on the screen yet.
         assert!(!ends(0., 0., 0.));
+    }
+
+    #[test]
+    fn a_row_loads_all_titles_that_the_server_has() {
+        let first = browse::results_size();
+        assert!(goes_on(first, false) && goes_on(600, false) && goes_on(3000, false));
+        assert!(!goes_on(first - 1, false) && !goes_on(3000, true));
     }
 
     #[test]
