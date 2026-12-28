@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::DeferredScrollToItem;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -247,6 +248,18 @@ pub(super) fn with_own(mut lines: Vec<Line>, name: &str) -> Vec<Line> {
     lines
 }
 
+/// In the middle of an even number of `rows` a line would cut the first and the last one.
+fn whole_lines(to: DeferredScrollToItem, rows: usize) -> DeferredScrollToItem {
+    match to.strategy {
+        ScrollStrategy::Center => DeferredScrollToItem {
+            strategy: ScrollStrategy::Top,
+            offset: rows / 2,
+            ..to
+        },
+        _ => to,
+    }
+}
+
 const HEIGHT: f32 = 88.;
 /// The space above the first line, with the title, and below the last one.
 const ABOVE: f32 = 132.;
@@ -380,10 +393,7 @@ impl Desktop {
         self.tv.moved_at = is_new.then(Instant::now);
         if let Some(list) = &self.tv.list {
             if kind == Kind::Contents {
-                // In the middle of an even number of lines it would cut the first and the last one.
-                let above = (self.tv.screen.1 - ABOVE - BELOW) / HEIGHT / 2.;
-                let first = at.saturating_sub(above as usize);
-                list.scroll.scroll_to_item_strict(first, ScrollStrategy::Top);
+                list.scroll.scroll_to_item_strict(at, ScrollStrategy::Center);
             } else {
                 list.scroll.scroll_to_item(at, ScrollStrategy::Center);
             }
@@ -926,6 +936,9 @@ impl Desktop {
             rows
         };
         let is_more = lines.len() > rows as usize && list.at + 1 < lines.len();
+        if let Some(to) = &mut list.scroll.0.borrow_mut().deferred_scroll_to_item {
+            *to = whole_lines(*to, rows as usize);
+        }
         let lines = uniform_list(
             "tv-lines",
             lines.len(),
@@ -1107,7 +1120,10 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{ABOVE, BELOW, HEIGHT, Line, TEXT_END, TEXT_LINE, is_cut, text_lines, text_room, with_own};
+    use super::{
+        ABOVE, BELOW, DeferredScrollToItem, HEIGHT, Line, ScrollStrategy, TEXT_END, TEXT_LINE, is_cut, text_lines,
+        text_room, whole_lines, with_own,
+    };
 
     #[test]
     fn what_can_be_selected_stays_below_a_long_text() {
@@ -1129,6 +1145,23 @@ mod tests {
         // Only a text that ends too soon gets a line that opens all of it.
         assert!(is_cut(&long, 1080., 5) && !is_cut("A short one.", 540., 5));
         assert!(is_cut(&"a".repeat(6 * 36), 635., 4) && !is_cut(&"a".repeat(6 * 36), 1080., 4));
+    }
+
+    #[test]
+    fn a_long_list_opens_with_whole_lines() {
+        let open = |strategy, rows| {
+            let to = DeferredScrollToItem {
+                item_index: 40,
+                strategy,
+                offset: 0,
+                scroll_strict: false,
+            };
+            let to = whole_lines(to, rows);
+            (to.item_index, to.strategy, to.offset)
+        };
+        assert_eq!(open(ScrollStrategy::Center, 10), (40, ScrollStrategy::Top, 5));
+        assert_eq!(open(ScrollStrategy::Center, 9), (40, ScrollStrategy::Top, 4));
+        assert_eq!(open(ScrollStrategy::Nearest, 10), (40, ScrollStrategy::Nearest, 0));
     }
 
     #[test]
