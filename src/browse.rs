@@ -477,7 +477,12 @@ fn home_sections(preferences: &DisplayPreferences) -> Vec<String> {
     section_keys(&home_slots(|key| preferences.custom_prefs.get(key)?.as_deref()))
 }
 
-fn profile_playback(user: &UserConfiguration, preferences: &DisplayPreferences) -> Map<String, Value> {
+/// `own` is the app's own object, if the server has sent it.
+fn profile_playback(
+    user: &UserConfiguration,
+    preferences: &DisplayPreferences,
+    own: Option<&BTreeMap<String, Option<String>>>,
+) -> Map<String, Value> {
     let user = json!(user);
     let value = |field: &str| match user.get(field) {
         Some(Value::Null) => Some("".into()),
@@ -486,6 +491,10 @@ fn profile_playback(user: &UserConfiguration, preferences: &DisplayPreferences) 
             let text = preferences.custom_prefs.get(field)?.as_deref()?;
             if field.starts_with("skip") {
                 let length = text.parse::<f64>().ok()?;
+                // The server says 10 seconds for everybody who has never chosen how far to go back.
+                if field == "skipBackLength" && length == 10000. && !own?.contains_key("seek_backward") {
+                    return Some(json!(Settings::default().playback.seek_back));
+                }
                 return (length > 0.).then(|| json!(length / 1000.));
             }
             Some(text.parse::<bool>().map_or_else(|_| text.into(), Value::from))
@@ -653,8 +662,9 @@ impl Profile {
             let views = client.all_views()?;
             let user = user.join().unwrap()?.configuration;
             let preferences = preferences.join().unwrap()?;
-            let mut settings = profile_playback(&user, &preferences);
-            settings.extend(app_settings(&app.join().unwrap()?.custom_prefs));
+            let app = app.join().unwrap()?.custom_prefs;
+            let mut settings = profile_playback(&user, &preferences, Some(&app));
+            settings.extend(app_settings(&app));
             let library = |view: Item| Library {
                 my_media: !user.my_media_excludes.contains(&view.id),
                 latest: has_latest(&view).then(|| !user.latest_items_excludes.contains(&view.id)),
@@ -774,7 +784,11 @@ impl ProfileEdit {
             }),
             Self::Settings(before, after) => {
                 let own = |(name, _): &(String, _)| APP_SETTINGS.contains(&name.as_str());
-                let (app, playback) = after.into_iter().partition(own);
+                let (mut app, playback): (Map<_, _>, Map<_, _>) = after.into_iter().partition(own);
+                // Says that it was chosen, see `profile_playback`.
+                if let Some(back) = playback.get("seek_backward") {
+                    app.insert("seek_backward".into(), back.clone());
+                }
                 let saved = save_app_settings(client, &before, app);
                 save_playback(client, playback).and(saved)
             }
@@ -944,12 +958,13 @@ impl Page {
                     let (work, jobs) = flume::unbounded();
                     let mut shelves = Vec::new();
                     let user = user.join().ok().and_then(Result::ok);
+                    let app = app.join().ok().and_then(Result::ok).map(|app| app.custom_prefs);
                     if let Some((user, preferences)) = user.as_ref().zip(preferences.as_ref()) {
-                        content.settings = profile_playback(&user.configuration, preferences);
+                        content.settings = profile_playback(&user.configuration, preferences, app.as_ref());
                     }
-                    if let Ok(Ok(app)) = app.join() {
-                        content.settings.extend(app_settings(&app.custom_prefs));
-                        content.app_preferences = Some(app.custom_prefs);
+                    if let Some(app) = app {
+                        content.settings.extend(app_settings(&app));
+                        content.app_preferences = Some(app);
                     }
                     let user = user.unwrap_or_default();
                     let show_latest = sections.iter().any(|s| s == "latest");
@@ -1939,12 +1954,21 @@ pub(crate) mod tests {
             "Id": "p", "Later": 1, "CustomPrefs": {"skipBackLength": "10000", "skipForwardLength": "x", "tvhome": null}
         });
         let (tx, posted) = flume::unbounded();
-        let mut stored = (user.clone(), preferences.clone());
+        let (mut stored, mut own) = (
+            (user.clone(), preferences.clone()),
+            json!({"Id": "s", "CustomPrefs": {}}),
+        );
         let client = serve(move |request, body| {
             let answer = match (request.split([' ', '?']).nth(1).unwrap(), request.starts_with("POST")) {
+                ("/DisplayPreferences/usersettings", is_edit) if !request.contains("client=emby") => {
+                    if is_edit {
+                        own = serde_json::from_str(body).unwrap();
+                    }
+                    own.clone()
+                }
                 ("/Users/Me", _) => json!({ "Configuration": stored.0 }),
-                ("/DisplayPreferences/usersettings", false) if request.contains("client=emby") => stored.1.clone(),
-                ("/UserViews", _) | ("/DisplayPreferences/usersettings", false) => json!({}),
+                ("/DisplayPreferences/usersettings", false) => stored.1.clone(),
+                ("/UserViews", _) => json!({}),
                 ("/Localization/Cultures", _) => json!([
                     {"TwoLetterISOLanguageName": "en", "ThreeLetterISOLanguageName": "eng"},
                     {"TwoLetterISOLanguageName": "de", "ThreeLetterISOLanguageName": "deu"}
@@ -1971,7 +1995,6 @@ pub(crate) mod tests {
             subtitle_mode: SubtitleMode::Smart,
             remember_audio: false,
             auto_play_next: false,
-            seek_back: 10.,
             volume: 40.,
             ..Default::default()
         };
@@ -2001,6 +2024,7 @@ pub(crate) mod tests {
             ),
             ("auto_play_next", json!(true), "EnableNextEpisodeAutoPlay", json!(true)),
             ("seek_backward", json!(7.5), "skipBackLength", json!("7500")),
+            ("seek_backward", json!(10.), "skipBackLength", json!("10000")),
             ("seek_forward", json!(45.), "skipForwardLength", json!("45000")),
             (
                 "favorite_channels_first",
@@ -2035,7 +2059,7 @@ pub(crate) mod tests {
             subtitle_mode: SubtitleMode::OnlyForced,
             play_default_audio: false,
             remember_subtitles: false,
-            seek_back: 7.5,
+            seek_back: 10.,
             seek_forward: 45.,
             volume: expected.volume,
             ..Default::default()
