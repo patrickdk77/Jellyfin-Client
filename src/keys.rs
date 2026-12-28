@@ -249,7 +249,7 @@ impl Desktop {
     pub(super) fn aim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let is_busy = (self.loading && self.tv_form().is_none())
             || self.waits_for_title()
-            || self.watching()
+            || (self.watching() && self.media_dialog.is_none())
             || self.photo_has_keys()
             || self.reader.is_some()
             || self.screensaver_view(window).is_some()
@@ -299,7 +299,7 @@ impl Desktop {
             None => {
                 let from = if self.photos.is_some() || self.reader.is_some() {
                     point(view.width / 2., px(0.))
-                } else if self.watching() {
+                } else if self.watching() && self.media_dialog.is_none() {
                     point(view.width / 2., view.height * 0.9)
                 } else {
                     window.mouse_position()

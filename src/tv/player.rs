@@ -1,8 +1,8 @@
 //! The player: the bar over the video with its lists, what the video offers by itself, and the page of a song.
-use super::{card::text_line, list::Line, title::Piece, *};
+use super::{card::text_line, list::Line, playing, title::Piece, *};
 use crate::player::{
-    Choice, Entry, Hidden, Offer, QUICK, SUBTITLE_SIZES, Video, chapter_label, chapter_name, episode_title, menu_face,
-    size_label, step_icon, step_label, timestamp,
+    Choice, Entry, Hidden, Offer, QUICK, SUBTITLE_SIZES, Video, chapter_name, episode_title, menu_face, size_label,
+    step_icon, step_label, timestamp,
 };
 use jfc_core::{api::LyricLine, mpv::State, quality::format_label, session::NowPlaying};
 
@@ -35,6 +35,8 @@ enum Area {
 enum Press {
     /// One of `steps`.
     Step(&'static str),
+    /// Makes the song a favorite.
+    Favorite,
     Open(Menu),
 }
 
@@ -46,6 +48,9 @@ impl Default for Press {
 
 /// What people use all the time has a button of its own over a video. The rest is behind the three dots.
 const ROW: [Menu; 4] = [Menu::Version, Menu::Audio, Menu::Subtitles, Menu::Chapters];
+/// The same for a song, and for an audiobook, which is long and has nothing else in its queue.
+const SONG: [Menu; 2] = [Menu::Chapters, Menu::Queue];
+const BOOK: [Menu; 3] = [Menu::Chapters, Menu::Speed, Menu::Sleep];
 
 /// The lists of the player.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,6 +115,12 @@ impl Osd {
         self.select(Area::Buttons);
         self.button = Press::default();
         self.row.scroll_to_item(0);
+    }
+
+    /// The page of a song opens again. The press that did it must not pause the song.
+    pub(super) fn open(&mut self) {
+        self.start();
+        self.acted = Some(Instant::now());
     }
 
     fn is_quick(&self) -> bool {
@@ -185,7 +196,16 @@ fn fit_names(pieces: &mut [(Press, Piece)], width: f32, measure: impl Fn(&str) -
         // There is one more gap where the row is parted.
         pieces.iter().map(|piece| one(piece) + 16.).sum::<f32>()
     };
-    for menu in [Menu::Chapters, Menu::Version, Menu::Subtitles, Menu::Audio] {
+    const NAMES: [Menu; 7] = [
+        Menu::Chapters,
+        Menu::Queue,
+        Menu::Sleep,
+        Menu::Speed,
+        Menu::Version,
+        Menu::Subtitles,
+        Menu::Audio,
+    ];
+    for menu in NAMES {
         if row(pieces) <= width {
             return 16.;
         }
@@ -255,17 +275,20 @@ impl Video {
 
     fn osd_presses(&self, state: &State) -> Vec<Press> {
         let now = self.osd_now();
-        let menus: &[Menu] = if self.track.is_some() {
-            &[Menu::Chapters, Menu::Queue]
-        } else {
-            &ROW
+        let row: &[Menu] = match &self.track {
+            None => &ROW,
+            Some(track) if playing::is_book(track) => &BOOK,
+            Some(_) => &SONG,
         };
-        let menus = menus.iter().copied();
+        let menus = row.iter().copied();
         let menus = menus.filter(|menu| self.has_menu(menu.kind(), now.as_deref(), state));
         // What is on can be seen, and turned off, without a look behind the three dots.
         let others = [
             (Press::Step("backspace"), self.last_channel().is_some()),
-            (Press::Open(Menu::Sleep), self.sleep_label().is_some()),
+            (
+                Press::Open(Menu::Sleep),
+                self.sleep_label().is_some() && !row.contains(&Menu::Sleep),
+            ),
             (Press::Step("i"), self.stats),
             (Press::Step("m"), state.muted),
         ];
@@ -273,6 +296,7 @@ impl Video {
         let steps = self.osd_steps(now.as_deref(), state).into_iter();
         steps
             .map(Press::Step)
+            .chain(self.is_favorite_song().map(|_| Press::Favorite))
             .chain(menus.map(Press::Open))
             .chain(others.map(|(press, _)| press))
             .chain([Press::Open(Menu::More)])
@@ -468,7 +492,7 @@ impl Desktop {
             video.osd.button = *press;
             // The space between the two halves of the row is an element as well.
             let presses = video.osd_presses(&video.player.state());
-            let half = presses.iter().position(|press| matches!(press, Press::Open(_)));
+            let half = presses.iter().position(|press| !matches!(press, Press::Step(_)));
             let gap = usize::from(half.is_some_and(|half| at >= half));
             video.osd.row.scroll_to_item(at + gap);
         }
@@ -485,6 +509,10 @@ impl Desktop {
                 video.key(key, window);
             }
             Some(Press::Step(key)) => video.key(key, window),
+            Some(Press::Favorite) => {
+                video.osd.acted = Some(Instant::now());
+                self.change_favorite_song(cx);
+            }
             Some(Press::Open(menu)) => {
                 video.osd.parents.clear();
                 self.tv_open_list(Kind::Player(menu), cx);
@@ -571,6 +599,15 @@ impl Desktop {
         match parent {
             Some(parent) => self.tv_open_list_on(Kind::Player(parent), menu.line(), cx),
             None => self.tv.list = None,
+        }
+    }
+
+    /// The name of a list. Behind the three dots of a song is what can be done with it.
+    pub(super) fn tv_player_title(&self, menu: Menu) -> String {
+        let track = self.video.as_ref().and_then(|video| video.track.as_ref());
+        match track.filter(|_| menu == Menu::More) {
+            Some(track) => track.name.clone(),
+            None => menu.title().into(),
         }
     }
 
@@ -681,7 +718,13 @@ impl Desktop {
                 delays(now).into_iter().map(line).collect()
             }
             Menu::Queue => {
-                let mut lines: Vec<_> = choices(menu).map(line).collect();
+                let entry = |entry: Entry| {
+                    // The mark of the song that plays stands where the others have their length.
+                    let has_mark = video.track.is_some() && matches!(entry.choice, Choice::Queue(_)) && entry.is_on;
+                    let value = if has_mark { "".into() } else { entry.value.clone() };
+                    Line { value, ..line(entry) }
+                };
+                let mut lines: Vec<_> = choices(menu).map(entry).collect();
                 // The first title comes after shuffle and repeat.
                 if let Some(line) = lines.get_mut(if video.listed().can_shuffle { 2 } else { 1 }) {
                     line.is_apart = true;
@@ -695,12 +738,25 @@ impl Desktop {
                 let presses = video.osd_presses(&state).into_iter();
                 let row = presses.filter_map(|press| match press {
                     Press::Open(menu) => Some(menu.kind()),
-                    Press::Step(_) => None,
+                    Press::Step(_) | Press::Favorite => None,
                 });
                 // The last channel has a button, and a TV has no windows.
                 let shown: Vec<_> = row.chain(["backspace", "f"]).collect();
-                let hidden = video.hidden(&shown, &now, &state);
-                let first = hidden.iter().position(|line| Menu::of(line.key).is_none());
+                let mut hidden = video.hidden(&shown, &now, &state);
+                let mut links = Vec::new();
+                if let Some(track) = &video.track {
+                    let streams = now.source.media_streams.iter();
+                    let sound = streams
+                        .filter(|stream| stream.kind == "Audio")
+                        .find(|stream| Some(stream.index) == now.audio_stream_index);
+                    hidden = playing::sorted(hidden, sound.and_then(playing::format), state.muted);
+                    links = self.tv_track_lines_of(video, track);
+                }
+                let first = if links.is_empty() {
+                    hidden.iter().position(|line| Menu::of(line.key).is_none())
+                } else {
+                    Some(0)
+                };
                 let line = |(n, hidden): (usize, Hidden)| {
                     let Hidden { key, icon, name, value } = hidden;
                     let line = match Menu::of(key) {
@@ -720,7 +776,8 @@ impl Desktop {
                         ..line
                     }
                 };
-                let mut lines: Vec<_> = hidden.into_iter().enumerate().map(line).collect();
+                let mut lines = links;
+                lines.extend(hidden.into_iter().enumerate().map(line));
                 let first = lines.len();
                 let plugins = self.plugins.buttons("player", &now.item).map(|(id, name)| Line {
                     icon: Some(IconName::Puzzle),
@@ -735,6 +792,7 @@ impl Desktop {
                 if let Some(line) = lines.get_mut(first) {
                     line.is_apart = true;
                 }
+                lines.extend(video.track.as_ref().map(Self::tv_stop_line));
                 lines
             }
         }
@@ -795,6 +853,7 @@ impl Video {
             self.status(state),
             self.notice.as_ref().map(|(_, text)| text),
             self.skip_label(),
+            self.sleep_label(),
         );
         key((
             (is_open, times, now, state.paused, state.loaded),
@@ -811,13 +870,14 @@ impl Desktop {
         if !is_tv() {
             return;
         }
-        let has_list = self
-            .tv
-            .list
-            .as_ref()
-            .is_some_and(|list| matches!(list.kind, Kind::Player(_)));
+        let kind = self.tv.list.as_ref().map(|list| list.kind);
+        let is_in_front = self.video.as_ref().is_some_and(|video| !video.minimized);
+        if kind.is_some_and(|kind| !stays_open(kind, is_in_front)) {
+            self.tv.list = None;
+        }
+        let has_list = kind.is_some_and(|kind| stays_open(kind, is_in_front));
         let entry = self.video.as_ref().and_then(Video::osd_now).map(|now| now.entry_id);
-        let is_other = has_list
+        let is_other = matches!(kind, Some(Kind::Player(_)))
             && self
                 .video
                 .as_ref()
@@ -825,9 +885,6 @@ impl Desktop {
         // The next title can have no chapters.
         let is_empty = is_other && self.tv_lines(cx).is_empty();
         let Some(video) = self.video.as_mut().filter(|video| !video.minimized) else {
-            if has_list {
-                self.tv.list = None;
-            }
             return;
         };
         let state = video.player.state();
@@ -902,6 +959,9 @@ impl Desktop {
         let size = window.viewport_size();
         self.tv.screen = (side(size.width), side(size.height));
         let lines = self.tv_keep_line(cx);
+        // What is behind the dots of a song can fail, or say what it has done.
+        let is_song = self.video.as_ref().is_some_and(|video| video.track.is_some());
+        let message = is_song.then(|| self.tv_notice(COVERED[1] + 20., cx)).flatten();
         let Some(video) = &mut self.video else {
             return div().into_any_element();
         };
@@ -958,6 +1018,8 @@ impl Desktop {
         if let Some((_, text)) = &video.notice {
             let bottom = if is_open { COVERED[1] + 20. } else { 54. };
             parts.push(self.tv_toast(text, bottom));
+        } else {
+            parts.extend(message);
         }
         if video.stats {
             parts.push(self.tv_stats(video, &state, screen.1));
@@ -1133,6 +1195,12 @@ impl Desktop {
 
     fn tv_player_buttons(&self, video: &Video, state: &State, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let now = video.osd_now();
+        let presses = video.osd_presses(state);
+        let is_book = video.track.as_ref().is_some_and(playing::is_book);
+        let has = |key: &'static str| presses.contains(&Press::Step(key));
+        // A book in one file has only its chapters to go to.
+        let is_alone = is_book && !has("previous") && !has("next");
+        let is_favorite = video.is_favorite_song() == Some(true);
         let piece = |press: Press| {
             let playback = &video.store.get().playback;
             let (icon, name) = match press {
@@ -1146,17 +1214,29 @@ impl Desktop {
                     });
                     return jump;
                 }
+                Press::Step("pagedown") if is_alone => (IconName::SkipBack, String::new()),
+                Press::Step("pageup") if is_alone => (IconName::SkipForward, String::new()),
                 Press::Step("backspace") => (IconName::Undo2, String::new()),
+                Press::Step("i") if video.track.is_some() => (IconName::Info, String::new()),
                 Press::Step("i") => (IconName::ChartColumn, String::new()),
                 Press::Step("m") => (IconName::VolumeX, String::new()),
                 Press::Step(key) => (step_icon(key, state.paused), String::new()),
+                Press::Favorite => (IconName::Heart, String::new()),
+                Press::Open(Menu::Sleep) if is_book => {
+                    let name = match (video.sleep_minutes(), video.sleep_label()) {
+                        (Some(left), _) => t!("%{minutes} min", minutes = left),
+                        (None, Some(_)) => t!("When this ends").into(),
+                        (None, None) => Menu::Sleep.title().into(),
+                    };
+                    (Menu::Sleep.icon(), name)
+                }
                 Press::Open(Menu::Sleep) => (Menu::Sleep.icon(), String::new()),
                 Press::Open(Menu::More) => (IconName::Ellipsis, String::new()),
                 Press::Open(Menu::Version) => {
                     let name = now.as_ref().map(|now| format_label(&now.source));
                     (Menu::Version.icon(), name.unwrap_or_default())
                 }
-                Press::Open(menu @ (Menu::Audio | Menu::Subtitles)) => {
+                Press::Open(menu @ (Menu::Audio | Menu::Subtitles | Menu::Speed)) => {
                     let name = now.as_ref().map(|now| video.menu_value(menu.kind(), now, state));
                     let name = name.filter(|name| !name.is_empty());
                     (menu.icon(), name.unwrap_or_else(|| menu.title().into()))
@@ -1166,12 +1246,12 @@ impl Desktop {
             let mut piece = Piece::new(Some((icon, 32.)), name);
             piece.is_on = match press {
                 Press::Step("i") => video.stats,
-                Press::Open(Menu::Sleep) => video.sleep_label().is_some(),
+                Press::Open(Menu::Sleep) => !is_book && video.sleep_label().is_some(),
                 _ => false,
             };
+            piece.is_full = press == Press::Favorite && is_favorite;
             piece
         };
-        let presses = video.osd_presses(state);
         let pieces: Vec<_> = presses.iter().map(|press| (*press, piece(*press))).collect();
         let title_of = |press: Press| match press {
             Press::Step("backspace") => (
@@ -1181,6 +1261,8 @@ impl Desktop {
             Press::Step("i") => (t!("Statistics").into(), None),
             Press::Step("m") => (t!("The sound is off").into(), None),
             Press::Step(key) => (step_label(key, state.paused, &video.store.get().playback), None),
+            Press::Favorite if is_favorite => (t!("Remove from favorites").into(), None),
+            Press::Favorite => (t!("Add to favorites").into(), None),
             Press::Open(Menu::Version) => (t!("Version").into(), now.as_ref().map(|now| format_label(&now.source))),
             Press::Open(menu) => {
                 let value = now.as_ref().map(|now| video.menu_value(menu.kind(), now, state));
@@ -1196,7 +1278,8 @@ impl Desktop {
         let title: Option<(String, Option<String>)> = title.map(|press| title_of(*press));
         let shown = pieces.iter().map(|(_, piece)| {
             let icon = piece.icon.as_ref().map(|(icon, _)| icon.path());
-            (icon, &piece.name, piece.seconds.map(f64::to_bits), piece.is_on)
+            let looks = (piece.is_on, piece.is_full);
+            (icon, &piece.name, piece.seconds.map(f64::to_bits), looks)
         });
         let key = key((shown.collect::<Vec<_>>(), selected, &title, width.to_bits()));
         let size = (width - 2. * (RIGHT - SHADOW), BUTTON + 2. * SHADOW);
@@ -1220,7 +1303,7 @@ impl Desktop {
                 let mut row = Vec::new();
                 for (n, (press, piece)) in pieces.iter().enumerate() {
                     let press = *press;
-                    if matches!(press, Press::Open(_)) && row.len() == n {
+                    if !matches!(press, Press::Step(_)) && row.len() == n {
                         row.push(div().flex_1());
                     }
                     let mut line = app.tv_button(piece, selected == Some(n), BUTTON, LOOK);
@@ -1448,21 +1531,31 @@ impl Desktop {
             .bg(paint.dim(0.1));
         let cover = cover.flex().items_center().justify_center();
         let cover = match &video.track_info.cover {
-            Some(picture) => cover.child(img(picture.clone()).size_full().object_fit(ObjectFit::Cover)),
+            Some(picture) => {
+                let picture = img(picture.clone()).size_full().rounded(u(16.));
+                cover.child(picture.object_fit(ObjectFit::Cover))
+            }
             None => cover.child(Icon::new(IconName::Music).size(u(120.))),
         };
         let text = |size: f32, height: f32| div().text_size(u(size)).line_height(u(height)).truncate();
-        let chapters = video.chapters();
-        let chapter = chapter_label(&chapters, video.osd_position(state)).filter(|_| chapters.len() > 1);
-        let details = [Some(track.artists.join(", ")), track.album.clone(), chapter];
-        let details = details.into_iter().flatten().filter(|text| !text.is_empty());
+        // A chapter can start within a second, and the sound does not always stop exactly there.
+        let position = video.osd_position(state) + 0.05;
+        let (name, details) = playing::names(track, &video.chapters(), position);
         let details: Vec<_> = details
+            .into_iter()
             .map(|detail| text(32., 46.).text_color(paint.dim(0.72)).child(detail))
             .collect();
         let space = area - 76. - 46. * details.len() as f32 - 36.;
+        let title = if playing::is_book(track) {
+            // The name of a chapter can be a whole sentence.
+            let title = div().text_size(u(56.)).line_height(u(76.));
+            title.line_clamp(2).text_ellipsis()
+        } else {
+            text(56., 76.)
+        };
         let names = div()
             .flex_none()
-            .child(text(56., 76.).font_weight(FontWeight::BOLD).child(track.name.clone()))
+            .child(title.font_weight(FontWeight::BOLD).child(name))
             .children(details);
         let lines = &video.track_info.lyrics.lyrics;
         let line = |line: &LyricLine| {
@@ -1517,9 +1610,29 @@ impl Desktop {
     }
 }
 
+/// Whether an open list belongs to what is on the screen. A song has a way to the playlists, and a new one needs a name.
+fn stays_open(kind: Kind, is_player: bool) -> bool {
+    match kind {
+        Kind::AddTo(_) | Kind::Name(_) => true,
+        Kind::Player(_) => is_player,
+        _ => !is_player,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BUTTON, LyricLine, Menu, Piece, Press, ROW, delay_label, delays, fit_names, sung};
+    #[test]
+    fn the_way_to_a_playlist_stays_open_with_and_without_the_player() {
+        use super::{Kind, Menu, stays_open};
+        for is_player in [false, true] {
+            assert!(stays_open(Kind::AddTo("playlist"), is_player));
+            assert!(stays_open(Kind::Name("playlist"), is_player));
+            assert_eq!(stays_open(Kind::Player(Menu::More), is_player), is_player);
+            assert_eq!(stays_open(Kind::Card, is_player), !is_player);
+        }
+    }
+
+    use super::{BOOK, BUTTON, LyricLine, Menu, Piece, Press, ROW, SONG, delay_label, delays, fit_names, sung};
     use crate::player::{MENUS, steps};
 
     #[test]
@@ -1552,6 +1665,22 @@ mod tests {
         let all = 8. * round + 4. * 222.;
         assert_eq!((names(all), names(all - 1.)), ((4, 16.), (3, 16.)));
         assert_eq!((names(12. * round), names(11. * round)), ((0, 16.), (0, 8.)));
+    }
+
+    #[test]
+    fn a_song_and_an_audiobook_keep_their_buttons_on_a_small_screen() {
+        for menus in [&SONG[..], &BOOK] {
+            let presses = steps(false, true, false).into_iter().map(Press::Step);
+            let presses = presses.chain(menus.iter().map(|menu| Press::Open(*menu)));
+            let piece = |press: Press| {
+                let name = if matches!(press, Press::Open(_)) { "Name" } else { "" };
+                (press, Piece::new(None, name.into()))
+            };
+            let mut pieces: Vec<_> = presses.map(piece).collect();
+            let count = pieces.len() as f32;
+            assert_eq!(fit_names(&mut pieces, count * (BUTTON + 16.), |_| 100.), 16.);
+            assert!(pieces.iter().all(|(_, piece)| piece.name.is_empty()));
+        }
     }
 
     #[test]

@@ -40,6 +40,9 @@ pub(super) enum Kind {
     Ask(Question),
     /// The devices that can play instead of this one.
     Devices,
+    /// What the other device plays, and how loud it is.
+    Remote,
+    Volume,
     /// The dialog of a plugin.
     Dialog,
     /// What opens over a photo.
@@ -310,9 +313,14 @@ impl Desktop {
         };
         let at = match kind {
             Kind::Account | Kind::More | Kind::About | Kind::Card | Kind::Message | Kind::Ask(_) | Kind::Mark => 0,
-            Kind::Program | Kind::Live | Kind::Photo(_) => 0,
+            Kind::Program | Kind::Live | Kind::Photo(_) | Kind::Remote => 0,
             // The dialog can open while the user presses OK for something else.
             Kind::Dialog => lines.len().saturating_sub(1),
+            // The other device does not always say how loud it is.
+            Kind::Volume => {
+                let now = lines.iter().position(|line| line.is_checked);
+                now.unwrap_or(lines.len() / 2)
+            }
             _ => lines.iter().position(|line| line.is_checked).unwrap_or(0),
         };
         self.tv_select_line(at, &lines);
@@ -329,6 +337,8 @@ impl Desktop {
                 | Kind::Groups
                 | Kind::Ask(_)
                 | Kind::Devices
+                | Kind::Remote
+                | Kind::Volume
                 | Kind::Dialog
                 | Kind::Program
                 | Kind::Photo(_)
@@ -368,9 +378,11 @@ impl Desktop {
         if now != Some(at) && !lines.is_empty() {
             // The next title has other tracks and chapters, and a device for the sound gets its name late.
             let is_player = matches!(list.kind, Kind::Player(_));
+            // "Pause" becomes "Play" when it is pressed. With nothing on the device only one line is left.
+            let is_same = list.kind == Kind::Remote && lines.len() > 1;
             let has_chosen = is_player || list.kind == Kind::Choice;
             let chosen = lines.iter().position(|line| line.is_checked).filter(|_| has_chosen);
-            if now.is_none() && !is_player {
+            if now.is_none() && !is_player && !is_same {
                 self.tv.moved_at = Some(Instant::now());
             }
             let now = now.or(chosen).unwrap_or(at.min(lines.len() - 1));
@@ -528,6 +540,8 @@ impl Desktop {
             Kind::Mark => self.tv_mark_lines(),
             Kind::Keep => self.tv_keep_lines(),
             Kind::Devices => self.tv_device_lines(),
+            Kind::Remote => self.tv_remote_lines(),
+            Kind::Volume => self.tv_volume_lines(),
             Kind::Dialog => self.tv_dialog_lines(),
             Kind::Photo(menu) => self.tv_photo_lines(menu),
             Kind::Program => self.tv_program_lines(),
@@ -651,6 +665,7 @@ impl Desktop {
             Some(Kind::Devices) if self.tv.devices.as_ref().is_some_and(Vec::is_empty) => {
                 t!("No other device can play now").into()
             }
+            Some(Kind::Remote) => self.tv_remote_text(),
             Some(Kind::Dialog) => self.plugins.dialog_parts().map(|parts| parts.text).unwrap_or_default(),
             Some(Kind::Message) => self.tv.message.clone(),
             Some(Kind::Program) => self.tv_program_text(),
@@ -700,6 +715,7 @@ impl Desktop {
                 Kind::Photo(photos::Menu::Edit) => {
                     self.tv_open_list_on(Kind::Photo(photos::Menu::More), t!("Edit"), cx);
                 }
+                Kind::Volume => self.tv_open_list_on(Kind::Remote, t!("Volume"), cx),
                 Kind::Player(menu) => self.tv_leave_player_list(menu, cx),
                 Kind::Dialog => {
                     self.plugins.close_dialog(None);
@@ -741,7 +757,7 @@ impl Desktop {
             | Kind::Name(_)
             | Kind::Selection
             | Kind::Groups => self.tv_dialog_title(list.kind),
-            Kind::Player(menu) => menu.title().into(),
+            Kind::Player(menu) => self.tv_player_title(menu),
             Kind::Choice => list.setting.clone(),
             Kind::Ask(question) => question.words()[0].into(),
             Kind::Message => t!("Last message").into(),
@@ -750,6 +766,11 @@ impl Desktop {
             Kind::Day => t!("Go to").into(),
             Kind::Live => t!("Live TV").into(),
             Kind::Devices => t!("Play on").into(),
+            Kind::Remote => {
+                let target = self.target.as_ref();
+                target.map(|target| target.name().to_owned()).unwrap_or_default()
+            }
+            Kind::Volume => t!("Volume").into(),
             Kind::Dialog => self.plugins.dialog_parts().map(|parts| parts.title).unwrap_or_default(),
             Kind::Wanted => match &self.tv.wanted {
                 // The title is on the page behind the list.
@@ -868,9 +889,10 @@ impl Desktop {
         let mut panel = over(panel, &paint);
         on_page(panel.text_style(), &paint);
         // The name of a list is whole in every language. The name of a title can be cut.
+        let is_menu = is_player && list.kind != Kind::Player(player::Menu::More);
         let size = match letters(&title) {
             letters if letters > 28 && list.kind.is_step() => 28.,
-            letters if letters > 22 && (is_player || list.kind.is_step()) => 34.,
+            letters if letters > 22 && (is_menu || list.kind.is_step()) => 34.,
             _ => 40.,
         };
         let title = div()

@@ -1648,8 +1648,8 @@ mod tests {
             .chain(dots)
             .collect();
         for key in steps(true, true, true).into_iter().chain(BUTTONS).chain(MENUS) {
-            // A phone has no windows.
-            let is_gone = NOT_ON_PHONES.contains(&key) || key == "f";
+            // A phone has no windows, and a song has the page of the desktop.
+            let is_gone = NOT_ON_PHONES.contains(&key) || matches!(key, "f" | "favorite");
             let places = shown.iter().filter(|other| **other == key).count();
             assert_eq!(places, usize::from(!is_gone), "{key}");
         }

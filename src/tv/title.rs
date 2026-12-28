@@ -77,6 +77,8 @@ pub(super) struct Piece {
     /// How many episodes of a season are not watched, or that all of them are.
     mark: Option<Mark>,
     pub(super) is_on: bool,
+    /// The heart is full.
+    pub(super) is_full: bool,
     /// How far the download of the title is.
     download: Option<downloads::Mark>,
 }
@@ -1379,7 +1381,14 @@ impl Desktop {
                     let glyph = if accent.l > 0.6 { black() } else { white() };
                     d.rounded(u(disc / 2.)).bg(accent).text_color(glyph)
                 })
-                .child(Icon::new(*icon).size(u(size)))
+                .child(
+                    if piece.is_full {
+                        Icon::default().data(songs::HEART)
+                    } else {
+                        Icon::new(*icon)
+                    }
+                    .size(u(size)),
+                )
         });
         let shadow = BoxShadow {
             offset: point(px(0.), u(10.).to_pixels(px(16. * self.styles.scale))),

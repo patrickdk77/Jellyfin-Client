@@ -1,7 +1,7 @@
 use super::*;
 use browse::{HomeEdit, ProfileEdit};
 use gpui_kit::component::{
-    Disableable, Icon,
+    Disableable, Icon, WindowExt,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     input::Input,
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
@@ -500,6 +500,15 @@ impl Desktop {
         self.trailer_came.is_some_and(|at| at.elapsed() < TIME)
     }
 
+    /// Makes the song that plays a favorite, or takes that back.
+    pub(super) fn change_favorite_song(&mut self, cx: &mut Context<Self>) {
+        let video = self.video.as_ref();
+        let song = video.and_then(|video| Some((video.track.as_ref()?.id.clone(), video.is_favorite_song()?)));
+        if let Some((id, is_favorite)) = song {
+            self.change_flag(id, true, !is_favorite, cx);
+        }
+    }
+
     pub(super) fn change_flag(&mut self, id: String, favorite: bool, value: bool, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         if self.is_away() && self.mark_here(&id, favorite, value, cx) {
@@ -544,7 +553,11 @@ impl Desktop {
                         }
                     }
                     Err(_) if is_lost && app.lose_server() && app.mark_here(&id, favorite, value, cx) => {}
-                    Err(e) => app.notice = e.to_string(),
+                    // The page with the message is behind the player.
+                    Err(e) => match app.video.as_mut().filter(|video| !video.minimized) {
+                        Some(video) => video.notice = Some((Instant::now(), e.to_string())),
+                        None => app.notice = e.to_string(),
+                    },
                 }
                 cx.notify();
             });
@@ -2896,7 +2909,9 @@ impl Render for Desktop {
                 if app.client.is_some() && app.focus.is_focused(window) {
                     app.plugins.key(&event.keystroke);
                 }
-                if let Some(video) = app.video.as_mut().filter(|v| !v.minimized) {
+                // A field over the player gets the letters.
+                let is_typing = window.has_focused_input(cx);
+                if let Some(video) = app.video.as_mut().filter(|v| !v.minimized && !is_typing) {
                     match event.keystroke.key.as_str() {
                         key @ ("i" | "enter" | "space") if event.is_held || !video.is_new_press(key, LET_GO) => {}
                         "enter" | "space" => video.confirm(window),
@@ -4059,10 +4074,13 @@ impl Render for Desktop {
             }
             root = root.child(page);
         }
-        let bar = self.video.as_ref().filter(|v| v.minimized).map(|v| v.bar(window, cx));
+        // A TV has them next to the clock and in the menu.
+        let small = self.video.as_ref().filter(|v| v.minimized && !is_tv());
+        let bar = small.map(|v| v.bar(window, cx));
+        let target = (!is_tv() && !self.watching()).then(|| self.target_bar(window, cx));
         let root = root
             .children(bar)
-            .children(self.target_bar(window, cx).filter(|_| !self.watching()))
+            .children(target.flatten())
             .children(self.photo_view(window, cx))
             .children(self.reader_view(window, cx))
             .children(self.media_overlay(window, cx))

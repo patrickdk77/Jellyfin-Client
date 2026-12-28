@@ -19,6 +19,7 @@ mod menu;
 mod part;
 mod photos;
 mod player;
+mod playing;
 mod plugin;
 mod search;
 mod settings;
@@ -50,9 +51,10 @@ const HELD: Duration = Duration::from_millis(200);
 /// How long a message stays, and the time for each of its letters if that is longer.
 const TOAST: Duration = Duration::from_secs(6);
 const LETTER: Duration = Duration::from_millis(80);
-/// The space for the clock, and the one for the name of a SyncPlay group before it.
+/// The space for the clock, and how wide the name of a SyncPlay group before it can be.
 const CLOCK: f32 = 170.;
 const GROUP: f32 = 420.;
+const CLOCK_LOOK: &str = "skinHeader > headerTop > headerRight > headerClock";
 /// Any error can be the reason, and the notice says which one it was.
 const NOT_LOADED: &str = texts!("This could not be loaded");
 
@@ -79,8 +81,8 @@ enum Spot {
     /// The groups of the settings or the servers at the left side, and the lines at the right.
     Groups,
     Lines,
-    /// Something above or below that the page does not draw itself, like the bar of the music that plays. The pointer
-    /// selects there.
+    /// Something above or below that the page does not draw itself, like what a plugin shows. The pointer selects
+    /// there.
     Outside {
         below: bool,
     },
@@ -160,7 +162,7 @@ pub(super) struct Tv {
     facets: Option<media::FilterOptions>,
     chips: ScrollHandle,
     grid: UniformListScrollHandle,
-    /// The place of the page. The bar of the music that plays takes a part of the window.
+    /// The place of the page. What is above and below takes a part of the window.
     bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The whole answer of the server is here.
     pub(super) is_complete: bool,
@@ -205,7 +207,7 @@ pub(super) struct Tv {
     name: Option<Entity<InputState>>,
     groups: Option<serde_json::Value>,
     downloads: ScrollHandle,
-    /// The height of the window. The bar of the music that plays takes a part of the page.
+    /// The height of the window. The page can have less.
     window: f32,
     /// The rows of results that have all their titles.
     whole: Vec<String>,
@@ -415,9 +417,14 @@ impl Desktop {
 
     /// Where the name of a page has to end, from the right side.
     fn tv_head_end(&self) -> f32 {
-        let has_sign = self.group.is_some() || !self.selected_items.is_empty();
-        let group = if has_sign { GROUP } else { 0. };
-        RIGHT + CLOCK + 64. + group
+        let sign = if self.group.is_some() || !self.selected_items.is_empty() {
+            GROUP
+        } else if self.tv_own_song().is_some() || self.target.is_some() {
+            playing::SIGN
+        } else {
+            0.
+        };
+        RIGHT + CLOCK + 64. + sign
     }
 
     /// Where the page starts. The page of a title has no icons at the side.
@@ -816,9 +823,7 @@ impl Desktop {
             clock(2.).text_color(paint.paper.opacity(0.8)).into_any_element(),
             {
                 let clock = clock(0.).text_color(paint.ink);
-                let mut clock = self
-                    .styles
-                    .look(clock, "skinHeader > headerTop > headerRight > headerClock");
+                let mut clock = self.styles.look(clock, CLOCK_LOOK);
                 if clock
                     .style()
                     .text
@@ -830,11 +835,19 @@ impl Desktop {
                 clock.into_any_element()
             },
         ];
-        if self.selected_items.is_empty() {
-            parts.extend(self.group.as_ref().map(|group| self.tv_group_sign(&group.name, cx)));
-        } else {
-            parts.push(self.tv_selection_sign(cx));
-        }
+        let sign = match &self.group {
+            _ if !self.selected_items.is_empty() => Some(self.tv_selection_sign(cx)),
+            Some(group) => Some(self.tv_group_sign(&group.name, cx)),
+            None => self.tv_playing_sign(window, cx),
+        };
+        parts.extend(sign.map(|sign| {
+            // The clock is there once more without being seen, because its width depends on the time and the font.
+            let clock = div().flex_none().text_size(u(32.)).line_height(u(44.));
+            let clock = clock.font_weight(FontWeight::MEDIUM).child(time.clone());
+            let clock = self.styles.look(clock, CLOCK_LOOK).invisible();
+            let place = div().absolute().right(u(RIGHT)).top(u(46.)).flex().items_center();
+            place.gap(u(24.)).child(sign).child(clock).into_any_element()
+        }));
         let is_title = self.tv_form() == Some(Form::Title);
         if self.tv.menu.is_none() && !is_title {
             let (_, height) = self.tv_size(window);
@@ -883,6 +896,7 @@ impl Desktop {
         }
         self.tv_follow_dialog(cx);
         self.tv_follow_card();
+        self.tv_follow_remote();
         if self.tv.list.is_some() && self.photos.is_none() {
             let lines = self.tv_keep_line(cx);
             parts.push(
@@ -895,28 +909,33 @@ impl Desktop {
             );
             parts.push(self.tv_list(lines, cx));
         }
-        if self.notice.is_empty() {
-            self.tv.toast = None;
-        } else {
-            if self.tv.toast.as_ref().is_none_or(|(text, _)| *text != self.notice) {
-                let time = TOAST.max(LETTER * self.notice.chars().count().min(300) as u32);
-                let task = cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(time).await;
-                    let _ = this.update(cx, |app, cx| {
-                        app.notice.clear();
-                        cx.notify();
-                    });
-                });
-                self.tv.toast = Some((self.notice.clone(), task));
-                self.tv.message = self.notice.clone();
-            }
-            parts.push(self.tv_toast(&self.notice, 54.));
-        }
+        parts.extend(self.tv_notice(54., cx));
         parts
     }
 
+    /// The message of the app for as long as it takes to read it.
+    fn tv_notice(&mut self, bottom: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.notice.is_empty() {
+            self.tv.toast = None;
+            return None;
+        }
+        if self.tv.toast.as_ref().is_none_or(|(text, _)| *text != self.notice) {
+            let time = TOAST.max(LETTER * self.notice.chars().count().min(300) as u32);
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(time).await;
+                let _ = this.update(cx, |app, cx| {
+                    app.notice.clear();
+                    cx.notify();
+                });
+            });
+            self.tv.toast = Some((self.notice.clone(), task));
+            self.tv.message = self.notice.clone();
+        }
+        Some(self.tv_toast(&self.notice, bottom))
+    }
+
     /// Says on every page that others in the group can pause and seek here.
-    fn tv_group_sign(&self, name: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn tv_group_sign(&self, name: &str, cx: &mut Context<Self>) -> Div {
         let open = cx.listener(|app, _, _, cx| app.go(Page::SyncPlay, cx));
         self.tv_sign(IconName::Users, name.to_owned(), open)
     }
@@ -927,9 +946,9 @@ impl Desktop {
         icon: IconName,
         text: String,
         open: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> AnyElement {
+    ) -> Div {
         let paint = &self.tv.paint;
-        let sign = div()
+        div()
             .max_w(u(GROUP))
             .h(u(52.))
             .px(u(20.))
@@ -943,9 +962,7 @@ impl Desktop {
             .text_color(paint.dim(0.85))
             .on_mouse_down(MouseButton::Left, open)
             .child(Icon::new(icon).size(u(30.)))
-            .child(div().min_w_0().truncate().child(text));
-        let place = div().absolute().right(u(RIGHT + CLOCK)).top(u(46.));
-        place.child(sign).into_any_element()
+            .child(div().min_w_0().truncate().child(text))
     }
 
     /// A message for a short time.

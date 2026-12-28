@@ -1102,6 +1102,12 @@ impl Desktop {
         if let Err(error) = result {
             self.notice = error.to_string();
         }
+        if let Some((video, title)) = self.video.as_mut().zip(store.title(id)) {
+            video.set_marks(&[UserData {
+                item_id: id.to_owned(),
+                ..title.item.user_data.clone()
+            }]);
+        }
         self.refresh(cx);
         true
     }

@@ -4,6 +4,10 @@ use super::*;
 #[derive(Clone)]
 pub(super) enum Goal {
     Account,
+    /// The page of the song that plays.
+    Song,
+    /// The list of the other device that plays.
+    Remote,
     Shortcut(&'static str),
     Page(Page),
 }
@@ -24,10 +28,27 @@ const STEP: f32 = 80.;
 const CLOSE: f32 = 72.;
 /// What is above and below the entries that scroll.
 const REST: f32 = 306.;
+/// What plays has a higher line above them, which does not scroll.
+const PLAYING: f32 = 96.;
 
 /// From one entry to the next, when `count` of them have this height.
 fn step(count: usize, height: f32) -> f32 {
     ((height - REST) / count.max(1) as f32).clamp(CLOSE, STEP)
+}
+
+impl Entry {
+    fn is_playing(&self) -> bool {
+        matches!(self.goal, Goal::Song | Goal::Remote)
+    }
+
+    /// Stays the same while the entry does. Songs follow each other.
+    fn id(&self) -> &str {
+        match self.goal {
+            Goal::Song => "song",
+            Goal::Remote => "remote",
+            _ => &self.name,
+        }
+    }
 }
 
 pub(super) fn library_icon(kind: &str) -> IconName {
@@ -45,8 +66,13 @@ pub(super) fn library_icon(kind: &str) -> IconName {
     }
 }
 
+fn home_of(entries: &[Entry]) -> usize {
+    let is_home = |entry: &Entry| matches!(entry.goal, Goal::Shortcut("Home"));
+    entries.iter().position(is_home).unwrap_or(0)
+}
+
 impl Desktop {
-    /// The account, everything that scrolls, and the settings.
+    /// The account, what plays, everything that scrolls, and the settings.
     pub(super) fn tv_entries(&self) -> Vec<Entry> {
         let entry = |icon, name: &str, goal, is_here| Entry {
             icon,
@@ -77,13 +103,20 @@ impl Desktop {
         let account = entry(IconName::CircleUser, &user.unwrap_or_default(), Goal::Account, false);
         let is_set = matches!(self.page, Page::Settings | Page::Themes | Page::Plugins);
         let set = entry(IconName::Settings, t!("Settings"), Goal::Shortcut("Settings"), is_set);
+        let playing = [(self.tv_own_song(), Goal::Song), (self.tv_other_device(), Goal::Remote)];
+        let playing = playing
+            .into_iter()
+            .filter_map(|(playing, goal)| Some(entry(IconName::Music, &playing?.name, goal, false)));
+        let mut entries = vec![account];
+        entries.extend(playing);
         if self.is_away() {
             // The rest needs the server.
-            return vec![account, home, downloads, set];
+            entries.extend([home, downloads, set]);
+            return entries;
         }
         let is_search = matches!(self.page, Page::Search(_));
         let search = entry(IconName::Search, t!("Search"), Goal::Shortcut("Search"), is_search);
-        let mut entries = vec![account, search, home];
+        entries.extend([search, home]);
         if self.group.is_some() {
             let is_here = self.page == Page::SyncPlay;
             entries.push(entry(IconName::Users, "SyncPlay", Goal::Shortcut("SyncPlay"), is_here));
@@ -127,33 +160,41 @@ impl Desktop {
         entries
     }
 
+    /// Opens the menu on what plays, or on the page that is open.
     pub(super) fn tv_open_menu(&mut self) {
         let entries = self.tv_entries();
-        let at = entries.iter().position(|entry| entry.is_here).unwrap_or(2);
-        self.tv_select_entry(at);
+        let playing = entries.iter().position(Entry::is_playing);
+        let at = playing.or_else(|| entries.iter().position(|entry| entry.is_here));
+        self.tv_select_entry(at.unwrap_or_else(|| home_of(&entries)));
     }
 
     fn tv_select_entry(&mut self, at: usize) {
+        let entries = self.tv_entries();
+        let above = 1 + entries.iter().filter(|entry| entry.is_playing()).count();
         self.tv.menu = Some(at);
-        self.tv.entry = self
-            .tv_entries()
-            .get(at)
-            .map(|entry| entry.name.clone())
-            .unwrap_or_default();
-        self.tv.entries.scroll_to_item(at.saturating_sub(1));
+        self.tv.entry = entries.get(at).map(|entry| entry.id().to_owned()).unwrap_or_default();
+        self.tv.entries.scroll_to_item(at.saturating_sub(above));
     }
 
     /// Keeps the selection on its entry when there are others now.
     pub(super) fn tv_keep_entry(&mut self) {
         let Some(at) = self.tv.menu else { return };
-        let now = find(&self.tv_entries(), at, |entry| entry.name == self.tv.entry);
+        let entries = self.tv_entries();
+        let now = find(&entries, at, |entry| entry.id() == self.tv.entry);
         if now != Some(at) {
-            self.tv_select_entry(now.unwrap_or(2));
+            if now.is_none() {
+                // The music is over.
+                self.tv_note_move();
+            }
+            self.tv_select_entry(now.unwrap_or_else(|| home_of(&entries)));
         }
     }
 
     pub(super) fn tv_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.tv_keep_entry();
+        if self.tv.is_late(key) {
+            return true;
+        }
         let at = self.tv.menu.unwrap_or(0);
         let last = self.tv_entries().len() - 1;
         match key {
@@ -179,6 +220,8 @@ impl Desktop {
         self.tv.menu = None;
         match entry.goal {
             Goal::Account => self.tv_open_list(Kind::Account, cx),
+            Goal::Song => self.tv_open_playing(true, cx),
+            Goal::Remote => self.tv_open_playing(false, cx),
             Goal::Shortcut(name) => self.shortcut(name, window, cx),
             Goal::Page(page) => self.go(page, cx),
         }
@@ -224,7 +267,8 @@ impl Desktop {
     /// The icons of the menu while it is closed.
     pub(super) fn tv_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let paint = &self.tv.paint;
-        let entries = self.tv_entries();
+        let mut entries = self.tv_entries();
+        entries.retain(|entry| !entry.is_playing());
         let step = step(entries.len() - 2, self.tv.window);
         let icon = |entry: &Entry| {
             let mark = div()
@@ -283,7 +327,9 @@ impl Desktop {
     pub(super) fn tv_menu(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let paint = &self.tv.paint;
         let entries = self.tv_entries();
-        let step = step(entries.len() - 2, self.tv.window);
+        let playing = entries.iter().filter(|entry| entry.is_playing()).count();
+        let height = self.tv.window - PLAYING * playing as f32;
+        let step = step(entries.len() - 2 - playing, height);
         let selected = self.tv.menu;
         let settings = self.store.get();
         let server = settings.active().map(|server| server.name.clone()).unwrap_or_default();
@@ -317,8 +363,37 @@ impl Desktop {
             line.child(self.tv_entry_icon(entry))
                 .child(div().flex_1().min_w_0().truncate().child(entry.name.clone()))
         };
+        let song = |n: usize, entry: &Entry| {
+            let is_selected = selected == Some(n);
+            let known = match entry.goal {
+                Goal::Song => self.tv_own_song(),
+                _ => self.tv_other_device(),
+            }?;
+            let line = row(n, 88.)
+                .mb(u(PLAYING - 88.))
+                .px(u(20.))
+                .gap(u(22.))
+                .text_size(u(30.))
+                .line_height(u(36.))
+                .text_color(paint.dim(0.8));
+            let line = self.styles.look(line, OPTION).rounded(u(44.));
+            let about = div().truncate().text_size(u(22.)).line_height(u(28.));
+            let about = about.font_weight(FontWeight::NORMAL).text_color(if is_selected {
+                paint.on_fill.opacity(0.78)
+            } else {
+                paint.dim(0.55)
+            });
+            let name = div().truncate().child(known.name.clone());
+            let has_about = !known.about.is_empty();
+            let words = div().flex_1().min_w_0().child(name);
+            let words = words.when(has_about, |d| d.child(about.child(known.about.clone())));
+            let line = button(line, paint, is_selected).child(self.tv_small_cover(&known, 60., 8., window));
+            Some(line.child(words))
+        };
         let (account, rest) = entries.split_first().expect("the menu has fixed entries");
         let (last, rest) = rest.split_last().expect("the menu has fixed entries");
+        let (songs, rest) = rest.split_at(playing);
+        let songs = songs.iter().enumerate().filter_map(|(n, entry)| song(n + 1, entry));
         let is_account = selected == Some(0);
         let names = div()
             .flex_1()
@@ -373,6 +448,7 @@ impl Desktop {
                             .child(self.tv_face(&account.name, 64.))
                             .child(names),
                     )
+                    .children(songs)
                     .child(
                         div()
                             .id("tv-menu")
@@ -382,7 +458,7 @@ impl Desktop {
                             .track_scroll(&self.tv.entries)
                             .flex()
                             .flex_col()
-                            .children(rest.iter().enumerate().map(|(n, entry)| option(n + 1, entry))),
+                            .children(rest.iter().enumerate().map(|(n, entry)| option(n + 1 + playing, entry))),
                     )
                     .child(option(entries.len() - 1, last).mt(u(8.)).mb(u(54.))),
             )
