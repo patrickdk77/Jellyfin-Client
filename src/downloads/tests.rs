@@ -37,6 +37,27 @@ fn episode(id: &str, number: i32, state: &str) -> Value {
 }
 
 #[test]
+fn a_collection_gives_only_what_can_play() {
+    let client = crate::browse::tests::serve(|request, _| {
+        let film = r#"{"Id":"film","Type":"Movie","MediaType":"Video"}"#;
+        let book = r#"{"Id":"book","Type":"Book","MediaType":"Book"}"#;
+        let items = match request {
+            request if request.contains("parentId=mixed") => format!("{film},{book}"),
+            request if request.contains("parentId=books") => book.to_owned(),
+            _ => String::new(),
+        };
+        ("200 OK", format!(r#"{{"Items":[{items}]}}"#))
+    });
+    let load = |id: &str| Wanted::load(&client, vec![item(json!({"Id": id, "Type": "BoxSet"}))], None);
+    let (titles, _) = load("mixed").unwrap();
+    assert_eq!(
+        titles.iter().map(|title| title.id.as_str()).collect::<Vec<_>>(),
+        ["film"]
+    );
+    assert_eq!(load("books").unwrap_err(), "No playable items");
+}
+
+#[test]
 fn sizes_and_times_are_short() {
     let sizes = [312_400_000_000, 10_100_000_000, 820_000_000, 5].map(size);
     assert_eq!(sizes, ["312 GB", "10.1 GB", "820 MB", "1 MB"]);
