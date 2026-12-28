@@ -75,10 +75,15 @@ impl Desktop {
     /// The first answer for another word replaces all rows. The selection leaves them, because nobody has seen the new
     /// titles yet. For the same word the server sends the first part of every row again, and the other parts stay.
     pub(super) fn tv_take_results(&mut self, content: &mut Content) {
-        let Page::Search(term) = &self.page else { return };
+        let is_favorites = self.page == Page::Favorites && phone::is_phone();
+        let term = match &self.page {
+            Page::Search(term) => term.clone(),
+            _ if is_favorites => String::new(),
+            _ => return,
+        };
         if self.tv_has_old_results() {
             let place = &mut self.tv.place;
-            place.results = Some(term.clone());
+            place.results = Some(term);
             place.cards.clear();
             place.row = 0;
             self.shelves.clear();
@@ -92,8 +97,8 @@ impl Desktop {
         for (name, titles) in &mut content.rows {
             let old = self.content.rows.iter().find(|(other, _)| other == name);
             if let Some((_, old)) = old.filter(|_| titles.len() == browse::results_size()) {
-                let after = after(old, titles);
-                titles.extend(after);
+                let after = after(old, titles).into_iter();
+                titles.extend(after.filter(|item| !is_favorites || item.user_data.is_favorite));
             }
         }
     }
@@ -124,16 +129,25 @@ impl Desktop {
             let ends = |row: &ScrollHandle| ends_soon(row.bounds().size.width, row.max_offset().x, -row.offset().x);
             parts.find(|row| self.shelves.get(*row).is_some_and(ends))
         };
-        let (Some(row), Page::Search(term)) = (row, &self.page) else {
-            return;
+        let term = match &self.page {
+            Page::Search(term) => Some(term.clone()),
+            Page::Favorites => None,
+            _ => return,
         };
+        let Some(row) = row else { return };
         let (name, titles) = &self.content.rows[row];
-        let (term, name, start) = (term.clone(), name.clone(), titles.len());
+        let (name, start) = (name.clone(), titles.len());
         let Some(client) = self.loader().filter(|_| is_done && is_free) else {
             return;
         };
         let asked = Instant::now();
-        let task = cx.background_spawn(async move { (browse::results(&client, &term, &name, start), name) });
+        let task = cx.background_spawn(async move {
+            let titles = match term {
+                Some(term) => browse::results(&client, &term, &name, start),
+                None => browse::favorites(&client, &name, start),
+            };
+            (titles, name)
+        });
         self.tv.part = Some(cx.spawn(async move |this, cx| {
             let (titles, name) = task.await;
             let _ = this.update(cx, |app, cx| {

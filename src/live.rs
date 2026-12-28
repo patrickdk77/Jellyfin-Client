@@ -32,6 +32,8 @@ pub(super) struct Live {
     failed: usize,
     /// Marks with their time. An answer that was on its way can have older ones.
     marks: HashMap<String, (Instant, UserData)>,
+    /// When the titles of the open playlist were changed here, or when the server has taken that.
+    edited: Option<Instant>,
     was_connected: bool,
     /// Another app is on the screen of the phone or the TV.
     pub(super) is_away: bool,
@@ -102,6 +104,23 @@ impl Live {
                 item.user_data = marks.clone();
             }
         }
+    }
+
+    /// Notes a change of the open playlist: when the page shows it, and when the server has answered.
+    pub(super) fn edit(&mut self, now: Instant) {
+        self.edited = Some(now);
+    }
+
+    /// An answer that was asked for before the last change of a playlist can have the order from before that. The page
+    /// keeps its titles then, and asks again at once.
+    pub(super) fn keep_edited(&mut self, content: &mut Content, shown: &Content, asked: Instant) {
+        if self.edited.is_none_or(|at| at < asked) {
+            return;
+        }
+        if !shown.rows.is_empty() {
+            content.rows.clone_from(&shown.rows);
+        }
+        (self.due, self.refreshed) = (Some(Instant::now()), None);
     }
 
     fn is_due(&self, now: Instant) -> bool {
@@ -242,7 +261,7 @@ impl Desktop {
     pub(super) fn live_is_busy(&self, window: &Window) -> bool {
         let is_asking = self.loading || self.request.as_ref().is_some_and(|request| !request.is_ready());
         let is_asking = is_asking || self.is_loading_part() || self.tv_is_asking();
-        is_asking || self.is_covered() || self.live.is_away || has_menu(window)
+        is_asking || self.is_covered() || self.live.is_away || has_menu(window) || self.phone.is_editing()
     }
 
     /// The app is in front again or the computer has woken up. All connections can be dead without a sign of it, and
@@ -801,6 +820,41 @@ mod tests {
         };
         assert_eq!(played(before), [true, false]);
         assert_eq!(played(marked + Duration::from_secs(1)), [false, false]);
+    }
+
+    #[test]
+    fn an_older_answer_does_not_bring_the_old_order_back() {
+        let page = |titles: &[&str]| Content {
+            rows: vec![("Playlist".into(), titles.iter().map(|kind| item(kind)).collect())],
+            ..Default::default()
+        };
+        let order = |content: &Content| -> Vec<_> { content.rows[0].1.iter().map(|item| item.id.clone()).collect() };
+        let taken = |live: &mut Live, shown: &Content, asked| {
+            let mut answer = page(&["Movie", "Episode", "Video"]);
+            live.keep_edited(&mut answer, shown, asked);
+            order(&answer)
+        };
+        let (now, second) = (Instant::now(), Duration::from_secs(1));
+        let (old, new) = (["Movie", "Episode", "Video"], ["Video", "Movie"]);
+        let shown = page(&new);
+        let mut live = Live::default();
+        assert_eq!(taken(&mut live, &shown, now), old);
+        assert!(!live.is_due(now + second));
+        // The refresh was asked for, then the user has changed the list. The page asks again at once.
+        live.start(now);
+        live.edit(now + second);
+        assert_eq!(taken(&mut live, &shown, now), new);
+        assert!(live.is_due(Instant::now()));
+        // The server can have answered before it had the change, so its answer to that counts.
+        live.start(now + second * 2);
+        live.edit(now + second * 3);
+        assert_eq!(taken(&mut live, &shown, now + second * 2), new);
+        live.start(now + second * 4);
+        assert_eq!(taken(&mut live, &shown, now + second * 4), old);
+        assert!(!live.is_due(now + second * 60));
+        // A page without titles takes the ones that come.
+        assert_eq!(taken(&mut live, &Content::default(), now), old);
+        assert!(live.due.is_some());
     }
 
     #[test]

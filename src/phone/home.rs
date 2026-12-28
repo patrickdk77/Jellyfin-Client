@@ -131,7 +131,7 @@ impl Desktop {
         let rows = std::mem::take(&mut self.content.rows);
         self.shelves.resize_with(rows.len(), ScrollHandle::new);
         let mut shelves = self.phone_home_shelves(&rows, screen);
-        let content = self.phone_home_rows(&rows, &mut shelves, &look, screen, window, cx);
+        let content = self.phone_home_rows(&rows, &mut shelves, None, screen, window, cx);
         self.content.rows = rows;
         PhonePage {
             line: Some(line),
@@ -139,25 +139,31 @@ impl Desktop {
         }
     }
 
-    fn phone_home_rows(
+    /// A page with rows of cards. `above` stands above the first one.
+    pub(super) fn phone_home_rows(
         &mut self,
         rows: &[(String, Vec<Item>)],
         shelves: &mut [Shelf],
-        look: &Look,
+        above: Option<AnyElement>,
         screen: &Screen,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let look = &self.phone_look();
         let side = |side: f32| screen.dp(side);
         let page = screen.page().size;
-        let slot = self.plugins.has_blocks("home").then(|| {
+        let is_home = self.page == browse::Page::Home;
+        let has_blocks = is_home && self.plugins.has_blocks("home");
+        let slot = has_blocks.then(|| {
             let slot = self.plugins.slot("home", None, cx);
             div().px(side(screen.margin())).py(side(8.)).child(slot)
         });
-        let strip = self.phone_away(screen, cx);
+        // The titles of the other pages are not the downloads.
+        let strip = is_home.then(|| self.phone_away(screen, cx)).flatten();
         // These have the only heights that are not known before.
         let room = screen.room();
-        let before = match (slot.is_some() || strip.is_some(), self.scroll.bounds_for_item(0)) {
+        let has_more = slot.is_some() || strip.is_some() || above.is_some();
+        let before = match (has_more, self.scroll.bounds_for_item(0)) {
             (true, Some(bounds)) => bounds.size.height,
             _ => px(0.),
         };
@@ -185,7 +191,7 @@ impl Desktop {
             .restrict_scroll_to_axis()
             .pt(room)
             .pb(screen.end())
-            .child(div().children(strip).children(slot));
+            .child(div().children(strip).children(above).children(slot));
         for (n, shelf) in shelves.iter_mut().enumerate() {
             let (name, items) = &rows[shelf.index];
             shelf.away = away(starts[n], starts[n + 1] - starts[n], scrolled, page.height);

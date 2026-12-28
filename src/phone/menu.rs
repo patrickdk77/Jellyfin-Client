@@ -276,7 +276,7 @@ impl Desktop {
         let playlist = self.content.item.as_ref();
         let playlist = playlist.filter(|open| open.kind == "Playlist" && !self.is_away());
         let at = self.phone_place_of(subject).flatten();
-        let Some(((playlist, entry), at)) = playlist.zip(item.playlist_item_id.as_ref()).zip(at) else {
+        let Some((entry, at)) = playlist.and(item.playlist_item_id.as_ref()).zip(at) else {
             return Vec::new();
         };
         let last = self.content.rows[at.0].1.len() - 1;
@@ -287,16 +287,13 @@ impl Desktop {
         ];
         let moves = moves.into_iter().filter(|(.., is_possible)| *is_possible);
         let moves = moves.map(|(name, direction, icon, _)| {
-            let (playlist, entry, subject) = (playlist.id.clone(), entry.clone(), subject.clone());
+            let entry = entry.clone();
             Entry::new(icon, name, move |app: &mut Self, _, cx| {
-                let at = app.phone_place_of(&subject).flatten();
                 // After a move the menu stays open for the next one.
                 if direction == 0 {
                     app.phone.sheet = None;
                 }
-                if let Some(at) = at {
-                    app.change_playlist(&playlist, &entry, at, direction, cx);
-                }
+                app.phone_step_entry(&entry, direction, cx);
             })
         });
         moves.collect()

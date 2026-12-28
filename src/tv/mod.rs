@@ -39,6 +39,7 @@ pub(super) use card::{episode_number, length, time_left};
 pub(super) use entry::CUSTOM;
 use home::find;
 pub(super) use home::is_4k;
+pub(crate) use library::{LETTERS, clear_filters, is_filtered};
 use list::Kind;
 pub(super) use list::Question;
 pub(crate) use menu::library_icon;
@@ -47,6 +48,7 @@ pub(super) use photos::{Enlarged, Viewer};
 pub(super) use player::Osd;
 pub(super) use reader::{Reading, with_names};
 pub(super) use search::WIDE;
+pub(crate) use songs::are_songs;
 pub(super) use title::{has_mark, next_episode, play_label, unwatched};
 
 /// Where the usual form of a page starts, in rem. It keeps `TV_SIDE` to the edges itself.
@@ -170,7 +172,9 @@ pub(super) struct Tv {
     lines: [ScrollHandle; 2],
     list: Option<list::List>,
     /// What the titles of the library can be filtered by.
-    facets: Option<media::FilterOptions>,
+    pub(super) facets: Option<media::FilterOptions>,
+    /// The server did not send them.
+    pub(super) facets_failed: bool,
     chips: ScrollHandle,
     grid: UniformListScrollHandle,
     /// The place of the page. What is above and below takes a part of the window.

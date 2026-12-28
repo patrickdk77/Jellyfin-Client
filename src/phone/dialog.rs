@@ -200,6 +200,10 @@ impl Desktop {
                     self.group = Some(Group::connect(client, name, None));
                 }
             }
+            Some(Sheet::NewPlaylist) => {
+                self.phone.sheet = None;
+                self.phone_make_playlist(name, cx);
+            }
             _ => return,
         }
         self.focus.focus(window, cx);
@@ -615,6 +619,14 @@ impl Desktop {
             Some(&Sheet::Wanted(list)) => return self.phone_wanted_list(list, screen, cx),
             Some(Sheet::Tracks(track, _)) => return self.phone_track_list(*track, screen, cx),
             Some(Sheet::Facts(topic, _)) => return self.phone_fact_lines(*topic, screen, cx),
+            Some(Sheet::Filter) => return self.phone_filters(screen, cx),
+            Some(&Sheet::Facet(facet)) => return self.phone_facet(facet, screen, cx),
+            Some(Sheet::Library) => return self.phone_library_menu(screen, cx),
+            Some(Sheet::NewPlaylist) => {
+                let back = self.phone_sheet_button("sheet-back", t!("Back"), IconName::ArrowLeft, screen);
+                let back = back.on_click(cx.listener(|app, _, window, cx| app.phone_dismiss(window, cx)));
+                return Some(self.phone_name(t!("New playlist"), t!("Create"), back, screen, cx));
+            }
             None => {}
         }
         match self.media_dialog.as_ref()? {
@@ -664,7 +676,10 @@ impl Desktop {
     /// Whether the open sheet has a field for text.
     pub(super) fn phone_has_field(&self) -> bool {
         self.plugins.has_dialog()
-            || matches!(self.phone.sheet, Some(Sheet::NewGroup | Sheet::NewList))
+            || matches!(
+                self.phone.sheet,
+                Some(Sheet::NewGroup | Sheet::NewList | Sheet::NewPlaylist)
+            )
             || matches!(self.media_dialog, Some(Dialog::Identify(_)))
     }
 
@@ -684,6 +699,10 @@ impl Desktop {
             Sheet::Wanted(list) => 34 + *list as usize,
             Sheet::Tracks(track, _) => 51 + *track as usize,
             Sheet::Facts(topic, _) => 61 + *topic as usize,
+            Sheet::Filter => 41,
+            Sheet::Library => 71,
+            Sheet::NewPlaylist => 72,
+            Sheet::Facet(facet) => 80 + *facet,
         };
         let dialog = |dialog: &Dialog| match dialog {
             Dialog::Info(_) => 11,
@@ -713,6 +732,7 @@ impl Desktop {
             self.phone.drawer.reset();
             self.phone_place_list();
             self.phone_show_track();
+            self.phone_show_filter(screen);
         }
         let has_remote = self.phone.has_remote && !self.is_covered();
         let mut message = self.phone_message(screen, cx);
@@ -722,6 +742,7 @@ impl Desktop {
             let most = screen.size.height - screen.safe.top - screen.keyboard - screen.dp(24.);
             let panel = self.phone_panel(screen, &self.phone.drawer, &self.phone.list, most, head, lines);
             let panel = panel.children(self.phone_sheet_foot(screen, cx));
+            let panel = panel.children(self.phone_filter_foot(screen, cx));
             // A theme can count on a blur behind it.
             let mut panel = panel;
             let ground = panel

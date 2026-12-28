@@ -771,6 +771,7 @@ impl Desktop {
                             Ok(()) => {
                                 let to = (direction != 0).then_some(index);
                                 app.change_rows(|content| content.move_entry(row, &moved, to));
+                                app.live.edit(Instant::now());
                                 app.live.message(Instant::now());
                             }
                             Err(e) => app.notice = e.to_string(),
@@ -1991,7 +1992,7 @@ impl Desktop {
             "Studio" => Some(4),
             _ => None,
         };
-        if !self.selected_items.is_empty() && !is_library {
+        if self.phone_is_choosing() && !is_library {
             self.toggle_item(Some((row, n)), cx);
         } else if is_live {
             let channel = item.clone();
@@ -2047,6 +2048,7 @@ impl Desktop {
         let Some(client) = self.client.clone() else { return };
         let (id, kind) = (id.clone(), options.item_kind());
         let generation = self.generation.load(std::sync::atomic::Ordering::Relaxed);
+        self.tv.facets_failed = false;
         let task = cx.background_spawn(async move { client.library_filters(&id, kind) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -2056,7 +2058,10 @@ impl Desktop {
                 }
                 match result {
                     Ok(options) => show(app, options.into()),
-                    Err(e) => app.notice = e.to_string(),
+                    Err(e) => {
+                        app.tv.facets_failed = true;
+                        app.notice = e.to_string();
+                    }
                 }
                 cx.notify();
             });
