@@ -99,7 +99,7 @@ impl Desktop {
             Goal::Shortcut("Downloads"),
             is_open,
         );
-        let has_downloads = self.downloads.overview.has_any();
+        let has_downloads = self.has_downloads_page();
         let account = entry(IconName::CircleUser, &user.unwrap_or_default(), Goal::Account, false);
         let is_set = matches!(self.page, Page::Settings | Page::Themes | Page::Plugins);
         let set = entry(IconName::Settings, t!("Settings"), Goal::Shortcut("Settings"), is_set);

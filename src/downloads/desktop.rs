@@ -187,10 +187,11 @@ impl Desktop {
         )
     }
 
-    /// The button in the header that opens the page. It is there while there are downloads.
+    /// The button in the header that opens the page. It is there while there are downloads, or while their folder is
+    /// missing.
     pub(crate) fn downloads_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let overview = &self.downloads.overview;
-        if !overview.has_any() {
+        if !self.has_downloads_page() {
             return None;
         }
         let is_busy = overview.progress.is_some();
