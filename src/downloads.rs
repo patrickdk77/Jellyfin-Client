@@ -1060,7 +1060,12 @@ impl Wanted {
             [item] if item.kind == "BoxSet" => browse::titles(client, &item.id).map_err(|error| error.to_string())?,
             _ => items,
         };
-        let titles = media::expand(client, items)?;
+        let mut titles = media::expand(client, items)?;
+        // A collection can have books and photos too.
+        titles.retain(|title| matches!(title.media_type.as_str(), "Video" | "Audio"));
+        if titles.is_empty() {
+            return Err(t!("No playable items").into());
+        }
         let mut known = HashMap::new();
         for titles in titles.chunks(AT_ONCE) {
             let ids: Vec<_> = titles.iter().map(|item| item.id.clone()).collect();

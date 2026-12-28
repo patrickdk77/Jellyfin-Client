@@ -904,7 +904,7 @@ mod tests {
         for kind in ["Playlist", "MusicAlbum"] {
             assert_eq!(names(kind, false), ["Play All", "Add to playlist", "Download All"]);
         }
-        assert_eq!(names("MusicArtist", true), ["Add to collection"]);
+        assert_eq!(names("MusicArtist", true), ["Add to collection", "Download All"]);
         assert!(names("Person", false).is_empty());
     }
 

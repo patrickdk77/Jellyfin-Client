@@ -387,9 +387,11 @@ impl Desktop {
         let playable =
             stream_info || folder || matches!(item.kind.as_str(), "Audio" | "Video" | "MusicVideo" | "Trailer");
         if is_page && !playable {
-            let is_offered = item.media_type == "Book";
-            let download = is_offered.then_some((texts!("Download"), IconName::Download));
-            return download.into_iter().collect();
+            let download = match item.kind.as_str() {
+                "BoxSet" | "MusicArtist" => Some(texts!("Download All")),
+                _ => (item.media_type == "Book").then_some(texts!("Download")),
+            };
+            return download.map(|label| (label, IconName::Download)).into_iter().collect();
         }
         let actions = [
             (if folder { texts!("Play All") } else { texts!("Play") }, IconName::Play),
@@ -1230,6 +1232,9 @@ mod tests {
         assert_eq!(names("Episode", "Video", true)[1], "Play all from here");
         assert_eq!(names("Movie", "Video", false)[1], "Play all from here");
         assert_eq!(names("Book", "Book", true), ["Download"]);
+        for kind in ["BoxSet", "MusicArtist"] {
+            assert_eq!(names(kind, "", true), ["Download All"]);
+        }
         assert!(names("Person", "", true).is_empty());
     }
 
