@@ -77,7 +77,7 @@ impl Drawer {
 }
 
 /// What stands at the right end of a line.
-enum End {
+pub(super) enum End {
     Nothing,
     /// It is the one that is on.
     Check,
@@ -170,7 +170,7 @@ impl Video {
 
 impl Desktop {
     /// A line of a sheet.
-    fn phone_line(
+    pub(super) fn phone_line(
         &self,
         screen: &Screen,
         id: impl Into<ElementId>,
@@ -211,22 +211,7 @@ impl Desktop {
                 )
             }
             // The whole line is the switch.
-            End::Switch(is_on) => {
-                let knob = div().size(side(20.)).rounded_full().bg(white());
-                let ground = if is_on {
-                    self.phone_accent()
-                } else {
-                    white().opacity(0.22)
-                };
-                let switch = div().w(side(44.)).h(side(26.)).p(side(3.)).rounded_full().bg(ground);
-                Some(
-                    switch
-                        .flex()
-                        .when(is_on, |d| d.justify_end())
-                        .child(knob)
-                        .into_any_element(),
-                )
-            }
+            End::Switch(is_on) => Some(self.phone_switch(is_on, screen).into_any_element()),
         };
         div()
             .id(id)
@@ -246,6 +231,18 @@ impl Desktop {
             .child(div().flex_1().min_w_0().child(name))
             .children(value)
             .children(end.map(|end| div().flex_none().child(end)))
+    }
+
+    pub(super) fn phone_switch(&self, is_on: bool, screen: &Screen) -> Div {
+        let side = |side: f32| screen.dp(side);
+        let knob = div().size(side(20.)).rounded_full().bg(white());
+        let ground = if is_on {
+            self.phone_accent()
+        } else {
+            white().opacity(0.22)
+        };
+        let switch = div().w(side(44.)).h(side(26.)).p(side(3.)).rounded_full().bg(ground);
+        switch.flex_none().flex().when(is_on, |d| d.justify_end()).child(knob)
     }
 
     /// A line with a value that goes up and down.

@@ -4,12 +4,12 @@ use super::{
 };
 use serde_json::{Value, json};
 
-fn item(value: Value) -> Item {
+pub(crate) fn item(value: Value) -> Item {
     serde_json::from_value(value).unwrap()
 }
 
 /// Titles on the disk as another start of the app finds them.
-fn store(dir: &std::path::Path, titles: Vec<Value>, parents: Vec<Value>) -> Offline {
+pub(crate) fn store(dir: &std::path::Path, titles: Vec<Value>, parents: Vec<Value>) -> Offline {
     let account = dir.join("downloads/server/user");
     for (name, notes) in titles
         .iter()
@@ -26,7 +26,7 @@ fn store(dir: &std::path::Path, titles: Vec<Value>, parents: Vec<Value>) -> Offl
     Offline::open(&dir.join("downloads"), dir, "server", "user").unwrap()
 }
 
-fn episode(id: &str, number: i32, state: &str) -> Value {
+pub(crate) fn episode(id: &str, number: i32, state: &str) -> Value {
     let item = json!({
         "Id": id, "Name": format!("Name {id}"), "Type": "Episode", "MediaType": "Video", "SeriesId": "show",
         "SeriesName": "Harbor Street", "SeasonId": "season", "SeasonName": "Season 2", "ParentIndexNumber": 2,
@@ -156,7 +156,7 @@ fn the_page_groups_what_is_here() {
     );
 }
 
-fn wanted(kind: &str, titles: Vec<Item>) -> Wanted {
+pub(crate) fn wanted(kind: &str, titles: Vec<Item>) -> Wanted {
     Wanted {
         item: Some(item(json!({"Id": "x", "Name": "Harbor Street", "Type": kind}))),
         titles,

@@ -269,7 +269,7 @@ impl Desktop {
         {
             actions.push((texts!("Edit lyrics"), IconName::MicVocal));
         }
-        if items.iter().all(|item| item.can_delete) {
+        if items.iter().all(|item| item.can_delete) && !self.is_away() {
             actions.push((texts!("Delete"), IconName::Trash));
         }
         actions

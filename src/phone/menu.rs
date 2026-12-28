@@ -120,6 +120,8 @@ impl Desktop {
         if matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio") {
             actions.push(("Instant Mix", IconName::ListMusic));
         }
+        let mut actions = self.available(item, actions);
+        actions.retain(|(action, _)| *action != "Download" || !self.phone_is_taken(item));
         actions.extend(self.manage_actions(std::slice::from_ref(item), !is_page));
         // "Collection" comes after "Playlist", and what is gone afterwards comes last.
         let order = |action: &str| match action {
@@ -200,7 +202,7 @@ impl Desktop {
         let (edit, lines): (Vec<_>, Vec<_>) = actions
             .filter(|(action, _)| place(action) != Place::Button)
             .partition(|(action, _)| place(action) == Place::Edit);
-        let mut entries = Vec::new();
+        let mut entries: Vec<_> = self.phone_download_entry(item).into_iter().collect();
         let show = item.series_id.clone().filter(|id| !id.is_empty() && *id != item.id);
         let is_open = |id: &String| matches!(&self.page, crate::browse::Page::Details(open) if open == id);
         if let Some(show) = show.filter(|id| !is_open(id)) {
@@ -233,7 +235,8 @@ impl Desktop {
 
     /// What can be done with an entry of the open playlist.
     fn phone_playlist_lines(&self, subject: &Subject, item: &Item) -> Vec<Entry> {
-        let playlist = self.content.item.as_ref().filter(|open| open.kind == "Playlist");
+        let playlist = self.content.item.as_ref();
+        let playlist = playlist.filter(|open| open.kind == "Playlist" && !self.is_away());
         let at = self.phone_place_of(subject).flatten();
         let Some(((playlist, entry), at)) = playlist.zip(item.playlist_item_id.as_ref()).zip(at) else {
             return Vec::new();

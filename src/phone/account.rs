@@ -4,7 +4,7 @@ use super::{
     PhonePage, Screen,
     parts::{End, Entry, Look, words},
 };
-use crate::{Desktop, tv::Question};
+use crate::Desktop;
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_text::{t, texts};
 use std::sync::atomic::Ordering;
@@ -74,6 +74,11 @@ const LINES: [AccountLine; 9] = [
     },
 ];
 
+/// Whether a line does something without the server.
+fn works_without_server(shortcut: &str) -> bool {
+    matches!(shortcut, "Settings" | "Select Server" | "Sign Out" | "Exit Application")
+}
+
 impl Desktop {
     /// The picture of the user, or the first letter of the name.
     pub(super) fn phone_face(&self, side: Pixels) -> Div {
@@ -102,6 +107,7 @@ impl Desktop {
     /// Whether the user has this line.
     fn phone_has_line(&self, line: &AccountLine) -> bool {
         match line.shortcut {
+            shortcut if self.is_away() => works_without_server(shortcut),
             "SyncPlay" => self.policy.sync_play_access != "None",
             "Admin Panel" => self.policy.is_administrator,
             _ => true,
@@ -150,7 +156,7 @@ impl Desktop {
                 line.icon,
                 t(line.name),
                 move |app: &mut Self, window, cx| match shortcut {
-                    "Sign Out" => app.ask(Question::SignOut),
+                    "Sign Out" => app.ask_to_sign_out(),
                     _ => app.shortcut(shortcut, window, cx),
                 },
             );
@@ -209,8 +215,22 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::LINES;
+    use super::{LINES, works_without_server};
     use crate::{phone::frame::Place, ui::SHORTCUTS};
+
+    #[test]
+    fn a_phone_has_the_same_as_a_desktop_without_the_server() {
+        let places = Place::shown(true, true).into_iter().map(|place| place.face_now(true).0);
+        let lines = LINES.iter().map(|line| line.shortcut);
+        let lines: Vec<_> = lines.filter(|shortcut| works_without_server(shortcut)).collect();
+        let all: Vec<_> = places.chain(lines.iter().copied()).collect();
+        // What the desktop has there, and the end of its menu.
+        let desktop = crate::offline::SHORTCUTS.iter().map(|(label, ..)| *label);
+        for label in desktop.chain(["Select Server", "Sign Out", "Exit Application"]) {
+            assert!(all.contains(&label), "{label}");
+        }
+        assert_eq!(lines.len(), 4);
+    }
 
     /// Everything that the header of the desktop and the menu behind the picture of the user have, and where a phone
     /// has it.

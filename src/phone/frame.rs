@@ -7,9 +7,10 @@ use super::{
     menu::Subject,
     parts::{Look, words},
     sheet::Drawer,
+    takes::List,
 };
 use crate::{
-    Desktop, Visited,
+    Desktop, Item, Visited,
     browse::{self, Page},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
@@ -78,6 +79,25 @@ impl Place {
             Self::Account => (texts!("Account"), IconName::CircleUser),
         }
     }
+
+    /// The places that a user has. Without the server only the downloads are there, in the place of the libraries.
+    pub(super) fn shown(is_away: bool, has_live: bool) -> Vec<Self> {
+        let places = Self::ALL.into_iter();
+        let places = places.filter(|place| match place {
+            Self::Search => !is_away,
+            Self::Live => !is_away && has_live,
+            _ => true,
+        });
+        places.collect()
+    }
+
+    /// The same as `face`, for a server that can be away.
+    pub(super) fn face_now(self, is_away: bool) -> (&'static str, IconName) {
+        match self {
+            Self::Libraries if is_away => (texts!("Downloads"), IconName::Download),
+            _ => self.face(),
+        }
+    }
 }
 
 /// A list over the page. The ones of `media_dialog` are sheets too.
@@ -93,6 +113,14 @@ pub(super) enum Sheet {
     NewList,
     /// What else can be done with the selected titles.
     Chosen,
+    /// What can be done with the download of a title, a show, an album or a playlist.
+    Download(Box<Item>),
+    /// What can be done with all downloads.
+    Downloads,
+    /// How many of the next episodes of a show stay here.
+    Keep(Box<Item>),
+    /// A list of the dialog that asks what to take along.
+    Wanted(List),
 }
 
 /// What stands at the left end of the line at the top.
@@ -227,6 +255,10 @@ pub(crate) struct Frame {
     bars: Option<[bool; 3]>,
     /// The key that is down on a card.
     pub(super) hold: Option<Hold>,
+    /// The server was away at the last look.
+    pub(super) is_away: bool,
+    /// How far the dialog that asks what to take along was scrolled when one of its lists opened.
+    pub(super) asked_at: Pixels,
 }
 
 /// Enter or the button of a gamepad is down.
@@ -362,10 +394,7 @@ impl Desktop {
     }
 
     fn phone_places(&self) -> Vec<Place> {
-        let places = Place::ALL.into_iter();
-        places
-            .filter(|place| *place != Place::Live || self.phone_has_live())
-            .collect()
+        Place::shown(self.is_away(), self.phone_has_live())
     }
 
     /// The places come with the first answer of the server. One that comes later would move the others under a finger.
@@ -541,7 +570,9 @@ impl Desktop {
     /// What the pages need all the time.
     pub(super) fn phone_page_tick(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.phone_system_bars(window);
+        self.phone_follow_server();
         self.phone_follow_title();
+        self.phone_follow_download();
         self.phone_ask_groups(cx);
         if self.target.is_none() {
             self.phone.has_remote = false;
@@ -577,8 +608,10 @@ impl Desktop {
             return None;
         }
         let screen = &self.phone_screen(window);
-        match self.page {
+        match &self.page {
             Page::Home => Some(self.phone_home(screen, window, cx)),
+            Page::Libraries if self.is_away() => Some(self.phone_downloads(None, screen, window, cx)),
+            Page::Downloads(open) => Some(self.phone_downloads(open.clone(), screen, window, cx)),
             Page::Libraries => Some(self.phone_libraries(screen, window, cx)),
             Page::Account => Some(self.phone_account(screen, cx)),
             _ => None,
@@ -830,7 +863,7 @@ impl Desktop {
     ) -> Stateful<Div> {
         let side = |side: f32| screen.dp(side);
         let is_on = place == self.phone.place;
-        let (name, icon) = place.face();
+        let (name, icon) = place.face_now(self.is_away());
         let color = if is_on { look.sign() } else { look.ink.opacity(0.7) };
         let sign = match place {
             Place::Account => {
@@ -967,6 +1000,21 @@ mod tests {
         for page in [Page::Favorites, Page::Settings, Page::Details("a".into())] {
             assert_eq!(Place::of(&page), None);
         }
+    }
+
+    #[test]
+    fn without_the_server_only_the_places_are_there_that_work() {
+        use Place::*;
+        assert_eq!(Place::shown(false, true), Place::ALL);
+        assert_eq!(Place::shown(false, false), [Home, Libraries, Search, Account]);
+        for has_live in [true, false] {
+            let places = Place::shown(true, has_live);
+            assert_eq!(
+                places.iter().map(|place| place.face_now(true).0).collect::<Vec<_>>(),
+                ["Home", "Downloads", "Account"]
+            );
+        }
+        assert!(Place::ALL.iter().all(|place| place.face_now(false).0 == place.face().0));
     }
 
     fn visited(page: &Page) -> Visited {

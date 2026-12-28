@@ -185,7 +185,7 @@ A desktop, a phone and a TV search the same way. The code is in `src/tv/search.r
 - For a title that plays from the disk, `Offline::follow` writes the position first and then tells the server like for a stream. If the server has it, the note goes. So a server that comes and goes during a film loses nothing.
 - Two parts of the app must not have the downloads of an account open. `Closing::wait` waits until a video has let go of them.
 
-`src/downloads.rs` has what the user sees of them, and `src/downloads/desktop.rs` draws it for a desktop and a phone.
+`src/downloads.rs` has what the user sees of them. `src/downloads/desktop.rs` draws it for a desktop, `src/phone/downloads.rs` and `src/phone/takes.rs` for a phone, and `src/tv/download.rs` for a TV.
 
 - The pages never ask the disk while they draw, because it can be slow. `Desktop::look` collects an `Overview` on another thread when something has changed: the mark of every title, the room, and the lines of the page.
 - `Wanted` is what the dialog asks for, `Act` what can be done with a download, `Mark` how a title is marked. A button in the row of a title is only there while it has a mark.
@@ -282,6 +282,11 @@ The app asks Linux and macOS once, when it starts. The tables of the administrat
 - A finger needs 48 x 48 dp. The lower 4 dp of a picture that plays belong to the words below it, because the words alone are not high enough.
 - The status bar and the line of the system are visible over the pages. The player, a photo, a book, the page of a song and the screensaver hide them, and a phone on its side hides the status bar. `phone_system_bars` decides that. Android tells a NativeActivity nothing when a bar or the keyboard comes or goes, so `MainActivity` listens and calls `insets_changed`.
 - The keyboard is not a part of `safe_area`. It is in `WindowInsets::ime`. A page ends above it, a sheet stands on it, and the places are not there while it is open.
+- `src/phone/downloads.rs` has the page with the downloads. Its lines are the ones of `Shown`, with room for two buttons, and the rest is in the menu of the download. A line that is more than one screen away is only as high as it was in the last frame. That menu, the dialog and the question at the end are sheets in `src/phone/takes.rs`. A test fails when something that `Line::acts` has is neither a button nor in the menu.
+- A list of the dialog is a sheet over it, `Sheet::Wanted`, and leads back. The buttons of the dialog stand below its lines, in `phone_sheet_foot`, so they are in view on a phone on its side too.
+- A collection and an artist have "Download" only on a TV. `media_actions` offers nothing on their pages, and a card of them has no menu and cannot be selected.
+- While a title loads, a bar above the places says which one and how far it is. The page with the downloads does not have it. The button on the page of a title and the line "Downloads" in the menu of a card open the menu of its download.
+- Without the server the places are Home, Downloads and Account. Downloads stands where the libraries are and has the page `Page::Libraries`, which draws the downloads then. If the server comes back while that page is open, `phone_follow_server` makes it `Page::Downloads`, so the list stays and the libraries are one page back. A page that was opened from that list leads back to it too. The line with "Try again" scrolls with the first page of both places. `works_without_server` in account.rs names the lines of the account that stay.
 - Themes reach these pages through `Styles::look`, as on a TV. The root element has the class `layout-mobile`.
 - `NOT_ON_PHONES` in `src/settings.rs` has the settings that do nothing on a phone. The profile keeps their values.
 
