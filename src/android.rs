@@ -211,9 +211,10 @@ fn find_places() {
     });
     let text = text.unwrap_or_default();
     let lines: Vec<_> = text.lines().collect();
-    let places = lines
-        .chunks_exact(2)
-        .map(|place| (place[0].to_owned(), place[1].to_owned()));
+    let (places, _) = lines.as_chunks();
+    let places = places
+        .iter()
+        .map(|[folder, name]| ((*folder).to_owned(), (*name).to_owned()));
     *PLACES.lock().unwrap_or_else(PoisonError::into_inner) = places.collect();
 }
 
