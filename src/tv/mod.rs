@@ -23,6 +23,7 @@ mod photos;
 mod player;
 mod playing;
 mod plugin;
+mod reader;
 mod search;
 mod settings;
 mod sign_in;
@@ -39,6 +40,7 @@ pub(super) use list::Question;
 use part::key;
 pub(super) use photos::{Enlarged, Viewer};
 pub(super) use player::Osd;
+pub(super) use reader::{Reading, with_names};
 pub(super) use search::WIDE;
 pub(super) use title::{has_mark, next_episode, play_label, unwatched};
 
@@ -226,7 +228,7 @@ pub(super) struct Tv {
 }
 
 impl Tv {
-    /// A list does not stay open when a photo comes or goes.
+    /// A list does not stay open when a photo or a book comes or goes.
     pub(super) fn close_list(&mut self) {
         self.list = None;
     }
@@ -511,6 +513,11 @@ impl Desktop {
         if is_tv() && self.photos.is_some() {
             return self.media_dialog.is_none() && !self.plugins.has_dialog();
         }
+        if is_tv()
+            && let Some(reader) = &self.reader
+        {
+            return self.media_dialog.is_none() && !self.plugins.has_dialog() && !reader.tv.has_link();
+        }
         let is_over = self.tv.menu.is_some() || self.tv.list.is_some();
         !self.tv_is_covered() && (is_over || (self.tv_form().is_some() && !self.tv_is_outside()))
     }
@@ -648,6 +655,9 @@ impl Desktop {
         if self.tv_plays() {
             return self.tv_player_key(key, window, cx);
         }
+        if self.reader.is_some() {
+            return self.tv_reader_key(key, window, cx);
+        }
         if self.client.is_none() {
             let is_known = matches!(key, "up" | "down" | "left" | "right" | "enter" | "escape");
             return is_known && self.tv_sign_in_key(key, window, cx);
@@ -749,6 +759,10 @@ impl Desktop {
     pub(super) fn tv_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if is_tv() && self.photos.is_some() {
             // The photo hides all of it, and has colors of its own.
+            return Some(div().into_any_element());
+        }
+        if is_tv() && self.reader.is_some() {
+            // The book hides all of it, and has colors of its own.
             return Some(div().into_any_element());
         }
         if is_tv() {
@@ -914,7 +928,7 @@ impl Desktop {
         self.tv_follow_dialog(cx);
         self.tv_follow_card();
         self.tv_follow_remote();
-        if self.tv.list.is_some() && self.photos.is_none() {
+        if self.tv.list.is_some() && self.photos.is_none() && self.reader.is_none() {
             let lines = self.tv_keep_line(cx);
             parts.push(
                 div()

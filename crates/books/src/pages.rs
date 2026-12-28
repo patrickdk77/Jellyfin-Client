@@ -110,6 +110,23 @@ impl Pages {
         }
     }
 
+    /// Whether the book has upright pages. Two of them fit next to each other on a wide screen. The first ones say it.
+    pub fn are_upright(&self) -> bool {
+        let count = self.count().min(20);
+        let is_upright = |index: &usize| {
+            let sides = catch_unwind(AssertUnwindSafe(|| match &self.source {
+                Source::Comic { files, .. } => {
+                    let image = ImageReader::open(&files[*index]).ok()?;
+                    let (width, height) = image.with_guessed_format().ok()?.into_dimensions().ok()?;
+                    Some((width as f32, height as f32))
+                }
+                Source::Pdf(pdf) => Some(pdf.pages().get(*index)?.render_dimensions()),
+            }));
+            sides.ok().flatten().is_some_and(|(width, height)| width < height)
+        };
+        (0..count).filter(is_upright).count() * 2 > count
+    }
+
     pub fn page(&self, index: usize, max_width: u32, max_height: u32) -> Option<Page> {
         catch_unwind(AssertUnwindSafe(|| match &self.source {
             Source::Comic { files, .. } => {

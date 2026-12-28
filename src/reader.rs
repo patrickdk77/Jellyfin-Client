@@ -4,7 +4,7 @@ use gpui_kit::{
     base::text::{TextView, TextViewStyle},
     component::{Icon, tooltip::Tooltip},
 };
-use jfc_books::{Book, Pages, Text};
+use jfc_books::{Book, Contents, Pages, Text};
 use jfc_core::api::PlaybackReport;
 use std::{
     io::{Read, Write},
@@ -21,15 +21,17 @@ pub(super) const TEXT_TICKS: f64 = 10_000_000.;
 const TEXT_SIZES: Range<u16> = 12..41;
 const SHARPEST: f32 = 4096.;
 const FAR: Pixels = px(1_000_000.);
+/// How much of the screen a page is wide that a remote makes larger. The rest has room for the picture of all of it.
+const WIDE: f32 = 0.84;
 
 type Reports = (flume::Sender<(i64, bool)>, flume::Receiver<()>);
 
 #[derive(Clone)]
-struct Look {
-    theme: String,
-    font_size: u16,
-    right_to_left: bool,
-    two_pages: bool,
+pub(super) struct Look {
+    pub(super) theme: String,
+    pub(super) font_size: u16,
+    pub(super) right_to_left: bool,
+    pub(super) two_pages: bool,
 }
 
 enum Step {
@@ -38,20 +40,22 @@ enum Step {
     Failed(String),
 }
 
-enum State {
+pub(super) enum State {
     Loading(u64),
     Failed(String),
     Pages(PageBook),
     Text(TextBook),
 }
 
-struct PageBook {
+pub(super) struct PageBook {
     pages: Arc<Pages>,
     index: usize,
     drawn: HashMap<usize, Drawn>,
     zoom: f32,
-    pan: Point<Pixels>,
-    spare: Point<Pixels>,
+    /// A remote has made one page larger, so the one next to it is not shown.
+    is_single: bool,
+    pub(super) pan: Point<Pixels>,
+    pub(super) spare: Point<Pixels>,
     drag: Option<Point<Pixels>>,
     swipe: Option<Point<Pixels>>,
     lines: f32,
@@ -64,18 +68,29 @@ struct Drawn {
     task: Option<Task<()>>,
 }
 
-struct TextBook {
+pub(super) struct TextBook {
     book: Arc<(Box<Text>, TempPath)>,
-    list: ListState,
+    pub(super) list: ListState,
     images: Arc<Mutex<HashMap<String, Arc<Image>>>>,
     contents: bool,
-    jumps: Vec<ListOffset>,
+    pub(super) jumps: Vec<ListOffset>,
+    /// The lines of the page on a TV. Everywhere else a line can end outside of the page.
+    pub(super) lines: Option<Lines>,
+}
+
+/// How high a line of text and the space below a paragraph are, and how much of the page is covered from below.
+#[derive(Clone, Copy)]
+pub(super) struct Lines {
+    pub(super) height: Pixels,
+    pub(super) gap: Pixels,
+    pub(super) covered: Pixels,
 }
 
 pub(super) struct Reader {
     pub(super) item: Item,
-    state: State,
-    look: Look,
+    pub(super) state: State,
+    pub(super) look: Look,
+    pub(super) tv: tv::Reading,
     saved: Look,
     saving: Option<Task<()>>,
     pub(super) controls: bool,
@@ -88,8 +103,27 @@ pub(super) struct Reader {
 }
 
 impl PageBook {
-    fn shown(&self, two_pages: bool) -> Range<usize> {
-        if two_pages && self.index > 0 {
+    pub(super) fn count(&self) -> usize {
+        self.pages.count()
+    }
+
+    /// The picture of the first page on the screen.
+    pub(super) fn image(&self, two_pages: bool) -> Option<&Arc<RenderImage>> {
+        self.drawn.get(&self.shown(two_pages).start)?.image.as_ref()
+    }
+
+    pub(super) fn is_larger(&self) -> bool {
+        self.zoom > 1.
+    }
+
+    /// Whether the first page on the screen is damaged.
+    pub(super) fn has_failed(&self, two_pages: bool) -> bool {
+        let page = self.drawn.get(&self.shown(two_pages).start);
+        page.is_some_and(|page| page.task.is_none() && page.image.is_none())
+    }
+
+    pub(super) fn shown(&self, two_pages: bool) -> Range<usize> {
+        if two_pages && self.index > 0 && !self.is_single {
             let first = (self.index - 1) / 2 * 2 + 1;
             first..(first + 2).min(self.pages.count())
         } else {
@@ -126,9 +160,130 @@ impl PageBook {
             self.pan.y -= by;
         }
     }
+
+    /// What the keys of a remote do with a page that is larger than the screen. OK shows one page almost as wide as the
+    /// screen and then doubles it until it is eight times as large. The arrows move it by a third of the screen. Up and
+    /// Down go on to the other pages, and so do Left and Right if there is nothing beside the screen.
+    pub(super) fn move_larger(&mut self, key: &str, look: &Look, view: Size<Pixels>) {
+        let (x, y) = (view.width / 3., view.height / 3.);
+        match key {
+            "up" => self.advance(-y, look),
+            "down" => self.advance(y, look),
+            "left" if self.spare.x > px(0.) => self.pan.x += x,
+            "right" if self.spare.x > px(0.) => self.pan.x -= x,
+            "left" | "right" => self.turn((key == "right") != look.right_to_left, look),
+            "enter" if !self.is_larger() => {
+                let part = self.image(look.two_pages).map_or(1., |image| {
+                    let sides = image.size(0).map(|side| side.0 as f32);
+                    (f32::from(view.height) / sides.height * sides.width / f32::from(view.width)).min(1.)
+                });
+                self.index = self.shown(look.two_pages).start;
+                self.is_single = true;
+                self.zoom = (WIDE / part).clamp(2., 8.);
+                self.pan = point(if look.right_to_left { -FAR } else { FAR }, FAR);
+            }
+            "enter" if self.zoom < 8. => {
+                self.zoom_to(self.zoom * 2., point(view.width / 2., view.height / 2.), view);
+            }
+            _ => {
+                self.is_single = false;
+                self.zoom = 1.;
+                self.pan = Point::default();
+            }
+        }
+    }
+}
+
+/// Whether the last line of the book is on the page.
+pub(super) fn shows_end(list: &ListState) -> bool {
+    let last = list.bounds_for_item(list.item_count().saturating_sub(1));
+    last.is_some_and(|last| last.bottom() <= list.viewport_bounds().bottom() + px(1.))
+}
+
+/// The part of the page with whole lines, and how much of it the first and the last block show again on another page.
+pub(super) fn whole_lines(list: &ListState, lines: Lines) -> (Range<Pixels>, [Pixels; 2]) {
+    let view = list.viewport_bounds();
+    let page = view.top()..view.bottom() - lines.covered;
+    let block = |index| {
+        let block = list.bounds_for_item(index)?;
+        Some(block.top()..block.bottom() - lines.gap)
+    };
+    let top = list.logical_scroll_top().item_ix;
+    let last = (top..list.item_count())
+        .map_while(block)
+        .find(|block| block.end > page.end);
+    whole(page, block(top), last, lines.height)
+}
+
+/// `first` and `last` are the blocks of text at the two ends of the page, without the space below them.
+fn whole(
+    page: Range<Pixels>,
+    first: Option<Range<Pixels>>,
+    last: Option<Range<Pixels>>,
+    line: Pixels,
+) -> (Range<Pixels>, [Pixels; 2]) {
+    // Where the last whole line ends before `edge`. The sum of many lines is not exact.
+    let before =
+        |edge: Pixels, block: &Range<Pixels>| block.start + line * ((edge - block.start) / line + 0.02).floor();
+    // A list, a table or a name has lines of another height, and one of them can be cut on both pages.
+    let again = |block: Option<Range<Pixels>>| {
+        let count = block.map_or(0., |block| (block.end - block.start) / line);
+        if (count - count.round()).abs() > 0.02 {
+            line
+        } else {
+            px(0.)
+        }
+    };
+    let start = first.as_ref().map_or(page.start, |block| {
+        let end = before(page.start, block);
+        let next = if page.start - end < px(1.) { end } else { end + line };
+        // There is no line in the space below a block.
+        if next + px(1.) < block.end { next } else { block.end }.max(page.start)
+    });
+    let end = last
+        .as_ref()
+        .map_or(page.end, |block| before(page.end, block).max(block.start));
+    if start < end {
+        (start..end, [again(first), again(last)])
+    } else {
+        (page, [line; 2])
+    }
+}
+
+impl TextBook {
+    /// The chapter at the start of the page.
+    pub(super) fn chapter(&self) -> Option<usize> {
+        let top = self.list.logical_scroll_top().item_ix;
+        self.contents().iter().rposition(|entry| entry.block <= top)
+    }
+
+    pub(super) fn contents(&self) -> &[Contents] {
+        &self.book.0.contents
+    }
+
+    /// How far the keys move the text: a page back, a page forward and a line.
+    fn steps(&self) -> [Pixels; 3] {
+        let view = self.list.viewport_bounds();
+        let Some(lines) = self.lines else {
+            let page = view.size.height * 0.9;
+            return [page, page, px(60.)];
+        };
+        let (whole, [before, after]) = whole_lines(&self.list, lines);
+        let (back, forward) = (view.bottom() - lines.covered - whole.start, whole.end - view.top());
+        [(back - before), (forward - after), px(0.)].map(|step| step.max(lines.height))
+    }
 }
 
 impl Reader {
+    /// How much of a text is read.
+    pub(super) fn percent(&self) -> f64 {
+        if self.reported == -1 {
+            100.
+        } else {
+            (self.reported as f64 / TEXT_TICKS * 100.).floor()
+        }
+    }
+
     fn report(&mut self) {
         let (ticks, end) = match &self.state {
             State::Pages(book) => (
@@ -138,9 +293,7 @@ impl Reader {
             State::Text(TextBook { book, list, .. }) => {
                 let last = book.0.count() - 1;
                 let top = list.logical_scroll_top();
-                let end = list
-                    .bounds_for_item(last)
-                    .is_some_and(|bounds| bounds.bottom() <= list.viewport_bounds().bottom() + px(1.));
+                let end = shows_end(list);
                 let part = list
                     .bounds_for_item(top.item_ix)
                     .map_or(0., |bounds| top.offset_in_item / bounds.size.height.max(px(1.)));
@@ -254,6 +407,20 @@ fn send_reports(client: Client, id: String, start: i64) -> Reports {
     (reports, done)
 }
 
+/// Which pages of a comic are on the screen.
+pub(super) fn page_label(shown: &Range<usize>, count: usize) -> String {
+    if shown.len() > 1 {
+        t!(
+            "%{first}-%{last} of %{count}",
+            first = shown.start + 1,
+            last = shown.end,
+            count = count
+        )
+    } else {
+        t!("%{number} of %{count}", number = shown.end, count = count)
+    }
+}
+
 /// A link that leaves the book.
 fn is_outside(url: &str) -> bool {
     ["http://", "https://", "mailto:"]
@@ -265,6 +432,11 @@ impl Desktop {
     pub(super) fn open_reader(&mut self, item: Item, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         self.close_reader(cx);
+        self.tv.close_list();
+        if is_tv() {
+            // The second press of two was not for the book.
+            self.tv_note_move();
+        }
         self.stop_theme(cx);
         self.focus.focus(window, cx);
         self.steer = false;
@@ -292,6 +464,7 @@ impl Desktop {
                 Ok(Some((book, path))) => {
                     if let Book::Pages(pages) = &book {
                         shared.right_to_left = pages.right_to_left;
+                        shared.two_pages = is_tv() && pages.are_upright();
                     }
                     load_look(&server, &media.id, &mut shared);
                     tx.send(Step::Ready(book, path, shared))
@@ -317,6 +490,7 @@ impl Desktop {
                                     pages: Arc::new(pages),
                                     drawn: HashMap::new(),
                                     zoom: 1.,
+                                    is_single: false,
                                     pan: Point::default(),
                                     spare: Point::default(),
                                     drag: None,
@@ -335,6 +509,7 @@ impl Desktop {
                                         images: Default::default(),
                                         contents: false,
                                         jumps: Vec::new(),
+                                        lines: None,
                                     })
                                 }
                             }
@@ -350,6 +525,7 @@ impl Desktop {
         self.reader = Some(Reader {
             item,
             state: State::Loading(0),
+            tv: Default::default(),
             saved: look.clone(),
             look,
             saving: None,
@@ -366,6 +542,7 @@ impl Desktop {
 
     pub(super) fn close_reader(&mut self, cx: &mut Context<Self>) {
         let Some(mut reader) = self.reader.take() else { return };
+        self.tv.close_list();
         match &mut reader.state {
             State::Pages(book) => {
                 for image in book.drawn.values_mut().filter_map(|page| page.image.take()) {
@@ -408,23 +585,21 @@ impl Desktop {
         cx.notify();
     }
 
-    fn save_look(&mut self, cx: &mut Context<Self>) {
+    /// Saves only what this key has changed. A TV and the other devices start a comic in different ways, and the direction
+    /// must not decide how many pages they show.
+    fn save_look(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         let Some(reader) = &mut self.reader else { return };
         let look = reader.look.clone();
         let book = reader.item.id.clone();
-        let (id, values) = if matches!(reader.state, State::Text(_)) {
-            let values = [
-                ("reader_theme", look.theme.clone()),
+        let (id, value) = match key {
+            "direction" => (book.clone(), ("reader_right_to_left", look.right_to_left.to_string())),
+            "two" => (book.clone(), ("reader_two_pages", look.two_pages.to_string())),
+            "theme" => ("usersettings".to_owned(), ("reader_theme", look.theme.clone())),
+            _ => (
+                "usersettings".to_owned(),
                 ("reader_font_size", look.font_size.to_string()),
-            ];
-            ("usersettings".to_owned(), values)
-        } else {
-            let values = [
-                ("reader_right_to_left", look.right_to_left.to_string()),
-                ("reader_two_pages", look.two_pages.to_string()),
-            ];
-            (book.clone(), values)
+            ),
         };
         let previous = reader.saving.take();
         reader.saving = Some(cx.spawn(async move |this, cx| {
@@ -433,7 +608,7 @@ impl Desktop {
             }
             let task = cx.background_spawn(async move {
                 client.edit_display_preferences(&id, PREFERENCES, |custom| {
-                    custom.extend(values.map(|(name, value)| (name.to_owned(), value.into())));
+                    custom.insert(value.0.to_owned(), value.1.into());
                 })
             });
             let result = task.await;
@@ -464,11 +639,12 @@ impl Desktop {
         }));
     }
 
-    fn jump(&mut self, block: usize, cx: &mut Context<Self>) {
+    pub(super) fn jump(&mut self, block: usize, cx: &mut Context<Self>) {
         if let Some(reader) = &mut self.reader
             && let State::Text(book) = &mut reader.state
         {
             book.contents = false;
+            reader.tv.close();
             book.jumps.push(book.list.logical_scroll_top());
             book.list.scroll_to(ListOffset {
                 item_ix: block,
@@ -507,22 +683,22 @@ impl Desktop {
                     }
                     "direction" => {
                         look.right_to_left = !look.right_to_left;
-                        self.save_look(cx);
+                        self.save_look(key, cx);
                     }
                     "two" => {
                         look.two_pages = !look.two_pages;
-                        self.save_look(cx);
+                        self.save_look(key, cx);
                     }
                     _ => return,
                 }
             }
             (State::Text(book), _) => {
-                let view = book.list.viewport_bounds().size.height;
+                let [back, forward, line] = book.steps();
                 match key {
-                    "space" | "pagedown" | "right" => book.list.scroll_by(view * 0.9),
-                    "pageup" | "left" => book.list.scroll_by(-view * 0.9),
-                    "down" => book.list.scroll_by(px(60.)),
-                    "up" => book.list.scroll_by(px(-60.)),
+                    "space" | "pagedown" | "right" => book.list.scroll_by(forward),
+                    "pageup" | "left" => book.list.scroll_by(-back),
+                    "down" => book.list.scroll_by(line),
+                    "up" => book.list.scroll_by(-line),
                     "home" => book.list.scroll_to(ListOffset::default()),
                     "end" => book.list.scroll_to_end(),
                     "contents" => book.contents = !book.contents,
@@ -540,7 +716,7 @@ impl Desktop {
                         if TEXT_SIZES.contains(&size) {
                             look.font_size = size;
                             book.list.remeasure();
-                            self.save_look(cx);
+                            self.save_look(key, cx);
                         }
                     }
                     "theme" => {
@@ -550,7 +726,7 @@ impl Desktop {
                             _ => "Dark",
                         }
                         .into();
-                        self.save_look(cx);
+                        self.save_look(key, cx);
                     }
                     _ => return,
                 }
@@ -758,19 +934,10 @@ impl Desktop {
                 }
             }))
             .child(spread.left(book.pan.x).top(book.pan.y));
-        if !reader.controls {
+        if !reader.controls || is_tv() {
             return Some(stage);
         }
-        let label = if shown.len() > 1 {
-            t!(
-                "%{first}-%{last} of %{count}",
-                first = shown.start + 1,
-                last = shown.end,
-                count = count
-            )
-        } else {
-            t!("%{number} of %{count}", number = shown.end, count = count)
-        };
+        let label = page_label(&shown, count);
         let bar = div()
             .absolute()
             .top_0()
@@ -853,6 +1020,11 @@ impl Desktop {
             .with_table(StyleRefinement::default().bg(paper))
             .with_blockquote_style(StyleRefinement::default().border_l(px(0.)))
             .with_dark(!matches!(reader.look.theme.as_str(), "Sepia" | "Light"));
+        let style = if is_tv() {
+            tv::with_names(style, reader.look.font_size)
+        } else {
+            style
+        };
         let app = cx.weak_entity();
         let (open, images) = (book.book.clone(), book.images.clone());
         let page = list(book.list.clone(), move |index, _, _| {
@@ -888,20 +1060,18 @@ impl Desktop {
                 .justify_center()
                 .px_5()
                 .pb_4()
-                .when(index == 0, |d| d.pt_8())
+                .when(index == 0 && !is_tv(), |d| d.pt_8())
                 .child(div().w_full().max_w(rems(44.)).child(text))
                 .into_any_element()
         })
         .size_full();
+        if is_tv() {
+            return Some(self.tv_text_stage(page, paper.into(), ink, window));
+        }
         let text = &book.book.0;
-        let percent = if reader.reported == -1 {
-            100.
-        } else {
-            (reader.reported as f64 / TEXT_TICKS * 100.).floor()
-        };
+        let percent = reader.percent();
         let contents = book.contents.then(|| {
-            let top = book.list.logical_scroll_top().item_ix;
-            let current = text.contents.iter().rposition(|entry| entry.block <= top);
+            let current = book.chapter();
             div()
                 .id("reader-contents")
                 .absolute()
@@ -1018,26 +1188,21 @@ impl Desktop {
                 .bg(rgb(0x101010))
                 .text_color(white())
                 .child(message)
-                .child(
-                    Self::reader_control("escape", IconName::ArrowLeft, t!("Back"), cx)
-                        .absolute()
-                        .top_3()
-                        .left_3(),
-                )
+                .when(!is_tv(), |d| {
+                    let back = Self::reader_control("escape", IconName::ArrowLeft, t!("Back"), cx);
+                    d.child(back.absolute().top_3().left_3())
+                })
         } else if let Some(stage) = self.page_stage(window, cx) {
             stage
         } else {
             self.text_stage(window, cx)?
         };
+        let view = div().absolute().inset_0().occlude().flex().flex_col().child(stage);
+        if is_tv() {
+            return Some(view.child(self.tv_reader(window, cx)).into_any_element());
+        }
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .flex_col()
-                .child(stage)
-                .children(self.media_bar(cx))
+            view.children(self.media_bar(cx))
                 .when(!self.notice.is_empty(), |d| {
                     d.child(
                         div()
@@ -1054,5 +1219,132 @@ impl Desktop {
                 })
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Drawn, FAR, HashMap, Look, PageBook, Point, RenderImage, point, px, size, whole};
+    use jfc_books::Book;
+    use std::sync::Arc;
+
+    /// A comic with pages that are twice as high as wide.
+    fn comic(count: usize) -> PageBook {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book");
+        let names: String = (3..count + 3).map(|page| format!("{page} 0 R ")).collect();
+        let page = |page| format!("{page} 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 100 200]>> endobj\n");
+        let pages: String = (3..count + 3).map(page).collect();
+        let pdf = format!(
+            "%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n\
+            2 0 obj <</Type/Pages/Kids[{names}]/Count {count}>> endobj\n{pages}trailer <</Root 1 0 R>>"
+        );
+        std::fs::write(&path, pdf).unwrap();
+        let Ok(Book::Pages(pages)) = jfc_books::open(&path) else {
+            panic!("not a PDF")
+        };
+        let picture = ::image::Frame::new(::image::RgbaImage::new(90, 180));
+        let page = |index| {
+            let image = Some(Arc::new(RenderImage::new([picture.clone()])));
+            let size = size(90., 180.);
+            (
+                index,
+                Drawn {
+                    size,
+                    image,
+                    task: None,
+                },
+            )
+        };
+        PageBook {
+            pages: Arc::new(pages),
+            index: 0,
+            drawn: (0..count).map(page).collect::<HashMap<_, _>>(),
+            zoom: 1.,
+            is_single: false,
+            pan: Point::default(),
+            spare: Point::default(),
+            drag: None,
+            swipe: None,
+            lines: 0.,
+        }
+    }
+
+    #[test]
+    fn a_remote_goes_through_a_larger_page_and_on_to_the_next_one() {
+        let mut book = comic(6);
+        let look = |right_to_left| Look {
+            theme: String::new(),
+            font_size: 18,
+            right_to_left,
+            two_pages: true,
+        };
+        let (look, other_way) = (look(false), look(true));
+        assert_eq!((book.count(), book.shown(true)), (6, 0..1));
+        book.turn(true, &look);
+        book.turn(true, &look);
+        assert_eq!(book.shown(true), 3..5);
+
+        // One of the two pages is almost as wide as the screen, and it starts at its top.
+        let view = size(px(1800.), px(900.));
+        book.move_larger("enter", &look, view);
+        assert_eq!((book.shown(true), book.pan), (3..4, point(FAR, FAR)));
+        assert!((book.zoom - 3.36).abs() < 0.001, "{}", book.zoom);
+        (book.spare.y, book.pan.y) = (px(1062.), px(1062.));
+        for y in [762., 462., 162., -138., -438., -738., -1038.] {
+            book.move_larger("down", &look, view);
+            assert_eq!((book.index, book.pan.y), (3, px(y)));
+        }
+        book.pan.y = px(-1062.);
+        book.move_larger("down", &look, view);
+        assert_eq!((book.shown(true), book.pan.y), (4..5, FAR));
+        book.pan.y = px(1062.);
+        book.move_larger("up", &look, view);
+        assert_eq!((book.index, book.pan.y), (3, -FAR));
+
+        // Nothing is beside the screen, so the keys turn the pages. A wider page moves.
+        book.move_larger("right", &look, view);
+        assert_eq!(book.index, 4);
+        book.move_larger("right", &other_way, view);
+        assert_eq!(book.index, 3);
+        (book.spare.x, book.pan.x) = (px(500.), px(0.));
+        book.move_larger("right", &look, view);
+        assert_eq!((book.index, book.pan.x), (3, px(-600.)));
+
+        book.move_larger("enter", &look, view);
+        assert!((book.zoom - 6.72).abs() < 0.001);
+        book.move_larger("enter", &look, view);
+        assert_eq!(book.zoom, 8.);
+        book.move_larger("enter", &look, view);
+        assert_eq!((book.zoom, book.pan, book.shown(true)), (1., Point::default(), 3..5));
+        book.move_larger("enter", &look, view);
+        book.move_larger("escape", &look, view);
+        assert_eq!((book.is_larger(), book.shown(true)), (false, 3..5));
+    }
+
+    #[test]
+    fn a_page_of_text_starts_and_ends_with_a_whole_line() {
+        let page = |first: (f32, f32), last: (f32, f32)| {
+            let block = |(top, bottom): (f32, f32)| Some(px(top)..px(bottom));
+            let (whole, again) = whole(px(80.)..px(1000.), block(first), block(last), px(60.));
+            [whole.start, whole.end, again[0], again[1]].map(f32::from)
+        };
+        // Both blocks have whole lines, and one of them is cut at each end.
+        assert_eq!(page((20., 320.), (900., 1200.)), [80., 960., 0., 0.]);
+        assert_eq!(page((0., 300.), (910., 1210.)), [120., 970., 0., 0.]);
+        assert_eq!(page((79.99, 379.99), (940.01, 1240.01)), [80., 1000.01, 0., 0.]);
+        // The first line of the last block does not fit, and only the space below the first one is on the page.
+        assert_eq!(page((-250., 50.), (960., 1200.)), [80., 960., 0., 0.]);
+        assert_eq!(page((-200., 100.), (960., 1200.)), [100., 960., 0., 0.]);
+        // Lines of another height come again on the next page.
+        assert_eq!(page((10., 90.), (900., 1210.)), [90., 960., 60., 60.]);
+        // Without a cut block the whole page is there, and with a line that is larger than the page too.
+        let page = px(80.)..px(1000.);
+        assert_eq!(whole(page.clone(), None, None, px(60.)), (page.clone(), [px(0.); 2]));
+        let large = Some(px(80.)..px(2080.));
+        assert_eq!(
+            whole(page.clone(), large.clone(), large, px(1000.)),
+            (page, [px(1000.); 2])
+        );
     }
 }
