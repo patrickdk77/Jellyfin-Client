@@ -39,14 +39,13 @@ const HEART: u32 = 0xff6b81;
 pub(crate) struct Music {
     /// The title whose whole text is shown.
     text: Option<String>,
-    held: Held,
     /// The last library that had squares, because there are photos in it.
     pub(super) squares: Option<String>,
 }
 
 /// The part of the page at its upper end and how much of it is above, for a page with this width.
 #[derive(Default)]
-struct Held {
+pub(super) struct Held {
     page: Option<Page>,
     width: Pixels,
     at: Option<(usize, f32)>,
@@ -173,7 +172,7 @@ impl Desktop {
         let start = scroll.bounds().top();
         let parts = (0..scroll.children_count()).filter_map(|n| scroll.bounds_for_item(n));
         let parts: Vec<_> = parts.collect();
-        let held = &mut self.phone.music.held;
+        let held = &mut self.phone.spot.held;
         if held.page.as_ref() != Some(&self.page) {
             *held = Held {
                 page: Some(self.page.clone()),

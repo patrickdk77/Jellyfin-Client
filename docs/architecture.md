@@ -126,7 +126,7 @@ The server scales a picture when somebody asks for it the first time, and that c
 
 ## Search
 
-A desktop, a phone and a TV search the same way. The code is in `src/tv/search.rs`, and `library` in `src/ui.rs` draws the rows for a desktop and a phone.
+A desktop, a phone and a TV search the same way. The code is in `src/tv/search.rs`. `library` in `src/ui.rs` draws the rows for a desktop, and `src/phone/search.rs` draws them for a phone.
 
 - `RESULTS` has the rows and their kinds of titles, and every row is a request of its own. In a single list, hundreds of episodes would come before the first movie.
 - The rows of the word before stay until something is found for the new word, or until all answers are here and there is nothing.
@@ -134,6 +134,7 @@ A desktop, a phone and a TV search the same way. The code is in `src/tv/search.r
 - Every search has connections of its own. They close when the user types on or leaves the page before all of the results are here. When a search is over, `finder` keeps them for the next one.
 - If a request fails, the other rows stay, and a message says that some are missing.
 - Going back to a search puts its word into the field again.
+- Only a phone shows suggestions of the server until somebody types, and a row with people. The server finds people under `Persons`, so `results` asks there.
 
 ## Pages of titles
 
@@ -303,6 +304,8 @@ The app asks Linux and macOS once, when it starts. The tables of the administrat
 - While a title loads, a bar above the places says which one and how far it is. The page with the downloads does not have it. The button on the page of a title and the line "Downloads" in the menu of a card open the menu of its download.
 - Without the server the places are Home, Downloads and Account. Downloads stands where the libraries are and has the page `Page::Libraries`, which draws the downloads then. If the server comes back while that page is open, `phone_follow_server` makes it `Page::Downloads`, so the list stays and the libraries are one page back. A page that was opened from that list leads back to it too. The line with "Try again" scrolls with the first page of both places. `works_without_server` in account.rs names the lines of the account that stay.
 - Themes reach these pages through `Styles::look`, as on a TV. The root element has the class `layout-mobile`.
+- `src/phone/sign_in.rs` has the page to sign in, which has no frame. `Step` is what it asks for. A code, a PIN and a start with a saved account come before that, because `Desktop` knows them already. The address goes to the server first, and the page for the name and the password shows the name that the server has given itself. If the server does not take a saved account any more, that page opens with the name in it.
+- A field for text is `phone_field`. When the keyboard opens over it, the page scrolls until the field, its name and its button are in view. A phone on its side has almost no room above the keyboard, so forms and sheets put their fields and the button into one line when `Screen::is_low` says so.
 - `NOT_ON_PHONES` in `src/settings.rs` has the settings that do nothing on a phone. The profile keeps their values.
 
 ### Music, photos and books on a phone

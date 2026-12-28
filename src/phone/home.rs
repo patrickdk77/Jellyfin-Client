@@ -4,6 +4,7 @@ use super::{
     PhonePage, Screen,
     card::Shelf,
     frame::{Lead, Line},
+    music::Held,
     parts::Look,
 };
 use crate::{
@@ -20,9 +21,16 @@ const FIRST: f32 = 2.;
 /// How many rows without titles stand there until the first ones come.
 const WAITING: usize = 3;
 
+/// Where the user is on a page, so that it finds its place again when somebody has turned the phone.
+#[derive(Default)]
+pub(crate) struct Spot {
+    top: Top,
+    pub(super) held: Held,
+}
+
 /// The row at the top of the page, and how much of it is above the upper end.
 #[derive(Default)]
-pub(super) struct Top {
+struct Top {
     /// The width of the page that this belongs to.
     width: Pixels,
     row: Option<((String, usize), f32)>,
@@ -42,7 +50,7 @@ fn part_at(starts: &[Pixels], scrolled: Pixels) -> Option<(usize, f32)> {
 
 impl Screen {
     /// The space from the words of a row to the name of the next one, in dp.
-    fn above(&self) -> f32 {
+    pub(super) fn above(&self) -> f32 {
         if self.is_tablet() { 18. } else { 14. }
     }
 }
@@ -219,10 +227,10 @@ impl Desktop {
     }
 
     /// With another width the rows have other heights. The one at the top stays there.
-    fn phone_keep_row(&mut self, shelves: &[Shelf], starts: &[Pixels], width: Pixels) {
+    pub(super) fn phone_keep_row(&mut self, shelves: &[Shelf], starts: &[Pixels], width: Pixels) {
         let name = |shelf: &Shelf| self.phone.names[shelf.index].clone();
         let scrolled = -self.scroll.offset().y;
-        let top = &self.phone.top;
+        let top = &self.phone.spot.top;
         if top.width != width && top.width > px(0.) {
             let kept = top.row.as_ref().and_then(|(row, part)| {
                 let n = shelves.iter().position(|shelf| name(shelf) == *row)?;
@@ -235,16 +243,16 @@ impl Desktop {
         }
         let is_kept = top.width != width && top.row.is_some();
         let row = if is_kept {
-            self.phone.top.row.take()
+            self.phone.spot.top.row.take()
         } else {
             let part = part_at(starts, scrolled).filter(|_| scrolled > px(0.));
             part.map(|(n, part)| (name(&shelves[n]), part))
         };
-        self.phone.top = Top { width, row };
+        self.phone.spot.top = Top { width, row };
     }
 
     /// The place of a row that has not come yet.
-    fn phone_waiting_row(&self, is_first: bool, look: &Look, screen: &Screen) -> Div {
+    pub(super) fn phone_waiting_row(&self, is_first: bool, look: &Look, screen: &Screen) -> Div {
         let side = |side: f32| screen.dp(side);
         let shape = if is_first { Shape::Wide } else { Shape::Poster };
         let width = screen.card(shape);

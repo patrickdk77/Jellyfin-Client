@@ -121,6 +121,7 @@ struct View {
     is_complete: bool,
     /// The open section of the settings.
     section: SettingsSection,
+    spot: phone::Spot,
 }
 
 fn follow_monitor(window: &Window, settings: &Settings) {
@@ -318,7 +319,11 @@ impl Desktop {
             InputState::new(window, cx)
                 .placeholder("https://jellyfin.example.com")
                 .default_value(active.as_ref().map(|s| s.address.clone()).unwrap_or_default())
-                .input_action(TextInputAction::Next)
+                .input_action(if phone::is_phone() {
+                    TextInputAction::Go
+                } else {
+                    TextInputAction::Next
+                })
         });
         let username = cx.new(|cx| {
             InputState::new(window, cx)
@@ -332,8 +337,14 @@ impl Desktop {
         });
         for (field, next) in [(&address, &username), (&username, &password)] {
             let next = next.clone();
-            cx.subscribe_in(field, window, move |_, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
+            cx.subscribe_in(field, window, move |app, field, event: &InputEvent, window, cx| {
+                if !matches!(event, InputEvent::PressEnter { .. }) {
+                    return;
+                }
+                if phone::is_phone() && *field == app.address {
+                    // The page with the other two comes when the server has answered.
+                    app.phone_connect(window, cx);
+                } else {
                     next.read(cx).focus_handle(cx).focus(window, cx);
                 }
             })
@@ -351,7 +362,11 @@ impl Desktop {
         }
         let search = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(t!("Search movies, shows, music"))
+                .placeholder(if phone::is_phone() {
+                    t!("Movies, shows, music, people")
+                } else {
+                    t!("Search movies, shows, music")
+                })
                 .input_action(TextInputAction::Search)
         });
         let episode_lines = std::array::from_fn(|i| {
@@ -913,6 +928,7 @@ impl Desktop {
             self.asked = Some(address.clone());
         }
         self.signing_in = saved.as_ref().map(|server| server.name.clone()).filter(|_| !is_tv());
+        let account = saved.clone().filter(|_| phone::is_phone());
         let settings = self.store.get();
         self.loading = true;
         self.notice.clear();
@@ -1038,6 +1054,9 @@ impl Desktop {
                         app.find_servers(cx);
                     }
                     Err(e) => {
+                        if let Some(account) = account.filter(|_| e == jfc_core::api::Error::Unauthorized) {
+                            app.phone_asks_again(account, window, cx);
+                        }
                         app.notice = e.to_string();
                         app.find_servers(cx);
                     }
@@ -1260,6 +1279,7 @@ impl Desktop {
                 known: self.tv.known.take(),
                 is_complete: self.tv.is_complete,
                 section: self.section,
+                spot: std::mem::take(&mut self.phone.spot),
             }
         })
     }
@@ -1398,6 +1418,7 @@ impl Desktop {
             kept: self.phone.kept,
             known: self.tv.known,
             is_complete: self.tv.is_complete,
+            spot: self.phone.spot,
             ..
         } = view.unwrap_or_default();
         self.tv_start_page(is_shown);
@@ -1433,7 +1454,7 @@ impl Desktop {
         if is_catalog
             || page == Page::Account
             || (page == Page::Settings && !self.libraries.is_empty())
-            || matches!(&page, Page::Search(term) if term.is_empty())
+            || matches!(&page, Page::Search(term) if term.is_empty() && !self.phone_suggests(is_known))
         {
             return;
         }
@@ -2070,7 +2091,10 @@ gpui_kit::assets::icon_assets!(
         LayoutGrid,
         Grid3x3,
         CircleMinus,
-        GripHorizontal
+        GripHorizontal,
+        KeyRound,
+        LifeBuoy,
+        SearchX
     ]
 );
 

@@ -144,6 +144,9 @@ pub fn results_size() -> usize {
     if is_tv() { SHORT_PAGE } else { 20 }
 }
 
+/// How many people a search finds. The server cannot send the next part of them.
+const PEOPLE_SIZE: usize = 100;
+
 /// The rows with the results of a search, and the kinds of titles in them.
 pub const RESULTS: [(&str, &[&str]); 15] = [
     (texts!("Movies"), &["Movie"]),
@@ -162,6 +165,17 @@ pub const RESULTS: [(&str, &[&str]); 15] = [
     (texts!("Seasons"), &["Season"]),
     (texts!("Folders"), &["Folder"]),
 ];
+/// A phone has this row too, after the episodes. The server has a list of its own for them.
+pub const PEOPLE: &str = texts!("People");
+
+/// The names of the rows with the results of a search.
+fn result_rows(has_people: bool) -> Vec<&'static str> {
+    let mut rows: Vec<_> = RESULTS.iter().map(|(name, _)| *name).collect();
+    if has_people {
+        rows.insert(3, PEOPLE);
+    }
+    rows
+}
 
 const PROFILE_SECTIONS: [&str; 8] = [
     "smalllibrarytiles",
@@ -1679,8 +1693,10 @@ impl Page {
             }
             Self::Search(term) if !term.is_empty() => search(client, term, &mut content, publish)?,
             Self::Favorites if phone::is_phone() => {
-                by_kind(|row| favorites(client, row, 0), &mut content, publish)?;
+                let rows = result_rows(false);
+                by_kind(rows, |row| favorites(client, row, 0), &mut content, publish)?;
             }
+            Self::Search(_) if phone::is_phone() => content.rows = suggestions(client)?,
             Self::Library(..) | Self::Favorites => {
                 let mut query = ItemsQuery {
                     start,
@@ -1751,12 +1767,30 @@ pub fn titles(client: &Client, id: &str) -> Result<Vec<Item>> {
 }
 
 fn search(client: &Client, term: &str, content: &mut Content, publish: impl FnMut(&Content) -> bool) -> Result<()> {
-    by_kind(|row| results(client, term, row, 0), content, publish)
+    let rows = result_rows(phone::is_phone());
+    by_kind(rows, |row| results(client, term, row, 0), content, publish)
 }
 
-/// Asks for each of `RESULTS` on its own. What has come is published also when others fail. Nothing more is asked for
+/// What a phone shows below the field until somebody types, in two rows. The favorites come first, and the others by
+/// chance.
+fn suggestions(client: &Client) -> Result<Vec<(String, Vec<Item>)>> {
+    let query = ItemsQuery {
+        types: ["Movie", "Series"].map(str::to_owned).into(),
+        sort_by: ["IsFavoriteOrLiked", "Random"].map(str::to_owned).into(),
+        descending: true,
+        recursive: true,
+        limit: Some(24),
+        ..Default::default()
+    };
+    let mut first = client.items(&query)?.items;
+    let second = first.split_off(first.len().div_ceil(2));
+    Ok(vec![(texts!("Suggestions").into(), first), (String::new(), second)])
+}
+
+/// Asks for each of the rows on its own. What has come is published also when others fail. Nothing more is asked for
 /// when `publish` says that nobody waits for it.
 fn by_kind(
+    rows: Vec<&'static str>,
     titles: impl Fn(&str) -> Result<Vec<Item>> + Sync,
     content: &mut Content,
     mut publish: impl FnMut(&Content) -> bool,
@@ -1764,7 +1798,8 @@ fn by_kind(
     let titles = &titles;
     let (ask, asked) = flume::unbounded::<&str>();
     let (done, found) = flume::unbounded();
-    let mut rest = RESULTS.iter().map(|(name, _)| *name);
+    let rows = &rows;
+    let mut rest = rows.iter().copied();
     std::thread::scope(move |scope| {
         let mut running = 0;
         for name in rest.by_ref().take(4) {
@@ -1778,7 +1813,7 @@ fn by_kind(
             running += 1;
         }
         drop(done);
-        let place = |name: &str| RESULTS.iter().position(|(other, _)| *other == name);
+        let place = |name: &str| rows.iter().position(|other| *other == name);
         let mut answer = Ok(());
         while running > 0
             && let Ok((name, titles)) = found.recv()
@@ -1835,6 +1870,13 @@ fn titles_of(client: &Client, query: ItemsQuery, row: &str, start: usize) -> Res
         limit: Some(results_size()),
         ..query
     };
+    if row == PEOPLE {
+        if start > 0 {
+            return Ok(Vec::new());
+        }
+        let limit = Some(PEOPLE_SIZE);
+        return Ok(client.people(&ItemsQuery { limit, ..query })?.items);
+    }
     Ok(client.items(&query)?.items)
 }
 
@@ -2131,7 +2173,8 @@ pub(crate) mod tests {
             ("200 OK", format!(r#"{{"Items":[{title}]}}"#))
         });
         let mut content = Content::default();
-        super::by_kind(|row| super::favorites(&client, row, 0), &mut content, |_| true).unwrap();
+        let rows = super::result_rows(false);
+        super::by_kind(rows, |row| super::favorites(&client, row, 0), &mut content, |_| true).unwrap();
         let names: Vec<_> = content.rows.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, super::RESULTS.map(|(name, _)| name));
         let full = content.rows.iter().filter(|(_, titles)| !titles.is_empty());
@@ -2140,6 +2183,42 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(full, [("Movies", "film"), ("Episodes", "episode")]);
         assert_eq!(super::favorites(&client, "Movies", 20).unwrap()[0].id, "late");
+    }
+
+    #[test]
+    fn a_phone_finds_people_after_the_episodes() {
+        let rows = super::result_rows(true);
+        assert_eq!(rows[..4], ["Movies", "Shows", "Episodes", "People"]);
+        assert_eq!(rows.len(), super::RESULTS.len() + 1);
+        assert!(!super::result_rows(false).contains(&super::PEOPLE));
+        let client = serve(|request, _| {
+            let is_right = request.starts_with("GET /Persons?") && request.contains("searchTerm=har&");
+            // The server does not know "startIndex" here.
+            let count = if request.contains("limit=100") { 67 } else { 20 };
+            let people: Vec<_> = (0..count * usize::from(is_right))
+                .map(|n| json!({"Id": n.to_string()}))
+                .collect();
+            ("200 OK", json!({"Items": people}).to_string())
+        });
+        let people = |start| super::results(&client, "har", super::PEOPLE, start).unwrap();
+        assert_eq!(people(0).len(), 67);
+        assert!(people(67).is_empty());
+    }
+
+    #[test]
+    fn suggestions_stand_in_two_rows() {
+        let client = serve(|request, _| {
+            let is_right = request.contains("includeItemTypes=Movie%2CSeries") && request.contains("Random");
+            let count = if is_right { 7 } else { 0 };
+            let titles: Vec<_> = (0..count).map(|n| json!({"Id": n.to_string()})).collect();
+            ("200 OK", json!({"Items": titles}).to_string())
+        });
+        let rows = super::suggestions(&client).unwrap();
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|(name, titles)| (name.as_str(), titles.len()))
+            .collect();
+        assert_eq!(rows, [("Suggestions", 4), ("", 3)]);
     }
 
     #[test]

@@ -33,6 +33,11 @@ impl Look {
         self.ink.opacity(0.6)
     }
 
+    /// The color for what has gone wrong.
+    pub(super) fn error(&self) -> Hsla {
+        rgb(if self.is_light() { 0xb00020 } else { 0xffaaaa }).into()
+    }
+
     pub(super) fn rule(&self) -> Hsla {
         self.ink.opacity(0.1)
     }
@@ -89,6 +94,8 @@ pub(super) struct Entry {
     pub(super) name: SharedString,
     /// A smaller line below the name.
     pub(super) second: SharedString,
+    /// The smaller line can go on in a second one.
+    pub(super) wraps: bool,
     pub(super) end: End,
     pub(super) run: Rc<Run>,
 }
@@ -103,6 +110,7 @@ impl Entry {
             icon,
             name: name.into(),
             second: SharedString::default(),
+            wraps: false,
             end: End::Nothing,
             run: Rc::new(run),
         }
@@ -110,6 +118,11 @@ impl Entry {
 
     pub(super) fn second(mut self, second: impl Into<SharedString>) -> Self {
         self.second = second.into();
+        self
+    }
+
+    pub(super) fn wraps(mut self) -> Self {
+        self.wraps = true;
         self
     }
 
@@ -183,9 +196,9 @@ impl Desktop {
             icon,
             name,
             second,
+            wraps,
             end,
             run,
-            ..
         } = entry;
         let is_on = end == End::Check;
         // The lines of a menu are a little smaller than the ones of a page.
@@ -198,6 +211,7 @@ impl Desktop {
         };
         let second = (!second.is_empty()).then(|| {
             let second = words(side(13.), 1.35).font_weight(FontWeight::NORMAL).child(second);
+            let second = second.when(wraps, |d| d.whitespace_normal().line_clamp(2));
             second.when(!is_on, |d| d.opacity(0.6))
         });
         let end = match end {

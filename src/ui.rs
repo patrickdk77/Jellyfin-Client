@@ -3348,14 +3348,7 @@ impl Render for Desktop {
             if !is_on_phone {
                 root = root.children(self.media_bar(cx));
             }
-            if phone::is_phone() && !is_on_phone {
-                // The bars of the system and the keyboard are over the page to sign in.
-                let insets = window.insets();
-                let safe = insets.safe_area;
-                let bottom = safe.bottom.max(insets.ime.bottom);
-                root = root.pt(safe.top).pr(safe.right).pb(bottom).pl(safe.left);
-            }
-            if !self.notice.is_empty() && !is_tv() && !is_on_phone {
+            if !self.notice.is_empty() && !is_tv() && !phone::is_phone() {
                 root = root.child(
                     div()
                         .id("notice")
@@ -3382,6 +3375,8 @@ impl Render for Desktop {
             } else if let Some(page) = self.phone_page(window, cx) {
                 phone_line = Some(page.line);
                 page.content
+            } else if let Some(page) = self.phone_sign_in(window, cx) {
+                page
             } else if let Some(name) = &self.signing_in {
                 let stop = cx.listener(|app, _, _, cx| {
                     app.stop_sign_in(cx);
