@@ -1,6 +1,7 @@
 pub mod api;
 pub mod discord;
 pub mod mpv;
+pub mod offline;
 pub mod quality;
 pub mod queue;
 pub mod session;
