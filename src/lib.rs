@@ -14,6 +14,8 @@ mod guide;
 #[cfg(target_os = "linux")]
 mod hdr;
 mod images;
+#[cfg(any(target_os = "android", test))]
+mod keeper;
 mod keys;
 mod language;
 mod live;
@@ -70,7 +72,7 @@ use jfc_core::{
 use jfc_plugins::Event;
 use jfc_text::{decimal, grouped, known, letters, number, percent, plural, t, texts};
 #[cfg(mobile)]
-use mobile::{can_download, has_24_hours, has_browser, is_tv};
+use mobile::{can_download, download_places, has_24_hours, has_browser, is_tv};
 use player::Video;
 use plugins::Plugins;
 use std::{
@@ -1923,6 +1925,7 @@ gpui_kit::assets::icon_assets!(
         EllipsisVertical,
         ArrowDownToLine,
         CirclePause,
+        Wifi,
         CircleArrowDown,
         ArrowUpToLine,
         Clock,
@@ -2055,6 +2058,12 @@ fn has_browser() -> bool {
 #[cfg(not(mobile))]
 fn can_download() -> bool {
     true
+}
+
+/// Only Android has disks that an app can choose from. A desktop takes any folder.
+#[cfg(not(mobile))]
+fn download_places() -> Vec<(String, String)> {
+    Vec::new()
 }
 
 const PIN_TAKEN: &str = texts!("The PIN is now your password. Change it in your profile after you sign in.");

@@ -294,7 +294,10 @@ impl Desktop {
                 if settings.peek().is_some() && group != Group::Sound {
                     lines.extend(shared.title.map(|title| Entry::title(t(title))));
                 }
-                lines.extend(settings.map(Entry::from));
+                lines.extend(settings.map(|setting| {
+                    let about = self.about_setting(&setting);
+                    Entry::from(setting).about(about)
+                }));
             }
             if (section, group) == (Media, Group::Display) {
                 lines.extend(self.tv_episode_lines());
@@ -1076,9 +1079,8 @@ mod tests {
     /// The list has them on Android, and `video_output` on Linux if the desktop can show HDR.
     const ANDROID: [&str; 2] = ["keep_tv_on", "video_output"];
     /// A TV has no header, no window and one screen, and other forms of the pages that these belong to.
-    const NOT_ON_A_TV: [&str; 20] = [
-        "download_folder",
-        "download_folders_before",
+    const NOT_ON_A_TV: [&str; 19] = [
+        "download_on_wifi_only",
         "downloads_stopped",
         "header",
         "pinned_libraries",
@@ -1120,6 +1122,8 @@ mod tests {
             audio_devices: &[],
             monitors: ["", "One", "Two"].map(|name| (name.to_owned(), name.to_owned())).into(),
             libraries: &[],
+            places: &[("/disk".to_owned(), "USB drive".to_owned())],
+            is_moving: false,
         };
         let before = stored(&settings);
         let mut shown = BTreeSet::new();

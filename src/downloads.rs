@@ -125,6 +125,18 @@ pub(super) fn short_name(item: &Item) -> String {
     }
 }
 
+/// Whether the disk that the user has chosen for the downloads is an SD card. It is a USB drive otherwise.
+fn is_on_card() -> Option<bool> {
+    let folder = CHOSEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let (_, name) = download_places()
+        .into_iter()
+        .find(|(place, _)| folder.starts_with(place))?;
+    Some(name.to_lowercase().contains("sd"))
+}
+
+/// The folder of the downloads. Only Android looks at it, to say on which disk it is.
+pub(super) static CHOSEN: std::sync::Mutex<std::path::PathBuf> = std::sync::Mutex::new(std::path::PathBuf::new());
+
 /// How a title is marked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Mark {
@@ -404,6 +416,21 @@ pub(super) fn waiting(waits_for: WaitsFor) -> &'static str {
 /// The line that says how much is here.
 pub(super) fn room(overview: &Overview) -> String {
     let used = size(overview.used);
+    if let Some((is_card, free)) = is_on_card().zip(overview.free.map(size)) {
+        return if is_card {
+            t!(
+                "Downloads use %{used}. %{free} are free on the SD card.",
+                used = used,
+                free = free
+            )
+        } else {
+            t!(
+                "Downloads use %{used}. %{free} are free on the USB drive.",
+                used = used,
+                free = free
+            )
+        };
+    }
     match overview.free.map(size) {
         None => t!("Downloads use %{used}.", used = used),
         Some(free) => by_device([
@@ -428,6 +455,11 @@ pub(super) fn room(overview: &Overview) -> String {
 
 pub(super) fn free_text(free: u64) -> String {
     let free = size(free);
+    match is_on_card() {
+        Some(true) => return t!("%{free} are free on the SD card.", free = free),
+        Some(false) => return t!("%{free} are free on the USB drive.", free = free),
+        None => {}
+    }
     by_device([
         t!("%{free} are free on this computer.", free = free),
         t!("%{free} are free on this phone.", free = free),
@@ -1071,6 +1103,14 @@ impl Wanted {
 }
 
 impl Desktop {
+    /// The sentence of a setting. The one for the place says how much room is there.
+    pub(super) fn about_setting(&self, setting: &settings::Setting) -> String {
+        match self.downloads.overview.free.filter(|_| setting.name == "Place") {
+            Some(free) => format!("{} {}", t!("%{size} are free.", size = size(free)), setting.about),
+            None => setting.about.to_owned(),
+        }
+    }
+
     pub(super) fn mark_of(&self, id: &str) -> Option<Mark> {
         self.downloads.overview.marks.get(id).copied()
     }
@@ -1255,6 +1295,8 @@ impl Desktop {
     }
 
     pub(super) fn start_download(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
+        #[cfg(target_os = "android")]
+        mobile::ask_for_notices();
         self.selected_items.clear();
         let Some(store) = self.downloads.store.clone() else {
             return;
