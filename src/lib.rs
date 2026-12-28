@@ -67,6 +67,8 @@ use std::{
     time::{Duration, Instant},
 };
 use styles::Styles;
+#[cfg(windows)]
+use taskbar::has_24_hours;
 
 type SavedWindow = jfc_core::store::WindowBounds;
 
@@ -263,7 +265,6 @@ impl Desktop {
         apply_scale(&settings.ui, window, cx);
         cx.observe_window_bounds(window, |app, window, cx| {
             apply_scale(&app.store.get().ui, window, cx);
-            #[cfg(mobile)]
             Self::close_menu(window, cx);
         })
         .detach();
@@ -1379,7 +1380,12 @@ impl Desktop {
         {
             self.opened(item, cx);
         }
-        self.content = self.tv_take(content, from, is_complete);
+        let content = self.tv_take(content, from, is_complete);
+        if !self.content.keeps_places(&content) {
+            let id = cx.entity_id();
+            cx.with_window(id, Self::close_menu);
+        }
+        self.content = content;
         self.requests.borrow_mut().done.clear();
         self.tv_load_season(cx);
         if self.selected_source.is_none()
@@ -1813,9 +1819,59 @@ fn is_tv() -> bool {
     false
 }
 
-#[cfg(not(mobile))]
+/// Whether the region of the user writes 20:42 and not 8:42 PM.
+#[cfg(target_os = "linux")]
 fn has_24_hours() -> bool {
-    true
+    static HAS_24_HOURS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        // Not with setlocale, which changes the numbers of the whole process. mpv does not start then.
+        let format = unsafe {
+            let locale = libc::newlocale(libc::LC_TIME_MASK, c"".as_ptr(), std::ptr::null_mut());
+            if locale.is_null() {
+                return true;
+            }
+            let format = std::ffi::CStr::from_ptr(libc::nl_langinfo_l(libc::T_FMT, locale)).to_owned();
+            libc::freelocale(locale);
+            format
+        };
+        counts_to_24(&format.to_string_lossy())
+    });
+    *HAS_24_HOURS
+}
+
+/// Reads a time format of the C library. Its hours can have a flag, like in `%OH` or `%-I`.
+#[cfg(any(target_os = "linux", test))]
+fn counts_to_24(format: &str) -> bool {
+    let codes = format.split('%').skip(1);
+    let mut codes = codes.filter_map(|code| {
+        code.trim_start_matches(['E', 'O', '-', '_', '0', '^', '#'])
+            .chars()
+            .next()
+    });
+    let hours = codes.find(|code| "TRHkrIl".contains(*code));
+    hours.is_none_or(|code| "TRHk".contains(code))
+}
+
+/// Whether the region of the user writes 20:42 and not 8:42 PM.
+#[cfg(target_os = "macos")]
+fn has_24_hours() -> bool {
+    static HAS_24_HOURS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        use objc2_foundation::{NSDateFormatter, NSLocale, ns_string};
+        let locale = NSLocale::currentLocale();
+        let pattern = NSDateFormatter::dateFormatFromTemplate_options_locale(ns_string!("j"), 0, Some(&locale));
+        pattern.is_none_or(|pattern| pattern_counts_to_24(&pattern.to_string()))
+    });
+    *HAS_24_HOURS
+}
+
+/// Reads a time format of macOS, like `h a` or `HH 'Uhr'`. What is between quotes is only text.
+#[cfg(any(target_os = "macos", test))]
+fn pattern_counts_to_24(pattern: &str) -> bool {
+    pattern.split('\'').step_by(2).any(|part| part.contains(['H', 'k']))
+}
+
+/// How every page writes the time of day.
+fn clock_format() -> &'static str {
+    if has_24_hours() { "%H:%M" } else { "%-I:%M %p" }
 }
 
 #[cfg(not(mobile))]
@@ -1901,6 +1957,38 @@ mod tests {
 
     fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    #[test]
+    fn the_clock_follows_the_region() {
+        // All forms that glibc has.
+        for format in [
+            "%T",
+            "%R",
+            "%H:%M:%S",
+            "%k:%M:%S",
+            "%OH:%OM:%OS",
+            "%OH:%OM:%OS %p",
+            "%-H.%M",
+            "",
+        ] {
+            assert!(super::counts_to_24(format), "{format}");
+        }
+        for format in ["%r", "%I:%M:%S %p %Z", "%l:%M:%S %p", "%OI:%OM:%OS %p", "%p%I.%M.%S %Z"] {
+            assert!(!super::counts_to_24(format), "{format}");
+        }
+        for (pattern, is_24) in [
+            ("HH", true),
+            ("k 'h'", true),
+            ("h a", false),
+            ("Bh", false),
+            ("h 'Hour' a", false),
+        ] {
+            assert_eq!(super::pattern_counts_to_24(pattern), is_24, "{pattern}");
+        }
+        let times = [0, 9 * 60 + 5, 22 * 60, 24 * 60].map(|time| super::admin::time_of_day(time, "%-I:%M %p"));
+        assert_eq!(times, ["12:00 AM", "9:05 AM", "10:00 PM", "24:00"]);
+        assert_eq!(super::admin::time_of_day(22 * 60, "%H:%M"), "22:00");
     }
 
     #[test]

@@ -109,8 +109,21 @@ The cascade is: built-in base sheet, enabled themes in order, plugin styles, Qui
 
 The CSS engine is based on the one in Equicord-2 (GPL-3.0).
 
+## Time of day
+
+Every page takes the format from `clock_format`, which asks the system for 20:42 or 8:42 PM.
+
+- Android has a setting for it. The app asks again each time it becomes visible.
+- Windows has the short time format of the region settings.
+- On Linux it is the time format of the locale, from `LC_ALL`, `LC_TIME` or `LANG`. The app reads it with `newlocale`, because `setlocale` would change the numbers of the whole process and libmpv needs those of "C". "C" itself and a locale that is not installed write 20:42. GNOME and Cinnamon have a switch of their own for their clock, which the app does not see.
+- On macOS `NSDateFormatter` has the format of the current locale.
+
+The app asks Linux and macOS once, when it starts. The tables of the administration, like "Activity" and "Logs", show the time as the server sends it, in UTC.
+
 ## Phones and tablets
 
+- A long press on a card opens its menu, a right click with a mouse does the same. `card_menu` makes it for both and for the button with the three dots, which only appears under a mouse.
+- The server can send another order of a row while a menu is open. The menu knows its title by the id and `place_of` finds it again. If the title is gone, the menu does nothing. `close_menu` closes the menu when the window gets another width or a row gets another length, because gpui-component draws a menu only over the card that it was opened on.
 - A video and the theme of a title pause when the user leaves the app or the screen goes off, also when they were still loading. A video in a SyncPlay group stays paused until the user presses Play. On a phone the app counts as visible from onStart to onStop, so a video goes on under the notifications and beside another app. On a TV a lost focus pauses the video too. Music goes on, but since Android 15 the app has no network in the background, so it ends after the songs that are loaded.
 - The activity stays when the user turns the phone, and the page gets another width. `keep_place` keeps the card at its top, also on a page that the user comes back to. `close_menu` closes an open menu, and `videoSize` tells mpv the new size of the layer.
 - `Desktop::typing` in `src/keys.rs` tells Android what the open field is for. The keyboard shows no suggestions for a password then and does not learn it, and an address gets the keyboard for addresses. The return key of a field with one line arrives as the key `enter`, so it does what it does on the desktop. The keyboard closes afterwards if no other field follows.

@@ -39,6 +39,12 @@ const SECTIONS: &[&str] = &[
     "Live TV settings",
 ];
 
+/// A time in minutes after midnight. The end of the day stays 24:00, which no clock shows.
+pub(super) fn time_of_day(minutes: i64, clock: &str) -> String {
+    let time = jiff::civil::Time::new((minutes / 60) as i8, (minutes % 60) as i8, 0, 0);
+    time.map_or("24:00".into(), |time| time.strftime(clock).to_string())
+}
+
 impl Desktop {
     pub(super) fn library_scan(&mut self, start: bool, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
@@ -520,7 +526,7 @@ impl Desktop {
                                 format!("schedule-{i}-{field}"),
                                 times
                                     .into_iter()
-                                    .map(|time| (time, format!("{:02}:{:02}", time / 60, time % 60)))
+                                    .map(|time| (time, time_of_day(time, clock_format())))
                                     .collect(),
                                 current,
                                 move |app, time| {

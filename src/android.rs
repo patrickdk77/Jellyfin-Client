@@ -88,11 +88,26 @@ pub(super) fn open_url(url: &str) -> bool {
 }
 
 static HAS_BROWSER: AtomicBool = AtomicBool::new(false);
+static HAS_24_HOURS: AtomicBool = AtomicBool::new(true);
 
 /// Asks for what the user can change while the app is away.
 pub(super) fn ask_system() {
     let has_browser = url_launcher::can_launch_url("https://example.com").unwrap_or(false);
     HAS_BROWSER.store(has_browser, Ordering::Relaxed);
+    let has_24_hours = jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let answer = env.call_static_method(
+            jni_str!("android/text/format/DateFormat"),
+            jni_str!("is24HourFormat"),
+            jni_sig!("(Landroid/content/Context;)Z"),
+            &[JValue::Object(&activity)],
+        );
+        answer.and_then(|answer| answer.z()).map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })
+    });
+    HAS_24_HOURS.store(has_24_hours.unwrap_or(true), Ordering::Relaxed);
 }
 
 /// Most TVs have no browser.
@@ -132,23 +147,7 @@ pub(super) fn can_download() -> bool {
 
 /// Whether the clock of the device shows 20:42 and not 8:42 PM.
 pub(super) fn has_24_hours() -> bool {
-    static HAS_24_HOURS: LazyLock<bool> = LazyLock::new(|| {
-        let answer = jni::with_env(|env| {
-            let activity = jni::activity(env)?;
-            let answer = env.call_static_method(
-                jni_str!("android/text/format/DateFormat"),
-                jni_str!("is24HourFormat"),
-                jni_sig!("(Landroid/content/Context;)Z"),
-                &[JValue::Object(&activity)],
-            );
-            answer.and_then(|answer| answer.z()).map_err(|error| {
-                env.exception_clear();
-                error.to_string()
-            })
-        });
-        answer.unwrap_or(true)
-    });
-    *HAS_24_HOURS
+    HAS_24_HOURS.load(Ordering::Relaxed)
 }
 
 /// The screen stays on as long as one of these exists.

@@ -2,6 +2,10 @@ use super::*;
 use jiff::{Timestamp, tz::TimeZone};
 use ui::button;
 
+fn date_and_time(time: &jiff::Zoned, clock: &str) -> String {
+    format!("{}  {}", time.strftime("%a, %b %d"), time.strftime(clock))
+}
+
 impl Desktop {
     pub(super) fn schedule(&self, series: bool, cx: &mut Context<Self>) -> AnyElement {
         let mut tools = div().flex().items_center().gap_2().flex_wrap();
@@ -30,7 +34,7 @@ impl Desktop {
                 .start_date
                 .as_deref()
                 .and_then(|s| s.parse::<Timestamp>().ok())
-                .map(|t| t.to_zoned(zone.clone()).strftime("%a, %b %d  %H:%M").to_string());
+                .map(|t| date_and_time(&t.to_zoned(zone.clone()), clock_format()));
             let mut info = div().flex_1().min_w_0().child(item.name.clone());
             let subtitle = [when, item.channel_name.clone(), item.status.clone()]
                 .into_iter()
@@ -91,6 +95,7 @@ impl Desktop {
     pub(super) fn guide(&self, time: i64, cx: &mut Context<Self>) -> AnyElement {
         let now = Timestamp::now();
         let zone = TimeZone::system();
+        let clock = clock_format();
         let local = |seconds| Timestamp::from_second(seconds).unwrap().to_zoned(zone.clone());
         let mut tools = div()
             .flex()
@@ -99,8 +104,8 @@ impl Desktop {
             .flex_wrap()
             .child(div().text_xl().mr_4().child(format!(
                 "{} - {}",
-                local(time).strftime("%a, %b %d  %H:%M"),
-                local(time + 10800).strftime("%H:%M")
+                date_and_time(&local(time), clock),
+                local(time + 10800).strftime(clock)
             )));
         for (label, at) in [
             ("-1 day", time - 86400),
@@ -217,8 +222,8 @@ impl Desktop {
                     .hover(|s| s.text_color(white()))
                     .child(div().text_sm().opacity(0.8).child(format!(
                         "{} - {}",
-                        local(start.as_second()).strftime("%H:%M"),
-                        local(end.as_second()).strftime("%H:%M")
+                        local(start.as_second()).strftime(clock),
+                        local(end.as_second()).strftime(clock)
                     )))
                     .when(live, |d| d.child(div().text_sm().child("Live")))
                     .child(div().flex_1().truncate().child(p.name.clone()))

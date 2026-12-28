@@ -218,8 +218,7 @@ impl Desktop {
         })
     }
 
-    /// After the phone was turned an open menu would not fit, or its card would be somewhere else.
-    #[cfg(mobile)]
+    /// Closes an open menu before its card is somewhere else. Then nothing would draw the menu, but it would stay open.
     pub(super) fn close_menu(window: &mut Window, cx: &mut App) {
         if window.context_stack().iter().any(|c| c.contains("PopupMenu")) {
             window.defer(cx, |window, cx| {
