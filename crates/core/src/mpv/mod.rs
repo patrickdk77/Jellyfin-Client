@@ -355,6 +355,18 @@ pub struct Load {
     pub segments: Vec<Segment>,
     /// Whether the video that mpv shows now has other colors, or can have them.
     pub has_other_colors: bool,
+    /// The server converts it, see `starts_again`.
+    pub is_converted: bool,
+}
+
+/// How long before its end a converted video can start again.
+const LAST: f64 = 10.;
+
+/// Whether a converted video has come to its end and starts again before it. The list of the server goes on to the end of
+/// the longest track. If that is behind the last picture, the server has no piece for the rest and sends an earlier one.
+/// `passed` is where the video was, without a seek since then.
+fn starts_again(passed: f64, position: f64, duration: Option<f64>) -> bool {
+    duration.is_some_and(|duration| passed > duration - LAST && position < passed - 1.)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -551,6 +563,7 @@ struct Shared {
     requested: AtomicU64,
     ids: AtomicU64,
     in_window: AtomicBool,
+    is_converted: AtomicBool,
     /// What mpv plays by itself after this file. The lock also covers `requested` and the id in `state`.
     next: Mutex<Option<(u64, Load)>>,
 }
@@ -590,6 +603,7 @@ impl Shared {
             skipper.set(load.segments.clone());
         }
         *lock(&self.chosen_tracks) = [load.audio, load.subtitle];
+        self.is_converted.store(load.is_converted, Ordering::Relaxed);
         *lock(&self.subtitle_files) = load.subtitle_files.clone();
         *lock(&self.secrets) = load.headers.iter().map(|(_, value)| value.clone()).collect();
     }
@@ -782,6 +796,7 @@ impl Player {
             requested: AtomicU64::new(0),
             ids: AtomicU64::new(0),
             in_window: AtomicBool::new(false),
+            is_converted: AtomicBool::new(false),
             next: Mutex::default(),
         });
         let (alive, released) = flume::bounded::<()>(0);
@@ -795,6 +810,7 @@ impl Player {
             seeked: false,
             ended: false,
             last_position: None,
+            passed: 0.,
         };
         thread::spawn(move || {
             let core = events.core;
@@ -1167,6 +1183,8 @@ struct EventLoop {
     seeked: bool,
     ended: bool,
     last_position: Option<Instant>,
+    /// The furthest position since the last seek.
+    passed: f64,
 }
 
 impl EventLoop {
@@ -1231,6 +1249,7 @@ impl EventLoop {
                 ffi::EVENT_START_FILE => {
                     self.active = self.replied == id;
                     (self.started, self.seeked, self.ended, self.last_position) = (false, false, false, None);
+                    self.passed = 0.;
                 }
                 ffi::EVENT_FILE_LOADED if self.active => {
                     self.shared.update(|state| state.loaded = true);
@@ -1265,6 +1284,7 @@ impl EventLoop {
                 }
                 ffi::EVENT_SEEK if self.active => {
                     self.seeked = true;
+                    self.passed = 0.;
                     lock(&self.shared.skipper).seeked();
                 }
                 ffi::EVENT_PLAYBACK_RESTART if self.active => {
@@ -1368,6 +1388,14 @@ impl EventLoop {
             _ if !self.active => {}
             "time-pos" => {
                 let Some(position) = number else { return };
+                let is_over = shared.is_converted.load(Ordering::Relaxed)
+                    && !self.seeked
+                    && starts_again(self.passed, position, shared.state.load().duration);
+                if is_over {
+                    self.core.set("pause", &json!(true));
+                    return self.end(id);
+                }
+                self.passed = self.passed.max(position);
                 shared.update(|state| state.position = position);
                 let duration = shared.state.load().duration;
                 let action = lock(&shared.skipper).advance(position, duration);
