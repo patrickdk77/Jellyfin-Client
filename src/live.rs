@@ -316,6 +316,9 @@ impl Desktop {
                 item.user_data = mark.clone();
             }
         }
+        if let Some(video) = &mut self.video {
+            video.set_marks(&marks);
+        }
         let now = Instant::now();
         let marks = marks.into_iter().map(|mark| (mark.item_id.clone(), (now, mark)));
         self.live.marks.extend(marks);

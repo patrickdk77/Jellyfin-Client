@@ -1977,7 +1977,10 @@ gpui_kit::assets::icon_assets!(
         Disc3,
         ZoomIn,
         ChevronsLeft,
-        ChevronsRight
+        ChevronsRight,
+        Volume1,
+        Redo2,
+        Square
     ]
 );
 

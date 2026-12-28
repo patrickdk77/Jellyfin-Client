@@ -850,7 +850,7 @@ impl Desktop {
     }
 
     /// Says next to the clock how many titles are selected.
-    pub(super) fn tv_selection_sign(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn tv_selection_sign(&self, cx: &mut Context<Self>) -> Div {
         let text = t!("%{count} selected", count = self.selected_items.len());
         let open = cx.listener(|app, _, _, cx| {
             app.tv_open_list(Kind::Selection, cx);

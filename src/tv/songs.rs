@@ -9,6 +9,8 @@ use super::{
 use crate::{player::timestamp, reader};
 use std::hash::Hash;
 
+/// The heart of a favorite.
+pub(super) const HEART: &[u8] = include_bytes!("../../assets/heart.svg");
 /// The height of a line, and how far what stands in it is from its sides.
 pub(super) const HEIGHT: f32 = 88.;
 pub(super) const INSET: f32 = 32.;
@@ -326,9 +328,8 @@ impl Song {
         let heart = square(start - p(GAP + SIDE), SIDE);
         if self.is_favorite {
             let color = if is_blue { paint.playing } else { base.color };
-            let shape: &[u8] = include_bytes!("../../assets/heart.svg");
             let unit = TransformationMatrix::unit();
-            let _ = window.paint_svg(heart, "heart.svg".into(), Some(shape), unit, color, cx);
+            let _ = window.paint_svg(heart, "heart.svg".into(), Some(HEART), unit, color, cx);
         }
         let mut end = heart.left() - p(GAP);
         if !self.by.is_empty() {
@@ -676,7 +677,8 @@ impl Desktop {
 
     /// The lines that lead from a song to its album and from both to their artists, without the page that is open.
     pub(super) fn tv_music_links(&self, item: &Item) -> Vec<Line> {
-        let is_open = |id: &str| matches!(&self.page, Page::Details(open) if open == id);
+        let is_shown = !self.watching();
+        let is_open = |id: &str| is_shown && matches!(&self.page, Page::Details(open) if open == id);
         let album = item.album_id.as_ref().zip(item.album.as_ref());
         let album = album.filter(|_| item.kind == "Audio");
         let artists = if item.artist_items.is_empty() || item.kind == "MusicAlbum" {
@@ -696,7 +698,7 @@ impl Desktop {
                 Line {
                     icon: Some(icon),
                     ..Line::new(&t!("Go to %{name}", name = name), move |app, _, cx| {
-                        app.open(id.clone(), cx)
+                        app.tv_leave_for(id.clone(), cx)
                     })
                 }
             })

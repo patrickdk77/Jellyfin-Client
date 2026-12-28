@@ -66,6 +66,53 @@ impl Target {
         self.item.as_ref()
     }
 
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(super) fn position(&self) -> f64 {
+        self.position
+    }
+
+    /// Whether the device says that about itself, like "IsPaused".
+    pub(super) fn is_on(&self, key: &str) -> bool {
+        self.state[key] == true
+    }
+
+    pub(super) fn volume(&self) -> Option<f64> {
+        self.state["VolumeLevel"].as_f64()
+    }
+
+    /// Sends a command. What it changes shows at once, because the device needs a second to report it.
+    pub(super) fn press(&mut self, command: &'static str) {
+        let changed = match command {
+            "Playing/PlayPause" => Some("IsPaused"),
+            "Command/ToggleMute" => Some("IsMuted"),
+            _ => None,
+        };
+        if let Some(key) = changed {
+            self.state[key] = (!self.is_on(key)).into();
+            self.changed = Instant::now();
+        }
+        let _ = self.commands.send((command, vec![], None));
+    }
+
+    pub(super) fn seek(&mut self, position: f64) {
+        let total = self.item.as_ref().and_then(|item| item.duration());
+        self.position = position.clamp(0., total.unwrap_or(f64::MAX));
+        let ticks = (self.position * TICKS_PER_SECOND) as i64;
+        self.state["PositionTicks"] = ticks.into();
+        self.changed = Instant::now();
+        let query = vec![("seekPositionTicks".to_owned(), ticks.to_string())];
+        let _ = self.commands.send(("Playing/Seek", query, None));
+    }
+
+    pub(super) fn set_volume(&mut self, volume: f64) {
+        self.state["VolumeLevel"] = volume.into();
+        let body = json!({ "Name": "SetVolume", "Arguments": { "Volume": volume.round().to_string() } });
+        let _ = self.commands.send(("Command", vec![], Some(body)));
+    }
+
     pub(super) fn play(&self, items: &[Item], options: PlayOptions) -> Option<String> {
         let ids = items.iter().take(MAX_SENT).map(|i| i.id.as_str()).collect::<Vec<_>>();
         let mut query = vec![
@@ -176,12 +223,7 @@ impl Desktop {
             if let SliderEvent::Release(value) = event
                 && let Some(total) = target.item.as_ref().and_then(|i| i.duration())
             {
-                target.position = f64::from(value.start()) * total;
-                let ticks = (target.position * TICKS_PER_SECOND) as i64;
-                target.state["PositionTicks"] = ticks.into();
-                target.changed = Instant::now();
-                let query = vec![("seekPositionTicks".to_owned(), ticks.to_string())];
-                let _ = target.commands.send(("Playing/Seek", query, None));
+                target.seek(f64::from(value.start()) * total);
                 cx.notify();
             }
         })
@@ -190,9 +232,7 @@ impl Desktop {
             let Some(target) = &mut app.target else { return };
             target.adjusting = matches!(event, SliderEvent::Change(_));
             if let SliderEvent::Release(value) = event {
-                let volume = value.start().round().to_string();
-                let body = json!({ "Name": "SetVolume", "Arguments": { "Volume": volume } });
-                let _ = target.commands.send(("Command", vec![], Some(body)));
+                target.set_volume(f64::from(value.start()));
             }
         })
         .detach();

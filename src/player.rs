@@ -14,7 +14,9 @@ use jfc_core::mpv::{DmaBuf, Error, GpuVideo, Light};
 #[cfg(target_os = "android")]
 use jfc_core::mpv::{SubtitleArea, SubtitlePicture};
 use jfc_core::{
-    api::{Client, Item, MediaSource, MediaStream, SessionInfo, TranscodingInfo, TrickplayInfo, TrickplayTile},
+    api::{
+        Client, Item, MediaSource, MediaStream, SessionInfo, TranscodingInfo, TrickplayInfo, TrickplayTile, UserData,
+    },
     mpv::{Event as MpvEvent, Player, PlayerOptions},
     offline::Watch,
     quality::{self, Quality},
@@ -338,6 +340,8 @@ pub struct Video {
     pub(super) item: Option<Item>,
     /// The same for a song.
     pub(super) track: Option<Item>,
+    /// The titles that got another mark after the queue was made.
+    marks: HashMap<String, UserData>,
     pub(super) track_info: TrackInfo,
     track_request: Option<flume::Receiver<TrackInfo>>,
     #[cfg(windows)]
@@ -582,6 +586,7 @@ impl Video {
             sync: None,
             item: None,
             track: None,
+            marks: HashMap::new(),
             track_info: Default::default(),
             track_request: None,
             surface,
@@ -690,6 +695,7 @@ impl Video {
             .get_or_insert_with(|| PlaybackSession::new(client, self.store.clone(), self.player.clone(), last));
         session.use_downloads(self.downloads.clone());
         self.events = Some(session.events());
+        self.marks.clear();
         let playback = &self.store.get().playback;
         self.player.apply_settings(playback);
         #[cfg(target_os = "android")]
@@ -875,6 +881,8 @@ impl Video {
         cx: &mut Context<super::Desktop>,
     ) -> bool {
         let mut started = false;
+        // The next title loads after the end of the one before, so this is what has ended.
+        let was_heard = self.track.is_some();
         if let Some(events) = &self.events {
             for event in events.try_iter() {
                 self.listed.take();
@@ -885,6 +893,9 @@ impl Video {
                         self.track_request = None;
                         self.track_info.replace(Default::default(), cx);
                         self.track = (item.media_type == "Audio").then(|| item.clone());
+                        if let Some((track, mark)) = self.track.as_mut().zip(self.marks.get(&item.id)) {
+                            track.user_data = mark.clone();
+                        }
                         self.minimized &= self.track.is_some();
                         self.next_dismissed = false;
                         self.previews = item.trickplay.clone();
@@ -995,7 +1006,7 @@ impl Video {
                         sync.send("NextItem", json!({"PlaylistItemId":sync.entry}));
                     }
                     self.completed = true;
-                    self.unattended += 1;
+                    self.unattended += u32::from(!was_heard);
                 }
                 MpvEvent::Closed => self.closing = true,
                 _ => (),
@@ -1931,6 +1942,23 @@ impl Video {
         steppers
     }
 
+    /// Keeps the marks that have changed.
+    pub(super) fn set_marks(&mut self, marks: &[UserData]) {
+        let marks = marks.iter().map(|mark| (mark.item_id.clone(), mark.clone()));
+        self.marks.extend(marks);
+        if let Some(track) = &mut self.track
+            && let Some(mark) = self.marks.get(&track.id)
+        {
+            track.user_data = mark.clone();
+        }
+    }
+
+    /// Whether what plays is a song, and if it is a favorite. An audiobook has a page for that.
+    pub(super) fn is_favorite_song(&self) -> Option<bool> {
+        let song = self.track.as_ref().filter(|track| track.kind == "Audio")?;
+        Some(song.user_data.is_favorite)
+    }
+
     /// Remembers that somebody is there.
     pub(super) fn touch(&mut self) {
         self.active = Instant::now();
@@ -2123,12 +2151,16 @@ pub(super) fn menu_face(kind: &str) -> (&'static str, IconName) {
     }
 }
 
+/// The page of a song on the desktop.
+const SONG_PAGE: u32 = 0x101319;
+
 /// The width of a button, and of the slider for the volume with its number, in rem.
 const BUTTON: f32 = 2.5;
 const VOLUME: f32 = 9.;
 
 /// The buttons at the right side of the bar, in their order. "m" also has the volume.
-pub(super) const BUTTONS: [&str; 12] = [
+pub(super) const BUTTONS: [&str; 13] = [
+    "favorite",
     "m",
     "Speed",
     "backspace",
@@ -2165,7 +2197,7 @@ fn fit_buttons(
     if taken <= width {
         return (buttons, Vec::new());
     }
-    let stays = |key: &&str| matches!(*key, "Audio" | "Subtitle" | "backspace") || on.contains(key);
+    let stays = |key: &&str| matches!(*key, "favorite" | "Audio" | "Subtitle" | "backspace") || on.contains(key);
     buttons.into_iter().partition(stays)
 }
 
@@ -2858,6 +2890,15 @@ pub(super) fn size_label(size: f64) -> String {
     known.map_or_else(|| size.to_string(), |(_, name)| t(name).to_owned())
 }
 
+/// What stands next to a title in the queue: the number of an episode, or how long a song is.
+fn queue_note(item: &Item) -> Option<String> {
+    match item.kind.as_str() {
+        "Episode" => super::tv::episode_number(item),
+        "Audio" | "AudioBook" => item.duration().map(timestamp),
+        _ => None,
+    }
+}
+
 /// "S3 E1, The Ferry"
 pub(super) fn episode_title(item: &Item) -> String {
     let words = [super::tv::episode_number(item), Some(item.name.clone())];
@@ -2961,7 +3002,7 @@ pub(super) enum Choice {
 
 /// The queue as the menus need it. A copy of a long one takes a while.
 pub(super) struct Listed {
-    /// The id, the name and the number of the episode.
+    /// The id, the name and what `queue_note` says.
     pub(super) entries: Vec<(u64, SharedString, Option<SharedString>)>,
     /// The titles themselves. Only a phone shows their pictures.
     pub(super) items: Vec<Item>,
@@ -3052,8 +3093,8 @@ impl Video {
             let items = entries.clone().filter(|_| is_phone()).map(|entry| entry.item.clone());
             let items = items.collect();
             let entries = entries.map(|entry| {
-                let number = super::tv::episode_number(&entry.item).map(SharedString::from);
-                (entry.id, entry.item.name.clone().into(), number)
+                let note = queue_note(&entry.item).map(SharedString::from);
+                (entry.id, entry.item.name.clone().into(), note)
             });
             Listed {
                 entries: entries.collect(),
@@ -3111,6 +3152,8 @@ impl Video {
     /// The buttons of `BUTTONS` that can do something.
     fn buttons(&self, now: Option<&NowPlaying>, state: &jfc_core::mpv::State) -> Vec<&'static str> {
         let is_there = |key: &&str| match *key {
+            // A TV has its own row.
+            "favorite" => is_phone() && self.is_favorite_song().is_some(),
             "m" => is_known(key, is_phone()),
             // Android has no windows.
             "f" => !cfg!(mobile),
@@ -3261,9 +3304,9 @@ impl Video {
                 let shuffle = Entry::new(Choice::Shuffle, t!("Shuffle"), on(queue.is_shuffled), queue.is_shuffled);
                 let mut choices: Vec<_> = queue.can_shuffle.then_some(shuffle).into_iter().collect();
                 choices.push(Entry::new(Choice::Repeat, t!("Repeat"), repeat, is_on));
-                choices.extend(queue.entries.iter().map(|(id, name, number)| {
-                    let number = number.clone().unwrap_or_default();
-                    Entry::new(Choice::Queue(*id), name.clone(), number, *id == now.entry_id)
+                choices.extend(queue.entries.iter().map(|(id, name, note)| {
+                    let note = note.clone().unwrap_or_default();
+                    Entry::new(Choice::Queue(*id), name.clone(), note, *id == now.entry_id)
                 }));
                 choices
             }
@@ -3369,13 +3412,19 @@ impl Video {
 
     /// When the sleep timer stops playback, if it is on.
     pub(super) fn sleep_label(&self) -> Option<String> {
-        Some(match self.sleep? {
-            Sleep::End => t!("when this ends").into(),
-            Sleep::At(at) => {
-                let left = at.saturating_duration_since(Instant::now()).as_secs().div_ceil(60);
-                t!("%{minutes} min left", minutes = left)
-            }
+        self.sleep?;
+        Some(match self.sleep_minutes() {
+            None => t!("when this ends").into(),
+            Some(left) => t!("%{minutes} min left", minutes = left),
         })
+    }
+
+    /// How many minutes the sleep timer has left. One that waits for the end has none.
+    pub(super) fn sleep_minutes(&self) -> Option<u64> {
+        match self.sleep? {
+            Sleep::End => None,
+            Sleep::At(at) => Some(at.saturating_duration_since(Instant::now()).as_secs().div_ceil(60)),
+        }
     }
 
     /// What the skip button says. In a group nobody skips alone.
@@ -3474,6 +3523,9 @@ impl Video {
             .justify_center()
             .cursor_pointer()
             .when(key == "Sleep" && self.sleep.is_some(), |d| d.text_color(rgb(0x00a4dc)))
+            .when(key == "favorite" && self.is_favorite_song() == Some(true), |d| {
+                d.text_color(rgb(0x00a4dc))
+            })
             .when(self.menu == Some(key) || (key == "i" && self.stats), |d| {
                 d.bg(rgba(0xffffff26))
             })
@@ -3485,7 +3537,9 @@ impl Video {
             })
             .tooltip(move |window, cx| component::tooltip::Tooltip::new(label.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(video) = this.video.as_mut() {
+                if key == "favorite" {
+                    this.change_favorite_song(cx);
+                } else if let Some(video) = this.video.as_mut() {
                     video.key(key, window);
                     cx.notify();
                 }
@@ -3536,6 +3590,10 @@ impl Video {
         let now = now.as_deref();
         let (name, icon) = menu_face(key);
         let (icon, label) = match key {
+            "favorite" if self.is_favorite_song() == Some(true) => {
+                (IconName::StarFill, t!("Remove from favorites").into())
+            }
+            "favorite" => (IconName::Star, t!("Add to favorites").into()),
             "m" if state.muted => (IconName::VolumeX, t!("Unmute").into()),
             "m" => (IconName::Volume2, t!("Mute").into()),
             "f" if window.is_fullscreen() => (IconName::Minimize, t!("Exit fullscreen").into()),
@@ -3892,8 +3950,8 @@ impl Video {
                             cx,
                         ))
                     })
-                    // The remote of a TV has its own keys for the volume, and so has a phone.
-                    .when(!super::is_tv() && !is_phone(), |d| {
+                    // A phone has its own keys for the volume.
+                    .when(!is_phone(), |d| {
                         d.child(
                             div()
                                 .w_24()
@@ -4060,6 +4118,13 @@ impl Video {
         if super::is_tv() || self.is_on_phone() {
             return view.child(slot).into_any_element();
         }
+        let is_song = self.track.is_some();
+        if is_song {
+            // An open list and a message have a row of their own below the song.
+            view = view.child(div().absolute().inset_0().bg(rgb(SONG_PAGE)));
+        }
+        // Over a song the bars are as dark as over black.
+        let bar_color = |color: u32, over_song: u32| if is_song { rgb(over_song) } else { rgba(color) };
         let mut areas = self.bars.get();
         areas[2] = Bounds::default();
         self.bars.set(areas);
@@ -4081,7 +4146,7 @@ impl Video {
                     .items_center()
                     .gap_3()
                     .p_3()
-                    .bg(rgba(0x090b10cc))
+                    .bg(bar_color(0x090b10cc, 0x07090d))
                     .child(self.bar_area(0))
                     .child(self.button("back", IconName::ArrowLeft, t!("Back"), cx))
                     .child(
@@ -4140,7 +4205,7 @@ impl Video {
                 .items_center()
                 .justify_center()
                 .gap_6()
-                .bg(rgb(0x101319))
+                .bg(rgb(SONG_PAGE))
                 .p_6()
                 .child(album);
             let lines = &self.track_info.lyrics.lyrics;
@@ -4464,7 +4529,7 @@ impl Video {
         view.child(
             styles.apply(
                 div()
-                    .bg(rgba(0x090b10dd))
+                    .bg(bar_color(0x090b10dd, 0x08090e))
                     .child(self.bar_area(1))
                     .child(slot)
                     .child(self.seek_bar(&state, window, cx))
@@ -4861,10 +4926,10 @@ mod tests {
             ["pagedown", "space", "left", "right", "pageup"]
         );
         let menus = super::MENUS.iter();
-        for key in menus.chain(&["m", "backspace", "f"]) {
+        for key in menus.chain(&["favorite", "m", "backspace", "f"]) {
             assert!(super::BUTTONS.contains(key), "{key}");
         }
-        assert_eq!(super::BUTTONS.len(), super::MENUS.len() + 3);
+        assert_eq!(super::BUTTONS.len(), super::MENUS.len() + 4);
     }
 
     #[test]
@@ -4916,18 +4981,32 @@ mod tests {
     fn no_button_is_lost_when_the_row_is_narrow() {
         // The times of a film take 9.5 rem.
         let fit = |width: f32| super::fit_buttons(super::BUTTONS.to_vec(), &[], 7, 9.5, width);
-        let all = 19. * 2.5 + 9. + 9.5;
+        let all = 20. * 2.5 + 9. + 9.5;
         assert_eq!(fit(all), (super::BUTTONS.to_vec(), Vec::new()));
         for width in [all - 0.1, 47., 21.] {
             let (row, hidden) = fit(width);
-            assert_eq!(row, ["backspace", "Audio", "Subtitle"]);
+            assert_eq!(row, ["favorite", "backspace", "Audio", "Subtitle"]);
             assert_eq!(row.len() + hidden.len(), super::BUTTONS.len());
         }
         let (row, _) = super::fit_buttons(super::BUTTONS.to_vec(), &["m", "Sleep"], 7, 9.5, 21.);
-        assert_eq!(row, ["m", "backspace", "Sleep", "Audio", "Subtitle"]);
+        assert_eq!(row, ["favorite", "m", "backspace", "Sleep", "Audio", "Subtitle"]);
         // A song has fewer of them.
         let song = vec!["m", "Speed", "Queue", "Sleep", "Audio"];
         assert_eq!(super::fit_buttons(song.clone(), &[], 5, 6., 40.), (song, Vec::new()));
+    }
+
+    #[test]
+    fn the_queue_says_how_long_a_song_is() {
+        let note = |kind: &str| {
+            let item = json!({"Name": "Ropes", "Type": kind, "IndexNumber": 3, "RunTimeTicks": 1_680_000_000_i64});
+            super::queue_note(&serde_json::from_value(item).unwrap())
+        };
+        assert_eq!(
+            [note("Audio"), note("AudioBook")],
+            [Some("2:48".into()), Some("2:48".into())]
+        );
+        // The number of a track or of a film in its box is not the one of an episode.
+        assert_eq!([note("Episode"), note("Movie")], [Some("E3".into()), None]);
     }
 
     #[test]
