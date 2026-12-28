@@ -147,9 +147,10 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
             manifest: latest-linux-arm64.json
-          - runner: macos-15-intel
+          - runner: macos-15
             arch: x86_64
-          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
             arch: arm64
     runs-on: ${{ matrix.runner }}
     env:
@@ -168,17 +169,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.arch }}
-      - name: Test native client
-        if: runner.os == 'Linux' || matrix.arch == 'x86_64'
-        run: cargo test --locked --release --workspace
+      - name: Test client
+        run: |
+          ${{ matrix.target && format('rustup target add {0}', matrix.target) }}
+          cargo test --locked --release --workspace ${{ matrix.target && format('--target {0}', matrix.target) }}
       - name: Verify video rendering
         if: runner.os == 'Linux'
         run: cargo test --locked --release -p jfc-core software_frames -- --ignored
-      - name: Package native client
-        if: runner.os == 'Linux' || matrix.arch == 'x86_64'
+      - name: Package client
         run: |
-          cargo build --locked --release
-          bash installer/package.sh
+          cargo build --locked --release ${{ matrix.target && format('--target {0}', matrix.target) }}
+          bash installer/package.sh ${{ matrix.target && matrix.arch }}
       - uses: pnpm/action-setup@v6
         if: runner.os == 'Linux' && github.ref_type == 'tag'
         with:
@@ -201,12 +202,6 @@ jobs:
         env:
           JFC_VERIFY_RELEASE: ${{ github.workspace }}/target/dist
         run: cargo test --locked --release -p jellyfin-client update::tests::signed_release -- --exact --ignored
-      - name: Package Apple silicon client
-        if: runner.os == 'macOS' && matrix.arch == 'arm64'
-        run: |
-          rustup target add aarch64-apple-darwin
-          cargo build --locked --release --target aarch64-apple-darwin
-          bash installer/package.sh arm64
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.runner }}-${{ matrix.arch }}
