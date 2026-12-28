@@ -37,10 +37,27 @@ pub(super) struct NextPart {
     pub(super) pictures: Vec<String>,
 }
 
-/// A search that somebody waits for. Its requests end when nobody does any more.
+/// A search that somebody waits for. Its requests end when nobody does any more. It has its connections for itself,
+/// because the old one ends only after the next one has started.
 pub(super) struct Search {
     pub(super) client: Client,
     pub(super) is_done: bool,
+}
+
+impl Search {
+    /// Takes the connections of a search that is over, or new ones.
+    fn start(idle: &mut Option<Client>, client: &Client) -> Self {
+        Self {
+            client: idle.take().unwrap_or_else(|| client.apart()),
+            is_done: false,
+        }
+    }
+
+    /// All answers are here, and the next search can have the connections.
+    fn end(&mut self, idle: &mut Option<Client>) {
+        self.is_done = true;
+        *idle = Some(self.client.clone());
+    }
 }
 
 impl Drop for Search {
@@ -84,13 +101,12 @@ impl Desktop {
         Some(self.loader.get_or_insert_with(|| client.apart()).clone())
     }
 
-    /// The connections stay for the next search if this one ends by itself.
     pub(super) fn start_search(&mut self, client: &Client) -> Search {
-        self.finder.take_if(|finder| finder.is_closed());
-        Search {
-            client: self.finder.get_or_insert_with(|| client.apart()).clone(),
-            is_done: false,
-        }
+        Search::start(&mut self.finder, client)
+    }
+
+    pub(super) fn end_search(&mut self, search: &mut Search) {
+        search.end(&mut self.finder);
     }
 
     /// Forgets the pictures and lists that are not here yet, and closes the requests for them.
@@ -300,14 +316,19 @@ mod tests {
     #[test]
     fn a_search_that_nobody_waits_for_ends() {
         let client = jfc_core::api::Client::new("http://192.0.2.1", "test").unwrap();
-        let search = |is_done| Search {
-            client: client.clone(),
-            is_done,
-        };
-        drop(search(true));
-        assert!(!client.is_closed());
-        drop(search(false));
-        assert!(client.is_closed());
+        let mut idle = None;
+        let old = Search::start(&mut idle, &client);
+        // The user types on. The old search ends a moment later and must not take the new one with it.
+        let mut new = Search::start(&mut idle, &client);
+        let (first, second) = (old.client.clone(), new.client.clone());
+        drop(old);
+        assert!(first.is_closed() && !second.is_closed() && !client.is_closed());
+        new.end(&mut idle);
+        drop(new);
+        assert!(!second.is_closed());
+        // The next one takes its connections.
+        drop(Search::start(&mut idle, &client));
+        assert!(second.is_closed() && idle.is_none());
     }
 
     #[test]
