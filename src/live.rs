@@ -423,6 +423,7 @@ impl Desktop {
             self.live.fail(Instant::now());
         }
         content.keep_lost(&self.content);
+        self.phone_fill_title(&mut content);
         if self.tv.has_failed {
             // The message about the page that did not load.
             self.notice.clear();

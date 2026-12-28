@@ -7,6 +7,8 @@ mod card;
 mod device;
 mod dialog;
 mod downloads;
+mod episodes;
+mod facts;
 mod frame;
 mod home;
 mod libraries;
@@ -16,13 +18,16 @@ mod player;
 mod remote;
 mod sheet;
 mod takes;
+mod title;
 mod touch;
+mod tracks;
 
 #[cfg(target_os = "android")]
 use crate::android as device;
 
 pub(super) use frame::{Frame, PhonePage};
 pub(super) use player::Controls;
+pub(super) use title::Kept;
 
 use super::*;
 

@@ -91,11 +91,14 @@ impl Desktop {
         self.phone_open_sheet(Sheet::Menu(subject), cx);
     }
 
-    /// Closes the menu when its title is gone.
+    /// Closes the menu when its title is gone, and the lists of a title when another page is open.
     pub(super) fn phone_follow_title(&mut self) {
-        if let Some(Sheet::Menu(subject) | Sheet::Edit(subject)) = &self.phone.sheet
-            && self.phone_place_of(subject).is_none()
-        {
+        let is_over = match &self.phone.sheet {
+            Some(Sheet::Menu(subject) | Sheet::Edit(subject)) => self.phone_place_of(subject).is_none(),
+            Some(Sheet::Tracks(_, id) | Sheet::Facts(_, id)) => self.tv_opened().is_none_or(|item| item.id != *id),
+            _ => false,
+        };
+        if is_over {
             self.phone.sheet = None;
         }
     }
@@ -215,6 +218,17 @@ impl Desktop {
                 },
             ));
         }
+        if item.kind == "Season" && !is_page {
+            let id = item.id.clone();
+            entries.push(Entry::new(
+                IconName::Layers,
+                t!("Open season"),
+                move |app: &mut Self, _, cx| {
+                    app.phone.sheet = None;
+                    app.open(id.clone(), cx);
+                },
+            ));
+        }
         entries.extend(self.phone_playlist_lines(subject, item));
         let mut edit = (!edit.is_empty()).then(|| {
             let subject = subject.clone();
@@ -230,7 +244,31 @@ impl Desktop {
             entries.push(self.phone_action(subject, action, icon));
         }
         entries.extend(edit);
+        if is_page {
+            entries.extend(self.phone_page_lines(item));
+        }
         entries
+    }
+
+    /// What only the page of a title has in its menu: the buttons of plugins, and the settings of the page.
+    fn phone_page_lines(&self, item: &Item) -> Vec<Entry> {
+        // A plugin gets the whole title, which a list does not have.
+        let item = self.content.item.as_ref().filter(|open| open.id == item.id);
+        let plugins = item.into_iter().flat_map(|item| self.plugins.buttons("details", item));
+        let plugins = plugins.map(|(id, name)| {
+            Entry::new(IconName::Puzzle, name.to_owned(), move |app: &mut Self, _, _| {
+                app.phone.sheet = None;
+                if let Some(item) = &app.content.item {
+                    app.plugins.press_button(id, item);
+                }
+            })
+        });
+        let settings = Entry::new(IconName::Settings, t!("Settings"), |app: &mut Self, _, cx| {
+            app.phone.sheet = None;
+            app.section = crate::SettingsSection::Details;
+            app.go(crate::browse::Page::Settings, cx);
+        });
+        plugins.chain([settings]).collect()
     }
 
     /// What can be done with an entry of the open playlist.

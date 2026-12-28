@@ -243,6 +243,13 @@ impl Styles {
         )
     }
 
+    /// Whether the page has the same color everywhere.
+    pub fn has_plain_page(&self) -> bool {
+        let page = self.look(StyleRefinement::default(), "backgroundContainer");
+        let fill = page.background.as_ref().and_then(|fill| fill.color());
+        self.custom_color("background").is_some() || fill.is_none_or(|fill| fill.as_solid().is_some())
+    }
+
     fn refine<T: Styled>(&self, mut el: T, classes: &'static str, state: css::State, is_placed: bool) -> T {
         if !self.styled {
             return el;

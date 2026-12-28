@@ -238,6 +238,22 @@ impl Desktop {
         note.opacity(0.72).child(text.into()).into_any_element()
     }
 
+    /// What a page says that has nothing else, with a button below it.
+    pub(super) fn phone_empty(&self, text: &'static str, button: Option<Stateful<Div>>, screen: &Screen) -> AnyElement {
+        let side = |side: f32| screen.dp(side);
+        let words = div()
+            .px(side(screen.margin()))
+            .pt(side(40.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(side(18.))
+            .text_size(side(15.))
+            .line_height(side(21.));
+        let text = div().text_center().text_color(self.phone_look().low()).child(text);
+        words.child(text).children(button).into_any_element()
+    }
+
     fn phone_device_lines(&self, screen: &Screen, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let own = if screen.is_tablet() {
             t!("This tablet")
@@ -597,6 +613,8 @@ impl Desktop {
             Some(Sheet::Downloads) => return Some(self.phone_downloads_menu(screen, cx)),
             Some(Sheet::Keep(show)) => return Some(self.phone_keep_list(show, screen, cx)),
             Some(&Sheet::Wanted(list)) => return self.phone_wanted_list(list, screen, cx),
+            Some(Sheet::Tracks(track, _)) => return self.phone_track_list(*track, screen, cx),
+            Some(Sheet::Facts(topic, _)) => return self.phone_fact_lines(*topic, screen, cx),
             None => {}
         }
         match self.media_dialog.as_ref()? {
@@ -664,6 +682,8 @@ impl Desktop {
             Sheet::Downloads => 32,
             Sheet::Keep(_) => 33,
             Sheet::Wanted(list) => 34 + *list as usize,
+            Sheet::Tracks(track, _) => 51 + *track as usize,
+            Sheet::Facts(topic, _) => 61 + *topic as usize,
         };
         let dialog = |dialog: &Dialog| match dialog {
             Dialog::Info(_) => 11,
@@ -692,6 +712,7 @@ impl Desktop {
             self.phone.list = ScrollHandle::new();
             self.phone.drawer.reset();
             self.phone_place_list();
+            self.phone_show_track();
         }
         let has_remote = self.phone.has_remote && !self.is_covered();
         let mut message = self.phone_message(screen, cx);
