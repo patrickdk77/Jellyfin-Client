@@ -4,7 +4,7 @@ mod ffi;
 mod gpu;
 mod render;
 #[cfg(target_os = "linux")]
-pub use gpu::{DmaBuf, GpuVideo};
+pub use gpu::{DmaBuf, Frame, GpuVideo};
 pub use render::SoftwareVideo;
 
 use std::collections::HashMap;
@@ -420,6 +420,8 @@ pub struct State {
     pub audio_bitrate: Option<f64>,
     pub pixel_format: Option<String>,
     pub transfer: Option<String>,
+    /// Of an HDR video only.
+    pub light: Option<Light>,
     pub audio_layout: Option<String>,
     pub sample_rate: Option<i64>,
     pub hwdec: Option<String>,
@@ -431,6 +433,47 @@ pub struct State {
     pub second_subtitle: String,
     /// The picture subtitles of this moment, for the area from `set_subtitle_area`.
     pub subtitle_pictures: [Arc<Vec<SubtitlePicture>>; 2],
+}
+
+/// How bright an HDR video is, in nits. What the file does not say is 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Light {
+    /// The darkest and the brightest point that the screen of the makers could show.
+    pub min: f64,
+    pub max: f64,
+    /// The brightest point of the video, and its brightest picture on average.
+    pub peak: f64,
+    pub average: f64,
+    /// x and y of red, green, blue and white on the screen of the makers.
+    pub primaries: Option<[f64; 8]>,
+}
+
+impl Light {
+    /// Reads mpv's `video-params`.
+    fn read(params: &Value) -> Option<Self> {
+        if !matches!(params["gamma"].as_str(), Some("pq" | "hlg")) {
+            return None;
+        }
+        let number = |name: &str| params[name].as_f64().unwrap_or_default();
+        let primaries = [
+            "prim-red-x",
+            "prim-red-y",
+            "prim-green-x",
+            "prim-green-y",
+            "prim-blue-x",
+            "prim-blue-y",
+            "prim-white-x",
+            "prim-white-y",
+        ];
+        let primaries = primaries.map(number);
+        Some(Self {
+            min: number("min-luma"),
+            max: number("max-luma"),
+            peak: number("max-cll"),
+            average: number("max-fall"),
+            primaries: Some(primaries).filter(|values| values.iter().all(|value| *value > 0.)),
+        })
+    }
 }
 
 /// A part of a picture subtitle. The place and the shown size are pixels of the subtitle area.
@@ -1374,6 +1417,7 @@ impl EventLoop {
             "video-params" => shared.update(|state| {
                 state.pixel_format = value["pixelformat"].as_str().map(str::to_owned);
                 state.transfer = value["gamma"].as_str().map(str::to_owned);
+                state.light = Light::read(&value);
             }),
             "audio-params" => shared.update(|state| {
                 state.audio_layout = value["hr-channels"]

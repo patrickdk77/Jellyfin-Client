@@ -4192,6 +4192,11 @@ impl Window {
         self.modifiers
     }
 
+    /// Whether nothing can be seen of the last frame, and nothing has asked for another one.
+    pub fn is_blank(&self) -> bool {
+        !self.invalidator.is_dirty() && self.rendered_frame.scene.is_clear()
+    }
+
     /// Returns true if the last input event was keyboard-based (key press, tab navigation, etc.)
     /// This is used for focus-visible styling to show focus indicators only for keyboard navigation.
     pub fn last_input_was_keyboard(&self) -> bool {

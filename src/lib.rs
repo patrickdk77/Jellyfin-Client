@@ -10,6 +10,8 @@ mod egg;
 #[cfg(not(mobile))]
 mod gamepad;
 mod guide;
+#[cfg(target_os = "linux")]
+mod hdr;
 mod images;
 mod keys;
 mod live;
@@ -549,6 +551,10 @@ impl Desktop {
             .detach();
         })
         .detach();
+        #[cfg(target_os = "linux")]
+        if let Some(layer) = hdr::Layer::new(window) {
+            cx.set_global(layer);
+        }
         let mut app = Self {
             styles: Styles::new(store.clone(), window, cx).expect("Open themes"),
             plugins: Plugins::new(store.dir()),

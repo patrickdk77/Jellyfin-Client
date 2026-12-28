@@ -1,5 +1,5 @@
 use super::{
-    Error, Player, PlayerOptions,
+    Core, Error, Player, PlayerOptions,
     ffi::RenderParam,
     render::{Request, wake},
 };
@@ -7,9 +7,11 @@ use flume::{Receiver, RecvTimeoutError, Sender};
 use glow::HasContext;
 use khronos_egl as egl;
 use libloading::Library;
+use serde_json::Value;
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
     fs::File,
+    mem,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::{Path, PathBuf},
     ptr,
@@ -35,7 +37,22 @@ const DMA_BUF_PLANE0_PITCH: egl::Attrib = 0x3274;
 const DMA_BUF_PLANE0_MODIFIER_LO: egl::Attrib = 0x3443;
 const DMA_BUF_PLANE0_MODIFIER_HI: egl::Attrib = 0x3444;
 
-pub type Frames<T> = Receiver<Result<Arc<T>, Error>>;
+/// What mpv has to know to write HDR. The light of the video stays as it is, because the desktop fits it to the screen.
+const HDR: [(&str, &str); 3] = [
+    ("target-prim", "bt.2020"),
+    ("target-trc", "pq"),
+    ("target-peak", "10000"),
+];
+
+/// A picture that is ready.
+#[derive(Debug)]
+pub struct Frame<T> {
+    pub image: Arc<T>,
+    /// Whether it is in PQ with the primaries of BT.2020.
+    pub is_hdr: bool,
+}
+
+pub type Frames<T> = Receiver<Result<Frame<T>, Error>>;
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
 
 api! {
@@ -226,6 +243,18 @@ impl Gpu {
         }
     }
 
+    fn draws_rgb10(&self, gl: &glow::Context, modifiers: &[u64]) -> bool {
+        !modifiers.is_empty()
+            && self
+                .allocate(64, 64, true, modifiers)
+                .and_then(|image| self.attach(gl, &image))
+                .map(|(texture, framebuffer)| unsafe {
+                    gl.delete_framebuffer(framebuffer);
+                    gl.delete_texture(texture);
+                })
+                .is_ok()
+    }
+
     fn attach(&self, gl: &glow::Context, buffer: &DmaBuf) -> Result<(glow::Texture, glow::Framebuffer), Error> {
         let attributes = [
             egl::WIDTH as egl::Attrib,
@@ -304,6 +333,8 @@ struct Renderer {
     player: Player,
     rgb10: bool,
     modifiers: Vec<u64>,
+    /// The modifiers for HDR, and the values of `HDR` from before. Empty in SDR.
+    hdr: (Vec<u64>, Vec<Value>),
 }
 
 impl Renderer {
@@ -314,15 +345,7 @@ impl Renderer {
         rgb10_modifiers: Vec<u64>,
     ) -> Result<Self, Error> {
         let (gpu, gl) = Gpu::open(render_node)?;
-        let rgb10 = !rgb10_modifiers.is_empty()
-            && gpu
-                .allocate(64, 64, true, &rgb10_modifiers)
-                .and_then(|image| gpu.attach(&gl, &image))
-                .map(|(texture, framebuffer)| unsafe {
-                    gl.delete_framebuffer(framebuffer);
-                    gl.delete_texture(texture);
-                })
-                .is_ok();
+        let rgb10 = gpu.draws_rgb10(&gl, &rgb10_modifiers);
         let player = Player::new(None, options)?;
         let core = player.inner.core;
         let mut init = OpenGlInit {
@@ -354,14 +377,69 @@ impl Renderer {
             player,
             rgb10,
             modifiers: if rgb10 { rgb10_modifiers } else { modifiers },
+            hdr: Default::default(),
+        })
+    }
+
+    /// Returns after mpv has taken the change over, so that no frame has the colors of another one.
+    fn set_hdr(&mut self, modifiers: Vec<u64>) {
+        let (_, before) = mem::take(&mut self.hdr);
+        let is_wanted = self.gpu.draws_rgb10(&self.gl, &modifiers);
+        if !is_wanted && before.is_empty() {
+            return;
+        }
+        let set = |core: Core, values: &[Value]| {
+            for ((name, _), value) in HDR.iter().zip(values) {
+                core.set(name, value);
+            }
+        };
+        let before = self.while_drawing(|player| {
+            let core = player.inner.core;
+            // They are from the time before the first change.
+            let before = match before.is_empty() {
+                true => HDR
+                    .iter()
+                    .map(|(name, _)| player.get(name))
+                    .collect::<Result<_, _>>()
+                    .ok()?,
+                false => before,
+            };
+            if is_wanted {
+                set(core, &HDR.map(|(_, value)| Value::from(value)));
+                if player.get(HDR[1].0) == Ok(Value::from(HDR[1].1)) {
+                    return Some(before);
+                }
+            }
+            set(core, &before);
+            let _ = player.get(HDR[1].0);
+            None
+        });
+        self.hdr = before.map(|before| (modifiers, before)).unwrap_or_default();
+    }
+
+    /// Takes the frames from mpv while `change` waits for an answer. Without that, mpv's output would wait for somebody
+    /// to take the next frame, and the answer for the output.
+    fn while_drawing<T: Send>(&self, change: impl FnOnce(&Player) -> T + Send) -> T {
+        let (api, player) = (self.player.inner.core.api, &self.player);
+        thread::scope(|scope| {
+            let change = scope.spawn(|| change(player));
+            while !change.is_finished() {
+                if unsafe { (api.mpv_render_context_update)(self.mpv) } & 1 != 0 {
+                    let mut skip: c_int = 1;
+                    let mut params = [RenderParam(13, (&raw mut skip).cast()), RenderParam(0, ptr::null_mut())];
+                    unsafe { (api.mpv_render_context_render)(self.mpv, params.as_mut_ptr()) };
+                }
+                thread::sleep(BUFFER_WAIT);
+            }
+            change.join().expect("a change of mpv's options")
         })
     }
 
     fn run<T>(
-        &self,
+        &mut self,
         share: impl Fn(DmaBuf) -> T,
         inbox: &Receiver<Request>,
-        output: &Sender<Result<Arc<T>, Error>>,
+        output: &Sender<Result<Frame<T>, Error>>,
     ) -> Result<(), Error> {
         let mut buffers: Vec<Buffer<T>> = Vec::new();
         let (mut width, mut height) = (0, 0);
@@ -375,13 +453,18 @@ impl Renderer {
             while let Some(next) = request {
                 match next {
                     Request::Stop => return Ok(()),
-                    Request::Resize(w, h) => {
-                        (width, height, redraw) = (w as u32, h as u32, true);
+                    Request::Resize(..) | Request::Hdr(_) => {
                         for buffer in buffers.drain(..) {
                             unsafe {
                                 self.gl.delete_framebuffer(buffer.framebuffer);
                                 self.gl.delete_texture(buffer.texture);
                             }
+                        }
+                        redraw = true;
+                        match next {
+                            Request::Resize(w, h) => (width, height) = (w as u32, h as u32),
+                            Request::Hdr(modifiers) => self.set_hdr(modifiers),
+                            _ => (),
                         }
                     }
                     Request::Frame => {
@@ -394,11 +477,16 @@ impl Renderer {
             if !redraw || width == 0 {
                 continue;
             }
+            let is_hdr = !self.hdr.0.is_empty();
             let free = buffers.iter().position(|buffer| Arc::strong_count(&buffer.frame) == 1);
             let index = match free {
                 Some(index) => index,
                 None if buffers.len() < BUFFERS => {
-                    let image = self.gpu.allocate(width, height, self.rgb10, &self.modifiers)?;
+                    let (rgb10, modifiers) = match is_hdr {
+                        true => (true, &self.hdr.0),
+                        false => (self.rgb10, &self.modifiers),
+                    };
+                    let image = self.gpu.allocate(width, height, rgb10, modifiers)?;
                     let (texture, framebuffer) = self.gpu.attach(&self.gl, &image)?;
                     buffers.push(Buffer {
                         frame: Arc::new(share(image)),
@@ -411,7 +499,8 @@ impl Renderer {
             };
             self.draw(buffers[index].framebuffer, width, height)?;
             redraw = false;
-            if output.send(Ok(buffers[index].frame.clone())).is_err() {
+            let image = buffers[index].frame.clone();
+            if output.send(Ok(Frame { image, is_hdr })).is_err() {
                 return Ok(());
             }
         }
@@ -419,13 +508,14 @@ impl Renderer {
 
     fn draw(&self, framebuffer: glow::Framebuffer, width: u32, height: u32) -> Result<(), Error> {
         let core = self.player.inner.core;
+        let rgb10 = self.rgb10 || !self.hdr.0.is_empty();
         let mut target = OpenGlFramebuffer {
             framebuffer: framebuffer.0.get() as c_int,
             width: width as c_int,
             height: height as c_int,
-            internal_format: if self.rgb10 { glow::RGB10_A2 } else { glow::RGBA8 } as c_int,
+            internal_format: if rgb10 { glow::RGB10_A2 } else { glow::RGBA8 } as c_int,
         };
-        let mut depth: c_int = if self.rgb10 { 10 } else { 8 };
+        let mut depth: c_int = if rgb10 { 10 } else { 8 };
         let mut params = [
             RenderParam(3, (&raw mut target).cast()),
             RenderParam(5, (&raw mut depth).cast()),
@@ -462,6 +552,7 @@ pub struct GpuVideo {
     thread: Option<JoinHandle<()>>,
     ended: Receiver<()>,
     size: (u32, u32),
+    hdr: Vec<u64>,
 }
 
 impl GpuVideo {
@@ -485,7 +576,7 @@ impl GpuVideo {
             .name("mpv-render".into())
             .spawn(move || {
                 let _running = running;
-                let renderer = match Renderer::new(options, &render_node, modifiers, rgb10_modifiers) {
+                let mut renderer = match Renderer::new(options, &render_node, modifiers, rgb10_modifiers) {
                     Ok(renderer) => renderer,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -513,6 +604,7 @@ impl GpuVideo {
             thread: Some(thread),
             ended,
             size: (0, 0),
+            hdr: Vec::new(),
         };
         Ok((video, player, frames))
     }
@@ -522,6 +614,15 @@ impl GpuVideo {
         if size != self.size {
             self.size = size;
             let _ = self.requests.send(Request::Resize(size.0 as i32, size.1 as i32));
+        }
+    }
+
+    /// Frames are in HDR from now on, in buffers with one of the `modifiers`, or in SDR without any.
+    /// They stay in SDR if the graphics card cannot draw into such a buffer.
+    pub fn set_hdr(&mut self, modifiers: &[u64]) {
+        if self.hdr != modifiers {
+            self.hdr = modifiers.to_owned();
+            let _ = self.requests.send(Request::Hdr(self.hdr.clone()));
         }
     }
 }
@@ -616,7 +717,7 @@ mod tests {
                     if state.id != id || state.transfer.as_deref() != Some(*curve) || state.position < 0.1 {
                         continue;
                     }
-                    let (texture, framebuffer) = gpu.attach(&gl, &frame).unwrap();
+                    let (texture, framebuffer) = gpu.attach(&gl, &frame.image).unwrap();
                     let mut row = [0; 256];
                     unsafe {
                         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
@@ -673,6 +774,7 @@ mod tests {
                 thread: Some(thread),
                 ended,
                 size: (0, 0),
+                hdr: Vec::new(),
             });
             assert_eq!(done.load(Ordering::Relaxed), waited);
             assert!(start.elapsed() < Duration::from_secs(5));
@@ -712,7 +814,7 @@ mod tests {
             let mut most = 0;
             while most <= 200 {
                 assert!(start.elapsed() < Duration::from_secs(8));
-                let frame = frames.recv_timeout(Duration::from_secs(8)).unwrap().unwrap();
+                let frame = frames.recv_timeout(Duration::from_secs(8)).unwrap().unwrap().image;
                 assert_eq!(frame.rgb10, rgb10);
                 let (texture, framebuffer) = gpu.attach(&gl, &frame).unwrap();
                 let mut row = [0; 4096];
@@ -735,6 +837,70 @@ mod tests {
             drop((video, frames));
             assert!(player.shutdown(Duration::from_secs(5)));
         }
+    }
+
+    #[test]
+    #[ignore = "requires libmpv and a graphics card"]
+    fn hdr_frames_keep_the_light_of_the_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("light.y4m");
+        // 100, 203, 1000 and 4000 nits in PQ.
+        let light = [509u16, 573, 723, 855];
+        let mut data = b"YUV4MPEG2 W64 H32 F24:1 Ip A1:1 C420p10 XYSCSS=420P10\nFRAME\n".to_vec();
+        data.extend((0..64 * 32).flat_map(|at| light[at % 64 / 16].to_le_bytes()));
+        data.extend([512u16; 1024].into_iter().flat_map(u16::to_le_bytes));
+        std::fs::write(&path, data).unwrap();
+
+        let (gpu, gl) = Gpu::open(&render_node()).unwrap();
+        let mut options = options();
+        let format = "format=gamma=pq:primaries=bt.2020:colormatrix=bt.2020-ncl";
+        options.extra.push(("vf".into(), format.into()));
+        let (mut video, player, frames) =
+            GpuVideo::new(options, render_node(), vec![0], vec![0], |buffer| buffer).unwrap();
+        player.load(Load {
+            url: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+        video.resize(64, 32);
+        // The red of the four fields, in the first frame with the colors that the app has asked for.
+        let next = |is_hdr| {
+            let start = Instant::now();
+            loop {
+                assert!(start.elapsed() < Duration::from_secs(8));
+                let frame = frames.recv_timeout(Duration::from_secs(8)).unwrap().unwrap();
+                if frame.is_hdr != is_hdr {
+                    continue;
+                }
+                let (texture, framebuffer) = gpu.attach(&gl, &frame.image).unwrap();
+                let mut row = [0; 256];
+                unsafe {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+                    let into = glow::PixelPackData::Slice(Some(&mut row));
+                    gl.read_pixels(0, 16, 64, 1, glow::RGBA, glow::UNSIGNED_INT_2_10_10_10_REV, into);
+                    gl.delete_framebuffer(framebuffer);
+                    gl.delete_texture(texture);
+                }
+                let red = |at: usize| u32::from_le_bytes(row[at * 4..][..4].try_into().unwrap()) & 1023;
+                if red(8) > 100 {
+                    return [red(8), red(24), red(40), red(56)];
+                }
+            }
+        };
+        let expected = light.map(|light| (u32::from(light) - 64) * 1023 / 876);
+        // mpv does not know the light of the whole picture before the second frame.
+        let sdr = || [next(false), next(false), next(false)][2];
+        let before = sdr();
+        assert!(before[3] > expected[3] + 50, "{before:?}");
+        for _ in 0..2 {
+            video.set_hdr(&[0]);
+            let hdr = next(true);
+            let is_exact = hdr.iter().zip(expected).all(|(got, wanted)| got.abs_diff(wanted) <= 2);
+            assert!(is_exact, "{hdr:?} instead of {expected:?}");
+            video.set_hdr(&[]);
+            assert_eq!(sdr(), before);
+        }
+        drop((video, frames));
+        assert!(player.shutdown(Duration::from_secs(5)));
     }
 
     #[test]
@@ -774,7 +940,7 @@ mod tests {
         };
         player.load(load.clone());
         video.resize(128, 64);
-        let next = || frames.recv_timeout(Duration::from_secs(8)).unwrap().unwrap();
+        let next = || frames.recv_timeout(Duration::from_secs(8)).unwrap().unwrap().image;
         let held = next();
         let first = center(&held);
         let mut others = Vec::new();

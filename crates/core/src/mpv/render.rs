@@ -5,6 +5,8 @@ use std::{ffi::c_void, ptr, thread};
 pub(super) enum Request {
     Frame,
     Resize(i32, i32),
+    #[cfg(target_os = "linux")]
+    Hdr(Vec<u64>),
     Stop,
 }
 
@@ -64,6 +66,8 @@ impl SoftwareVideo {
                     match request {
                         Request::Stop => break,
                         Request::Resize(w, h) => size = [w, h],
+                        #[cfg(target_os = "linux")]
+                        Request::Hdr(_) => continue,
                         Request::Frame => {
                             if unsafe { (api.mpv_render_context_update)(ctx) } & 1 == 0 {
                                 continue;

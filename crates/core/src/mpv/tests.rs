@@ -74,6 +74,34 @@ fn until(player: &Player, matches: impl Fn(&State) -> bool) -> Arc<State> {
 }
 
 #[test]
+fn only_hdr_videos_have_light() {
+    let film = json!({
+        "gamma": "pq", "min-luma": 0.005, "max-luma": 1000.0, "max-cll": 900.0, "max-fall": 400.0,
+        "prim-red-x": 0.68, "prim-red-y": 0.32, "prim-green-x": 0.265, "prim-green-y": 0.69,
+        "prim-blue-x": 0.15, "prim-blue-y": 0.06, "prim-white-x": 0.3127, "prim-white-y": 0.329,
+    });
+    let light = Light::read(&film).unwrap();
+    assert_eq!(
+        (light.min, light.max, light.peak, light.average),
+        (0.005, 1000., 900., 400.)
+    );
+    assert_eq!(
+        light.primaries,
+        Some([0.68, 0.32, 0.265, 0.69, 0.15, 0.06, 0.3127, 0.329])
+    );
+    // mpv 0.37 does not say the primaries.
+    assert_eq!(
+        Light::read(&json!({"gamma": "hlg", "max-luma": 1000.0})),
+        Some(Light {
+            max: 1000.,
+            ..Default::default()
+        })
+    );
+    assert_eq!(Light::read(&json!({"gamma": "bt.1886", "max-luma": 203.0})), None);
+    assert_eq!(Light::read(&Value::Null), None);
+}
+
+#[test]
 fn plugin_properties_are_limited() {
     for name in [
         "glsl-shaders",

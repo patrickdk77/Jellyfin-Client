@@ -1042,7 +1042,7 @@ mod tests {
         "volume",
         "muted",
     ];
-    /// Only the app for Android has them in its list.
+    /// The list has them on Android, and `video_output` on Linux if the desktop can show HDR.
     const ANDROID: [&str; 2] = ["keep_tv_on", "video_output"];
     /// A TV has no header, no window and one screen, and other forms of the pages that these belong to.
     const NOT_ON_A_TV: [&str; 17] = [
