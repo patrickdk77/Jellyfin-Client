@@ -37,7 +37,6 @@ pub(super) enum Chip {
     Tab(usize),
     Sort,
     Filter,
-    Shuffle,
     Play,
     /// The ones above the guide: all channels, the favorite ones, a kind of programs, the time, the other pages.
     Everything,
@@ -300,7 +299,6 @@ impl Desktop {
         if is_playable {
             chips.extend([Chip::Sort, Chip::Filter]);
             if self.tv_has_cards() && options.tab() != "Collections" {
-                chips.extend(Self::can_shuffle(&options.kind).then_some(Chip::Shuffle));
                 chips.push(Chip::Play);
             }
         }
@@ -441,14 +439,9 @@ impl Desktop {
             }
             Chip::Sort => self.tv_open_list(Kind::Sort, cx),
             Chip::Filter => self.tv_open_list(Kind::Filter, cx),
-            Chip::Shuffle | Chip::Play => {
-                let label = if chip == Chip::Play {
-                    "Play library"
-                } else {
-                    "Shuffle library"
-                };
+            Chip::Play => {
                 if let Some(first) = self.content.rows.first().and_then(|row| row.1.first()).cloned() {
-                    self.media_action(label, vec![first], false, window, cx);
+                    self.media_action("Play library", vec![first], false, window, cx);
                 }
             }
             _ => self.tv_press_live_chip(chip, cx),
@@ -1118,9 +1111,6 @@ impl Desktop {
                     };
                     (Some(IconName::Funnel), name, TOOL)
                 }
-                // The names of six tabs leave no room for this one.
-                Chip::Shuffle if options.tabs().len() > 5 => (Some(IconName::Shuffle), String::new(), TOOL),
-                Chip::Shuffle => (Some(IconName::Shuffle), t!("Shuffle").to_owned(), TOOL),
                 Chip::Play => (Some(IconName::Play), String::new(), TOOL),
                 _ => {
                     let (icon, name, is_on) = self.tv_live_chip(*chip);
@@ -1130,7 +1120,7 @@ impl Desktop {
             let is_on = match chip {
                 Chip::Tab(tab) => options.tab == *tab,
                 Chip::Filter => options.filter > 0 || facets > 0,
-                Chip::Sort | Chip::Shuffle | Chip::Play => false,
+                Chip::Sort | Chip::Play => false,
                 _ => self.tv_live_chip(*chip).2,
             };
             let is_first_tool = matches!(chip, Chip::Sort | Chip::Day) && n > 0;

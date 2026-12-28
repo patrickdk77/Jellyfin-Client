@@ -152,8 +152,7 @@ impl Desktop {
         };
         let is_chosen = self.selected_items.iter().any(|chosen| chosen.id == item.id);
         let actions = Self::media_actions(item, is_chosen, false).into_iter();
-        let (playing, others): (Vec<_>, Vec<_>) =
-            actions.partition(|(name, _)| name.starts_with("Play") || *name == "Shuffle");
+        let (playing, others): (Vec<_>, Vec<_>) = actions.partition(|(name, _)| name.starts_with("Play"));
         let manage = self.manage_actions(std::slice::from_ref(item), true).into_iter();
         let (inside, manage): (Vec<_>, Vec<_>) = manage.partition(|(name, _)| *name == "Remove from collection");
         let inside = inside.into_iter().map(action);

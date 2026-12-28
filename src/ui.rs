@@ -1419,19 +1419,13 @@ impl Desktop {
             item.kind.as_str(),
             "Series" | "Season" | "Playlist" | "MusicAlbum" | "PhotoAlbum"
         ) {
-            let actions_here = [
-                (texts!("Play All"), IconName::Play),
-                (texts!("Shuffle"), IconName::Shuffle),
-            ];
-            let count = if Self::can_shuffle(&item.kind) { 2 } else { 1 };
-            for (label, icon) in actions_here.into_iter().take(count) {
-                let media = item.clone();
-                actions = actions.child(start_here(action(label, icon, label), label == "Play All").on_click(
-                    cx.listener(move |app, _, window, cx| {
-                        app.media_action(label, vec![media.clone()], true, window, cx)
-                    }),
-                ));
-            }
+            let label = texts!("Play All");
+            let media = item.clone();
+            let play = start_here(action(label, IconName::Play, label), true);
+            actions =
+                actions.child(play.on_click(cx.listener(move |app, _, window, cx| {
+                    app.media_action(label, vec![media.clone()], true, window, cx)
+                })));
         }
         for (favorite, active, label, icon, tip) in [
             (
@@ -1894,7 +1888,6 @@ impl Desktop {
                 view = view.child(tabs);
             }
             let playable = options.kind != "books" && !matches!(tab, "Suggestions" | "Upcoming" | "Genres" | "Studios");
-            let can_shuffle = Self::can_shuffle(&options.kind);
             let mut toolbar = div().flex().flex_wrap().items_center().gap_2().pt_3();
             let total = self.content.total;
             let size = self.content.rows.iter().map(|r| r.1.len()).sum::<usize>();
@@ -1904,19 +1897,14 @@ impl Desktop {
             } else {
                 format!("{}-{}", number(self.offset + 1), number(self.offset + size))
             };
-            let mut play = div()
+            let label = texts!("Play All");
+            let command = "Play library";
+            let play = div()
                 .flex()
                 .rounded_md()
                 .overflow_hidden()
-                .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x007ea5)));
-            for (label, icon, command) in [
-                (texts!("Play All"), IconName::Play, "Play library"),
-                (texts!("Shuffle"), IconName::Shuffle, "Shuffle library"),
-            ]
-            .into_iter()
-            .take(if can_shuffle { 2 } else { 1 })
-            {
-                play = play.child(
+                .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x007ea5)))
+                .child(
                     div()
                         .id(command)
                         .h_9()
@@ -1927,11 +1915,8 @@ impl Desktop {
                         .justify_center()
                         .text_sm()
                         .text_color(white())
-                        .child(Icon::new(icon).size_4())
-                        .when(label == "Play All", |d| d.child(t(label)))
-                        .when(label == "Play All" && can_shuffle, |d| {
-                            d.border_r_1().border_color(rgba(0x00000044))
-                        })
+                        .child(Icon::new(IconName::Play).size_4())
+                        .child(t(label))
                         .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(t(label)).build(w, cx))
                         .when_else(
                             size > 0,
@@ -1948,7 +1933,6 @@ impl Desktop {
                             |d| d.opacity(0.45),
                         ),
                 );
-            }
             let count = div()
                 .rounded_full()
                 .bg(rgba(0xffffff16))

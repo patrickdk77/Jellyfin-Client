@@ -56,7 +56,6 @@ pub(super) enum Press {
     #[default]
     Play,
     Restart,
-    Shuffle,
     Trailer,
     Watched,
     Favorite,
@@ -373,12 +372,9 @@ impl Desktop {
             "BoxSet" | "Folder" => !is_loaded || !self.tv_list_of("Items").is_empty(),
             _ => !self.tv_list_of("Items").is_empty(),
         };
-        let library = item.collection_type.as_deref().unwrap_or_default();
-        let can_shuffle = [&*item.kind, library].into_iter().all(Self::can_shuffle);
         let presses = [
             (Press::Play, has_file && (is_file || is_list)),
             (Press::Restart, has_file && is_file && item.resume_position() > 0.),
-            (Press::Shuffle, has_file && is_list && can_shuffle),
             (Press::Trailer, item.local_trailer_count > 0),
             (Press::Watched, has_mark(item)),
             (Press::Favorite, true),
@@ -464,7 +460,6 @@ impl Desktop {
                 }
             }
             Press::Restart => piece(IconName::RotateCcw, 32., t!("From the start")),
-            Press::Shuffle => piece(IconName::Shuffle, 32., t!("Shuffle")),
             Press::Trailer => {
                 let name = if item.local_trailer_count > 1 {
                     t!("Trailers")
@@ -649,7 +644,6 @@ impl Desktop {
             },
             Press::Play => self.media_action("Play All", list, false, window, cx),
             Press::Restart => self.play_title(&item, true, window, cx),
-            Press::Shuffle => self.media_action("Shuffle", list, false, window, cx),
             Press::Trailer if item.local_trailer_count > 1 => {
                 self.go(Page::Extras(item.id.clone(), "Trailers".into()), cx);
             }
@@ -736,8 +730,8 @@ impl Desktop {
         let actions: Vec<_> = actions
             .into_iter()
             .filter(|(name, _)| match *name {
-                // These two are in the row, and so is the third if nothing was watched.
-                "Play" | "Shuffle" => false,
+                // This one is in the row, and so is the next if nothing was watched.
+                "Play" => false,
                 "Play All" => has_next,
                 _ => true,
             })
