@@ -39,6 +39,14 @@ pub(super) enum Chip {
     Filter,
     Shuffle,
     Play,
+    /// The ones above the guide: all channels, the favorite ones, a kind of programs, the time, the other pages.
+    Everything,
+    Favorites,
+    Kind(usize),
+    Day,
+    Live,
+    /// The planned recordings, and the ones of series.
+    Timers(bool),
 }
 
 pub(super) fn sort_name(sort: usize) -> &'static str {
@@ -239,7 +247,18 @@ impl Rest {
             return Ok(start);
         };
         let has = |items: &[Item]| items.iter().any(|item| item.id == id);
-        if come + gone == 0 || has(items) {
+        if has(items) {
+            return Ok(start);
+        }
+        if come + gone == 0 {
+            // The favorite channels come first, or the ones that were watched last.
+            if matches!(page, Page::Guide(_) | Page::LiveTv) && start > 0 {
+                let first = page.load(client, 0, ui, |_| is_open())?;
+                if let Some((_, first)) = first.rows.into_iter().next().filter(|(_, first)| has(first)) {
+                    *items = first;
+                    return Ok(0);
+                }
+            }
             return Ok(start);
         }
         let from = start.saturating_sub(gone);
@@ -273,7 +292,7 @@ impl Rest {
 impl Desktop {
     pub(super) fn tv_chips(&self) -> Vec<Chip> {
         let Page::Library(_, _, options) = &self.page else {
-            return Vec::new();
+            return self.tv_live_chips();
         };
         let mut chips: Vec<_> = (0..options.tabs().len()).map(Chip::Tab).collect();
         let is_playable =
@@ -294,7 +313,7 @@ impl Desktop {
         self.offset..self.offset + len
     }
 
-    fn tv_total(&self) -> usize {
+    pub(super) fn tv_total(&self) -> usize {
         self.content.total.max(self.tv_here().end)
     }
 
@@ -306,11 +325,12 @@ impl Desktop {
             _ => "",
         };
         let shape = match (items.is_empty(), tab) {
-            _ if matches!(self.page, Page::Extras(..)) => Shape::Wide,
+            _ if matches!(self.page, Page::Extras(..) | Page::LiveTv | Page::Timers(_)) => Shape::Wide,
             (true, "Genres" | "Albums" | "Album artists" | "Artists" | "Songs") => Shape::Square,
             _ => Shape::of(items, matches!(tab, "Studios" | "Episodes")),
         };
         let is_list = matches!(&self.page, Page::Library(_, _, options) if options.list);
+        let is_list = is_list || matches!(self.page, Page::Timers(_));
         let (best, gap) = if shape == Shape::Wide { (380., 28.) } else { (212., 26.) };
         let area = screen - LEFT - 104.;
         let columns = ((area + gap) / (best + gap)).round().max(1.);
@@ -365,6 +385,7 @@ impl Desktop {
         }
         let open = match &self.page {
             Page::Library(_, _, options) => chips.iter().position(|chip| *chip == Chip::Tab(options.tab)),
+            Page::Timers(is_series) => chips.iter().position(|chip| *chip == Chip::Timers(*is_series)),
             _ => None,
         };
         let chip = self.tv.place.chip.or(open).unwrap_or(0).min(chips.len() - 1);
@@ -430,11 +451,12 @@ impl Desktop {
                     self.media_action(label, vec![first], false, window, cx);
                 }
             }
+            _ => self.tv_press_live_chip(chip, cx),
         }
     }
 
     /// Loads the page again and leaves the selection on the chip.
-    fn tv_reload(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn tv_reload(&mut self, cx: &mut Context<Self>) {
         let chip = self.tv.place.chip;
         self.reload(cx);
         self.tv.place.spot = Spot::Chips;
@@ -580,12 +602,22 @@ impl Desktop {
 
     /// The other lists always come as a whole.
     fn tv_has_parts(&self) -> bool {
-        matches!(self.page, Page::Library(..) | Page::Favorites)
+        match self.page {
+            Page::Library(..) | Page::Favorites | Page::LiveTv | Page::Recordings => true,
+            Page::Guide(_) => !self.tv_guide_has_kinds(),
+            _ => false,
+        }
+    }
+
+    /// Whether the page is a long list, and `Place::at` the selected title in it.
+    pub(crate) fn tv_is_long(&self) -> bool {
+        matches!(self.tv_form(), Some(Form::Grid | Form::Guide))
     }
 
     /// Where the server starts when the page is loaded again. The part around the selection is the one that matters.
     pub(crate) fn tv_start(&self) -> Option<usize> {
-        let is_shown = self.tv_form()? == Form::Grid && self.tv_has_parts() && !self.content.rows.is_empty();
+        self.tv_form()?;
+        let is_shown = self.tv_is_long() && self.tv_has_parts() && !self.content.rows.is_empty();
         let part = self.tv.place.at.saturating_sub(self.part_size() / 2).max(self.offset);
         // Without its titles a page starts at the top, where the selection is.
         Some(if is_shown { part } else { 0 })
@@ -599,7 +631,7 @@ impl Desktop {
                 let season = self.tv.place.shown.clone()?;
                 Some(Rest::Season { series, season })
             }
-            Form::Grid if self.tv_has_parts() => Some(Rest::Title {
+            Form::Grid | Form::Guide if self.tv_has_parts() => Some(Rest::Title {
                 id: self.tv_item(self.tv.place.at)?.id.clone(),
                 at: self.tv.place.at,
                 total: self.tv_total(),
@@ -615,17 +647,17 @@ impl Desktop {
 
     /// Whether the user has gone on from this place to one that the answer does not have.
     pub(crate) fn tv_has_left(&self, content: &Content, start: usize, at: usize) -> bool {
-        let is_grid = self.tv_form() == Some(Form::Grid) && self.tv_has_parts();
+        let is_list = self.tv_is_long() && self.tv_has_parts();
         let items = content.rows.first().map_or(&[][..], |(_, items)| items);
         let now = self.tv.place.at;
         let selected = self.tv_item(now).map(|item| &item.id);
         let is_there = (start..start + items.len()).contains(&now);
-        is_grid && now != at && !is_there && !items.iter().any(|item| Some(&item.id) == selected)
+        is_list && now != at && !is_there && !items.iter().any(|item| Some(&item.id) == selected)
     }
 
     pub(crate) fn tv_selected_id(&self) -> Option<String> {
         let item = match self.tv_form()? {
-            Form::Grid => self.tv_item(self.tv.place.at),
+            Form::Grid | Form::Guide => self.tv_item(self.tv.place.at),
             _ if self.tv.place.spot == Spot::Cards => self.tv_selected(),
             _ => None,
         };
@@ -675,24 +707,28 @@ impl Desktop {
                 self.tv_keep_rows(&old, &before);
                 return std::mem::take(&mut self.content);
             }
-            Some(Form::Grid) => {}
+            Some(Form::Grid) => self.tv_take_timers(&mut content),
+            Some(Form::Guide) => self.tv_take_programs(&mut content),
         }
         // The titles of the last part can leave the list now.
         self.forget_part(true);
         let selected = self.tv_item(self.tv.place.at).map(|item| item.id.clone());
         let is_same = self.tv_total() == content.total.max(start) && self.tv_has_same(&content, start);
         let old = self.content.rows.first_mut().map(|(_, items)| std::mem::take(items));
-        let old = old.filter(|_| is_same).unwrap_or_default();
+        let has_parts = self.tv_has_parts();
         let Some((_, items)) = content.rows.first_mut() else {
             return content;
         };
         let part = std::mem::take(items);
         let moved = part.iter().position(|item| Some(&item.id) == selected.as_ref());
-        if let Some(moved) = moved {
-            self.tv.place.at = start + moved;
+        let at = moved.map_or(self.tv.place.at, |moved| start + moved);
+        // At another place the order is another one too, also where the two parts do not meet.
+        let is_same = is_same && at == self.tv.place.at;
+        self.tv.place.at = at;
+        (*items, self.offset) = join(old.filter(|_| is_same).unwrap_or_default(), self.offset, part, start);
+        if has_parts {
+            trim(items, &mut self.offset, self.tv.place.at);
         }
-        (*items, self.offset) = join(old, self.offset, part, start);
-        trim(items, &mut self.offset, self.tv.place.at);
         let total = content.total.max(self.offset + items.len());
         self.tv.place.at = self.tv.place.at.min(total.saturating_sub(1));
         content
@@ -723,7 +759,7 @@ impl Desktop {
 
     /// Where the part starts that comes next around the selection.
     pub(crate) fn tv_next_start(&self) -> Option<usize> {
-        if self.tv_form() != Some(Form::Grid) {
+        if !self.tv_is_long() {
             return None;
         }
         let (at, size) = (self.tv.place.at, self.part_size());
@@ -768,6 +804,10 @@ impl Desktop {
             }
             Page::Playlists => (t!("Playlists").into(), self.tv_total()),
             Page::Extras(_, group) => (browse::row_title(group), self.tv_total()),
+            Page::LiveTv => (t!("Channels").into(), self.tv_total()),
+            Page::Recordings => (t!("Recordings").into(), self.tv_total()),
+            Page::Timers(false) => (t!("Schedule").into(), self.tv_total()),
+            Page::Timers(true) => (t!("Series recordings").into(), self.tv_total()),
             _ => (t!("Favorites").into(), self.tv_total()),
         };
         let has_count = form == Form::Grid && (count > 0 || self.tv.is_complete);
@@ -826,6 +866,10 @@ impl Desktop {
                 t(NOT_LOADED)
             } else if is_filtered {
                 t!("No title matches the filter")
+            } else if self.page == Page::LiveTv {
+                t!("No channels")
+            } else if matches!(self.page, Page::Timers(_)) {
+                t!("No scheduled recordings")
             } else {
                 t!("Nothing here yet")
             };
@@ -1034,10 +1078,11 @@ impl Desktop {
             .children((!name.is_empty()).then(|| name.to_owned()))
     }
 
-    fn tv_draw_chips(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn tv_draw_chips(&self, cx: &mut Context<Self>) -> AnyElement {
         const TOOL: &str = "libraryPage > flex padded-top padded-left padded-right > <button paper-icon-button-light autoSize btnFilter btnSort btnShuffle";
-        let Page::Library(_, _, options) = &self.page else {
-            return div().into_any_element();
+        let options = match &self.page {
+            Page::Library(_, _, options) => options,
+            _ => &Default::default(),
         };
         let chips = self.tv_chips();
         let selected = self.tv.place.chip.filter(|_| self.tv_selects(Spot::Chips));
@@ -1077,13 +1122,18 @@ impl Desktop {
                 Chip::Shuffle if options.tabs().len() > 5 => (Some(IconName::Shuffle), String::new(), TOOL),
                 Chip::Shuffle => (Some(IconName::Shuffle), t!("Shuffle").to_owned(), TOOL),
                 Chip::Play => (Some(IconName::Play), String::new(), TOOL),
+                _ => {
+                    let (icon, name, is_on) = self.tv_live_chip(*chip);
+                    (icon, name, if is_on { OPEN_TAB } else { TAB })
+                }
             };
             let is_on = match chip {
                 Chip::Tab(tab) => options.tab == *tab,
                 Chip::Filter => options.filter > 0 || facets > 0,
-                _ => false,
+                Chip::Sort | Chip::Shuffle | Chip::Play => false,
+                _ => self.tv_live_chip(*chip).2,
             };
-            let is_first_tool = *chip == Chip::Sort && n > 0;
+            let is_first_tool = matches!(chip, Chip::Sort | Chip::Day) && n > 0;
             let chip = *chip;
             self.tv_chip(icon, &name, look, is_on, selected == Some(n))
                 .when(is_first_tool, |d| d.ml(u(34.)))
@@ -1422,6 +1472,43 @@ mod tests {
         };
         let start = rest.load(&client, &page, &Ui::default(), 100, &mut content, || false);
         assert_eq!((start.unwrap(), content.rows[0].1.len()), (100, 100));
+    }
+
+    #[test]
+    fn a_refresh_finds_a_channel_that_comes_first_now() {
+        let find = |id: &str, order: Vec<usize>| {
+            let client = crate::browse::tests::serve(move |request, _| {
+                let value = |name: &str| {
+                    request
+                        .split(['?', '&', ' '])
+                        .find_map(|part| part.strip_prefix(name)?.parse().ok())
+                };
+                let start = value("startIndex=").unwrap_or(0);
+                let part = order.iter().skip(start).take(60);
+                let part: Vec<_> = part.map(|n| json!({"Id": n.to_string()})).collect();
+                let page = json!({"Items": part, "TotalRecordCount": order.len()});
+                ("200 OK", page.to_string())
+            });
+            let load = |start| Page::LiveTv.load(&client, start, &Ui::default(), |_| true).unwrap();
+            let mut content = load(270);
+            let rest = Rest::Title {
+                id: id.into(),
+                at: 300,
+                total: 500,
+            };
+            let start = rest.load(&client, &Page::LiveTv, &Ui::default(), 270, &mut content, || true);
+            (
+                start.unwrap(),
+                ids(&content.rows[0].1).iter().position(|n| *n.to_string() == *id),
+            )
+        };
+        // Channel 300 is a favorite now. The number of channels is the same.
+        let order = [300].into_iter().chain((0..500).filter(|n| *n != 300));
+        assert_eq!(find("300", order.collect()), (0, Some(0)));
+        assert_eq!(find("300", (0..500).collect()), (270, Some(30)));
+        // A place that is far from the start stays as it was.
+        let order = (0..300).chain(301..450).chain([300]).chain(450..500);
+        assert_eq!(find("300", order.collect()), (270, None));
     }
 
     #[test]

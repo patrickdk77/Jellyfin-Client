@@ -9,6 +9,7 @@ mod actions;
 mod card;
 mod detail;
 mod entry;
+mod guide;
 mod home;
 mod library;
 mod list;
@@ -19,6 +20,7 @@ mod plugin;
 mod search;
 mod settings;
 mod sign_in;
+mod timers;
 mod title;
 
 pub(super) use card::episode_number;
@@ -105,6 +107,8 @@ pub(super) struct Place {
     opened: settings::Opened,
     line: usize,
     line_id: String,
+    /// The time that the guide shows.
+    guide: guide::Here,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -115,6 +119,7 @@ pub(super) enum Form {
     Search,
     Settings,
     SignIn,
+    Guide,
 }
 
 #[derive(Default)]
@@ -176,6 +181,7 @@ pub(super) struct Tv {
     /// OK is down on a card, and the card whose menu is open.
     hold: Option<actions::Hold>,
     chosen: Option<actions::Chosen>,
+    guide: guide::Guide,
     /// The other devices that can play, once the server has sent them.
     devices: Option<Vec<serde_json::Value>>,
     sign_in: sign_in::SignIn,
@@ -210,6 +216,7 @@ impl Tv {
         self.has_failed = false;
         self.whole.clear();
         self.art.get_mut().clear();
+        self.guide.renew();
     }
 
     /// Whether an OK was meant for what was selected before. Any other key shows that the user knows the new selection.
@@ -272,10 +279,20 @@ fn calm(mut chosen: Div, paint: &Paint) -> Div {
     }
 }
 
+/// How light something looks that lies on a ground.
+fn lightness(style: &StyleRefinement, ground: f32) -> f32 {
+    solid(style).map_or(ground, |color| color.l * color.a + ground * (1. - color.a))
+}
+
+/// Leaves out a color of the theme that nobody can read on this ground.
+fn readable(text: &mut TextStyleRefinement, ground: f32) {
+    text.color = text.color.filter(|color| (color.l - ground).abs() > 0.3);
+}
+
 /// Leaves out a color of the theme that nobody can read on the page. It is for the light card or the light list of the
 /// theme, which a TV does not draw.
 fn on_page(text: &mut TextStyleRefinement, paint: &Paint) {
-    text.color = text.color.filter(|color| (color.l - paint.paper.l).abs() > 0.3);
+    readable(text, paint.paper.l);
 }
 
 /// Some themes mark a title with a line at its left side. The text keeps away from it.
@@ -287,8 +304,7 @@ fn marked(mut title: Div) -> Div {
 /// Takes the background of a theme for a list or menu over the page. A theme may count on a blur behind it, which not
 /// every renderer has.
 fn over(mut panel: Div, paint: &Paint) -> Div {
-    let base = paint.panel().l;
-    let ground = solid(panel.style()).map_or(base, |color| color.l * color.a + base * (1. - color.a));
+    let ground = lightness(panel.style(), paint.panel().l);
     if (ground - paint.ink.l).abs() < 0.4 {
         panel.style().background = None;
     }
@@ -319,6 +335,8 @@ impl Desktop {
             Page::Settings | Page::Themes | Page::Plugins => Some(Form::Settings),
             Page::Library(_, _, options) if matches!(options.tab(), "Suggestions" | "Upcoming") => Some(Form::Rows),
             Page::Library(..) | Page::Favorites | Page::Playlists | Page::Extras(..) => Some(Form::Grid),
+            Page::LiveTv | Page::Recordings | Page::Timers(_) => Some(Form::Grid),
+            Page::Guide(_) => Some(Form::Guide),
             Page::Details(_) => self.tv_opened().is_none_or(title::has_form).then_some(Form::Title),
             _ => None,
         }
@@ -331,8 +349,12 @@ impl Desktop {
             // The next account must not get what was typed for this one, and not read its messages.
             self.tv.fields.clear();
             self.tv.message.clear();
+            self.tv.guide = Default::default();
         } else {
             self.tv.sign_in = Default::default();
+        }
+        if was_open {
+            self.tv_guide_go_on();
         }
         match form {
             Some(Form::Title) => {
@@ -533,6 +555,7 @@ impl Desktop {
             Some(Form::Title) => self.tv_opened().is_some(),
             // These have something to select at once.
             Some(Form::Search | Form::Settings | Form::SignIn) => true,
+            Some(Form::Guide) => self.tv_guide_has_rows(),
             _ => self.content.rows.iter().any(|(_, items)| !items.is_empty()),
         }
     }
@@ -583,6 +606,7 @@ impl Desktop {
                 }
             }
             Spot::Cards if form == Form::Grid => self.tv_grid_key(key, window, cx),
+            Spot::Cards if form == Form::Guide => self.tv_guide_key(key, window, cx),
             Spot::Cards => self.tv_rows_key(key, window, cx),
             Spot::Chips if form != Form::Title => self.tv_chips_key(key, window, cx),
             Spot::Letters => self.tv_letters_key(key, window, cx),
@@ -648,6 +672,7 @@ impl Desktop {
             (Form::SignIn, _) => self.tv_sign_in(window, cx),
             (Form::Settings, _) => self.tv_settings(window, cx),
             (Form::Search, _) => self.tv_search(window, cx),
+            (Form::Guide, _) => self.tv_guide(window, cx),
             (_, Page::Home) => self.tv_home(window, cx),
             (Form::Title, _) => self.tv_title(window, cx),
             (form, _) => self.tv_library(form, window, cx),
@@ -853,7 +878,29 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Instant, SECOND_PRESS, Tv};
+    use super::{
+        Hsla, Instant, SECOND_PRESS, StyleRefinement, Styled, TextStyleRefinement, Tv, hsla, lightness, readable,
+    };
+
+    #[test]
+    fn a_text_of_the_theme_has_to_be_readable_on_its_ground() {
+        let (dark, light) = (hsla(0., 0., 0.1, 1.), hsla(0., 0., 0.9, 1.));
+        let is_kept = |color: Hsla, ground: f32| {
+            let mut text = TextStyleRefinement {
+                color: Some(color),
+                ..Default::default()
+            };
+            readable(&mut text, ground);
+            text.color.is_some()
+        };
+        assert!(is_kept(light, 0.1) && !is_kept(dark, 0.1));
+        // On a light box dark words are the right ones, and light ones on a page that shines through.
+        let solid = StyleRefinement::default().bg(light);
+        assert!(is_kept(dark, lightness(&solid, 0.1)) && !is_kept(light, lightness(&solid, 0.1)));
+        let thin = StyleRefinement::default().bg(light.opacity(0.1));
+        assert!(is_kept(light, lightness(&thin, 0.1)) && !is_kept(dark, lightness(&thin, 0.1)));
+        assert_eq!(lightness(&StyleRefinement::default(), 0.1), 0.1);
+    }
 
     #[test]
     fn an_ok_soon_after_the_selection_has_moved_does_nothing() {

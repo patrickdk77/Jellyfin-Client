@@ -1,11 +1,12 @@
 use jfc_core::api::{
-    Client, DisplayPreferences, Error, ImageKind, ImageOptions, Item, ItemData, ItemsQuery, Result, UserConfiguration,
+    Client, DisplayPreferences, Error, ImageKind, ImageOptions, Item, ItemData, ItemsPage, ItemsQuery, Result,
+    UserConfiguration,
 };
 use jfc_core::store::{APP_SETTINGS, ChannelOrder, EpisodeArtwork, JELLYFIN_SETTINGS, LibraryView, Settings, Ui};
 use jfc_text::{t, texts};
 
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::{is_tv, language, reader::PREFERENCES};
 
@@ -90,6 +91,12 @@ pub const GUIDE_CATEGORIES: [(&str, &str); 5] = [
     ("isNews", texts!("News")),
     ("isKids", texts!("Kids")),
 ];
+/// Stands next to the names of `GUIDE_CATEGORIES`. Only the guide of a TV has a button for it.
+pub const GUIDE_FAVORITES: &str = "isFavorite";
+/// The time for which one answer has the programs. On a TV it has only the ones of the chosen kinds, for a day. The
+/// others come for the channels on the screen, see `tv/guide.rs`.
+pub const GUIDE_TIME: i64 = 10800;
+pub const GUIDE_DAY: i64 = 86400;
 
 pub const EPISODE_PRESETS: &[(&str, [&str; 2])] = &[
     (texts!("Default"), ["S{season} E{episode} · {title}", "{series}"]),
@@ -1034,6 +1041,29 @@ fn channels(ui: &Ui, start: usize, limit: usize) -> ItemsQuery {
     query
 }
 
+/// The kinds of programs that the guide shows. Empty is all.
+pub fn guide_kinds(ui: &Ui) -> Vec<&'static str> {
+    let kinds = GUIDE_CATEGORIES.iter().map(|(name, _)| *name);
+    kinds
+        .filter(|name| ui.guide_categories.iter().any(|c| c == name))
+        .collect()
+}
+
+fn guide_channels(ui: &Ui, start: usize, limit: usize, is_tv: bool) -> ItemsQuery {
+    let mut query = channels(ui, start, limit);
+    if is_tv && ui.guide_categories.iter().any(|c| c == GUIDE_FAVORITES) {
+        query.extra.push(("isFavorite".into(), "true".into()));
+    }
+    query
+}
+
+/// Channels with the programs that are on now.
+pub fn channels_now(client: &Client, ui: &Ui, start: usize, limit: usize) -> Result<ItemsPage> {
+    let mut query = channels(ui, start, limit);
+    query.extra.push(("enableCurrentProgram".into(), "true".into()));
+    client.live_channels(&query)
+}
+
 pub fn next_up_limits(ui: &Ui) -> Vec<(String, String)> {
     let mut limits = Vec::new();
     if ui.max_days_for_next_up > 0 {
@@ -1104,9 +1134,7 @@ impl Page {
                 std::thread::scope(|scope| -> Result<()> {
                     let fetch = |section: &str| {
                         let on_now = || {
-                            let mut query = channels(ui, 0, 16);
-                            query.extra.push(("enableCurrentProgram".into(), "true".into()));
-                            let mut channels = client.live_channels(&query)?.items;
+                            let mut channels = channels_now(client, ui, 0, 16)?.items;
                             channels.retain(|channel| channel.current_program.is_some());
                             Ok(channels)
                         };
@@ -1436,44 +1464,42 @@ impl Page {
             Self::Timers(series) => content.programs = client.recording_schedule(*series)?,
             Self::Guide(time) => {
                 let from = jiff::Timestamp::from_second(*time).unwrap().to_string();
-                let until = jiff::Timestamp::from_second(*time + 10800).unwrap().to_string();
-                let chosen = GUIDE_CATEGORIES.iter().map(|(name, _)| *name);
-                let chosen: Vec<_> = chosen
-                    .filter(|name| ui.guide_categories.iter().any(|c| c == name))
-                    .collect();
+                let end = *time + if is_tv() { GUIDE_DAY } else { GUIDE_TIME };
+                let until = jiff::Timestamp::from_second(end).unwrap().to_string();
+                let chosen = guide_kinds(ui);
                 if chosen.is_empty() {
-                    let page = client.live_channels(&channels(ui, start, GUIDE_CHANNELS))?;
+                    let size = if is_tv() { PAGE_SIZE } else { GUIDE_CHANNELS };
+                    let page = client.live_channels(&guide_channels(ui, start, size, is_tv()))?;
                     content.total = page.total_record_count as usize;
                     content.more = !page.items.is_empty() && start + page.items.len() < content.total;
                     let ids = page.items.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
                     content.rows.push((texts!("Channels").into(), page.items));
-                    if !ids.is_empty() && publish(&content) {
+                    if !is_tv() && !ids.is_empty() && publish(&content) {
                         content.programs = client.live_programs(&ids, &from, &until, "")?;
                     }
                 } else {
                     // The server combines several filters with "and", and has none for the channels of such programs.
-                    let mut programs = Vec::new();
+                    let (mut programs, mut known) = (Vec::new(), HashSet::new());
                     for category in chosen {
-                        for program in client.live_programs(&[], &from, &until, category)? {
-                            if !programs.iter().any(|other: &Item| other.id == program.id) {
-                                programs.push(program);
-                            }
-                        }
+                        let new = client.live_programs(&[], &from, &until, category)?;
+                        programs.extend(new.into_iter().filter(|program| known.insert(program.id.clone())));
                     }
                     // The server also gives the ones that end or start at the limits of the time.
                     let seconds =
                         |date: &Option<String>| Some(date.as_ref()?.parse::<jiff::Timestamp>().ok()?.as_second());
                     programs.retain(|program| {
                         seconds(&program.end_date).is_some_and(|end| end > *time)
-                            && seconds(&program.start_date).is_some_and(|start| start < *time + 10800)
+                            && seconds(&program.start_date).is_some_and(|start| start < end)
                     });
                     programs.sort_by(|a, b| a.start_date.cmp(&b.start_date));
-                    let mut query = channels(ui, 0, 0);
+                    let mut query = guide_channels(ui, 0, 0, is_tv());
                     query.limit = None;
                     let mut items = client.live_channels(&query)?.items;
-                    items.retain(|channel| programs.iter().any(|p| p.channel_id.as_ref() == Some(&channel.id)));
+                    let channels: HashSet<_> = programs.iter().filter_map(|p| p.channel_id.as_ref()).collect();
+                    items.retain(|channel| channels.contains(&channel.id));
                     content.total = items.len();
-                    let items: Vec<_> = items.into_iter().skip(start).take(GUIDE_CHANNELS).collect();
+                    let size = if is_tv() { usize::MAX } else { GUIDE_CHANNELS };
+                    let items: Vec<_> = items.into_iter().skip(start).take(size).collect();
                     content.more = start + items.len() < content.total;
                     content.rows.push((texts!("Channels").into(), items));
                     content.programs = programs;
@@ -1481,13 +1507,13 @@ impl Page {
             }
             Self::Recordings => {
                 let page = client.recordings(start)?;
+                content.total = page.total_record_count as usize;
                 content.more = !page.items.is_empty() && start + page.items.len() < page.total_record_count as usize;
                 content.rows.push((texts!("Recordings").into(), page.items));
             }
             Self::LiveTv => {
-                let mut query = channels(ui, start, 60);
-                query.extra.push(("enableCurrentProgram".into(), "true".into()));
-                let page = client.live_channels(&query)?;
+                let page = channels_now(client, ui, start, SHORT_PAGE)?;
+                content.total = page.total_record_count as usize;
                 content.more = !page.items.is_empty() && start + page.items.len() < page.total_record_count as usize;
                 content.rows.push((texts!("Live TV").into(), page.items));
             }
@@ -2669,6 +2695,27 @@ pub(crate) mod tests {
         );
         let content = Page::Guide(0).load(&client, 1, &ui, |_| true).unwrap();
         assert_eq!((ids(&content.rows[0].1), content.more), (vec!["c".into()], false));
+
+        // Only a TV has a button for the favorite channels, and the choice is in the profile for all.
+        ui.guide_categories = vec![GUIDE_FAVORITES.into(), "isNews".into()];
+        assert_eq!(guide_kinds(&ui), ["isNews"]);
+        let asks = |is_tv| {
+            let query = guide_channels(&ui, 0, 1, is_tv);
+            query.extra.iter().any(|(name, _)| name == GUIDE_FAVORITES)
+        };
+        assert!(asks(true) && !asks(false));
+    }
+
+    #[test]
+    fn long_lists_of_live_tv_say_how_long_they_are() {
+        let client = serve(|_, _| {
+            let page = json!({"Items": [{"Id": "a"}], "TotalRecordCount": 500});
+            ("200 OK", page.to_string())
+        });
+        for page in [Page::LiveTv, Page::Recordings] {
+            let content = page.load(&client, 0, &Ui::default(), |_| true).unwrap();
+            assert_eq!((content.total, content.more), (500, true), "{page:?}");
+        }
     }
 
     #[test]

@@ -20,6 +20,7 @@ mod lyrics;
 mod manage;
 mod media;
 mod metadata;
+mod on_now;
 mod phone;
 mod photos;
 mod player;
@@ -177,8 +178,10 @@ struct Desktop {
     loader: Option<Client>,
     /// The connections of the last search, for the next one.
     finder: Option<Client>,
+    searching: Option<ahead::Search>,
     remote: Option<remote::Remote>,
     live: live::Live,
+    on_now: on_now::OnNow,
     target: Option<remote::Target>,
     group: Option<syncplay::Group>,
     avatar: Option<String>,
@@ -457,11 +460,14 @@ impl Desktop {
                             .is_some_and(|v| !v.tick(app.client.as_ref(), &app.cache_dir, window, cx));
                         Plugins::tick(app, window, cx);
                         app.live_tick(window, cx);
+                        app.follow_watched(cx);
                         app.remote_events(window, cx);
                         app.target_events(window, cx);
                         let current = jiff::Timestamp::now().as_second() / 60;
                         if current != minute {
+                            app.follow_guide(minute * 60, window);
                             minute = current;
+                            app.follow_programs(window, cx);
                             let shows_time = match app.video.as_ref().filter(|video| !video.minimized) {
                                 Some(video) => video.controls_visible,
                                 None => is_tv() || app.content.item.is_some() || matches!(app.page, Page::Guide(_)),
@@ -480,7 +486,12 @@ impl Desktop {
                             } else {
                                 app.aimed = app.left_at;
                                 app.live.watched(video.item.as_ref().map(|item| item.id.clone()));
-                                app.refresh(cx);
+                                if is_tv() && matches!(app.page, Page::Guide(_) | Page::LiveTv) {
+                                    // The channel can have another place in the list now, and only this looks for it.
+                                    app.live_soon();
+                                } else {
+                                    app.refresh(cx);
+                                }
                                 if let Page::Details(id) = &app.page {
                                     app.selected_source = video.versions.remove(id);
                                 }
@@ -564,8 +575,10 @@ impl Desktop {
             client: None,
             loader: None,
             finder: None,
+            searching: None,
             remote: None,
             live: Default::default(),
+            on_now: Default::default(),
             target: None,
             group: None,
             avatar: None,
@@ -1012,6 +1025,7 @@ impl Desktop {
             return;
         }
         *term = value;
+        self.searching = None;
         self.offset = 0;
         if term.is_empty() {
             self.reload(cx);
@@ -1089,12 +1103,14 @@ impl Desktop {
         self.close_reader(cx);
         self.tv.close();
         let page = match page {
-            Page::Library(_, _, options) if options.kind == "livetv" => Page::LiveTv,
+            Page::Library(_, _, options) if options.kind == "livetv" => live_page(),
             page => self.with_view(page),
         };
+        // The guide has the time in its page, and it is the same one at another time.
+        let is_guide = matches!((&self.page, &page), (Page::Guide(_), Page::Guide(_)));
         if page == Page::Home {
             self.history.clear()
-        } else if self.page != page {
+        } else if self.page != page && !is_guide {
             let view = self.take_view();
             self.history.push(Visited {
                 page: self.page.clone(),
@@ -1154,6 +1170,7 @@ impl Desktop {
                 | Page::Extras(..)
                 | Page::Search(_)
         );
+        let is_list = is_list || self.tv_form().is_some();
         // They are not in the content.
         let is_settings = matches!(self.page, Page::Settings | Page::Themes | Page::Plugins);
         let is_empty = self.content.rows.is_empty() && self.content.item.is_none();
@@ -1255,7 +1272,7 @@ impl Desktop {
         self.selected_source = None;
         self.selected_audio = None;
         self.selected_subtitle = None;
-        self.request = None;
+        (self.request, self.searching) = (None, None);
         if !matches!(self.page, Page::Details(_)) {
             self.stop_theme(cx);
         }
@@ -1331,8 +1348,10 @@ impl Desktop {
         {
             return;
         }
-        let mut search = matches!(page, Page::Search(_)).then(|| self.start_search(&client));
-        let client = search.as_ref().map_or(client, |search| search.client.clone());
+        let client = match page {
+            Page::Search(_) => self.start_search(&client),
+            _ => client,
+        };
         let offset = self.tv_start().unwrap_or(self.offset);
         if let Some(item) = self.content.item.clone() {
             self.opened(&item, cx);
@@ -1384,12 +1403,11 @@ impl Desktop {
                 if this
                     .update(cx, |app, cx| {
                         app.loading = !done && !cache::keeps(&app.page) && !is_shown;
+                        if let Some(search) = &mut app.searching {
+                            search.is_done = done;
+                        }
                         match result {
-                            Ok(mut content) => {
-                                if matches!(app.page, Page::Guide(_)) {
-                                    // The program whose details are open.
-                                    content.item = app.content.item.clone();
-                                }
+                            Ok(content) => {
                                 if !app.tv_has_old_results() {
                                     app.keep_shelves(&content);
                                 }
@@ -1424,9 +1442,6 @@ impl Desktop {
                 {
                     break;
                 }
-                if done && let Some(search) = &mut search {
-                    let _ = this.update(cx, |app, _| app.end_search(search));
-                }
             }
         }));
     }
@@ -1434,12 +1449,16 @@ impl Desktop {
     /// Shows an answer of the server. `from` says where it starts in a long list, and when the server was asked for it.
     fn take(
         &mut self,
-        content: Content,
+        mut content: Content,
         serial: Option<usize>,
         from: (usize, Instant),
         is_complete: bool,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.page, Page::Guide(_)) {
+            // The program whose details are open.
+            content.item = self.content.item.clone();
+        }
         if serial == Some(self.home_serial)
             && let Some(sections) = &content.sections
         {
@@ -1801,6 +1820,7 @@ gpui_kit::assets::icon_assets!(
         Clapperboard,
         Music,
         Radio,
+        CircleDot,
         ArrowDownUp,
         LogOut,
         Power,
@@ -1962,6 +1982,15 @@ fn has_24_hours() -> bool {
 #[cfg(any(target_os = "macos", test))]
 fn pattern_counts_to_24(pattern: &str) -> bool {
     pattern.split('\'').step_by(2).any(|part| part.contains(['H', 'k']))
+}
+
+/// Where "Live TV" leads.
+fn live_page() -> Page {
+    if is_tv() {
+        Page::Guide(jiff::Timestamp::now().as_second().div_euclid(1800) * 1800)
+    } else {
+        Page::LiveTv
+    }
 }
 
 /// How every page writes the time of day.

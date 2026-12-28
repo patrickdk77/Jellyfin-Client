@@ -200,7 +200,7 @@ impl Desktop {
             "Home" => self.go(Page::Home, cx),
             "Admin Panel" if self.policy.is_administrator => self.go(Page::Admin("Overview"), cx),
             "SyncPlay" if self.policy.sync_play_access != "None" => self.go(Page::SyncPlay, cx),
-            "Live TV" if self.policy.enable_live_tv_access => self.go(Page::LiveTv, cx),
+            "Live TV" if self.policy.enable_live_tv_access => self.go(live_page(), cx),
             "Favorites" => self.go(Page::Favorites, cx),
             "Playlists" => self.go(Page::Playlists, cx),
             "Themes" => self.go(Page::Themes, cx),

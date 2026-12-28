@@ -37,26 +37,25 @@ pub(super) struct NextPart {
     pub(super) pictures: Vec<String>,
 }
 
-/// A search that somebody waits for. Its requests end when nobody does any more. It has its connections for itself,
-/// because the old one ends only after the next one has started.
+/// A search that somebody waits for. Its requests end when nobody does any more.
 pub(super) struct Search {
     pub(super) client: Client,
     pub(super) is_done: bool,
 }
 
 impl Search {
-    /// Takes the connections of a search that is over, or new ones.
-    fn start(idle: &mut Option<Client>, client: &Client) -> Self {
-        Self {
-            client: idle.take().unwrap_or_else(|| client.apart()),
+    /// Ends the last search, if somebody still waits for it, and gives the next one its connections. The ones in `kept`
+    /// stay when a search ends by itself. A task that is dropped lets go of what it has only later, and would close the
+    /// connections of the next search, so `last` is not in a task.
+    pub(super) fn start(last: &mut Option<Self>, kept: &mut Option<Client>, client: &Client) -> Client {
+        *last = None;
+        kept.take_if(|kept| kept.is_closed());
+        let client = kept.get_or_insert_with(|| client.apart()).clone();
+        *last = Some(Self {
+            client: client.clone(),
             is_done: false,
-        }
-    }
-
-    /// All answers are here, and the next search can have the connections.
-    fn end(&mut self, idle: &mut Option<Client>) {
-        self.is_done = true;
-        *idle = Some(self.client.clone());
+        });
+        client
     }
 }
 
@@ -101,12 +100,8 @@ impl Desktop {
         Some(self.loader.get_or_insert_with(|| client.apart()).clone())
     }
 
-    pub(super) fn start_search(&mut self, client: &Client) -> Search {
-        Search::start(&mut self.finder, client)
-    }
-
-    pub(super) fn end_search(&mut self, search: &mut Search) {
-        search.end(&mut self.finder);
+    pub(super) fn start_search(&mut self, client: &Client) -> Client {
+        Search::start(&mut self.searching, &mut self.finder, client)
     }
 
     /// Forgets the pictures and lists that are not here yet, and closes the requests for them.
@@ -259,6 +254,7 @@ impl Desktop {
     pub(super) fn part_size(&self) -> usize {
         match self.page {
             Page::Library(..) => browse::PAGE_SIZE,
+            Page::Guide(_) if is_tv() => browse::PAGE_SIZE,
             Page::Guide(_) => browse::GUIDE_CHANNELS,
             _ => browse::SHORT_PAGE,
         }
@@ -316,19 +312,26 @@ mod tests {
     #[test]
     fn a_search_that_nobody_waits_for_ends() {
         let client = jfc_core::api::Client::new("http://192.0.2.1", "test").unwrap();
-        let mut idle = None;
-        let old = Search::start(&mut idle, &client);
-        // The user types on. The old search ends a moment later and must not take the new one with it.
-        let mut new = Search::start(&mut idle, &client);
-        let (first, second) = (old.client.clone(), new.client.clone());
-        drop(old);
-        assert!(first.is_closed() && !second.is_closed() && !client.is_closed());
-        new.end(&mut idle);
-        drop(new);
-        assert!(!second.is_closed());
-        // The next one takes its connections.
-        drop(Search::start(&mut idle, &client));
-        assert!(second.is_closed() && idle.is_none());
+        let search = |is_done| Search {
+            client: client.clone(),
+            is_done,
+        };
+        drop(search(true));
+        assert!(!client.is_closed());
+        drop(search(false));
+        assert!(client.is_closed());
+
+        // The next one ends the one that is not done, and has other connections.
+        let (mut last, mut kept) = (None, None);
+        let first = Search::start(&mut last, &mut kept, &client);
+        let second = Search::start(&mut last, &mut kept, &client);
+        assert!(first.is_closed() && !second.is_closed());
+        // It keeps the ones of a search that is done.
+        last.as_mut().unwrap().is_done = true;
+        let third = Search::start(&mut last, &mut kept, &client);
+        assert!(!third.is_closed());
+        last = None;
+        assert!(last.is_none() && second.is_closed() && third.is_closed());
     }
 
     #[test]

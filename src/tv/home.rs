@@ -554,6 +554,14 @@ impl Desktop {
         let Some(mut item) = item.filter(|item| !item.id.is_empty()).cloned() else {
             return;
         };
+        if matches!(self.page, Page::Timers(_)) {
+            return self.tv_open_timer(&item, cx);
+        }
+        // On the pages of Live TV and on Home a channel plays at once.
+        let is_found = matches!(self.page, Page::Search(_) | Page::Favorites);
+        if item.kind == "Program" || (item.kind == "TvChannel" && is_found) {
+            return self.tv_open_found(item, cx);
+        }
         self.open_card(row, at, window, cx);
         let is_other = matches!(item.kind.as_str(), "Extras" | "RemoteTrailer");
         if self.page == Page::Details(item.id.clone()) && self.content.item.is_none() && !is_other {
