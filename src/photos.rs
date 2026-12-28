@@ -528,7 +528,9 @@ impl Desktop {
                     window.toggle_fullscreen();
                 }
                 let id = photos.items[index].id.clone();
+                let shown = std::mem::take(&mut photos.items);
                 self.close_photos(cx);
+                self.tv_select_photo(&shown, index, window, cx);
                 if key == "info" {
                     self.open(id, cx);
                 }
