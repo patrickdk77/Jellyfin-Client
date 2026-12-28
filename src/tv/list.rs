@@ -33,6 +33,12 @@ pub(super) enum Kind {
     /// The time of the guide, and the other pages of Live TV.
     Day,
     Live,
+    /// What to take along of a title.
+    Wanted,
+    /// What can be done with a download.
+    Mark,
+    /// How many of the next episodes of a show stay here.
+    Keep,
 }
 
 /// What the app asks before it does something that takes work to undo.
@@ -100,6 +106,8 @@ pub(super) type Action = dyn Fn(&mut Desktop, &mut Window, &mut Context<Desktop>
 pub(super) struct Line {
     pub(super) name: SharedString,
     pub(super) value: SharedString,
+    /// A second line in small letters.
+    pub(super) about: SharedString,
     pub(super) is_checked: bool,
     pub(super) icon: Option<IconName>,
     /// A line above it.
@@ -112,6 +120,7 @@ impl Line {
         Self {
             name: name.to_owned().into(),
             value: SharedString::default(),
+            about: SharedString::default(),
             is_checked: false,
             icon: None,
             is_apart: false,
@@ -259,7 +268,7 @@ impl Desktop {
             _ => self.tv_lines(cx),
         };
         let at = match kind {
-            Kind::Account | Kind::More | Kind::About | Kind::Card | Kind::Message | Kind::Ask(_) => 0,
+            Kind::Account | Kind::More | Kind::About | Kind::Card | Kind::Message | Kind::Ask(_) | Kind::Mark => 0,
             Kind::Program | Kind::Live => 0,
             // The dialog can open while the user presses OK for something else.
             Kind::Dialog => lines.len().saturating_sub(1),
@@ -268,7 +277,15 @@ impl Desktop {
         self.tv_select_line(at, &lines);
         let is_new = matches!(
             kind,
-            Kind::Choice | Kind::Card | Kind::Ask(_) | Kind::Devices | Kind::Dialog | Kind::Program
+            Kind::Choice
+                | Kind::Card
+                | Kind::Ask(_)
+                | Kind::Devices
+                | Kind::Dialog
+                | Kind::Program
+                | Kind::Wanted
+                | Kind::Mark
+                | Kind::Keep
         );
         self.tv.moved_at = is_new.then(Instant::now);
         if let Some(list) = &self.tv.list {
@@ -324,12 +341,14 @@ impl Desktop {
         match kind {
             Kind::Account => {
                 let policy = &self.policy;
+                let is_there = !self.is_away();
                 let group = self.group.as_ref().map(|group| group.name.clone().into());
                 [
                     (texts!("Profile"), IconName::CircleUser, true),
-                    (texts!("Playlists"), IconName::ListMusic, true),
+                    (texts!("Look for the server"), IconName::RefreshCw, !is_there),
+                    (texts!("Playlists"), IconName::ListMusic, is_there),
                     ("SyncPlay", IconName::Users, policy.sync_play_access != "None"),
-                    (texts!("Play on"), IconName::Cast, true),
+                    (texts!("Play on"), IconName::Cast, is_there),
                     (texts!("Themes"), IconName::Palette, true),
                     (texts!("Plugins"), IconName::Puzzle, true),
                     (texts!("Admin Panel"), IconName::Server, policy.is_administrator),
@@ -347,7 +366,8 @@ impl Desktop {
                     ..Line::new(t(name), move |app, window, cx| {
                         app.tv.list = None;
                         match name {
-                            "Sign Out" => app.tv_open_list(Kind::Ask(Question::SignOut), cx),
+                            "Sign Out" => app.tv_open_list(Kind::Ask(app.sign_out_question()), cx),
+                            "Look for the server" => app.ask_server(cx),
                             "Last message" => app.tv_open_list(Kind::Message, cx),
                             _ => app.shortcut(name, window, cx),
                         }
@@ -437,7 +457,11 @@ impl Desktop {
             Kind::Message => vec![Line::new(t!("Close"), |app, _, _| app.tv.list = None)],
             Kind::Player(menu) => self.tv_player_lines(menu),
             Kind::Choice => self.tv_choice(cx).map(|(_, lines)| lines).unwrap_or_default(),
+            Kind::Ask(Question::SignOutWith) => self.tv_sign_out_lines(),
             Kind::Ask(question) => self.tv_answers(question),
+            Kind::Wanted => self.tv_wanted_lines(),
+            Kind::Mark => self.tv_mark_lines(),
+            Kind::Keep => self.tv_keep_lines(),
             Kind::Devices => self.tv_device_lines(),
             Kind::Dialog => self.tv_dialog_lines(),
             Kind::Program => self.tv_program_lines(),
@@ -540,6 +564,8 @@ impl Desktop {
                 let timer = self.tv.guide.timer.as_ref();
                 timer.map(|(_, about)| about.clone()).unwrap_or_default()
             }
+            Some(Kind::Ask(Question::SignOutWith)) => self.sign_out_words().join("\n\n"),
+            Some(Kind::Mark) => self.tv_mark_text(),
             _ => String::new(),
         }
     }
@@ -619,6 +645,18 @@ impl Desktop {
             Kind::Live => t!("Live TV").into(),
             Kind::Devices => t!("Play on").into(),
             Kind::Dialog => self.plugins.dialog_parts().map(|parts| parts.title).unwrap_or_default(),
+            Kind::Wanted => match &self.tv.wanted {
+                // The title is on the page behind the list.
+                Some(wanted) if !wanted.is_single() => wanted.name(),
+                _ => t!("Download").into(),
+            },
+            Kind::Mark => self
+                .tv
+                .marked
+                .as_ref()
+                .map(|item| item.name.clone())
+                .unwrap_or_default(),
+            Kind::Keep => t!("Keep the next here").into(),
         };
         let paint = self.tv.paint;
         let is_text = list.kind == Kind::About;
@@ -642,7 +680,25 @@ impl Desktop {
             let text = div().line_clamp(note_lines).text_ellipsis().child(text);
             block.text_color(paint.dim(0.72)).child(text)
         });
-        let rows = ((self.tv.screen.1 - ABOVE - BELOW - note_height) / HEIGHT).floor();
+        let below = (list.kind == Kind::Wanted).then(|| self.tv_wanted_text());
+        let below_height = below
+            .as_ref()
+            .map_or(0., |text| letters(text).div_ceil(LETTERS) as f32 * 42. + 28.);
+        let below = below.map(|text| {
+            let text = div()
+                .px(u(32.))
+                .pt(u(28.))
+                .text_size(u(26.))
+                .line_height(u(38.))
+                .child(text);
+            text.text_color(paint.dim(0.72))
+        });
+        let rows = ((self.tv.screen.1 - ABOVE - BELOW - note_height - below_height) / HEIGHT).floor();
+        let rows = if below.is_some() {
+            rows.min(lines.len() as f32)
+        } else {
+            rows
+        };
         let is_more = lines.len() > rows as usize && list.at + 1 < lines.len();
         let lines = uniform_list(
             "tv-lines",
@@ -698,7 +754,7 @@ impl Desktop {
             }])
             .child(panel.child(title).children(note).map(|d| match text {
                 Some(text) => d.child(text),
-                None => d.child(lines).when(is_more, |d| {
+                None => d.child(lines).children(below).when(is_more, |d| {
                     let more = Icon::new(IconName::ChevronDown).size(u(34.));
                     d.child(div().flex().justify_center().text_color(paint.dim(0.45)).child(more))
                 }),
@@ -706,7 +762,14 @@ impl Desktop {
             .into_any_element()
     }
 
-    fn tv_line(&self, n: usize, line: &Line, is_selected: bool, paint: &Paint, cx: &mut Context<Self>) -> Div {
+    pub(super) fn tv_line(
+        &self,
+        n: usize,
+        line: &Line,
+        is_selected: bool,
+        paint: &Paint,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let run = line.run.clone();
         let row = div()
             .size_full()
@@ -753,7 +816,8 @@ impl Desktop {
                     )
                     .children(line.icon.map(|icon| Icon::new(icon).size(u(34.))))
                     .map(|d| {
-                        if !is_selected && letters(&line.name) + letters(&line.value) <= ONE_LINE {
+                        let room = letters(&line.name) + letters(&line.value);
+                        if !is_selected && line.about.is_empty() && room <= ONE_LINE {
                             let text = Painted {
                                 name: line.name.clone(),
                                 value: line.value.clone(),
@@ -770,6 +834,19 @@ impl Desktop {
                             // The names of tracks often differ at the end only.
                             .when(letters(&line.name) > TWO_LINES, |d| d.text_ellipsis_middle())
                             .child(line.name.clone());
+                        let about = (!line.about.is_empty()).then(|| {
+                            let about = div().truncate().text_size(u(24.)).line_height(u(32.));
+                            let about = about.font_weight(FontWeight::NORMAL).child(line.about.clone());
+                            about.text_color(if is_selected {
+                                paint.on_fill.opacity(0.7)
+                            } else {
+                                paint.dim(0.6)
+                            })
+                        });
+                        let name = match about {
+                            Some(about) => div().flex_1().min_w_0().child(name).child(about),
+                            None => name,
+                        };
                         d.child(name).when(!line.value.is_empty(), |d| d.child(value))
                     })
                     .when(line.is_checked, |d| d.child(Icon::new(IconName::Check).size(u(34.)))),

@@ -255,7 +255,7 @@ On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere
 - The page of a title is in `title.rs`. Until the server answers it shows what the list knew about the title, so the user can press Play at once. The episodes of the open season are a row of `Content` that only a TV has.
 - The logo of a film, show or season stands in place of its name. It ends where the name would end, so nothing moves when it arrives. Up from the buttons selects the description. OK opens all of it, with the directors, studios, genres and tags.
 - `has_mark` says for every version which titles can be marked as watched. The server ignores that for albums and for playlists with songs.
-- A button that cannot do anything for a title is not there. A TV offers no downloads, and links only if it has a browser.
+- A button that cannot do anything for a title is not there. A TV has links only if it has a browser, and it cannot save files into a folder.
 - `actions.rs` has the menu of a card, with the actions that `media_actions`, `manage_actions` and `change_playlist` give the desktop. It opens when OK is down for half a second, so a card with a menu opens when the user lets go of the key, and any other one at once. Time in which the app stands still does not count, because it reads only afterwards that the key is up. The menu knows its title by the id and closes when the title is gone. After "Move up" and "Move down" it stays open.
 - A library can also be a list with descriptions. That is the same grid with one column, and `detail.rs` draws the text next to the picture.
 - "Live TV" opens the guide, in `guide.rs`. The selection there is a channel and a time, and the program that has this time is the selected one. So a late answer cannot move it. Without a key the time follows the clock.
@@ -270,6 +270,8 @@ On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere
 - The first results for a new word move the selection back to the field, because nobody has seen the new titles yet.
 - On the page to sign in, the name, the password and the PIN belong to one server. They are gone when the user selects another server or opens the keyboard for the address.
 - A question like "Sign out?" is a list at the side that starts on the line that changes nothing.
+- `download.rs` has the page "Downloads" and the lists that ask what to take along. The logic is the one of the desktop in `src/downloads.rs`.
+- When the menu has many entries, `step` moves them closer together before it has to scroll.
 - `Osd` holds what only the player of a TV needs, such as the selected button.
 - `tv_player_tick` runs after every key press and in between. It hides the bar, moves the video after the user has let go of the key, and asks for a new frame only if `osd_shown` has changed. Something new on the screen has to be in `osd_shown`, or it appears too late. Without the bar the app draws nothing over the video, except for its own subtitles.
 - No theme can put a blur behind the controls. On Android the app cannot read the video behind its window, and reading it back would end HDR.

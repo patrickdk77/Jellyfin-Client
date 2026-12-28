@@ -19,8 +19,16 @@ pub(super) struct Entry {
 const OPTION: &str =
     "mainDrawer drawer-open > mainDrawer-scrollContainer scrollContainer > <a navMenuOption lnkMediaFolder";
 const OPEN_OPTION: &str = "mainDrawer drawer-open > mainDrawer-scrollContainer scrollContainer > <a navMenuOption lnkMediaFolder navMenuOption-selected";
-/// The entries on top of each other, with the space between them.
+/// The entries on top of each other, with the space between them. Many of them move closer together.
 const STEP: f32 = 80.;
+const CLOSE: f32 = 72.;
+/// What is above and below the entries that scroll.
+const REST: f32 = 306.;
+
+/// From one entry to the next, when `count` of them have this height.
+fn step(count: usize, height: f32) -> f32 {
+    ((height - REST) / count.max(1) as f32).clamp(CLOSE, STEP)
+}
 
 pub(super) fn library_icon(kind: &str) -> IconName {
     match kind {
@@ -52,21 +60,30 @@ impl Desktop {
         );
         let settings = self.store.get();
         let user = settings.active().map(|server| server.user_name.clone());
-        let mut entries = vec![
-            entry(IconName::CircleUser, &user.unwrap_or_default(), Goal::Account, false),
-            entry(
-                IconName::Search,
-                t!("Search"),
-                Goal::Shortcut("Search"),
-                matches!(self.page, Page::Search(_)),
-            ),
-            entry(
-                IconName::House,
-                t!("Home"),
-                Goal::Shortcut("Home"),
-                self.page == Page::Home,
-            ),
-        ];
+        let home = entry(
+            IconName::House,
+            t!("Home"),
+            Goal::Shortcut("Home"),
+            self.page == Page::Home,
+        );
+        let is_open = matches!(self.page, Page::Downloads(_));
+        let downloads = entry(
+            IconName::Download,
+            t!("Downloads"),
+            Goal::Shortcut("Downloads"),
+            is_open,
+        );
+        let has_downloads = self.downloads.overview.has_any();
+        let account = entry(IconName::CircleUser, &user.unwrap_or_default(), Goal::Account, false);
+        let is_set = matches!(self.page, Page::Settings | Page::Themes | Page::Plugins);
+        let set = entry(IconName::Settings, t!("Settings"), Goal::Shortcut("Settings"), is_set);
+        if self.is_away() {
+            // The rest needs the server.
+            return vec![account, home, downloads, set];
+        }
+        let is_search = matches!(self.page, Page::Search(_));
+        let search = entry(IconName::Search, t!("Search"), Goal::Shortcut("Search"), is_search);
+        let mut entries = vec![account, search, home];
         if self.group.is_some() {
             let is_here = self.page == Page::SyncPlay;
             entries.push(entry(IconName::Users, "SyncPlay", Goal::Shortcut("SyncPlay"), is_here));
@@ -103,12 +120,10 @@ impl Desktop {
             let is_here = self.page == page;
             entries.push(entry(IconName::Puzzle, name, Goal::Page(page), is_here));
         }
-        entries.push(entry(
-            IconName::Settings,
-            t!("Settings"),
-            Goal::Shortcut("Settings"),
-            matches!(self.page, Page::Settings | Page::Themes | Page::Plugins),
-        ));
+        if has_downloads || is_open {
+            entries.push(downloads);
+        }
+        entries.push(set);
         entries
     }
 
@@ -192,10 +207,25 @@ impl Desktop {
         .into_any_element()
     }
 
+    /// The one of the downloads shows how far the title is that loads.
+    fn tv_entry_icon(&self, entry: &Entry) -> AnyElement {
+        let progress = self.downloads.overview.progress.as_ref();
+        match progress.filter(|_| matches!(entry.goal, Goal::Shortcut("Downloads"))) {
+            Some(progress) => {
+                let percent = progress.percent().unwrap_or_default() as f32;
+                let arrow = Icon::new(IconName::ArrowDownToLine).size(u(22.));
+                let ring = downloads::ring(percent, self.tv.paint.accent.into(), 0.18);
+                ring.size(u(44.)).child(arrow).into_any_element()
+            }
+            None => Icon::new(entry.icon).size(u(44.)).into_any_element(),
+        }
+    }
+
     /// The icons of the menu while it is closed.
     pub(super) fn tv_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let paint = &self.tv.paint;
         let entries = self.tv_entries();
+        let step = step(entries.len() - 2, self.tv.window);
         let icon = |entry: &Entry| {
             let mark = div()
                 .absolute()
@@ -205,16 +235,14 @@ impl Desktop {
                 .h(u(32.))
                 .rounded(u(3.))
                 .bg(paint.accent);
-            let glyph = div()
-                .text_color(paint.dim(0.62))
-                .child(Icon::new(entry.icon).size(u(44.)));
+            let glyph = div().text_color(paint.dim(0.62)).child(self.tv_entry_icon(entry));
             let glyph = self.styles.look(glyph, OPTION).border_0();
             div()
                 .relative()
                 .flex_none()
                 .w(u(144.))
                 .h(u(72.))
-                .mb(u(STEP - 72.))
+                .mb(u(step - 72.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -255,6 +283,7 @@ impl Desktop {
     pub(super) fn tv_menu(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let paint = &self.tv.paint;
         let entries = self.tv_entries();
+        let step = step(entries.len() - 2, self.tv.window);
         let selected = self.tv.menu;
         let settings = self.store.get();
         let server = settings.active().map(|server| server.name.clone()).unwrap_or_default();
@@ -277,7 +306,7 @@ impl Desktop {
             let is_selected = selected == Some(n);
             let look = if entry.is_here { OPEN_OPTION } else { OPTION };
             let line = row(n, 72.)
-                .mb(u(STEP - 72.))
+                .mb(u(step - 72.))
                 .px(u(28.))
                 .gap(u(28.))
                 .text_size(u(30.))
@@ -285,7 +314,7 @@ impl Desktop {
                 .text_color(paint.dim(0.8));
             let line = self.styles.look(line, look).rounded(u(36.));
             let line = button(if entry.is_here { calm(line, paint) } else { line }, paint, is_selected);
-            line.child(Icon::new(entry.icon).size(u(44.)))
+            line.child(self.tv_entry_icon(entry))
                 .child(div().flex_1().min_w_0().truncate().child(entry.name.clone()))
         };
         let (account, rest) = entries.split_first().expect("the menu has fixed entries");
@@ -363,8 +392,17 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::card::ICONS, library_icon};
+    use super::{super::card::ICONS, CLOSE, REST, STEP, library_icon, step};
     use crate::{AssetSource, ClientAssets};
+
+    #[test]
+    fn many_entries_move_closer_together() {
+        // The height of the screen at a scale of 85% and at 100%.
+        let [small, usual] = [1270., 1080.];
+        assert_eq!(step(5, small), STEP);
+        assert!((13. * step(13, small) - (small - REST)).abs() < 1. && step(13, small) > CLOSE);
+        assert_eq!(step(13, usual), CLOSE);
+    }
 
     #[test]
     fn every_icon_is_in_the_app() {

@@ -18,6 +18,7 @@ pub(super) enum Group {
     Sound,
     Subtitles,
     Screensaver,
+    Downloads,
     Themes,
     Plugins,
     Keys,
@@ -25,7 +26,7 @@ pub(super) enum Group {
 }
 
 impl Group {
-    pub(super) const ALL: [Self; 11] = [
+    pub(super) const ALL: [Self; 12] = [
         Self::Profile,
         Self::Display,
         Self::Home,
@@ -33,6 +34,7 @@ impl Group {
         Self::Sound,
         Self::Subtitles,
         Self::Screensaver,
+        Self::Downloads,
         Self::Themes,
         Self::Plugins,
         Self::Keys,
@@ -48,6 +50,7 @@ impl Group {
             Self::Sound => (t!("Sound"), IconName::AudioLines),
             Self::Subtitles => (t!("Subtitles"), IconName::Captions),
             Self::Screensaver => (t!("Screensaver"), IconName::Moon),
+            Self::Downloads => (t!("Downloads"), IconName::Download),
             Self::Themes => (t!("Themes"), IconName::Palette),
             Self::Plugins => (t!("Plugins"), IconName::Puzzle),
             Self::Keys => (t(keys::KEYS), IconName::SlidersHorizontal),
@@ -94,6 +97,7 @@ fn place(section: SettingsSection, title: Option<&str>, name: &str) -> Option<Gr
         },
         (_, SettingsSection::Display) if title.is_none() => Group::Screensaver,
         (_, SettingsSection::Home) => Group::Home,
+        (_, SettingsSection::Downloads) => Group::Downloads,
         _ => Group::Display,
     })
 }
@@ -279,6 +283,7 @@ impl Desktop {
             Group::Screensaver => &[Display],
             Group::Playback | Group::Sound | Group::Subtitles => &[Playback],
             Group::Home => &[SettingsSection::Home],
+            Group::Downloads => &[SettingsSection::Downloads],
             _ => &[],
         };
         for &section in sections {
@@ -1071,11 +1076,9 @@ mod tests {
     /// The list has them on Android, and `video_output` on Linux if the desktop can show HDR.
     const ANDROID: [&str; 2] = ["keep_tv_on", "video_output"];
     /// A TV has no header, no window and one screen, and other forms of the pages that these belong to.
-    const NOT_ON_A_TV: [&str; 22] = [
+    const NOT_ON_A_TV: [&str; 20] = [
         "download_folder",
         "download_folders_before",
-        "download_limit",
-        "download_quality",
         "downloads_stopped",
         "header",
         "pinned_libraries",
@@ -1126,6 +1129,7 @@ mod tests {
             SettingsSection::Media,
             SettingsSection::Display,
             SettingsSection::Playback,
+            SettingsSection::Downloads,
         ] {
             for group in settings::of(section, &known) {
                 for setting in group.settings {

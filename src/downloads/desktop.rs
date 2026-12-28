@@ -70,11 +70,11 @@ pub(crate) fn small(mark: Mark) -> Div {
 }
 
 /// What stands in the button of a mark.
-fn large(mark: Mark) -> AnyElement {
-    let ring = |color: u32| ring(mark.percent(), rgb(color), 0.16).size(rems(2.));
-    let number = |text: String| div().text_size(rems(0.78)).font_weight(FontWeight::MEDIUM).child(text);
+pub(crate) fn large(mark: Mark, size: Rems) -> AnyElement {
+    let ring = |color: u32| ring(mark.percent(), rgb(color), 0.16).size(size);
+    let number = |text: String| div().text_size(size * 0.39).font_weight(FontWeight::MEDIUM).child(text);
     match mark {
-        Mark::Here => here(rems(1.35)).into_any_element(),
+        Mark::Here => here(size * 0.675).into_any_element(),
         Mark::Waiting => ring(ACCENT)
             .child(Icon::new(IconName::Clock).size_4())
             .into_any_element(),
@@ -183,7 +183,7 @@ impl Desktop {
             div()
                 .bg(rgba(0x0c1017aa))
                 .rounded_full()
-                .child(button.child(large(mark)).dropdown_menu(menu)),
+                .child(button.child(large(mark, rems(2.))).dropdown_menu(menu)),
         )
     }
 

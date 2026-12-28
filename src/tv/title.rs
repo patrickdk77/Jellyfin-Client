@@ -59,6 +59,7 @@ pub(super) enum Press {
     Trailer,
     Watched,
     Favorite,
+    Download,
     More,
 }
 
@@ -83,6 +84,8 @@ pub(super) struct Piece {
     /// How many episodes of a season are not watched, or that all of them are.
     mark: Option<Mark>,
     pub(super) is_on: bool,
+    /// How far the download of the title is.
+    download: Option<downloads::Mark>,
 }
 
 impl Piece {
@@ -384,6 +387,7 @@ impl Desktop {
             (Press::Trailer, item.local_trailer_count > 0),
             (Press::Watched, has_mark(item)),
             (Press::Favorite, true),
+            (Press::Download, self.mark_of(&item.id).is_some()),
             (Press::More, true),
         ];
         presses
@@ -481,6 +485,10 @@ impl Desktop {
             Press::Favorite => Piece {
                 is_on: item.user_data.is_favorite,
                 ..piece(IconName::Heart, 34., "")
+            },
+            Press::Download => Piece {
+                download: self.mark_of(&item.id),
+                ..piece(IconName::Download, 34., "")
             },
             Press::More => piece(IconName::Ellipsis, 36., ""),
         };
@@ -656,6 +664,7 @@ impl Desktop {
             Press::Trailer => self.media_action("Trailer", vec![item], false, window, cx),
             Press::Watched => self.change_flag(item.id.clone(), false, !item.user_data.played, cx),
             Press::Favorite => self.change_flag(item.id.clone(), true, !item.user_data.is_favorite, cx),
+            Press::Download => self.tv_open_mark(cx),
             Press::More => self.tv_open_list(Kind::More, cx),
         }
     }
@@ -1113,6 +1122,7 @@ impl Desktop {
                 &piece.note,
                 &piece.mark,
                 piece.is_on,
+                piece.download.map(|mark| format!("{mark:.0?}")),
             )
         });
         let key = key((shown.collect::<Vec<_>>(), selected));
@@ -1214,6 +1224,9 @@ impl Desktop {
             bar.child(div().h_full().w(relative(progress)).rounded(u(4.)).bg(accent))
         });
         let icon = piece.icon.as_ref().map(|(icon, size)| {
+            if let Some(mark) = piece.download {
+                return div().child(downloads::large(mark, u(58.)));
+            }
             if let Some(seconds) = piece.seconds {
                 return jump_icon(*icon, seconds, u(*size).0);
             }

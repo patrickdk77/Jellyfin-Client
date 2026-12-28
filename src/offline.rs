@@ -501,12 +501,7 @@ impl Desktop {
     /// The line that says why Home has only the downloads.
     pub(super) fn away_strip(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let away = self.downloads.away.as_ref().filter(|_| self.page == Page::Home)?;
-        let settings = self.store.get();
-        let name = settings.active().map(|server| server.name.trim()).unwrap_or_default();
-        let text = match name {
-            "" => t!("The server does not answer. These are your downloads.").to_owned(),
-            name => t!("%{name} does not answer. These are your downloads.", name = name),
-        };
+        let text = self.away_words();
         let icon = Icon::new(IconName::CloudOff).size_5().text_color(rgb(0xffb86b));
         let button = ui::button(
             "ask-server",
@@ -541,6 +536,14 @@ impl Desktop {
                         .on_click(cx.listener(|app, _, _, cx| app.ask_server(cx))),
                 ),
         )
+    }
+
+    pub(super) fn away_words(&self) -> String {
+        let settings = self.store.get();
+        match settings.active().map(|server| server.name.trim()).unwrap_or_default() {
+            "" => t!("The server does not answer. These are your downloads.").to_owned(),
+            name => t!("%{name} does not answer. These are your downloads.", name = name),
+        }
     }
 
     pub(super) fn is_away(&self) -> bool {
@@ -1037,18 +1040,23 @@ impl Desktop {
         self.shortcut("Sign Out", window, cx);
     }
 
-    /// Asks before the user signs out. With downloads there is more to decide.
+    /// Asks before the user signs out.
     pub(super) fn ask_to_sign_out(&mut self) {
+        self.ask(self.sign_out_question());
+    }
+
+    /// With downloads there is more to decide.
+    pub(super) fn sign_out_question(&self) -> tv::Question {
         let has_downloads = self
             .downloads
             .store
             .as_ref()
             .is_some_and(|store| !store.titles().is_empty());
-        self.ask(if has_downloads {
+        if has_downloads {
             tv::Question::SignOutWith
         } else {
             tv::Question::SignOut
-        });
+        }
     }
 
     /// Marks a title here, to tell the server later. False if it is not here.

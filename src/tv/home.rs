@@ -798,16 +798,36 @@ impl Desktop {
                 small: 48.,
                 most: 26,
                 gaps: [20., 22.],
-                lines: 3,
+                // The line about the server takes the place of the plot.
+                lines: if self.is_away() { 0 } else { 3 },
                 inset: 0.,
             };
             self.tv_words(self.tv_facts(item), space, screen - LEFT - RIGHT, cx)
+        });
+        let away = self.is_away().then(|| {
+            let icon = Icon::new(IconName::CloudOff).size(u(32.)).text_color(rgb(0xffb86b));
+            div()
+                .absolute()
+                .left(u(LEFT))
+                .top(u((row - 180.).max(20.)))
+                .h(u(70.))
+                .px(u(28.))
+                .rounded(u(16.))
+                .bg(rgba(0x202124eb))
+                .text_color(rgb(0xf6f6f6))
+                .flex()
+                .items_center()
+                .gap(u(18.))
+                .text_size(u(27.))
+                .child(icon)
+                .child(self.away_words())
         });
         let rows = self.tv_rows(row, window, cx);
         div()
             .size_full()
             .children(picture)
             .child(div().absolute().left(u(LEFT)).top_0().children(hero))
+            .children(away)
             .children(rows)
     }
 

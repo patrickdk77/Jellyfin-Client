@@ -1922,6 +1922,8 @@ gpui_kit::assets::icon_assets!(
         Repeat1,
         EllipsisVertical,
         ArrowDownToLine,
+        CirclePause,
+        CircleArrowDown,
         ArrowUpToLine,
         Clock,
         TriangleAlert,

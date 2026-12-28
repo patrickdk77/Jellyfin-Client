@@ -49,7 +49,7 @@ impl Desktop {
                 (shelf.index, shelf.start + self.tv_card(&shelves, row).0)
             }
             Form::Guide => (0, self.tv.place.at.checked_sub(self.offset)?),
-            Form::Settings | Form::SignIn => return None,
+            Form::Settings | Form::Downloads | Form::SignIn => return None,
         };
         let has_menu = |item: &&Item| Self::has_card_menu(item) || item.kind == "TvChannel";
         let item = self.media_item(Some(at)).filter(has_menu)?;
