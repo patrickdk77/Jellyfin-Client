@@ -123,8 +123,7 @@ pub const HOME_SECTIONS: [(&str, &str); 8] = [
     ("latest", texts!("Latest")),
     ("active_recordings", texts!("Active Recordings")),
 ];
-/// How many titles of a row of results the server sends at once. Only a TV leaves the cards out that are not on the
-/// screen.
+/// How many titles of a row of results the server sends at once.
 pub fn results_size() -> usize {
     if is_tv() { SHORT_PAGE } else { 20 }
 }
