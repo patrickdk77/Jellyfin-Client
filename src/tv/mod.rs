@@ -107,17 +107,6 @@ pub(super) enum Form {
     SignIn,
 }
 
-/// What a field is for. The keyboard of the TV looks different then.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Typing {
-    Text,
-    Address,
-    /// No keyboard may show or learn it.
-    Secret,
-    /// The button that goes on starts a new line.
-    Lines,
-}
-
 #[derive(Default)]
 pub(super) struct Tv {
     pub(super) place: Place,
@@ -167,9 +156,6 @@ pub(super) struct Tv {
     /// The letter that is shown in the middle while a key is held.
     letter: Option<(char, Task<()>)>,
     hero: home::Hero,
-    /// Waits until the field that has the keyboard loses it.
-    #[cfg(target_os = "android")]
-    typing: Option<Subscription>,
     /// The fields of the settings that the desktop makes while it draws them.
     fields: HashMap<&'static str, Entity<InputState>>,
     /// When the user has chosen an action to give it another key.

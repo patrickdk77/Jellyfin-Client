@@ -618,8 +618,7 @@ impl Desktop {
             // From here on the form of the page is certain.
             self.tv.known = content.item.clone().or(self.tv.known.take());
         }
-        if matches!(self.page, Page::Extras(..)) && is_tv() {
-            // Android does not open links yet.
+        if matches!(self.page, Page::Extras(..)) && !has_browser() {
             for (_, items) in &mut content.rows {
                 items.retain(|item| item.kind != "RemoteTrailer");
             }

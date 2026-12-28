@@ -715,8 +715,6 @@ impl Desktop {
                 // These two are in the row, and so is the third if nothing was watched.
                 "Play" | "Shuffle" => false,
                 "Play All" => has_next,
-                // Android gives the app no folder to save files in.
-                "Download" | "Download All" => false,
                 _ => true,
             })
             .collect();

@@ -109,6 +109,17 @@ The cascade is: built-in base sheet, enabled themes in order, plugin styles, Qui
 
 The CSS engine is based on the one in Equicord-2 (GPL-3.0).
 
+## Phones and tablets
+
+- A video and the theme of a title pause when the user leaves the app or the screen goes off, also when they were still loading. A video in a SyncPlay group stays paused until the user presses Play. On a phone the app counts as visible from onStart to onStop, so a video goes on under the notifications and beside another app. On a TV a lost focus pauses the video too. Music goes on, but since Android 15 the app has no network in the background, so it ends after the songs that are loaded.
+- The activity stays when the user turns the phone, and the page gets another width. `keep_place` keeps the card at its top, also on a page that the user comes back to. `close_menu` closes an open menu, and `videoSize` tells mpv the new size of the layer.
+- `Desktop::typing` in `src/keys.rs` tells Android what the open field is for. The keyboard shows no suggestions for a password then and does not learn it, and an address gets the keyboard for addresses. The return key of a field with one line arrives as the key `enter`, so it does what it does on the desktop. The keyboard closes afterwards if no other field follows.
+- Android downloads the files of the user itself, into its public folder Downloads. The token is in a header and never in the address. If the server redirects to another host, Android gets the address of that host and no header, because it would send the header along to every host. The app asks the server once for each file, so it stops at the first title when the server is out of reach. Before Android 10 this needs a permission that the app does not ask for, so the buttons are not there.
+- A link opens in the browser of the device. `has_browser` is false on most TVs, and then the app shows no links to the web and offers no sign-in with a browser. `ask_system` asks Android again each time the app becomes visible.
+- Android must not make a second activity in the same process, because the app cannot start twice. `configChanges` in the manifest names everything that would do it.
+- Nobody can put files into the folders of the app. The buttons that open a folder are only on the desktop.
+- Android has no "Passthrough" and no "Exclusive mode" in the settings. The FFmpeg in the app has no muxer for S/PDIF, so with passthrough a film would stop at its first picture. mpv's drivers for Android open the sound device in shared mode, whatever the option says.
+
 ## Player
 
 `src/player.rs` is the player of every version. It has the menus, the list behind the three dots, the buttons that move in the video, and what a key does. `src/tv/player.rs` draws it for a remote and holds what only a TV needs.
@@ -134,11 +145,11 @@ On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere
 - The app draws everything on one thread, and TV boxes have slow processors. `tv_part` draws a part of the page again only when its key has changed, so the key has to contain everything that the part shows. A row of cards is one part.
 - A library loads 100 titles at a time around the selection and keeps up to 600 of them.
 - The page of a title is in `title.rs`. Until the server answers it shows what the list knew about the title, so the user can press Play at once. The episodes of the open season are a row of `Content` that only a TV has.
-- A button that cannot do anything for a title is not there. Android does not open links and has no folder for downloads, so a TV offers neither.
+- A button that cannot do anything for a title is not there. A TV offers no downloads, and links only if it has a browser.
 - The settings, the themes and the plugins are one page in `settings.rs`: groups at the left, lines at the right. An `Entry` from `entry.rs` is a line and says what OK does with it. The page to sign in uses the same entries.
 - `Line::choice` is one value of a setting. OK on the value that is set only closes the list. `with_own` adds that value if the list does not have it.
 - Only whole lines are on the screen. `shown` picks them and keeps the selected one in the middle.
-- The keyboard of a TV lies over the lower half of the page and the window keeps its size, so `tv_end` ends the lines above it. The button of the keyboard that goes on arrives as the key `enter`, and `tv_typed` runs what belongs to the field. `Typing` tells Android what the field is for. Without it the keyboard shows a password in its suggestions. When the field loses the focus, the next one gets the usual keyboard again.
+- The keyboard of a TV lies over the lower half of the page and the window keeps its size, so `tv_end` ends the lines above it. The button of the keyboard that goes on arrives as the key `enter`, and `tv_typed` runs what belongs to the field.
 - A search on a TV sends one request for each row of results. In a single list, hundreds of episodes would come before the first movie. The rows of the word before stay until the first answer for the new word. Then the selection goes back to the field, because nobody has seen the new titles yet. If a request fails, the other rows stay.
 - On the page to sign in, the name, the password and the PIN belong to one server. They are gone when the user selects another server or opens the keyboard for the address.
 - A question like "Sign out?" is a list at the side that starts on the line that changes nothing.

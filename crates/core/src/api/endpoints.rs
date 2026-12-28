@@ -556,9 +556,15 @@ impl Client {
         })
     }
 
-    pub fn download(&self, item: &Item) -> Result<(String, impl std::io::Read + use<>)> {
+    /// The header that opens an address, for a program that downloads it itself. Another host must not get the token.
+    pub fn header_for(&self, url: &Url) -> Option<String> {
+        self.owns(url).then(|| self.authorization())
+    }
+
+    /// The address that the file came from after all redirects, its type and its content.
+    pub fn download(&self, item: &Item) -> Result<(Url, String, impl std::io::Read + use<>)> {
         let url = self.resolve(&format!("Items/{}/Download", item.id))?;
-        let (_, mut response) = self.follow(&Method::GET, url, None, true, Some(""))?;
+        let (url, mut response) = self.follow(&Method::GET, url, None, true, Some(""))?;
         check(&mut response)?;
         let extension = response
             .headers()
@@ -627,7 +633,7 @@ impl Client {
                 )
             })
             .unwrap_or_else(|| "bin".into());
-        Ok((extension, response.into_body().into_reader()))
+        Ok((url, extension, response.into_body().into_reader()))
     }
 
     pub fn playlists(&self) -> Result<Vec<Item>> {

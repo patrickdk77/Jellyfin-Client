@@ -1,5 +1,5 @@
 use super::{player::LET_GO, *};
-use gpui_kit::component::WindowExt;
+use gpui_kit::component::{WindowExt, input::AnyInputState};
 use std::collections::BTreeMap;
 
 pub(super) const ACTIONS: [(&str, &[&str]); 15] = [
@@ -22,6 +22,16 @@ pub(super) const ACTIONS: [(&str, &[&str]); 15] = [
     ("Settings", &["gamepad start", "menu"]),
     ("Favorites", &[]),
 ];
+
+/// What the keyboard on the screen is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Typing {
+    pub(super) is_address: bool,
+    /// No keyboard may show or learn it.
+    pub(super) is_secret: bool,
+    /// What the button that goes on does. In a field with several lines it starts a new one.
+    pub(super) action: TextInputAction,
+}
 
 /// The desktop has the keyboard for the rest.
 pub(super) const KEYS: &str = if cfg!(mobile) { "Keys" } else { "Gamepad" };
@@ -184,6 +194,44 @@ impl Desktop {
         .into_iter()
         .filter(|t| !t.visible.is_empty())
         .min_by(|a, b| area(a).total_cmp(&area(b)))
+    }
+
+    /// What the keyboard has to know about the field that the user types into.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(super) fn typing(&self, window: &mut Window, cx: &mut App) -> Option<Typing> {
+        let AnyInputState::Input(field) = window.focused_input(cx)? else {
+            return Some(Typing {
+                is_address: false,
+                is_secret: false,
+                action: TextInputAction::Enter,
+            });
+        };
+        let state = field.read(cx);
+        Some(Typing {
+            is_address: field == self.address,
+            is_secret: state.presentation().is_masked(),
+            action: if is_tv() {
+                TextInputAction::Go
+            } else {
+                state.text_input_configuration().input_action
+            },
+        })
+    }
+
+    /// After the phone was turned an open menu would not fit, or its card would be somewhere else.
+    #[cfg(mobile)]
+    pub(super) fn close_menu(window: &mut Window, cx: &mut App) {
+        if window.context_stack().iter().any(|c| c.contains("PopupMenu")) {
+            window.defer(cx, |window, cx| {
+                window.dispatch_keystroke(
+                    Keystroke {
+                        key: "escape".into(),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            });
+        }
     }
 
     pub(super) fn steering(&self) -> bool {
@@ -373,7 +421,7 @@ impl Desktop {
         if window.context_stack().iter().any(|c| c.contains("PopupMenu")) {
             return forward(window, cx);
         }
-        if window.has_focused_input(cx) {
+        if let Some(input) = window.focused_input(cx) {
             match key {
                 "up" | "down" => self.focus.focus(window, cx),
                 "escape" => {
@@ -383,6 +431,17 @@ impl Desktop {
                 "enter" if is_tv() && self.tv_typed(window, cx) => {
                     cx.stop_propagation();
                     return cx.notify();
+                }
+                // The field gets the key first. The keyboard would cover what the key has started.
+                "enter" if cfg!(mobile) && matches!(input, AnyInputState::Input(_)) => {
+                    forward(window, cx);
+                    let (field, page) = (window.focused(cx), self.focus.clone());
+                    window.defer(cx, move |window, cx| {
+                        if window.focused(cx) == field {
+                            page.focus(window, cx);
+                        }
+                    });
+                    return;
                 }
                 _ => return forward(window, cx),
             }

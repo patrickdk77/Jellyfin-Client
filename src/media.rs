@@ -8,9 +8,10 @@ use gpui_kit::{
         menu::{PopupMenu, PopupMenuItem},
     },
 };
+#[cfg(not(target_os = "android"))]
+use std::io::{Read, Write};
 use std::{
-    io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -211,7 +212,8 @@ fn expand(client: &Client, items: Vec<Item>) -> Result<Vec<Item>, String> {
     Ok(queue)
 }
 
-fn save_item(client: &Client, item: &Item, dir: &Path, cancel: &AtomicBool) -> Result<bool, String> {
+/// Without characters that a file system does not take.
+fn file_name(item: &Item, ext: &str) -> String {
     let label = if item.kind == "Episode" {
         format!(
             "{} S{:02}E{:02} - {}",
@@ -235,10 +237,40 @@ fn save_item(client: &Client, item: &Item, dir: &Path, cancel: &AtomicBool) -> R
             })
             .collect::<String>()
     };
-    let stem = clean(&label).chars().take(90).collect::<String>();
+    // A name can have 255 bytes, and a character up to 4 of them.
+    let stem = clean(&label)
+        .char_indices()
+        .take(90)
+        .take_while(|(at, ch)| at + ch.len_utf8() <= 200)
+        .map(|(_, ch)| ch)
+        .collect::<String>();
     let id = clean(&item.id).chars().take(32).collect::<String>();
-    let (ext, mut body) = client.download(item).map_err(|e| e.to_string())?;
-    let dest = dir.join(format!("{} [{id}].{ext}", stem.trim()));
+    format!("{} [{id}].{ext}", stem.trim())
+}
+
+/// Gives the file to Android, which loads it itself. False if it is there already or on its way.
+#[cfg(target_os = "android")]
+fn save_item(client: &Client, item: &Item, _: &Path, _: &AtomicBool) -> Result<bool, Box<dyn std::error::Error>> {
+    // The first answer names the type of the file and its address, or says that the server refuses.
+    let (url, ext, _) = client.download(item)?;
+    let authorization = client.header_for(&url).unwrap_or_default();
+    Ok(super::mobile::download(
+        url.as_str(),
+        &authorization,
+        &file_name(item, &ext),
+    )?)
+}
+
+/// False if the file is there already.
+#[cfg(not(target_os = "android"))]
+fn save_item(
+    client: &Client,
+    item: &Item,
+    dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let (_, ext, mut body) = client.download(item)?;
+    let dest = dir.join(file_name(item, &ext));
     if dest.exists() {
         return Ok(false);
     }
@@ -259,6 +291,15 @@ fn save_item(client: &Client, item: &Item, dir: &Path, cancel: &AtomicBool) -> R
     }
     file.persist_noclobber(dest).map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+/// What the user reads after "Cancel download". Android goes on with the files that it has.
+fn cancelled(saved: usize) -> String {
+    if cfg!(target_os = "android") && saved > 0 {
+        format!("Download cancelled. Still in Android's downloads: {saved}")
+    } else {
+        "Download cancelled".into()
+    }
 }
 
 impl Desktop {
@@ -288,7 +329,8 @@ impl Desktop {
         let playable =
             stream_info || folder || matches!(item.kind.as_str(), "Audio" | "Video" | "MusicVideo" | "Trailer");
         if is_page && !playable {
-            let download = (item.media_type == "Book").then_some(("Download", IconName::Download));
+            let is_offered = item.media_type == "Book" && can_download();
+            let download = is_offered.then_some(("Download", IconName::Download));
             return download.into_iter().collect();
         }
         let actions = [
@@ -302,6 +344,7 @@ impl Desktop {
             ("Media Info", IconName::Info),
         ];
         let is_offered = |label: &str| match label {
+            "Download" | "Download All" => can_download(),
             "Copy Stream URL" => !folder,
             "Media Info" => stream_info,
             "Shuffle" => folder,
@@ -388,14 +431,21 @@ impl Desktop {
                 cx.notify();
                 return;
             }
-            let picker = cx.prompt_for_paths(PathPromptOptions {
-                files: false,
-                directories: true,
-                multiple: false,
-                prompt: Some("Download here".into()),
+            // Android has one public folder for it and nothing to choose.
+            let picker = (!cfg!(target_os = "android")).then(|| {
+                cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some("Download here".into()),
+                })
             });
             cx.spawn(async move |this, cx| {
-                let mut paths = match picker.await {
+                let picked = match picker {
+                    Some(picker) => picker.await,
+                    None => Ok(Ok(Some(vec![PathBuf::new()]))),
+                };
+                let mut paths = match picked {
                     Ok(Ok(Some(paths))) => paths,
                     Ok(Ok(None)) => return,
                     _ => {
@@ -431,21 +481,39 @@ impl Desktop {
                     let mut saved = 0;
                     let mut skipped = 0;
                     let mut errors = Vec::new();
+                    let mut unreachable = None;
                     for (n, item) in queue.iter().enumerate() {
                         if cancel.load(Ordering::Relaxed) {
-                            return Err("Download cancelled".to_owned());
+                            return Err(cancelled(saved));
                         }
                         let _ = tx.send(format!("Downloading {} of {} · {}", n + 1, queue.len(), item.name));
                         match save_item(&client, item, &dir, &cancel) {
                             Ok(true) => saved += 1,
                             Ok(false) => skipped += 1,
-                            Err(_) if cancel.load(Ordering::Relaxed) => return Err("Download cancelled".into()),
+                            Err(_) if cancel.load(Ordering::Relaxed) => return Err(cancelled(saved)),
+                            // The others would fail, too. Android takes the network from an app that the user has left.
+                            Err(e) if matches!(e.downcast_ref(), Some(jfc_core::api::Error::Unreachable { .. })) => {
+                                unreachable = Some(e);
+                                break;
+                            }
                             Err(e) => errors.push(format!("{}: {e}", item.name)),
                         }
                     }
-                    let mut summary = format!("{saved} downloaded · {skipped} already saved");
+                    let saved = if unreachable.is_some() {
+                        format!("{saved} of {}", queue.len())
+                    } else {
+                        saved.to_string()
+                    };
+                    let mut summary = if cfg!(target_os = "android") {
+                        format!("Saving {saved} to Downloads, {skipped} already saved or waiting")
+                    } else {
+                        format!("{saved} downloaded · {skipped} already saved")
+                    };
                     if let Some(first) = errors.first() {
                         summary.push_str(&format!(" · {} failed · {first}", errors.len()));
+                    }
+                    if let Some(e) = unreachable {
+                        summary.insert_str(0, &format!("{e} "));
                     }
                     Ok(summary)
                 });
@@ -631,8 +699,7 @@ impl Desktop {
             bar = bar.child(format!("{} selected", self.selected_items.len()));
             for label in ["Play", "Add to playlist", "Download"]
                 .into_iter()
-                // Android gives the app no folder to save files in.
-                .filter(|label| !is_tv() || *label != "Download")
+                .filter(|label| can_download() || *label != "Download")
                 .chain(
                     self.manage_actions(&self.selected_items, false)
                         .into_iter()
@@ -950,6 +1017,20 @@ mod tests {
         assert_eq!(names("Movie", "Video", false)[1], "Play all from here");
         assert_eq!(names("Book", "Book", true), ["Download"]);
         assert!(names("Person", "", true).is_empty());
+    }
+
+    #[test]
+    fn a_file_is_named_after_its_title() {
+        let episode = serde_json::json!({
+            "Id": "e1", "Type": "Episode", "Name": "Who?", "SeriesName": "50% Off", "ParentIndexNumber": 1, "IndexNumber": 2,
+        });
+        let episode = serde_json::from_value(episode).unwrap();
+        assert_eq!(super::file_name(&episode, "mkv"), "50% Off S01E02 - Who_ [e1].mkv");
+        let film = serde_json::from_value(serde_json::json!({"Id": "f1", "Type": "Movie", "Name": "A/B"})).unwrap();
+        assert_eq!(super::file_name(&film, "mp4"), "A_B [f1].mp4");
+        let long = serde_json::json!({"Id": "0".repeat(32), "Type": "Movie", "Name": "\u{6620}".repeat(90)});
+        let name = super::file_name(&serde_json::from_value(long).unwrap(), "webm");
+        assert!(name.len() <= 255 && name.starts_with(&"\u{6620}".repeat(66)));
     }
 
     #[test]

@@ -138,7 +138,7 @@ impl Desktop {
     pub(crate) fn tv_start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tv.menu = None;
         self.tv.place.spot = Spot::Field;
-        self.tv_type(&self.search.clone(), Typing::Text, window, cx);
+        self.tv_type(&self.search.clone(), window, cx);
     }
 
     pub(super) fn tv_field_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {

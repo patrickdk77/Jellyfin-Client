@@ -403,7 +403,10 @@ impl Desktop {
                             }
                             group.anchor = position.map(|p| (when, p));
                             group.check_at = now + 2500;
-                            video.player.set_paused(false);
+                            // Nobody watches after leaving the app. "Play" gets the group's place from the server then.
+                            if !cfg!(mobile) || video.track.is_some() || window.is_visible() {
+                                video.player.set_paused(false);
+                            }
                         }
                         Some("Pause" | "Seek") => {
                             group.anchor = None;

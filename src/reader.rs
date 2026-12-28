@@ -175,7 +175,7 @@ fn fetch(client: &Client, item: &Item, dir: &Path, tx: &flume::Sender<Step>) -> 
         }
     }
     let mut file = NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    let (_, mut data) = client.download(item).map_err(|e| e.to_string())?;
+    let (_, _, mut data) = client.download(item).map_err(|e| e.to_string())?;
     let mut buffer = vec![0; 1 << 18];
     let mut size = 0;
     loop {
@@ -251,6 +251,13 @@ fn send_reports(client: Client, id: String, start: i64) -> Reports {
         let _ = finished.send(());
     });
     (reports, done)
+}
+
+/// A link that leaves the book.
+fn is_outside(url: &str) -> bool {
+    ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|start| url.starts_with(start))
 }
 
 impl Desktop {
@@ -861,12 +868,10 @@ impl Desktop {
                     });
                     image.clone().into()
                 })
+                .link(|link, _| (has_browser() || !is_outside(&link.url)).then(|| link.clone()))
                 .on_link_click(move |url, _, _, cx| {
-                    if ["http://", "https://", "mailto:"]
-                        .iter()
-                        .any(|start| url.starts_with(start))
-                    {
-                        cx.open_url(url);
+                    if is_outside(url) {
+                        let _ = app.update(cx, |app, cx| app.open_link(url, cx));
                     } else if let Some(block) = links.0.link(url) {
                         let _ = app.update(cx, |app, cx| app.jump(block, cx));
                     }

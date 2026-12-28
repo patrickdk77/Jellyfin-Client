@@ -899,6 +899,10 @@ impl Video {
         }
         #[cfg(target_os = "android")]
         self.choose_output(layer_failed && self.track.is_none(), cx);
+        // The user left the app while the video was loading.
+        if cfg!(mobile) && started && self.track.is_none() && !window.is_visible() {
+            self.player.set_paused(true);
+        }
         let limit = self.store.get().playback.ask_after_episodes;
         if started && limit > 0 && self.unattended >= limit && self.sync.is_none() {
             self.asking = true;

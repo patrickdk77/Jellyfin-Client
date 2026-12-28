@@ -245,7 +245,7 @@ impl Desktop {
         if self.tv.sign_in.step == Step::Password {
             let next = |app: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 app.tv_select_set(SECRET);
-                app.tv_type(&app.password.clone(), Typing::Secret, window, cx);
+                app.tv_type(&app.password.clone(), window, cx);
             };
             return vec![
                 Entry::field(NAME, &self.username, next),
@@ -289,7 +289,7 @@ impl Desktop {
             return self.tv_go_to(SIGN_IN);
         }
         self.tv_select_set(PIN);
-        self.tv_type(&self.password.clone(), Typing::Text, window, cx);
+        self.tv_type(&self.password.clone(), window, cx);
     }
 
     fn tv_cancel_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {

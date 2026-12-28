@@ -280,48 +280,19 @@ impl Desktop {
         match &line.what {
             What::Press(run) => run(self, window, cx),
             What::List(_) => self.tv_open_list(Kind::Choice, cx),
-            What::Field(field, _) | What::Secret(field, _) => {
-                let typing = match line.what {
-                    What::Secret(..) => Typing::Secret,
-                    _ if *field == self.address => Typing::Address,
-                    _ => Typing::Text,
-                };
-                self.tv_type(field, typing, window, cx);
-            }
-            What::Editor => {
-                let editor = Focusable::focus_handle(self.styles.editor().read(cx), cx);
-                self.tv_open_keyboard(editor, Typing::Lines, window, cx);
-            }
+            What::Field(field, _) | What::Secret(field, _) => self.tv_type(field, window, cx),
+            What::Editor => Focusable::focus_handle(self.styles.editor().read(cx), cx).focus(window, cx),
             _ => {}
         }
     }
 
     /// Opens the keyboard for a field, behind the text that is in it.
-    pub(super) fn tv_type(
-        &mut self,
-        field: &Entity<InputState>,
-        typing: Typing,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn tv_type(&mut self, field: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
         field.update(cx, |field, cx| {
             let end = field.value().len();
             field.set_selected_range(end..end, cx);
         });
-        self.tv_open_keyboard(Focusable::focus_handle(field.read(cx), cx), typing, window, cx);
-    }
-
-    fn tv_open_keyboard(&mut self, field: FocusHandle, typing: Typing, window: &mut Window, cx: &mut Context<Self>) {
-        field.focus(window, cx);
-        #[cfg(target_os = "android")]
-        {
-            mobile::open_keyboard(typing);
-            // The next field can be one of a page in the usual form.
-            let left = cx.on_focus_out(&field, window, |_, _, _, _| mobile::forget_keyboard());
-            self.tv.typing = Some(left);
-        }
-        #[cfg(not(target_os = "android"))]
-        let _ = typing;
+        Focusable::focus_handle(field.read(cx), cx).focus(window, cx);
     }
 
     /// The button of the keyboard that goes on. False if it belongs to the text.

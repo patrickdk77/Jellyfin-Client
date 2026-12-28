@@ -715,7 +715,7 @@ fn audio(playback: &jfc_core::store::Playback, connected: &[AudioDevice]) -> Vec
     if !devices.iter().any(|(name, _)| *name == playback.audio_device) {
         devices.push((playback.audio_device.clone(), "Not connected".into()));
     }
-    vec![
+    let mut list = vec![
         Setting::new(
             "Output device",
             "Where the sound comes out.",
@@ -736,13 +736,16 @@ fn audio(playback: &jfc_core::store::Playback, connected: &[AudioDevice]) -> Vec
             playback.audio_channels.clone(),
             |s, layout| s.playback.audio_channels = layout,
         ),
-        Setting::switch(
+    ];
+    // The mpv for Android can do neither.
+    if !cfg!(target_os = "android") {
+        list.push(Setting::switch(
             "Exclusive mode",
             "No other app can play sound at the same time. Not every device can do it.",
             playback.audio_exclusive,
             |s, on| s.playback.audio_exclusive = on,
-        ),
-        Setting::new(
+        ));
+        list.push(Setting::new(
             "Passthrough",
             "Sends the sound as it is to a receiver or soundbar, which has to know the format.",
             [
@@ -753,7 +756,9 @@ fn audio(playback: &jfc_core::store::Playback, connected: &[AudioDevice]) -> Vec
             .map(|(formats, name)| (formats.to_owned(), name)),
             playback.audio_passthrough.clone(),
             |s, formats| s.playback.audio_passthrough = formats,
-        ),
+        ));
+    }
+    list.extend([
         Setting::new(
             "Volume normalization",
             "Plays songs equally loud, one by one or by album.",
@@ -771,7 +776,8 @@ fn audio(playback: &jfc_core::store::Playback, connected: &[AudioDevice]) -> Vec
             playback.audio_night_mode,
             |s, on| s.playback.audio_night_mode = on,
         ),
-    ]
+    ]);
+    list
 }
 
 fn advanced(playback: &jfc_core::store::Playback) -> Vec<Setting> {
@@ -790,23 +796,24 @@ fn advanced(playback: &jfc_core::store::Playback) -> Vec<Setting> {
             |s, on| s.playback.match_refresh_rate = on,
         ));
     }
-    list.extend([
-        Setting::new(
-            "Cache size",
-            "How much of a video is loaded ahead. More helps on a slow connection and takes memory.",
-            [50, 150, 500, 1000, 2000]
-                .into_iter()
-                .map(|size| (size, format!("{size} MB"))),
-            playback.cache_mib,
-            |s, size| s.playback.cache_mib = size,
-        ),
-        Setting::switch(
+    list.push(Setting::new(
+        "Cache size",
+        "How much of a video is loaded ahead. More helps on a slow connection and takes memory.",
+        [50, 150, 500, 1000, 2000]
+            .into_iter()
+            .map(|size| (size, format!("{size} MB"))),
+        playback.cache_mib,
+        |s, size| s.playback.cache_mib = size,
+    ));
+    // Nobody can put this file on a phone or a TV, but it may have been turned on before.
+    if !cfg!(mobile) || playback.use_mpv_config {
+        list.push(Setting::switch(
             "Use mpv.conf",
             "Reads the settings of mpv from a file in the folder of the app.",
             playback.use_mpv_config,
             |s, on| s.playback.use_mpv_config = on,
-        ),
-    ]);
+        ));
+    }
     list
 }
 
