@@ -8,6 +8,7 @@ use std::ops::Range;
 mod actions;
 mod card;
 mod detail;
+mod download;
 mod entry;
 mod guide;
 mod home;
@@ -118,6 +119,7 @@ pub(super) enum Form {
     Title,
     Search,
     Settings,
+    Downloads,
     SignIn,
     Guide,
 }
@@ -185,6 +187,12 @@ pub(super) struct Tv {
     /// The other devices that can play, once the server has sent them.
     devices: Option<Vec<serde_json::Value>>,
     sign_in: sign_in::SignIn,
+    /// What the list at the side asks for before a download, and the title whose mark is open.
+    wanted: Option<Box<downloads::Wanted>>,
+    marked: Option<Item>,
+    downloads: ScrollHandle,
+    /// The height of the window. The bar of the music that plays takes a part of the page.
+    window: f32,
     /// The rows of results that have all their titles.
     whole: Vec<String>,
     toast: Option<(String, Task<()>)>,
@@ -333,6 +341,7 @@ impl Desktop {
             Page::Home => Some(Form::Rows),
             Page::Search(_) => Some(Form::Search),
             Page::Settings | Page::Themes | Page::Plugins => Some(Form::Settings),
+            Page::Downloads(_) => Some(Form::Downloads),
             Page::Library(_, _, options) if matches!(options.tab(), "Suggestions" | "Upcoming") => Some(Form::Rows),
             Page::Library(..) | Page::Favorites | Page::Playlists | Page::Extras(..) => Some(Form::Grid),
             Page::LiveTv | Page::Recordings | Page::Timers(_) => Some(Form::Grid),
@@ -368,6 +377,7 @@ impl Desktop {
             Some(Form::Settings) if !matches!(self.tv.place.spot, Spot::Groups | Spot::Lines) => {
                 self.tv_start_settings();
             }
+            Some(Form::Downloads) => self.tv.place.spot = Spot::Lines,
             // The page before has left the row somewhere else.
             _ => self.tv.chips.scroll_to_item(self.tv.place.chip.unwrap_or(0)),
         }
@@ -534,7 +544,7 @@ impl Desktop {
             Some(Form::Title) if is_above || rows == 0 => Spot::Buttons,
             Some(Form::Search) if is_above || rows == 0 => Spot::Field,
             // A group without lines gets the selection back from them.
-            Some(Form::Settings) => Spot::Lines,
+            Some(Form::Settings | Form::Downloads) => Spot::Lines,
             _ => Spot::Cards,
         };
     }
@@ -556,6 +566,7 @@ impl Desktop {
             // These have something to select at once.
             Some(Form::Search | Form::Settings | Form::SignIn) => true,
             Some(Form::Guide) => self.tv_guide_has_rows(),
+            Some(Form::Downloads) => self.tv_has_downloads(),
             _ => self.content.rows.iter().any(|(_, items)| !items.is_empty()),
         }
     }
@@ -611,6 +622,7 @@ impl Desktop {
             Spot::Chips if form != Form::Title => self.tv_chips_key(key, window, cx),
             Spot::Letters => self.tv_letters_key(key, window, cx),
             Spot::Field => self.tv_field_key(key, window, cx),
+            Spot::Lines if form == Form::Downloads => self.tv_downloads_key(key, window, cx),
             Spot::Groups | Spot::Lines => self.tv_settings_key(key, window, cx),
             Spot::Words | Spot::Buttons | Spot::Tracks | Spot::Chips => self.tv_title_key(key, window, cx),
         }
@@ -659,6 +671,7 @@ impl Desktop {
             let paint = self.tv_paint();
             self.tv_follow_look(paint);
             self.tv.screen = self.tv_size(window);
+            self.tv.window = window.viewport_size().height / window.rem_size() * 32.;
             // A field that has the keyboard is white, like everything that is selected.
             let is_visible = (paint.accent.l - paint.fill.l).abs() > 0.3;
             let caret = if is_visible { paint.accent } else { paint.on_fill };
@@ -671,6 +684,7 @@ impl Desktop {
         let page = match (form, &self.page) {
             (Form::SignIn, _) => self.tv_sign_in(window, cx),
             (Form::Settings, _) => self.tv_settings(window, cx),
+            (Form::Downloads, _) => self.tv_downloads(window, cx),
             (Form::Search, _) => self.tv_search(window, cx),
             (Form::Guide, _) => self.tv_guide(window, cx),
             (_, Page::Home) => self.tv_home(window, cx),
@@ -759,6 +773,11 @@ impl Desktop {
             let key = key((
                 shown,
                 self.avatar.as_ref().is_some_and(|url| self.images.contains_key(url)),
+                self.downloads
+                    .overview
+                    .progress
+                    .as_ref()
+                    .map(|progress| progress.percent().map(f64::round).map(f64::to_bits)),
             ));
             let rail = self.tv_part(("rail", 0), key, (144., height), cx, || |app, _, cx| app.tv_rail(cx));
             let is_old = self.tv_form().is_none();

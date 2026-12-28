@@ -302,6 +302,11 @@ impl Desktop {
             let caption = item.filter(|_| cards.text > 0.);
             let caption = caption.map(|item| self::caption(item, format, cards.is_season));
             caption.hash(&mut content);
+            let download = item
+                .filter(|_| cards.text > 0.)
+                .and_then(|item| self.tv_download_mark(item));
+            let download = download.map(downloads::Mark::icon);
+            download.map(|(icon, _)| icon.path()).hash(&mut content);
             lines.push(caption.unwrap_or_default());
             images.push((url.is_some(), image));
         }
@@ -315,6 +320,9 @@ impl Desktop {
                     is_chosen: item.is_some_and(|item| self.tv_is_chosen(item)),
                     is_recording: item.is_some_and(is_recording),
                     mark: item.filter(|_| is_card).and_then(|item| self.tv_mark(item)),
+                    download: item
+                        .and_then(|item| self.tv_download_mark(item))
+                        .map(downloads::Mark::icon),
                     progress: item.filter(|_| is_card).and_then(progress),
                     icon: item.filter(|_| !has_url).map(icon),
                     image,
@@ -475,6 +483,8 @@ struct Picture {
     is_chosen: bool,
     is_recording: bool,
     mark: Option<Mark>,
+    /// Whether the title is on this device, in front of the second line.
+    download: Option<(IconName, u32)>,
     progress: Option<f32>,
     icon: Option<IconName>,
     image: Option<Arc<Image>>,
@@ -559,9 +569,25 @@ impl Picture {
             if n == 0 && self.is_selected {
                 style.font_weight = FontWeight::SEMIBOLD;
             }
-            let line = text_line(line, &style, p(height), Some(frame.size.width), window);
             let high = p(height * 1.375);
-            let _ = line.paint(point(frame.left(), top), high, TextAlign::Left, None, window, cx);
+            let shift = match self.download.filter(|_| n == 1) {
+                Some((icon, color)) => {
+                    let side = p(height);
+                    let place = Bounds::new(point(frame.left(), top + (high - side) / 2.), size(side, side));
+                    self.paint_icon(icon, place, rgb(color).into(), window, cx);
+                    side + p(8.)
+                }
+                None => px(0.),
+            };
+            let line = text_line(line, &style, p(height), Some(frame.size.width - shift), window);
+            let _ = line.paint(
+                point(frame.left() + shift, top),
+                high,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
             top += high;
         }
     }

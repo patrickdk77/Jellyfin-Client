@@ -690,7 +690,7 @@ impl Desktop {
         }
         match self.tv_form() {
             None => return content,
-            Some(Form::Settings | Form::SignIn) => return content,
+            Some(Form::Settings | Form::Downloads | Form::SignIn) => return content,
             Some(form @ (Form::Rows | Form::Title | Form::Search)) => {
                 if form == Form::Title {
                     self.tv_fill_title(&mut content);

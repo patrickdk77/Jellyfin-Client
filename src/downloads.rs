@@ -10,7 +10,7 @@ use jfc_core::{
 use std::collections::BTreeMap;
 
 mod desktop;
-pub(super) use desktop::small;
+pub(super) use desktop::{large, ring, small};
 
 /// How many of the next episodes the user can choose.
 pub(super) const COUNTS: [usize; 4] = [1, 3, 5, 10];
@@ -94,7 +94,7 @@ fn length(item: &Item) -> Option<String> {
     })
 }
 
-fn quality_label(quality: Option<Quality>) -> String {
+pub(super) fn quality_label(quality: Option<Quality>) -> String {
     quality.map_or_else(|| t!("Original", context = "quality").to_owned(), Quality::label)
 }
 
@@ -117,6 +117,14 @@ pub(super) fn full_name(item: &Item) -> String {
     }
 }
 
+/// The same where there is little room.
+pub(super) fn short_name(item: &Item) -> String {
+    match (item.series_name.as_ref(), item.parent_index_number, item.index_number) {
+        (Some(series), Some(season), Some(number)) => format!("{series}, S{season} E{number}"),
+        _ => item.name.clone(),
+    }
+}
+
 /// How a title is marked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Mark {
@@ -130,6 +138,17 @@ pub(super) enum Mark {
 }
 
 impl Mark {
+    /// The icon and its color where a ring would be too small to read.
+    pub(super) fn icon(self) -> (IconName, u32) {
+        match self {
+            Self::Here => (IconName::CircleArrowDown, 0x4cc8f0),
+            Self::Waiting => (IconName::Clock, 0xa9a9a9),
+            Self::Loading(_) | Self::Some(..) => (IconName::Download, 0x00a4dc),
+            Self::Stopped(_) => (IconName::Pause, 0xa9a9a9),
+            Self::Failed(_) => (IconName::TriangleAlert, 0xff8a7a),
+        }
+    }
+
     /// How much of the ring is full.
     pub(super) fn percent(self) -> f32 {
         match self {
@@ -469,10 +488,13 @@ pub(super) fn describe(store: &Offline, overview: &Overview, item: &Item) -> Str
     match overview.marks.get(&item.id) {
         // Nothing of the show is here at the moment.
         None if keep.is_some() => self::count(item, &[], keep),
-        Some(Mark::Loading(_)) => match overview.progress.as_ref().and_then(Progress::seconds_left) {
-            Some(seconds) => t!("Loading, %{left}", left = left(seconds)),
-            None => t!("Loading").to_owned(),
-        },
+        Some(Mark::Loading(percent)) => {
+            // A TV has no line that shows it.
+            let percent = is_tv().then(|| percent_of(*percent));
+            let left = overview.progress.as_ref().and_then(Progress::seconds_left).map(left);
+            let parts = [Some(t!("Loading").to_owned()), percent, left];
+            parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+        }
         Some(Mark::Stopped(_)) => t!("Stopped").to_owned(),
         Some(Mark::Failed(_)) => title.map(|title| known(&title.problem)).unwrap_or_default(),
         Some(Mark::Some(here, all, _)) => count(*here, *all),
@@ -1150,7 +1172,6 @@ impl Desktop {
             "MusicVideo",
         ];
         self.policy.enable_content_downloading
-            && !is_tv()
             && self.downloads.store.is_some()
             && (KINDS.contains(&item.kind.as_str()) || matches!(item.kind.as_str(), "BoxSet" | "MusicArtist"))
     }
@@ -1209,8 +1230,11 @@ impl Desktop {
                 if is_series && wanted.chosen(Which::Next).is_empty() {
                     wanted.which = Which::All;
                 }
-                app.media_dialog = Some(media::Dialog::Download(Box::new(wanted)));
-                app.tv_aim_again();
+                if is_tv() {
+                    app.tv_ask_download(wanted, cx);
+                } else {
+                    app.media_dialog = Some(media::Dialog::Download(Box::new(wanted)));
+                }
                 cx.notify();
             });
         })
@@ -1227,6 +1251,10 @@ impl Desktop {
         let Some(media::Dialog::Download(wanted)) = self.media_dialog.take() else {
             return;
         };
+        self.start_download(*wanted, cx);
+    }
+
+    pub(super) fn start_download(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
         self.selected_items.clear();
         let Some(store) = self.downloads.store.clone() else {
             return;
