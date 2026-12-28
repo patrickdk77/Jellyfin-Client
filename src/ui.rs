@@ -457,7 +457,7 @@ impl Desktop {
                                 .as_ref()
                                 .is_some_and(|i| i.id == id && matches!(i.kind.as_str(), "Season" | "Series"))
                         {
-                            app.renew(cx);
+                            app.refresh(cx);
                         }
                     }
                     Err(e) => app.notice = e.to_string(),
@@ -620,6 +620,7 @@ impl Desktop {
                 return;
             }
             let (playlist, entry) = (playlist.to_owned(), entry.to_owned());
+            let moved = entry.clone();
             let page = self.page.clone();
             let profile = self.cache_dir.clone();
             let task = cx.background_spawn(async move {
@@ -634,7 +635,11 @@ impl Desktop {
                 let _ = this.update(cx, |app, cx| {
                     if app.page == page && Arc::ptr_eq(&profile, &app.cache_dir) {
                         match result {
-                            Ok(()) => app.reload(cx),
+                            Ok(()) => {
+                                let to = (direction != 0).then_some(index);
+                                app.change_rows(|content| content.move_entry(row, &moved, to));
+                                app.live.message(Instant::now());
+                            }
                             Err(e) => app.notice = e.to_string(),
                         }
                         cx.notify();
@@ -2583,6 +2588,12 @@ impl Render for Desktop {
                         return;
                     }
                 }
+                if event.keystroke.key == "escape" && app.close_dialog() {
+                    // A field of the dialog would keep the keys.
+                    app.focus.focus(window, cx);
+                    cx.stop_propagation();
+                    return cx.notify();
+                }
                 if app.client.is_some() && app.focus.is_focused(window) {
                     app.plugins.key(&event.keystroke);
                 }
@@ -3142,11 +3153,12 @@ impl Render for Desktop {
                 // Those pages keep 24 or more to the edge themselves, a library keeps the whole margin.
                 let mut rest = margin(window.rem_size() * 1.5, TV_SIDE) - window.rem_size() * 1.5;
                 let view = match (&self.page, self.section) {
-                    (Page::Themes, _) | (Page::Settings, Themes) => self.styles.view(window, cx),
+                    (Page::Themes, _) | (Page::Settings, Themes) => self.styles.view(&self.scroll, window, cx),
                     (Page::Plugins, _) | (Page::Settings, Plugins) => div()
                         .id("plugins-page")
                         .size_full()
                         .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
                         .px_8()
                         .py_4()
                         .child(self.plugins.view(window, sidebar_width, cx))
@@ -3536,6 +3548,7 @@ impl Render for Desktop {
                             .id(("settings", section as usize))
                             .size_full()
                             .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
                             .p_8()
                             .child(div().flex().justify_center().child(panel))
                             .into_any_element()
@@ -3595,6 +3608,7 @@ impl Render for Desktop {
                                 })
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     app.section = section;
+                                    app.scroll = Default::default();
                                     if section == SettingsSection::Playback {
                                         app.load_audio_devices(cx);
                                     }

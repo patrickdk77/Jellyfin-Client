@@ -579,7 +579,7 @@ impl Desktop {
                             move |client| client.apply_identity(&item.id, &result, images),
                             move |app, (), cx| {
                                 if app.page == page {
-                                    app.reload(cx);
+                                    app.refresh(cx);
                                 }
                                 app.notice = "Identified".into();
                             },

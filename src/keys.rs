@@ -452,6 +452,10 @@ impl Desktop {
                 _ => return forward(window, cx),
             }
         }
+        if key == "escape" && self.close_dialog() {
+            cx.stop_propagation();
+            return cx.notify();
+        }
         // A gamepad on the desktop does not say when a button is let go, and does not send this one again either.
         if is_key
             && key == "enter"
