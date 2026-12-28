@@ -1,7 +1,8 @@
 //! The page of a title: a film, a show with the episodes of a season, a person, a collection or a playlist.
 use super::{
     card::{
-        Cards, Mark, Row, Seat, Shape, episode_number, is_played, is_watchable, length, poster_of_season, progress,
+        Cards, Mark, Row, Seat, Second, Shape, episode_number, is_played, is_watchable, length, poster_of_season,
+        progress,
     },
     home::{Fact, LOGO, Logo, PLOT_LINE, SEASON, Shelf, Space, TITLE, Words, plot, quality},
     library::{OPEN_TAB, TAB},
@@ -23,7 +24,7 @@ const HIDDEN: [&str; 2] = ["Next Up", "Seasons"];
 /// The rows from top to bottom. What is not listed comes after them.
 const ORDER: [&str; 5] = [EPISODES, CAST, texts!("Extras"), texts!("Collections"), SIMILAR];
 /// The lists that can be long. They get a new row when one is full.
-const LONG: [&str; 3] = ["Items", "Playlist", "Appears in"];
+const LONG: [&str; 4] = ["Items", "Playlist", "Appears in", "Albums"];
 /// Where the selected row starts, below the small name of the title.
 const ROW: f32 = 134.;
 /// From the start of the episodes to the end of their names.
@@ -32,22 +33,11 @@ const BUTTON: f32 = 76.;
 /// From one row of buttons to the next, on the page of a film and on the one of a show.
 const LINE: [f32; 2] = [110., 124.];
 /// Room for the shadow of the selected button.
-const SHADOW: f32 = 40.;
+pub(super) const SHADOW: f32 = 40.;
 
 /// Titles of these kinds show their usual page.
 pub(super) fn has_form(item: &Item) -> bool {
-    !matches!(
-        item.kind.as_str(),
-        "Audio"
-            | "AudioBook"
-            | "Book"
-            | "MusicAlbum"
-            | "MusicArtist"
-            | "Photo"
-            | "PhotoAlbum"
-            | "Program"
-            | "TvChannel"
-    )
+    !matches!(item.kind.as_str(), "Photo" | "PhotoAlbum" | "Program" | "TvChannel")
 }
 
 /// The buttons of a title.
@@ -55,6 +45,9 @@ pub(super) fn has_form(item: &Item) -> bool {
 pub(super) enum Press {
     #[default]
     Play,
+    Read,
+    /// Songs that go with an artist.
+    Mix,
     Restart,
     Trailer,
     Watched,
@@ -79,8 +72,8 @@ pub(super) struct Piece {
     pub(super) name: String,
     /// The number in a circle arrow.
     pub(super) seconds: Option<f64>,
-    progress: Option<f32>,
-    note: String,
+    pub(super) progress: Option<f32>,
+    pub(super) note: String,
     /// How many episodes of a season are not watched, or that all of them are.
     mark: Option<Mark>,
     pub(super) is_on: bool,
@@ -233,6 +226,9 @@ impl Desktop {
             items.retain(|item| name != "Extras" || item.name != "Trailers");
         }
         content.rows.retain(|(_, items)| !items.is_empty());
+        if let Some((_, albums)) = content.rows.iter_mut().find(|(name, _)| name == "Albums") {
+            songs::newest_first(albums);
+        }
         if let Some((_, seasons)) = content.rows.iter_mut().find(|(name, _)| name == "Seasons") {
             // The specials come last.
             seasons.sort_by_key(|season| season.index_number == Some(0));
@@ -343,13 +339,33 @@ impl Desktop {
         let place = |name: &str| ORDER.iter().position(|known| *known == name).unwrap_or(ORDER.len());
         let is_done = self.tv.is_complete || self.tv.has_failed;
         let is_film = self.tv_opened().is_some_and(|item| item.kind == "Movie");
+        let is_book = self
+            .tv_opened()
+            .is_some_and(|item| matches!(item.kind.as_str(), "Book" | "AudioBook"));
         let has_top = is_film || self.content.rows.len() > 1;
         let rows = self.content.rows.iter().enumerate();
         let rows = rows.filter(|(_, (name, _))| is_done || has_place(name, has_top));
         let mut rows: Vec<_> = rows.filter(|(_, (name, _))| !HIDDEN.contains(&name.as_str())).collect();
-        rows.sort_by_key(|(_, (name, _))| if name.starts_with(SEASON) { 0 } else { place(name) });
+        rows.sort_by_key(|(_, (name, _))| match name.as_str() {
+            // The page of a book has its author at the top already.
+            CAST if is_book => ORDER.len(),
+            name if name.starts_with(SEASON) => 0,
+            name => place(name),
+        });
         let mut shelves = Vec::new();
         for (index, (name, items)) in rows {
+            if name == "Tracks" || (name == "Playlist" && songs::are_songs(items)) {
+                let discs = if name == "Tracks" {
+                    songs::Discs::of(items).len()
+                } else {
+                    0
+                };
+                shelves.push(Shelf {
+                    lines: items.len() + discs,
+                    ..Shelf::new(index, items.len(), Shape::Square)
+                });
+                continue;
+            }
             let is_season = name == EPISODES;
             let is_wide = is_season || name.starts_with(SEASON) || name == "Extras";
             let shelf = Shelf {
@@ -358,6 +374,11 @@ impl Desktop {
                 is_season,
                 // An empty row is still on its way.
                 has_plots: is_season && (items.is_empty() || items.iter().any(|item| item.overview.is_some())),
+                second: match name.as_str() {
+                    "Albums" => Second::Year,
+                    SIMILAR if is_book => Second::Author,
+                    _ => Second::Usual,
+                },
                 ..Shelf::new(index, items.len(), Shape::of(items, is_wide))
             };
             if !LONG.contains(&name.as_str()) {
@@ -394,12 +415,20 @@ impl Desktop {
             "Series" => !is_loaded || !self.tv_list_of("Seasons").is_empty(),
             "Season" => !is_loaded || !self.tv_list_of(EPISODES).is_empty(),
             "Playlist" => !is_loaded || !self.tv_list_of("Playlist").is_empty(),
+            "MusicAlbum" => !is_loaded || !self.tv_list_of("Tracks").is_empty(),
             "BoxSet" | "Folder" => !is_loaded || !self.tv_list_of("Items").is_empty(),
             _ => !self.tv_list_of("Items").is_empty(),
         };
+        let path = item.raw.get("Path").and_then(|path| path.as_str());
+        let is_book = item.media_type == "Book" && path.is_none_or(jfc_books::can_read);
         let presses = [
             (Press::Play, has_file && (is_file || is_list)),
-            (Press::Restart, has_file && is_file && item.resume_position() > 0.),
+            (Press::Read, is_book),
+            (Press::Mix, item.kind == "MusicArtist"),
+            (
+                Press::Restart,
+                has_file && (is_file || is_book) && item.resume_position() > 0.,
+            ),
             (Press::Trailer, item.local_trailer_count > 0),
             (Press::Watched, has_mark(item)),
             (Press::Favorite, true),
@@ -422,6 +451,12 @@ impl Desktop {
             return Vec::new();
         };
         let streams = self.opened_streams(item);
+        // A song or an audiobook with one track has nothing to choose.
+        let has_choice =
+            item.media_sources.len() > 1 || streams.iter().filter(|stream| stream.kind == "Audio").count() > 1;
+        if item.media_type == "Audio" && !has_choice {
+            return Vec::new();
+        }
         let (audio, subtitle) = self.tv_usual_tracks(item);
         let piece = |icon, name| Piece::new(Some((icon, 28.)), name);
         let mut tracks = Vec::new();
@@ -481,6 +516,8 @@ impl Desktop {
                     ..piece(IconName::Play, 34., &play_label(item, next))
                 }
             }
+            Press::Read => Self::tv_read_piece(item),
+            Press::Mix => piece(IconName::ListMusic, 34., t!("Instant Mix")),
             Press::Restart => piece(IconName::RotateCcw, 32., t!("From the start")),
             Press::Trailer => {
                 let name = if item.local_trailer_count > 1 {
@@ -666,6 +703,9 @@ impl Desktop {
             Press::Play if is_file => self.play_title(&item, false, window, cx),
             Press::Play if is_show => self.play_next(item, window, cx),
             Press::Play => self.media_action("Play All", list, false, window, cx),
+            Press::Read => self.open_reader(item, false, window, cx),
+            Press::Mix => self.media_action("Instant Mix", vec![item], true, window, cx),
+            Press::Restart if item.media_type == "Book" => self.open_reader(item, true, window, cx),
             Press::Restart => self.play_title(&item, true, window, cx),
             Press::Trailer => self.play_trailer(item, window, cx),
             Press::Watched => self.change_flag(item.id.clone(), false, !item.user_data.played, cx),
@@ -776,11 +816,19 @@ impl Desktop {
                 // This one is in the row, and so is the next if nothing was watched.
                 "Play" => false,
                 "Play All" => has_next,
+                // Only films and shows can be selected.
+                "Select" => !songs::is_music(item),
                 _ => true,
             })
             .collect();
         let (playing, others): (Vec<_>, Vec<_>) = actions.into_iter().partition(|(name, _)| name.starts_with("Play"));
         let mut lines: Vec<_> = playing.into_iter().map(action).collect();
+        if matches!(item.kind.as_str(), "MusicAlbum" | "Audio") {
+            if !self.is_away() {
+                lines.push(action((texts!("Instant Mix"), IconName::ListMusic)));
+            }
+            lines.extend(self.tv_music_links(item));
+        }
         let name_of = |name: &Option<String>| name.clone().filter(|name| !name.is_empty());
         if let (Some(id), Some(name)) = (&item.series_id, name_of(&item.series_name)) {
             lines.push(link(IconName::Tv, &name, id));
@@ -887,6 +935,9 @@ impl Desktop {
 
     /// The facts about the title of the page.
     fn tv_title_words(&self, item: &Item) -> Words {
+        if songs::is_music(item) {
+            return self.tv_music_words(item);
+        }
         let ui = &self.settings.ui;
         let is_shown = |name: &str| Self::is_info_shown(ui, item, name);
         let is_episode = item.kind == "Episode";
@@ -961,6 +1012,7 @@ impl Desktop {
         }
         Words {
             name: series.unwrap_or_else(|| item.name.clone()),
+            above: String::new(),
             second,
             facts,
             plot: if is_shown("Description") {
@@ -979,7 +1031,9 @@ impl Desktop {
         let parent = item
             .parent_logo_item_id
             .as_ref()
-            .zip(item.parent_logo_image_tag.as_ref());
+            .zip(item.parent_logo_image_tag.as_ref())
+            // An album has the logo of its artist there, and that is not its name.
+            .filter(|_| !songs::is_music(item));
         // Most logos are white, and nobody could read them on a light page.
         let is_readable = item.kind != "Episode" && self.tv.paint.paper.l < 0.6;
         let (id, tag) = own.or(parent).filter(|_| is_readable)?;
@@ -1020,7 +1074,12 @@ impl Desktop {
         let lines = self.tv_title_lines();
         let mut words = self.tv_title_words(item);
         words.logo = self.tv_logo(item, window, cx);
-        let space = space(self.tv.screen, &words, is_show, lines.len());
+        let is_music = songs::is_music(item);
+        let space = if is_music {
+            songs::space(self.tv.screen, &words)
+        } else {
+            space(self.tv.screen, &words, is_show, lines.len())
+        };
         let below = LINE[usize::from(is_show)];
         let last = lines.len().saturating_sub(1);
         let end = space.height + below * last as f32 + if last == 0 { BUTTON } else { 60. };
@@ -1031,6 +1090,14 @@ impl Desktop {
                 (false, 0) => 64.,
                 (false, _) => 34.,
             };
+        let has_songs = shelves.first().is_some_and(|shelf| shelf.lines > 0);
+        let end = if is_music {
+            let buttons = space.height + below * last as f32 + if last == 0 { BUTTON } else { 60. };
+            let picture = self.tv_picture_shape(item).map(|shape| shape.height(songs::PICTURE));
+            songs::rows_start(self.tv.screen.1, buttons, has_songs, picture)
+        } else {
+            end
+        };
         if !self.tv_is_at_top(&shelves, end) {
             let name = item.series_name.clone().filter(|name| !name.is_empty());
             let name = name.unwrap_or_else(|| item.name.clone());
@@ -1049,7 +1116,7 @@ impl Desktop {
                 .look(name, "skinHeader > headerTop > headerLeft > <h3 pageTitle");
             // Without a title of its own the row sits at the same height.
             let selected = shelves.get(self.tv.place.row);
-            let head = selected.map_or(0., |shelf| TITLE - shelf.head());
+            let head = selected.map_or(0., |shelf| if shelf.lines > 0 { 0. } else { TITLE - shelf.head() });
             let rows = self.tv_rows(ROW + head, window, cx);
             return page.child(name).children(rows);
         }
@@ -1097,21 +1164,19 @@ impl Desktop {
             let video = video.child(shade(90., (0.96, 0.3), (0., 0.85)));
             return Some(video.child(shade(0., (1., 0.05), (0., 0.6))).into_any_element());
         }
-        if let Some(picture) = self.tv.hero.picture.clone() {
-            return Some(fill(img(picture)).into_any_element());
+        let backdrop = self.tv.hero.picture.clone().map(|picture| fill(img(picture)));
+        let is_music = songs::is_music(item);
+        // An artist has a picture next to the backdrop.
+        if !is_music && (self.tv.hero.has_backdrop || backdrop.is_some()) {
+            return backdrop.map(IntoElement::into_any_element);
         }
-        if self.tv.hero.has_backdrop || screen < 1700. {
-            return None;
-        }
-        let own = Some(item).filter(|item| item.image_tags.contains_key("Primary"));
-        let series = poster_of_season(item);
-        let item = own.or(series.as_ref())?;
-        let shape = match item.primary_image_aspect_ratio {
-            Some(ratio) if ratio > 1.2 => Shape::Wide,
-            Some(ratio) if ratio > 0.9 => Shape::Square,
-            _ => Shape::Poster,
+        let Some(shape) = self.tv_picture_shape(item) else {
+            return backdrop.map(IntoElement::into_any_element);
         };
+        let series = poster_of_season(item);
+        let item = series.as_ref().unwrap_or(item);
         let most = match shape {
+            _ if is_music => songs::PICTURE,
             Shape::Wide => 600.,
             Shape::Square => 480.,
             Shape::Poster => 340.,
@@ -1134,7 +1199,31 @@ impl Desktop {
         };
         let poster = self.tv_cards(row, window, cx);
         let poster = div().absolute().right(u(RIGHT)).top(u(TOP)).child(poster);
-        Some(poster.into_any_element())
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .children(backdrop)
+                .child(poster)
+                .into_any_element(),
+        )
+    }
+
+    /// The shape of the picture at the right side of the page, if there is one and room for it.
+    fn tv_picture_shape(&self, item: &Item) -> Option<Shape> {
+        let has_own = item.image_tags.contains_key("Primary");
+        // A song has the cover of its album.
+        let has_cover = item.kind == "Audio" && item.album_primary_image_tag.is_some();
+        if self.tv.screen.0 < 1700. || !(has_own || has_cover || poster_of_season(item).is_some()) {
+            return None;
+        }
+        // Without a picture of its own a season has the poster of the show.
+        Some(match item.primary_image_aspect_ratio.filter(|_| has_own) {
+            Some(ratio) if ratio > 1.2 => Shape::Wide,
+            Some(ratio) if ratio > 0.9 => Shape::Square,
+            None if songs::is_music(item) && item.media_type != "Book" => Shape::Square,
+            _ => Shape::Poster,
+        })
     }
 
     /// A row of buttons as one part, with room for the shadow around it.
@@ -1176,7 +1265,7 @@ impl Desktop {
         const OTHER: &str = "detailPagePrimaryContainer padded-left padded-right detailRibbon > mainDetailButtons focuscontainer-x > <button button-flat detailButton emby-button";
         const TRACK: &str = "detailPagePrimaryContainer padded-left padded-right > trackSelections focuscontainer-x > selectContainer trackSelectionFieldContainer > <select detailTrackSelect emby-select-withcolor emby-select";
         let is_button = spot == Spot::Buttons;
-        let is_play = |piece: &Piece| matches!(piece.icon, Some((IconName::Play, _)));
+        let is_play = |piece: &Piece| matches!(piece.icon, Some((IconName::Play | IconName::BookOpen, _)));
         let row = pieces.iter().enumerate().map(|(n, piece)| {
             let is_selected = selected == Some(n);
             let line = if is_button {
@@ -1461,14 +1550,26 @@ mod tests {
     }
 
     #[test]
-    fn music_books_and_photos_keep_their_page() {
+    fn photos_and_channels_keep_their_page() {
         let has = |kind: &str| has_form(&serde_json::from_value(json!({"Type": kind})).unwrap());
         for kind in [
-            "Movie", "Series", "Season", "Episode", "Person", "BoxSet", "Playlist", "Video",
+            "Movie",
+            "Series",
+            "Season",
+            "Episode",
+            "Person",
+            "BoxSet",
+            "Playlist",
+            "Video",
+            "MusicAlbum",
+            "MusicArtist",
+            "Audio",
+            "AudioBook",
+            "Book",
         ] {
             assert!(has(kind), "{kind}");
         }
-        for kind in ["MusicAlbum", "MusicArtist", "Audio", "Book", "Photo", "TvChannel"] {
+        for kind in ["Photo", "PhotoAlbum", "Program", "TvChannel"] {
             assert!(!has(kind), "{kind}");
         }
     }

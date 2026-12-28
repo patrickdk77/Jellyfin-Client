@@ -887,7 +887,7 @@ impl Desktop {
             paper: dark,
             fill: bright,
             on_fill: dark,
-            accent: paint.accent,
+            ..paint
         }
     }
 

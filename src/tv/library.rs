@@ -2,6 +2,7 @@ use super::{
     card::{Cards, Row, Seat, Shape},
     *,
 };
+use jfc_core::api::ItemsQuery;
 use std::collections::HashSet;
 
 const TOP: f32 = 236.;
@@ -30,6 +31,10 @@ struct Grid {
     width: f32,
     /// One title in a row, with its description.
     is_list: bool,
+    /// One song in a line.
+    are_songs: bool,
+    /// Where the first title of a row starts.
+    left: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -56,6 +61,11 @@ pub(super) fn sort_name(sort: usize) -> &'static str {
 }
 
 fn letter_of(item: &Item) -> char {
+    if item.kind == "Audio" {
+        return Some(songs::first_letter(item))
+            .filter(|letter| *letter != '~')
+            .unwrap_or('#');
+    }
     let name = item.sort_name.as_ref().unwrap_or(&item.name);
     let first = name.chars().next().unwrap_or('#').to_ascii_uppercase();
     if first.is_ascii_uppercase() { first } else { '#' }
@@ -79,15 +89,19 @@ pub(super) fn clear_filters(options: &mut browse::LibraryOptions) {
 /// How many titles a list has, and the place of the selected one once the first ones have left the screen.
 fn count(at: usize, total: usize, has_moved: bool) -> String {
     if has_moved {
-        t!("%{number} of %{count}", number = at + 1, count = total)
+        t!(
+            "%{number} of %{count}",
+            number = grouped(at + 1),
+            count = grouped(total)
+        )
     } else {
-        total.to_string()
+        grouped(total)
     }
 }
 
 /// Where a key leads in a grid.
 #[derive(Debug, PartialEq)]
-enum Step {
+pub(super) enum Step {
     To(usize),
     Menu,
     Letters,
@@ -97,7 +111,7 @@ enum Step {
 }
 
 /// A key that is held moves faster and faster, and stops at the first and the last row.
-fn step(key: &str, at: usize, columns: usize, total: usize, repeats: usize) -> Step {
+pub(super) fn step(key: &str, at: usize, columns: usize, total: usize, repeats: usize) -> Step {
     let rows = (1 + repeats / 8).min(6);
     let last = total.saturating_sub(1);
     let (row, column) = (at / columns, at % columns);
@@ -317,6 +331,23 @@ impl Desktop {
 
     fn tv_grid(&self, window: &Window) -> Grid {
         let (screen, bottom) = self.tv_size(window);
+        if self.tv_has_song_lines() {
+            const TOP: f32 = 222.;
+            let left = LEFT - songs::INSET;
+            return Grid {
+                cards: songs::COVER,
+                top: TOP,
+                columns: 1,
+                step: songs::HEIGHT,
+                rows: ((bottom - TOP) / songs::HEIGHT + 0.05).max(1.) as usize,
+                total: self.tv_total(),
+                // The letters are at the right side.
+                width: songs::IN_LIBRARY.min(screen - left - 146.),
+                is_list: false,
+                are_songs: true,
+                left,
+            };
+        }
         let items = self.content.rows.first().map_or(&[][..], |(_, items)| items);
         let tab = match &self.page {
             Page::Library(_, _, options) => options.tab(),
@@ -347,6 +378,7 @@ impl Desktop {
                 text: if is_list { 0. } else { 24. },
                 shift: 0.,
                 is_season: false,
+                second: Default::default(),
             },
             columns: columns as usize,
             step,
@@ -355,6 +387,8 @@ impl Desktop {
             total: self.tv_total(),
             width: if is_list { area } else { columns * (width + gap) - gap },
             is_list,
+            are_songs: false,
+            left: LEFT,
         }
     }
 
@@ -363,9 +397,7 @@ impl Desktop {
         let Page::Library(_, _, options) = &self.page else {
             return false;
         };
-        options.sort == 0
-            && !matches!(options.tab(), "Suggestions" | "Upcoming" | "Episodes" | "Songs")
-            && self.tv_total() > 0
+        options.sort == 0 && !matches!(options.tab(), "Suggestions" | "Upcoming" | "Episodes") && self.tv_total() > 0
     }
 
     pub(crate) fn tv_item(&self, at: usize) -> Option<&Item> {
@@ -566,9 +598,22 @@ impl Desktop {
         let path = options.path();
         let total = self.tv_total();
         let is_start = if is_descending { limit.is_none() } else { letter == 0 };
+        let are_songs = options.tab() == "Songs";
         let task = cx.background_spawn(async move {
             if is_start {
                 return Ok(0);
+            }
+            if let Some(limit) = limit.filter(|_| are_songs) {
+                let song = |start| {
+                    let query = ItemsQuery {
+                        start,
+                        limit: Some(1),
+                        name_less_than: None,
+                        ..query.clone()
+                    };
+                    Ok(client.page(path, &query)?.items.into_iter().next())
+                };
+                return songs::count_before(total, limit, is_descending, song);
             }
             let before = client.page(path, &query)?.total_record_count as usize;
             jfc_core::api::Result::Ok(if is_descending {
@@ -916,7 +961,7 @@ impl Desktop {
         let shown = self.tv_first_row(&grid)..self.tv_first_row(&grid) + grid.rows + 1;
         let total = if grid.total == 0 { grid.columns * 2 } else { grid.total };
         let rows = total.div_ceil(grid.columns);
-        let (width, top) = (grid.width, grid.top);
+        let (width, top, left) = (grid.width, grid.top, grid.left);
         let list = uniform_list(
             "tv-grid",
             rows,
@@ -934,7 +979,7 @@ impl Desktop {
             .with_width_from_item(Some(rows - 1))
             .track_scroll(&self.tv.grid)
             .absolute()
-            .left(u(LEFT - RING))
+            .left(u(left - RING))
             .top(u(top - RING))
             .bottom_0()
             .w(u(width + 2. * RING))
@@ -982,6 +1027,12 @@ impl Desktop {
         let titles = row * grid.columns..((row + 1) * grid.columns).min(total);
         let is_here = self.tv_selects(Spot::Cards) && titles.contains(&place.at);
         let selected = is_here.then(|| place.at - titles.start);
+        if grid.are_songs {
+            // A slot of its own for every row on the screen, so that a step of the list draws only the new one.
+            let slot = (row % (grid.rows + 2), Seat::Grid { first: row });
+            let song = self.tv_item(row).map(|item| (item, row));
+            return line.child(self.tv_song_line(slot, song, (grid.width, true, is_here), window, cx));
+        }
         let cards = Row {
             n: row - self.tv_first_row(grid),
             seat: Seat::Grid { first: titles.start },
@@ -1096,10 +1147,6 @@ impl Desktop {
         is_selected: bool,
     ) -> Div {
         let paint = &self.tv.paint;
-        let bright = Hsla {
-            l: if paint.paper.l > 0.6 { 0.3 } else { 0.73 },
-            ..paint.accent
-        };
         let line = div()
             .h(u(60.))
             .flex_none()
@@ -1111,7 +1158,10 @@ impl Desktop {
             .text_size(u(26.))
             .line_height(u(36.))
             .bg(paint.dim(0.1));
-        let chosen = |line: Div| line.bg(paint.accent.opacity(0.28)).text_color(bright);
+        let chosen = |line: Div| {
+            line.bg(paint.accent.opacity(0.28))
+                .text_color(paint.bright(paint.accent))
+        };
         let line = if is_on { chosen(line) } else { line };
         let line = self.styles.look(line, look).rounded(u(30.));
         let line = match is_on {
@@ -1299,8 +1349,8 @@ mod tests {
 
     #[test]
     fn a_list_says_where_the_selection_is() {
-        assert_eq!(count(3, 2880, false), "2880");
-        assert_eq!(count(1248, 2880, true), "1249 of 2880");
+        assert_eq!(count(3, 2880, false), "2,880");
+        assert_eq!(count(1248, 2880, true), "1,249 of 2,880");
     }
 
     #[test]
@@ -1598,5 +1648,10 @@ mod tests {
         assert_eq!(letter("The Harbor", Some("harbor")), 'H');
         assert_eq!(letter("12 Monkeys", Some("0000000012 monkeys")), '#');
         assert_eq!(letter("Harbor", None), 'H');
+        // The server puts the number of a song before its name, and sorts them without it.
+        let song = json!({"Type": "Audio", "Name": "Harbor Count", "SortName": "0001 - 0006 - Harbor Count"});
+        assert_eq!(letter_of(&serde_json::from_value(song).unwrap()), 'H');
+        let song = json!({"Type": "Audio", "Name": "\u{6d77}"});
+        assert_eq!(letter_of(&serde_json::from_value(song).unwrap()), '#');
     }
 }

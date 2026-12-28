@@ -1111,13 +1111,13 @@ impl Desktop {
         let Page::Library(id, _, options) = &mut self.page else {
             return;
         };
-        let list = options.list;
+        let form = (options.list, options.covers);
         self.store.update(|s| {
             let libraries = s.ui.library_views.entry(account).or_default();
             let tabs = libraries.entry(id.clone()).or_default();
             options.change(tabs.entry(options.view_name().into()).or_default(), change);
         });
-        if options.list != list {
+        if (options.list, options.covers) != form {
             cx.notify();
             return;
         }
@@ -1970,7 +1970,8 @@ gpui_kit::assets::icon_assets!(
         TriangleAlert,
         Unplug,
         X,
-        Play
+        Play,
+        Disc3
     ]
 );
 

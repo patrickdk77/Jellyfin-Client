@@ -104,6 +104,13 @@ pub(super) const ICONS: &[IconName] = &[
     IconName::Tv,
     IconName::Calendar,
     IconName::CircleDot,
+    IconName::ListMusic,
+    IconName::ListPlus,
+    IconName::Disc3,
+    IconName::CircleUser,
+    IconName::Download,
+    IconName::Pencil,
+    IconName::Trash,
 ];
 
 /// The color of what the server records.
@@ -204,6 +211,28 @@ pub(super) struct Cards {
     pub(super) shift: f32,
     /// The episodes of one season, which need no name of the show.
     pub(super) is_season: bool,
+    pub(super) second: Second,
+}
+
+/// What the second line below a card says.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Second {
+    #[default]
+    Usual,
+    /// For the albums on the page of their artist.
+    Year,
+    /// For the books on the page of another one.
+    Author,
+}
+
+impl Second {
+    fn of(self, item: &Item) -> Option<String> {
+        match self {
+            Self::Usual => None,
+            Self::Year => Some(item.production_year.map(|year| year.to_string()).unwrap_or_default()),
+            Self::Author => Some(songs::authors(item)).filter(|names| !names.is_empty()),
+        }
+    }
 }
 
 impl Cards {
@@ -300,7 +329,10 @@ impl Desktop {
                 data.played_percentage.map(f64::to_bits).hash(&mut content);
             }
             let caption = item.filter(|_| cards.text > 0.);
-            let caption = caption.map(|item| self::caption(item, format, cards.is_season));
+            let caption = caption.map(|item| {
+                let [name, usual] = self::caption(item, format, cards.is_season);
+                [name, cards.second.of(item).unwrap_or(usual)]
+            });
             caption.hash(&mut content);
             let download = item
                 .filter(|_| cards.text > 0.)
@@ -645,7 +677,7 @@ pub(super) fn text_line(
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, Shape, caption, length, poster_of_season};
+    use super::{Item, Second, Shape, caption, length, poster_of_season};
     use serde_json::json;
 
     fn item(value: serde_json::Value) -> Item {
@@ -698,6 +730,18 @@ mod tests {
         );
         let nameless = json!({"Type": "Episode", "Name": "Pilot", "IndexNumber": 1});
         assert_eq!(caption(&item(nameless), None, false), ["Pilot", "E1"]);
+    }
+
+    #[test]
+    fn a_card_does_not_repeat_the_name_of_the_page() {
+        let album = item(json!({"Type": "MusicAlbum", "ProductionYear": 2022, "AlbumArtist": "The Tidemarks"}));
+        assert_eq!(Second::Year.of(&album).unwrap(), "2022");
+        assert_eq!(Second::Year.of(&item(json!({"Type": "MusicAlbum"}))).unwrap(), "");
+        assert_eq!(Second::Usual.of(&album), None);
+        let book = item(json!({"Type": "Book", "People": [{"Name": "Tobias Wren", "Type": "Author"}]}));
+        assert_eq!(Second::Author.of(&book).unwrap(), "Tobias Wren");
+        // A book without an author keeps the usual line.
+        assert_eq!(Second::Author.of(&item(json!({"Type": "Book"}))), None);
     }
 
     #[test]

@@ -45,6 +45,7 @@ pub struct LibraryOptions {
     pub filter: usize,
     pub facets: Box<[String; 10]>,
     pub list: bool,
+    pub covers: bool,
     pub sort: usize,
     pub descending: bool,
     pub letter: Option<char>,
@@ -328,6 +329,7 @@ impl LibraryOptions {
         self.filter = find(FILTERS, &view.filter).unwrap_or_default();
         self.descending = view.descending;
         self.list = view.list;
+        self.covers = view.covers;
         for (n, (name, _)) in FACETS.iter().enumerate().filter(|(n, _)| self.opened != Some(*n)) {
             self.facets[n] = view.facets.get(*name).cloned().unwrap_or_default();
         }
@@ -357,6 +359,9 @@ impl LibraryOptions {
         }
         if self.list != before.list {
             view.list = self.list;
+        }
+        if self.covers != before.covers {
+            view.covers = self.covers;
         }
         for (n, (name, _)) in FACETS.iter().enumerate() {
             let value = &self.facets[n];
@@ -1272,7 +1277,7 @@ impl Page {
                                 (item.local_trailer_count > 0).then(|| scope.spawn(|| client.local_trailers(id)));
                             let extras =
                                 (item.special_feature_count > 0).then(|| scope.spawn(|| client.special_features(id)));
-                            let similar = scope.spawn(|| client.similar(id, 16));
+                            let similar = scope.spawn(|| client.similar(id, 16, false));
                             let collections = scope.spawn(|| client.item_collections(id));
                             if item.kind == "Series" {
                                 let next = scope.spawn(|| client.next_up(Some(id), 1, &[]));
@@ -1339,7 +1344,8 @@ impl Page {
                     "MusicArtist" => (texts!("Albums"), client.albums(Some(id), &ItemsQuery::default())?.items),
                     _ if item.is_folder || item.kind == "BoxSet" => (texts!("Items"), titles(client, id)?),
                     _ => {
-                        let similar = client.similar(id, 16).unwrap_or_else(|_| {
+                        let is_book = item.media_type == "Book";
+                        let similar = client.similar(id, 16, is_book).unwrap_or_else(|_| {
                             content.lose(texts!("More Like This"), false);
                             Vec::new()
                         });
@@ -3217,11 +3223,12 @@ pub(crate) mod tests {
         movies.change(&mut view, |options| options.descending = true);
         movies.change(&mut view, |options| options.filter = 1);
         movies.change(&mut view, |options| options.list = true);
+        movies.change(&mut view, |options| options.covers = true);
         movies.change(&mut view, |options| options.facets[8] = "is4K=true".into());
         movies.letter = Some('A');
         let stored = json!({
             "sort": "DateCreated", "descending": true, "filter": "IsUnplayed",
-            "facets": {"Video": "is4K=true"}, "list": true
+            "facets": {"Video": "is4K=true"}, "list": true, "covers": true
         });
         assert_eq!(json!(view), stored);
         movies.letter = None;

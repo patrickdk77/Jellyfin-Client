@@ -21,6 +21,7 @@ mod plugin;
 mod search;
 mod settings;
 mod sign_in;
+mod songs;
 mod timers;
 mod title;
 
@@ -256,11 +257,21 @@ struct Paint {
     fill: Hsla,
     on_fill: Hsla,
     accent: Hsla,
+    /// The line of the song that plays.
+    playing: Hsla,
 }
 
 impl Paint {
     fn dim(&self, strength: f32) -> Hsla {
         self.ink.opacity(strength)
+    }
+
+    /// A color for text on the page, like the accent for the tab that is open.
+    fn bright(&self, color: Hsla) -> Hsla {
+        Hsla {
+            l: if self.paper.l > 0.6 { 0.3 } else { 0.73 },
+            ..color
+        }
     }
 
     fn error(&self) -> Hsla {
@@ -417,15 +428,32 @@ impl Desktop {
         let (ink, paper) = self.styles.page_colors();
         let (white, black) = (white(), rgb(0x101010).into());
         let (fill, on_fill) = if paper.l > 0.6 { (black, white) } else { (white, black) };
-        let accent = self.styles.custom_color("accent").map(Hsla::from);
-        let accent = accent.or_else(|| card::accent(&self.styles));
-        Paint {
+        let own = self.styles.custom_color("accent").map(Hsla::from);
+        let accent = own.or_else(|| card::accent(&self.styles));
+        let accent = accent.unwrap_or(rgb(0x00a4dc).into());
+        // Some themes have an accent with two colors. The name of a page has only one of them.
+        let title = StyleRefinement::default();
+        let title = self
+            .styles
+            .look(title, "skinHeader > headerTop > headerLeft > <h3 pageTitle");
+        let title = title.text.color.filter(|color| own.is_none() && color.s > 0.4);
+        let mut paint = Paint {
             ink,
             paper,
             fill,
             on_fill,
-            accent: accent.unwrap_or(rgb(0x00a4dc).into()),
+            accent,
+            playing: ink,
+        };
+        let playing = title.unwrap_or(accent);
+        // A gray one would look like a line that is off.
+        if playing.s > 0.2 {
+            paint.playing = Hsla {
+                a: 1.,
+                ..paint.bright(playing)
+            };
         }
+        paint
     }
 
     /// Width and height of the page in the pixels of `u`.

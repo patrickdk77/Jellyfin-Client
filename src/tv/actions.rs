@@ -125,7 +125,7 @@ impl Desktop {
     }
 
     /// Where the card is whose menu is open.
-    fn tv_chosen(&self) -> Option<(usize, usize)> {
+    pub(super) fn tv_chosen(&self) -> Option<(usize, usize)> {
         self.tv.chosen.as_ref()?.find(&self.content.rows)
     }
 
@@ -140,6 +140,9 @@ impl Desktop {
         let Some((at, item)) = at.and_then(|at| Some((at, self.media_item(Some(at))?))) else {
             return Vec::new();
         };
+        if item.kind == "Audio" {
+            return self.tv_song_lines(at, item);
+        }
         let action = |(name, icon): (&'static str, IconName)| Line {
             icon: Some(icon),
             ..Line::new(t(name), move |app, window, cx| {
@@ -186,7 +189,7 @@ impl Desktop {
     }
 
     /// What can be done with an entry of the open playlist.
-    fn tv_entry_lines(&self, (row, n): (usize, usize), item: &Item) -> Vec<Line> {
+    pub(super) fn tv_entry_lines(&self, (row, n): (usize, usize), item: &Item) -> Vec<Line> {
         let playlist = self.content.item.as_ref();
         let playlist = playlist.filter(|open| open.kind == "Playlist" && !self.is_away());
         let Some((playlist, entry)) = playlist.zip(item.playlist_item_id.as_ref()) else {
@@ -218,7 +221,11 @@ impl Desktop {
 
     /// Closes the menu when its title is gone.
     pub(super) fn tv_follow_card(&mut self) {
-        let is_open = self.tv.list.as_ref().is_some_and(|list| list.kind == Kind::Card);
+        let is_open = self
+            .tv
+            .list
+            .as_ref()
+            .is_some_and(|list| matches!(list.kind, Kind::Card | Kind::Edit));
         if is_open && self.tv_chosen().is_none() {
             self.tv.list = None;
             self.tv_note_move();

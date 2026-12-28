@@ -316,6 +316,28 @@ fn group_playback_keeps_the_server_queue_and_playlist_id() {
 }
 
 #[test]
+fn the_rest_of_a_list_follows_only_its_own_start() {
+    let s = setup();
+    let song = |id: &str| -> Item {
+        serde_json::from_value(json!({ "Id": id, "Type": "Audio", "MediaType": "Audio" })).unwrap()
+    };
+    let ids = || -> Vec<String> {
+        let queue = s.session.queue();
+        queue.entries().iter().map(|entry| entry.item.id.clone()).collect()
+    };
+    // The queue is not there yet when the rest comes, because the player has to stop something else first.
+    s.session.play(vec![song("a"), song("b")], 0, PlayOptions::default());
+    s.session.extend("b".into(), vec![song("c")]);
+    s.session.extend("c".into(), vec![song("d")]);
+    until("the whole list", || ids() == ["a", "b", "c", "d"]);
+    // Something else plays now.
+    s.session.play(vec![song("x")], 0, PlayOptions::default());
+    s.session.extend("d".into(), vec![song("e")]);
+    s.session.extend("x".into(), vec![song("y")]);
+    until("the other list", || ids() == ["x", "y"]);
+}
+
+#[test]
 fn restart_keeps_the_position_the_pause_and_the_source() {
     let s = setup();
     s.session.restart();
@@ -1902,7 +1924,7 @@ fn demo_server_answers_every_read() {
     let movies = check!("movies", client.items(&query("Movie")), page).unwrap_or_default();
     if let Some(movie) = movies.items.first() {
         let movie = check!("item", client.item(&movie.id), |i: &Item| i.media_sources.len()).unwrap();
-        check!("similar", client.similar(&movie.id, 3), list);
+        check!("similar", client.similar(&movie.id, 3, false), list);
         check!("extras", client.special_features(&movie.id), list);
         check!("trailers", client.local_trailers(&movie.id), list);
         check!("intros", client.intros(&movie.id), list);
