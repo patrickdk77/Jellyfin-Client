@@ -28,7 +28,7 @@ libmpv is included. [The install guide](docs/install.md) has every step for each
 - On a TV, a menu at the left side and pages for a remote, with sorting, filters and letters in the library
 - Seek bar previews, chapters, intro skipping, playback speed, aspect ratio, and audio and subtitle delay
 - Night mode, which makes speech louder and loud scenes quieter
-- Sleep timer, by minutes or at the end of what is playing
+- Sleep timer, by minutes or at the end of what is playing, on the desktop and on a TV
 - A second subtitle at the top of the picture
 - Theme songs and theme videos on the pages of movies and shows
 - Music plays without gaps between songs and keeps playing in a bar while you browse, with media key support
@@ -46,7 +46,8 @@ On Linux, mpv draws video on the graphics card at the size of the window. This n
 
 | Key | Action |
 | --- | --- |
-| Space, K | Pause or resume |
+| Space, Enter | Skip an intro or play the next episode while the player offers it, otherwise pause or resume |
+| K | Pause or resume |
 | Left, Right or J, L | Seek |
 | 0 to 9 | Jump to 0% to 90% |
 | Home, End | Jump to the start or end |
@@ -58,7 +59,7 @@ On Linux, mpv draws video on the graphics card at the size of the window. This n
 | M | Mute |
 | F, F11 | Fullscreen |
 | I | Playback stats |
-| Escape | Close the menu, leave fullscreen or go back |
+| Escape | Close the menu, hide the next episode, leave fullscreen or go back |
 
 ## Build
 

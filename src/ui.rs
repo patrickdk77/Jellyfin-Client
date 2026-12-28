@@ -23,6 +23,8 @@ const SHORTCUTS: &[(&str, IconName, Placement)] = &[
     ("Settings", IconName::Settings, Placement::Text),
     ("Client Settings", IconName::MonitorCog, Placement::Menu),
     ("Play on", IconName::Cast, Placement::BesideAvatar),
+    // Android has no windows.
+    #[cfg(not(mobile))]
     ("Fullscreen", IconName::Maximize, Placement::BesideAvatar),
     ("Search", IconName::Search, Placement::BesideAvatar),
 ];
@@ -2420,8 +2422,10 @@ impl Render for Desktop {
                     app.plugins.key(&event.keystroke);
                 }
                 if let Some(video) = app.video.as_mut().filter(|v| !v.minimized) {
-                    if event.keystroke.key != "i" || !event.is_held {
-                        video.key(&event.keystroke.key, window);
+                    match event.keystroke.key.as_str() {
+                        key @ ("i" | "enter" | "space") if event.is_held || !video.is_new_press(key) => {}
+                        "enter" | "space" => video.confirm(window),
+                        key => video.key(key, window),
                     }
                     cx.stop_propagation();
                     cx.notify()

@@ -13,6 +13,7 @@ Modified for this project:
 - In the wgpu renderer, OpenGL ES outside of a browser: RGBA pictures, and drawing data in a texture if the driver wants blocks of 16 bytes. On Android it asks for Vulkan or OpenGL ES, never for both.
 - In the wgpu renderer, every weight that a variable font names, from [zed-industries/gpui#313](https://github.com/zed-industries/gpui/pull/313). Before, bold text in such a font was not bold.
 - `surface` on Linux, which draws an RGBA image from a DMA-BUF. The wgpu renderer imports the buffer through Vulkan. `gpu_specs` returns the render node and the format modifiers to allocate it with.
+- On X11 a held key sends no releases before its repeats, only one when it is let go.
 - `Window::monitors` and `Window::set_fullscreen_monitor`, on X11 and Wayland.
 - `Window::click_targets`, which lists what can be clicked and how to scroll to it, for remotes and gamepads.
 - `set_keyboard_input` in `gpui-mobile` works on Android, too. The activity asks for a keyboard without suggestions for a password, and the return key of a field with an action arrives as the key `enter`. The app builds its own copy of the activity, `android/src/main/java/dev/gpui/mobile/GpuiInputActivity.java`. A change belongs into both files.

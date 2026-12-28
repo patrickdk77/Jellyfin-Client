@@ -167,6 +167,20 @@ pub(super) const SUBTITLE_SIZES: [(f64, &str); 8] = [
 
 const ANSWER_LIFETIME: Duration = Duration::from_secs(5);
 const NOTICE_LIFETIME: Duration = Duration::from_secs(8);
+/// How long the app waits for the next press of a key before it moves the video, while the key is down and after it.
+const WAIT: [Duration; 2] = [Duration::from_millis(600), Duration::from_millis(250)];
+/// The video does not have to be exactly where the user wanted it to be.
+const CLOSE: f64 = 3.;
+const LOST: Duration = Duration::from_secs(10);
+/// A press that comes so soon after a change belongs to what was there before.
+pub(super) const QUICK: Duration = Duration::from_millis(700);
+/// A key that has not come again for so long was let go while the app could not see it.
+const LET_GO: Duration = Duration::from_millis(1200);
+
+/// A phone or a tablet, and not a TV.
+fn is_phone() -> bool {
+    cfg!(mobile) && !super::is_tv()
+}
 
 struct ServerStats {
     answers: flume::Receiver<jfc_core::api::Result<Vec<SessionInfo>>>,
@@ -218,6 +232,37 @@ impl TrackInfo {
     }
 }
 
+/// What appears without a key press.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Offer {
+    Skip,
+    PlayNext,
+    Hide,
+}
+
+/// Where the user wants to go in the video.
+pub(super) struct Target {
+    entry: u64,
+    pub(super) position: f64,
+    pressed: Instant,
+    pub(super) is_down: bool,
+    sent: Option<Instant>,
+}
+
+/// A key that is down. Not every system says that a key only comes again because it is held.
+struct Held {
+    key: String,
+    /// When it came the last time.
+    seen: Instant,
+}
+
+impl Held {
+    /// Whether this press is still the same one.
+    fn is_same(&self, key: &str, now: Instant) -> bool {
+        self.key == key && now - self.seen < LET_GO
+    }
+}
+
 pub struct Video {
     pub sync: Option<super::syncplay::Control>,
     pub(super) track: Option<Item>,
@@ -257,7 +302,12 @@ pub struct Video {
     fullscreen: bool,
     pub(super) active: Instant,
     pub(super) controls_visible: bool,
-    bars: Rc<Cell<[Bounds<Pixels>; 2]>>,
+    /// The upper bar, the lower one, and what stands above the seek bar.
+    bars: Rc<Cell<[Bounds<Pixels>; 3]>>,
+    /// How much of the window the controls cover at the top and at the bottom.
+    covered: [f32; 2],
+    /// Where mpv has the two subtitles.
+    subtitle_places: [i64; 2],
     has_pointer: bool,
     last_controls: Option<(Instant, Arc<jfc_core::mpv::State>)>,
     pub(super) stats: bool,
@@ -272,7 +322,13 @@ pub struct Video {
     pub(super) mouse: Point<Pixels>,
     pub(super) skip: Option<Segment>,
     pub(super) next: Option<Item>,
+    /// When something was offered the last time.
+    offered: Option<Instant>,
+    /// When an offer was taken.
+    taken: Option<Instant>,
     pub(super) next_dismissed: bool,
+    pub(super) target: Option<Target>,
+    held: Option<Held>,
     unattended: u32,
     pub(super) asking: bool,
     pub(super) menu: Option<&'static str>,
@@ -304,9 +360,12 @@ pub struct Video {
 
 impl Video {
     pub fn new(window: &Window, store: Store, cx: &mut Context<super::Desktop>) -> Result<Self, String> {
-        if super::is_tv() {
-            // Only the TV itself changes the volume there.
-            store.update(|s| s.playback.volume = 100.);
+        if cfg!(mobile) {
+            // Only the device itself changes the volume there. A phone has no button for the sound either.
+            store.update(|s| {
+                s.playback.volume = 100.;
+                s.playback.muted &= super::is_tv();
+            });
         }
         let options = PlayerOptions::from_settings(&store.get().playback, store.dir());
         #[cfg(windows)]
@@ -423,6 +482,7 @@ impl Video {
             }
         })
         .detach();
+        let subtitle_places = [store.get().playback.subtitle_style.position, 0];
         Ok(Self {
             volume,
             adjusting_volume: false,
@@ -458,6 +518,8 @@ impl Video {
             active: Instant::now(),
             controls_visible: true,
             bars: Default::default(),
+            covered: Default::default(),
+            subtitle_places,
             has_pointer: false,
             last_controls: None,
             stats: false,
@@ -471,7 +533,11 @@ impl Video {
             mouse: window.mouse_position(),
             skip: None,
             next: None,
+            offered: None,
+            taken: None,
             next_dismissed: false,
+            target: None,
+            held: None,
             unattended: 0,
             asking: false,
             menu: None,
@@ -508,7 +574,9 @@ impl Video {
             .session
             .get_or_insert_with(|| PlaybackSession::new(client, self.store.clone(), self.player.clone(), last));
         self.events = Some(session.events());
-        self.player.apply_settings(&self.store.get().playback);
+        let playback = &self.store.get().playback;
+        self.player.apply_settings(playback);
+        self.subtitle_places[0] = playback.subtitle_style.position;
         session.play(items, index, options);
     }
 
@@ -538,8 +606,14 @@ impl Video {
             Pause => self.player.set_paused(true),
             Resume => self.player.set_paused(false),
             Toggle => self.player.set_paused(!self.player.state().paused),
-            Seek { ms } => self.player.seek(ms as f64 / 1000.),
-            SeekBy { ms } => self.player.seek_by(ms as f64 / 1000.),
+            Seek { ms } => {
+                self.target = None;
+                self.player.seek(ms as f64 / 1000.);
+            }
+            SeekBy { ms } => {
+                self.target = None;
+                self.player.seek_by(ms as f64 / 1000.);
+            }
             SetVolume { volume } => self.player.set_volume(volume),
             SetRate { rate } => self.player.set_rate(rate),
             SetAudioTrack { index } => {
@@ -740,7 +814,8 @@ impl Video {
                     }
                     SessionEvent::Notice(message) => self.notice = Some((Instant::now(), message)),
                     SessionEvent::Stopped => self.closing = true,
-                    _ => (),
+                    // A paused video draws nothing by itself, and there can be a title before or after it now.
+                    SessionEvent::QueueChanged => cx.notify(),
                 }
             }
         }
@@ -750,8 +825,16 @@ impl Video {
             match event {
                 #[cfg(target_os = "android")]
                 MpvEvent::WindowFailed => layer_failed = true,
-                MpvEvent::SkipOffered(seg) => self.skip = Some(seg),
-                MpvEvent::SkipWithdrawn | MpvEvent::Skipped(_) => self.skip = None,
+                MpvEvent::SkipOffered(seg) => {
+                    self.skip = Some(seg);
+                    self.offered = Some(Instant::now());
+                }
+                MpvEvent::SkipWithdrawn => self.skip = None,
+                MpvEvent::Skipped(_) => {
+                    self.skip = None;
+                    // The video has gone on from where the user sent it.
+                    self.target.take_if(|target| target.sent.is_some());
+                }
                 MpvEvent::Seeked { .. } => self.seeked = true,
                 MpvEvent::Ended { .. } => {
                     if let Some(sync) = &self.sync {
@@ -968,9 +1051,11 @@ impl Video {
             })
             .and_then(|_| self.session.as_ref()?.up_next());
         if self.next.as_ref().map(|item| &item.id) != next.as_ref().map(|item| &item.id) {
+            self.offered = next.as_ref().map(|_| Instant::now()).or(self.offered);
             self.next = next;
             cx.notify();
         }
+        self.follow_target(&state, now.as_ref().map(|now| now.entry_id), cx);
         if let Some(rx) = &self.previews_request
             && let Ok(previews) = rx.try_recv()
         {
@@ -1120,6 +1205,7 @@ impl Video {
             || self.menu.is_some()
             || self.notice.is_some()
             || self.active.elapsed() < Duration::from_secs(3)
+            || self.target.is_some()
             || state.paused
             || state.buffering
             || !state.loaded
@@ -1139,6 +1225,39 @@ impl Video {
         if !visible {
             self.seek_hover = None;
         }
+        let height = window.viewport_size().height;
+        let [above, below, hint] = self.bars.get();
+        let covered = if visible && self.track.is_none() && !below.is_empty() {
+            let top = if hint.is_empty() { below.top() } else { hint.top() };
+            // Some letters go below the line.
+            [above.bottom() / height, (height - top + window.rem_size()) / height]
+        } else {
+            [0.; 2]
+        };
+        self.cover(covered, window, cx);
+    }
+
+    /// Moves the subtitles away from what the controls cover, and back.
+    pub(super) fn cover(&mut self, covered: [f32; 2], window: &Window, cx: &mut Context<super::Desktop>) {
+        if self.covered != covered {
+            self.covered = covered;
+            cx.notify();
+        }
+        let playback = &self.store.get().playback;
+        if !self.draws_subtitles() || playback.use_mpv_config {
+            return;
+        }
+        let height = f32::from(window.viewport_size().height) * window.scale_factor();
+        let covered = self.output.map_or(covered, |output| {
+            // It can be lower than the window. Then a part of the controls lies next to it.
+            let output = output.height as f32;
+            covered.map(|part| (part * height - (height - output) / 2.) / output)
+        });
+        let places = subtitle_places(playback.subtitle_style.position, covered);
+        if self.subtitle_places != places {
+            self.subtitle_places = places;
+            self.player.set_subtitle_places(places[0], places[1]);
+        }
     }
 
     /// Whether mpv puts the subtitles on the video, and not the app.
@@ -1149,10 +1268,117 @@ impl Video {
         true
     }
 
-    pub(super) fn seek(&self, seconds: f64) {
+    pub(super) fn seek(&mut self, seconds: f64) {
+        self.target = None;
         match &self.sync {
             Some(sync) => sync.seek(seconds),
             None => self.player.seek(seconds),
+        }
+    }
+
+    /// The position on the seek bar. The video itself follows a little later.
+    pub(super) fn osd_position(&self, state: &jfc_core::mpv::State) -> f64 {
+        self.target.as_ref().map_or(state.position, |target| target.position)
+    }
+
+    pub(super) fn osd_total(&self, state: &jfc_core::mpv::State) -> Option<f64> {
+        state.duration.filter(|total| state.loaded && *total > 0.)
+    }
+
+    /// Goes back or forward. `repeats` is there while the key is down.
+    pub(super) fn osd_seek(&mut self, key: &str, repeats: Option<usize>) {
+        let state = self.player.state();
+        let playback = &self.store.get().playback;
+        let total = self.osd_total(&state);
+        // The button moves as far as it says.
+        let far = |own: f64| {
+            repeats
+                .zip(total)
+                .map_or(own, |(repeats, total)| step(own, total, repeats))
+        };
+        let by = if key == "left" {
+            -far(playback.seek_back)
+        } else {
+            far(playback.seek_forward)
+        };
+        match total {
+            Some(total) => self.osd_go(moved(self.osd_position(&state), by, total), repeats.is_some()),
+            // A channel without an end has no seek bar.
+            None if self.sync.is_some() => self.seek(state.position + by),
+            None => self.player.seek_by(by),
+        }
+    }
+
+    /// Shows the position at once. The video follows when no other press comes.
+    fn osd_go(&mut self, position: f64, is_down: bool) {
+        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        self.target = now.map(|now| Target {
+            entry: now.entry_id,
+            position,
+            pressed: Instant::now(),
+            is_down,
+            sent: None,
+        });
+    }
+
+    /// Moves the video to where the user wants it, if it is not on its way yet.
+    pub(super) fn osd_send(&mut self) -> bool {
+        let Some(target) = self.target.take_if(|target| target.sent.is_none()) else {
+            return false;
+        };
+        self.seek(target.position);
+        self.target = Some(Target {
+            sent: Some(Instant::now()),
+            ..target
+        });
+        true
+    }
+
+    /// Sends the video to its target when no other press has come, and forgets the target when the video is there.
+    fn follow_target(&mut self, state: &jfc_core::mpv::State, entry: Option<u64>, cx: &mut Context<super::Desktop>) {
+        let old = self.target.take_if(|target| {
+            let is_there = !state.seeking && (state.position - target.position).abs() < CLOSE;
+            let is_done = |at: Instant| at.elapsed() > LOST || (is_there && at.elapsed() > WAIT[1]);
+            Some(target.entry) != entry || target.sent.is_some_and(is_done)
+        });
+        if old.is_some() {
+            cx.notify();
+        }
+        let is_due = |target: &Target| target.pressed.elapsed() >= WAIT[usize::from(!target.is_down)];
+        if self.target.as_ref().is_some_and(is_due) {
+            self.osd_send();
+        }
+    }
+
+    pub(super) fn offers(&self) -> Vec<Offer> {
+        let next = self.next.iter().flat_map(|_| [Offer::PlayNext, Offer::Hide]);
+        self.skip_label().map(|_| Offer::Skip).into_iter().chain(next).collect()
+    }
+
+    pub(super) fn take_offer(&mut self, offer: Offer, window: &mut Window) {
+        self.taken = Some(Instant::now());
+        match offer {
+            Offer::Skip => self.key("skip", window),
+            Offer::PlayNext => self.key("next", window),
+            Offer::Hide => self.next_dismissed = true,
+        }
+    }
+
+    /// Somebody who presses OK just when something is offered wants to pause.
+    pub(super) fn has_new_offer(&self) -> bool {
+        self.offered.is_some_and(|at| at.elapsed() < QUICK)
+    }
+
+    /// What Enter, the space bar and OK of a gamepad do: they take what the video offers, or pause it.
+    pub(super) fn confirm(&mut self, window: &mut Window) {
+        if self.taken.is_some_and(|at| at.elapsed() < QUICK) {
+            return;
+        }
+        // After a pause the user wants to go on.
+        let is_free = !self.asking && !self.player.state().paused && !self.has_new_offer();
+        match self.offers().first() {
+            Some(offer) if is_free => self.take_offer(*offer, window),
+            _ => self.key("space", window),
         }
     }
 
@@ -1309,6 +1535,25 @@ impl Video {
         self.asking = false;
     }
 
+    /// Whether a key was pressed, and does not only come again while it is down.
+    pub(super) fn is_new_press(&mut self, key: &str) -> bool {
+        let now = Instant::now();
+        let held = Held {
+            key: key.to_owned(),
+            seen: now,
+        };
+        let before = self.held.replace(held);
+        !before.is_some_and(|before| before.is_same(key, now))
+    }
+
+    /// A key was let go.
+    pub(super) fn release(&mut self, key: &str) {
+        self.held.take_if(|held| held.key == key);
+        if let Some(target) = self.target.as_mut().filter(|_| matches!(key, "left" | "right")) {
+            target.is_down = false;
+        }
+    }
+
     pub fn key(&mut self, key: &str, window: &mut Window) {
         let state = self.player.state();
         let settings = self.store.get();
@@ -1321,6 +1566,7 @@ impl Video {
         let percent = key.parse::<u8>().ok().filter(|n| *n < 10);
         match key {
             "escape" if self.menu.is_some() => self.menu = None,
+            "escape" if self.next.is_some() => self.next_dismissed = true,
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
             "escape" | "back" if self.track.is_some() && self.sync.is_none() => self.minimized = true,
             "escape" | "back" | "stop" => {
@@ -1329,22 +1575,20 @@ impl Video {
                 }
                 self.closing = true;
             }
-            "space" | "k" | "next" | "previous" | "left" | "right" | "j" | "l" if self.sync.is_some() => {
+            "space" | "k" | "next" | "previous" if self.sync.is_some() => {
                 let sync = self.sync.as_ref().unwrap();
                 match key {
                     "space" | "k" => sync.send(if state.paused { "Unpause" } else { "Pause" }, Value::Null),
                     "next" => sync.send("NextItem", json!({"PlaylistItemId":sync.entry})),
-                    "previous" => sync.send("PreviousItem", json!({"PlaylistItemId":sync.entry})),
-                    "left" | "j" => sync.seek(state.position - settings.playback.seek_back),
-                    _ => sync.seek(state.position + settings.playback.seek_forward),
+                    _ => sync.send("PreviousItem", json!({"PlaylistItemId":sync.entry})),
                 }
             }
             "home" => self.seek(0.),
             "end" => self.seek(state.duration.unwrap_or(state.position)),
             "pageup" | "pagedown" => {
-                let start = chapter_near(&self.chapters(), state.position, state.duration, key == "pageup");
-                if let Some(start) = start {
-                    self.seek(start);
+                let position = self.osd_position(&state);
+                if let Some(start) = chapter_near(&self.chapters(), position, state.duration, key == "pageup") {
+                    self.osd_go(start, false);
                 }
             }
             _ if percent.is_some() => {
@@ -1385,12 +1629,15 @@ impl Video {
             "m" => self.player.set_muted(!state.muted),
             "up" => self.player.set_volume(state.volume + 5.),
             "down" => self.player.set_volume(state.volume - 5.),
-            "left" | "j" => self.player.seek_by(-settings.playback.seek_back),
-            "right" | "l" => self.player.seek_by(settings.playback.seek_forward),
-            "Version" | "Quality" | "Audio" | "Subtitle" | "Chapters" | "Speed" | "Queue" | "Aspect" | "Sleep" => {
-                self.menu = MENUS.into_iter().find(|v| *v == key && self.menu != Some(*v));
+            "left" | "j" => self.osd_seek("left", None),
+            "right" | "l" => self.osd_seek("right", None),
+            "Version" | "Quality" | "Audio" | "Subtitle" | "Chapters" | "Speed" | "Queue" | "Aspect" | "Sleep"
+            | MORE => {
+                let mut menus = MENUS.into_iter().chain([MORE]);
+                self.menu = menus.find(|v| *v == key && self.menu != Some(*v));
             }
             "skip" => {
+                self.target = None;
                 self.player.accept_skip();
             }
             "next" => {
@@ -1408,10 +1655,92 @@ impl Video {
     }
 }
 
-/// The menus of the player. A TV has the same ones.
+/// The menus of the player, in the order that they have behind the three dots. A TV has the same ones.
 pub(super) const MENUS: [&str; 9] = [
-    "Version", "Quality", "Audio", "Subtitle", "Chapters", "Speed", "Queue", "Aspect", "Sleep",
+    "Quality", "Speed", "Queue", "Aspect", "Sleep", "Version", "Audio", "Subtitle", "Chapters",
 ];
+/// The three dots.
+const MORE: &str = "More";
+
+/// The name of a menu and its icon.
+pub(super) fn menu_face(kind: &str) -> (&'static str, IconName) {
+    match kind {
+        "Version" => ("Version", IconName::Layers),
+        "Quality" => ("Quality", IconName::SlidersHorizontal),
+        "Audio" => ("Audio", IconName::AudioLines),
+        "Subtitle" => ("Subtitles", IconName::Captions),
+        "Chapters" => ("Chapters", IconName::BookOpen),
+        "Speed" => ("Playback speed", IconName::Gauge),
+        "Queue" => ("Play queue", IconName::ListVideo),
+        "Aspect" => ("Aspect ratio", IconName::Proportions),
+        "Sleep" => ("Sleep timer", IconName::Moon),
+        _ => (MORE, IconName::Ellipsis),
+    }
+}
+
+/// The width of a button, and of the slider for the volume with its number, in rem.
+const BUTTON: f32 = 2.5;
+const VOLUME: f32 = 9.;
+
+/// The buttons at the right side of the bar, in their order. "m" also has the volume.
+const BUTTONS: [&str; 12] = [
+    "m",
+    "Speed",
+    "backspace",
+    "Chapters",
+    "Queue",
+    "Sleep",
+    "Aspect",
+    "Version",
+    "Quality",
+    "Audio",
+    "Subtitle",
+    "f",
+];
+
+/// What a phone does not have. It has its own keys for the volume, and nobody falls asleep in front of it.
+const NOT_ON_PHONES: [&str; 2] = ["m", "Sleep"];
+
+/// Whether there is such a button or menu at all.
+fn is_known(key: &str, is_phone: bool) -> bool {
+    !is_phone || !NOT_ON_PHONES.contains(&key)
+}
+
+/// Parts these buttons into the ones of the row and the ones behind the three dots. When the row has no room for all of
+/// them, only what people use all the time stays there, and what is `on`. The sizes are in rem.
+fn fit_buttons(
+    buttons: Vec<&'static str>,
+    on: &[&str],
+    steps: usize,
+    times: f32,
+    width: f32,
+) -> (Vec<&'static str>, Vec<&'static str>) {
+    let size = |key: &&str| if *key == "m" { BUTTON + VOLUME } else { BUTTON };
+    let taken = steps as f32 * BUTTON + times + buttons.iter().map(size).sum::<f32>();
+    if taken <= width {
+        return (buttons, Vec::new());
+    }
+    let stays = |key: &&str| matches!(*key, "Audio" | "Subtitle" | "backspace") || on.contains(key);
+    buttons.into_iter().partition(stays)
+}
+
+/// How far one press moves the position: farther the longer the key is held, and not as far in a short video.
+fn step(own: f64, total: f64, repeats: usize) -> f64 {
+    own.min(total / 10.) * (1. + repeats as f64 / 20.)
+}
+
+/// The position after a press. The end is not in reach, because the video would be over.
+fn moved(from: f64, by: f64, total: f64) -> f64 {
+    let end = total - (total * 0.01).clamp(0.5, 5.);
+    (from + by).clamp(0., end.max(from))
+}
+
+/// Where mpv puts the two subtitles when the controls have `covered` these parts of its output.
+fn subtitle_places(own: i64, covered: [f32; 2]) -> [i64; 2] {
+    // mpv leaves some room to the edge itself.
+    let [above, below] = covered.map(|part| (part * 100. - 4.).max(0.).ceil() as i64);
+    [own.min(100 - below).max(above), above]
+}
 
 /// The buttons that move in the video or to another one, on the desktop and on a TV. Each name is the key that does it.
 pub(super) fn steps(has_previous: bool, has_chapters: bool, has_next: bool) -> Vec<&'static str> {
@@ -1428,6 +1757,31 @@ pub(super) fn steps(has_previous: bool, has_chapters: bool, has_next: bool) -> V
     steps.map(|(key, _)| key).collect()
 }
 
+/// The same buttons with whether each can do something. The server needs a moment to say which episodes come before and
+/// after this one. Their buttons have an empty place until then, so that the others do not move.
+fn places(steps_now: &[&'static str], is_episode: bool) -> Vec<(&'static str, bool)> {
+    let has = |key: &str| steps_now.contains(&key);
+    let all = steps(is_episode || has("previous"), has("pageup"), is_episode || has("next"));
+    all.into_iter().map(|key| (key, has(key))).collect()
+}
+
+/// The width of the times in rem. It must not change while the video plays, because the row would get another form.
+fn times_width(position: f64, total: f64) -> f32 {
+    // A digit is about half as wide as a line of text is high, and there is some room at both sides.
+    let longest = [position, total].map(|time| timestamp(time).len()).into_iter().max();
+    (longest.unwrap_or_default() * 2 + 3) as f32 * 0.5 + 1.
+}
+
+/// How the buttons of the bar fit into the window.
+struct Row {
+    /// See `places`.
+    steps: Vec<(&'static str, bool)>,
+    /// The ones of `BUTTONS` that are not behind the three dots.
+    buttons: Vec<&'static str>,
+    has_dots: bool,
+    has_two_lines: bool,
+}
+
 pub(super) fn step_icon(key: &str, is_paused: bool) -> IconName {
     match key {
         "previous" => IconName::SkipBack,
@@ -1439,6 +1793,34 @@ pub(super) fn step_icon(key: &str, is_paused: bool) -> IconName {
         "pageup" => IconName::ChevronLast,
         _ => IconName::SkipForward,
     }
+}
+
+/// A circle arrow with the seconds that it moves. The `side` is in rem.
+pub(super) fn jump_icon(icon: IconName, seconds: f64, side: f32) -> Div {
+    let number = seconds.to_string();
+    let size = side * if number.len() < 3 { 0.36 } else { 0.27 };
+    let arrow: &[u8] = match icon {
+        IconName::RotateCcw => include_bytes!("../assets/jump-back.svg"),
+        _ => include_bytes!("../assets/jump-forward.svg"),
+    };
+    div()
+        .relative()
+        .flex_none()
+        .size(rems(side))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::default().data(arrow).absolute().top_0().left_0().size(rems(side)))
+        .child(
+            div()
+                .relative()
+                // The middle of the circle.
+                .top(rems(side / 24.))
+                .text_size(rems(size))
+                .line_height(rems(size))
+                .font_weight(FontWeight::BOLD)
+                .child(number),
+        )
 }
 
 pub(super) fn step_label(key: &str, is_paused: bool, playback: &jfc_core::store::Playback) -> String {
@@ -1888,6 +2270,29 @@ pub(super) fn timestamp(seconds: f64) -> String {
     }
 }
 
+/// A line behind the three dots. Its `key` opens a menu or does something at once.
+pub(super) struct Hidden {
+    pub(super) key: &'static str,
+    pub(super) icon: IconName,
+    pub(super) name: &'static str,
+    pub(super) value: String,
+}
+
+/// "English 5.1"
+pub(super) fn track_name(stream: &MediaStream) -> String {
+    let title = stream.display_title.as_ref().or(stream.title.as_ref());
+    let name = title.and_then(|title| title.split(" - ").next());
+    let name = name.or(stream.language.as_deref()).unwrap_or(&stream.codec);
+    let layout = stream
+        .channel_layout
+        .as_deref()
+        .and_then(|layout| layout.split('(').next());
+    match layout.filter(|layout| stream.kind == "Audio" && !name.contains(layout)) {
+        Some(layout) => format!("{name} {layout}"),
+        None => name.to_owned(),
+    }
+}
+
 /// What can be chosen in the menus.
 #[derive(Clone)]
 pub(super) enum Choice {
@@ -1935,18 +2340,112 @@ impl Video {
         })
     }
 
-    /// Whether the player has this menu for what plays.
-    pub(super) fn has_menu(&self, kind: &str, now: Option<&NowPlaying>) -> bool {
+    /// Whether the menu has something to choose for what plays. The one for audio also has the delay and night mode.
+    pub(super) fn has_menu(&self, kind: &str, now: Option<&NowPlaying>, state: &jfc_core::mpv::State) -> bool {
+        if !is_known(kind, is_phone()) {
+            return false;
+        }
         let is_alone = self.sync.is_none();
         let video = now.filter(|now| is_alone && now.source.video().is_some());
+        let has_stream = |kind: &str| now.is_some_and(|now| now.source.media_streams.iter().any(|s| s.kind == kind));
         match kind {
+            "Audio" => has_stream(kind) || state.tracks.iter().any(|track| track.kind == "audio"),
+            "Subtitle" => has_stream(kind),
             "Version" => video.is_some_and(|now| now.item.media_sources.len() > 1),
             "Quality" => video.is_some(),
             "Speed" | "Queue" | "Sleep" => is_alone,
-            "Chapters" => self.chapters().len() > 1,
+            // The bar asks for this in every frame, so nothing copies the names.
+            "Chapters" => {
+                let own = now.map_or(0, |now| now.item.chapters.len());
+                let count = if own > 0 { own } else { state.chapters.len() };
+                count > 1
+            }
             "Aspect" => self.track.is_none(),
             _ => true,
         }
+    }
+
+    /// The buttons that go somewhere for what plays, see `steps`.
+    pub(super) fn osd_steps(&self, now: Option<&NowPlaying>, state: &jfc_core::mpv::State) -> Vec<&'static str> {
+        let is_group = self.sync.is_some();
+        let listed = self.listed();
+        steps(
+            is_group || listed.has_previous,
+            self.has_menu("Chapters", now, state),
+            is_group || listed.has_next,
+        )
+    }
+
+    pub(super) fn last_channel(&self) -> Option<Item> {
+        let session = self.session.as_ref().filter(|_| self.sync.is_none());
+        session.and_then(PlaybackSession::last_channel)
+    }
+
+    /// The buttons of `BUTTONS` that can do something.
+    fn buttons(&self, now: Option<&NowPlaying>, state: &jfc_core::mpv::State) -> Vec<&'static str> {
+        let is_there = |key: &&str| match *key {
+            "m" => is_known(key, is_phone()),
+            // Android has no windows.
+            "f" => !cfg!(mobile),
+            "backspace" => self.last_channel().is_some(),
+            menu => self.has_menu(menu, now, state),
+        };
+        BUTTONS.into_iter().filter(is_there).collect()
+    }
+
+    /// What a menu has on.
+    pub(super) fn menu_value(&self, kind: &str, now: &NowPlaying, state: &jfc_core::mpv::State) -> String {
+        let chosen = || {
+            let mut choices = self.choices(kind, now, state).into_iter();
+            choices.find(|(.., is_on)| *is_on).map(|(_, name, _)| name)
+        };
+        let track = |index: Option<i32>| {
+            let streams = now.source.media_streams.iter();
+            // The streams of a channel can all have the same index.
+            let mut streams = streams.filter(|stream| stream.kind == kind);
+            streams.find(|stream| Some(stream.index) == index).map(track_name)
+        };
+        let value = match kind {
+            "Audio" => track(now.audio_stream_index),
+            "Subtitle" if now.subtitle_stream_index == NO_SUBTITLE => Some("Off".into()),
+            "Subtitle" => track(Some(now.subtitle_stream_index)),
+            "Queue" => {
+                let entries = &self.listed().entries;
+                let at = entries.iter().position(|(id, ..)| *id == now.entry_id);
+                at.map(|at| format!("{} of {}", at + 1, entries.len()))
+            }
+            "Sleep" => self.sleep_label().or(Some("Off".into())),
+            "Quality" | "Version" | "Speed" | "Aspect" => chosen(),
+            _ => None,
+        };
+        value.unwrap_or_default()
+    }
+
+    /// What is behind the three dots: everything that is not `shown` elsewhere.
+    pub(super) fn hidden(&self, shown: &[&str], now: &NowPlaying, state: &jfc_core::mpv::State) -> Vec<Hidden> {
+        let on = |is_on: bool| if is_on { "On" } else { "Off" }.to_owned();
+        let menus = MENUS.into_iter().filter(|kind| !shown.contains(kind));
+        let menus = menus.filter(|kind| self.has_menu(kind, Some(now), state)).map(|key| {
+            let (name, icon) = menu_face(key);
+            let value = self.menu_value(key, now, state);
+            Hidden { key, icon, name, value }
+        });
+        let line = |key, icon, name, value| Hidden { key, icon, name, value };
+        let sound = if state.muted {
+            IconName::VolumeX
+        } else {
+            IconName::Volume2
+        };
+        let channel = self.last_channel().map(|channel| channel.name.clone());
+        let others = [
+            channel.map(|name| line("backspace", IconName::Undo2, "Last channel", name)),
+            is_known("m", is_phone()).then(|| line("m", sound, "Mute", on(state.muted))),
+            (state.width > 0).then(|| line("decoder", IconName::Cpu, "Decoder", self.decoder_label(state))),
+            Some(line("i", IconName::ChartColumn, "Statistics", on(self.stats))),
+            (!cfg!(mobile)).then(|| line("f", IconName::Maximize, "Fullscreen", String::new())),
+        ];
+        let others = others.into_iter().flatten();
+        menus.chain(others.filter(|line| !shown.contains(&line.key))).collect()
     }
 
     /// The entries of a menu, with the name and whether it is the one that is on.
@@ -2207,14 +2706,8 @@ impl Video {
             })
             .hover(|s| s.bg(rgba(0xffffff30)))
             .child(match key {
-                "left" => div()
-                    .text_sm()
-                    .child(format!("-{}", self.store.get().playback.seek_back))
-                    .into_any_element(),
-                "right" => div()
-                    .text_sm()
-                    .child(format!("+{}", self.store.get().playback.seek_forward))
-                    .into_any_element(),
+                "left" => jump_icon(icon, self.store.get().playback.seek_back, 2.).into_any_element(),
+                "right" => jump_icon(icon, self.store.get().playback.seek_forward, 2.).into_any_element(),
                 _ => Icon::new(icon).size_5().into_any_element(),
             })
             .tooltip(move |window, cx| component::tooltip::Tooltip::new(label.clone()).build(window, cx))
@@ -2227,6 +2720,135 @@ impl Video {
             .into_any_element()
     }
 
+    fn step_button(
+        &self,
+        key: &'static str,
+        state: &jfc_core::mpv::State,
+        cx: &mut Context<super::Desktop>,
+    ) -> AnyElement {
+        let label = step_label(key, state.paused, &self.store.get().playback);
+        self.button(key, step_icon(key, state.paused), label, cx)
+    }
+
+    fn row(&self, now: Option<&NowPlaying>, state: &jfc_core::mpv::State, window: &Window) -> Row {
+        let width = window.viewport_size().width / window.rem_size() - 1.5;
+        let is_episode = self.osd.item.as_ref().is_some_and(|item| item.kind == "Episode");
+        let steps = places(&self.osd_steps(now, state), is_episode);
+        let times = times_width(self.osd_position(state), state.duration.unwrap_or_default());
+        // The dots stay as long as their list is open.
+        let room = if self.menu == Some(MORE) { 0. } else { width };
+        // Nobody should have to look for the reason why there is no sound, or why the video will stop.
+        let on = [("m", state.muted), ("Sleep", self.sleep.is_some())];
+        let on: Vec<_> = on.into_iter().filter(|(_, is_on)| *is_on).map(|(key, _)| key).collect();
+        let (buttons, others) = fit_buttons(self.buttons(now, state), &on, steps.len(), times, room);
+        let has_dots = !others.is_empty();
+        let taken = (steps.len() + buttons.len() + 1) as f32 * BUTTON + times;
+        Row {
+            steps,
+            buttons,
+            has_dots,
+            has_two_lines: has_dots && taken > width,
+        }
+    }
+
+    /// One of `BUTTONS`.
+    fn bar_button(
+        &self,
+        key: &'static str,
+        state: &jfc_core::mpv::State,
+        window: &Window,
+        cx: &mut Context<super::Desktop>,
+    ) -> AnyElement {
+        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        let now = now.as_deref();
+        let (name, icon) = menu_face(key);
+        let (icon, label) = match key {
+            "m" if state.muted => (IconName::VolumeX, "Unmute".into()),
+            "m" => (IconName::Volume2, "Mute".into()),
+            "f" if window.is_fullscreen() => (IconName::Minimize, "Exit fullscreen".into()),
+            "f" => (IconName::Maximize, "Fullscreen".into()),
+            "backspace" => {
+                let channel = self.last_channel().map(|channel| channel.name.clone());
+                let label = format!("Last channel: {}", channel.unwrap_or_default());
+                (IconName::Undo2, label)
+            }
+            "Sleep" => {
+                let left = self.sleep_label().map(|left| format!("{name}: {left}"));
+                (icon, left.unwrap_or_else(|| name.into()))
+            }
+            "Version" => {
+                let version = now.map(|now| format!("{name}: {}", quality::format_label(&now.source)));
+                (icon, version.unwrap_or_else(|| name.into()))
+            }
+            "Quality" => {
+                let quality = now.map(|now| format!("{name}: {}", self.quality_label(now)));
+                (icon, quality.unwrap_or_else(|| name.into()))
+            }
+            _ => (icon, name.to_owned()),
+        };
+        self.button(key, icon, label, cx)
+    }
+
+    fn volume(&self, state: &jfc_core::mpv::State) -> [Div; 2] {
+        let slider = Slider::new(&self.volume).accessibility_label("Volume");
+        let number = format!("{:.0}%", state.volume);
+        [div().w_24().child(slider), div().w_12().text_center().child(number)]
+    }
+
+    /// The lines behind the three dots, for what is not in the `row`.
+    fn dots(
+        &self,
+        row: &[&str],
+        now: &NowPlaying,
+        state: &jfc_core::mpv::State,
+        cx: &mut Context<super::Desktop>,
+    ) -> Vec<AnyElement> {
+        let line = |line: Hidden| {
+            let key = line.key;
+            div()
+                .id(key)
+                .flex()
+                .items_center()
+                .gap_3()
+                .rounded_md()
+                .px_3()
+                .py_2()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgba(0xffffff20)))
+                .child(Icon::new(line.icon).size_5().flex_shrink_0())
+                .child(div().flex_none().child(line.name))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_right()
+                        .opacity(0.72)
+                        .child(line.value),
+                )
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    if let Some(video) = app.video.as_mut() {
+                        // The line shows what these change.
+                        if !matches!(key, "m" | "decoder") {
+                            video.menu = None;
+                        }
+                        video.key(key, window);
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+        };
+        let volume = is_known("m", is_phone()).then(|| {
+            let volume = div().flex().items_center().gap_1().pl_3().py_2();
+            let volume = volume.child(div().flex_1().child("Volume"));
+            volume.children(self.volume(state)).into_any_element()
+        });
+        // The line for the sound stays while the list is open.
+        let row: Vec<_> = row.iter().copied().filter(|key| *key != "m").collect();
+        let lines = self.hidden(&row, now, state).into_iter().map(line);
+        volume.into_iter().chain(lines).collect()
+    }
+
     fn seek_bar(
         &self,
         state: &jfc_core::mpv::State,
@@ -2234,8 +2856,9 @@ impl Video {
         cx: &mut Context<super::Desktop>,
     ) -> impl IntoElement + use<> {
         let total = state.duration.unwrap_or_default();
+        let position = self.osd_position(state);
         let fraction = if total > 0. {
-            (state.position / total).clamp(0., 1.)
+            (position / total).clamp(0., 1.)
         } else {
             0.
         };
@@ -2253,7 +2876,7 @@ impl Video {
             Some((name, (line.width + rem).min(rem * 24.)))
         };
         let is_free = self.track.is_none() && self.menu.is_none() && self.skip.is_none() && self.next.is_none();
-        let playing = chapter(state.position, window).filter(|_| is_free && self.seek_hover.is_none());
+        let playing = chapter(position, window).filter(|_| is_free && self.seek_hover.is_none());
         let marks: Vec<_> = chapters
             .iter()
             .filter(|(start, _)| (0. ..total).contains(start) && *start > 0.)
@@ -2298,7 +2921,8 @@ impl Video {
                         .text_center()
                         .rounded_md()
                         .bg(rgba(0x090b10ee))
-                        .child(name),
+                        .child(name)
+                        .child(self.bar_area(2)),
                 )
             })
             .when(total > 0., |d| {
@@ -2341,7 +2965,8 @@ impl Video {
                         .bg(rgba(0x090b10ee))
                         .children(frame)
                         .children(hovered.map(|(name, _)| div().px_2().pt_1().truncate().child(name)))
-                        .child(div().py_1().child(timestamp(total * f64::from(ratio)))),
+                        .child(div().py_1().child(timestamp(total * f64::from(ratio))))
+                        .child(self.bar_area(2)),
                 )
             })
             .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, window, cx| {
@@ -2359,7 +2984,7 @@ impl Video {
                 }
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, _| {
-                if let Some(video) = &this.video
+                if let Some(video) = &mut this.video
                     && total > 0.
                 {
                     let ratio = event.position().x / window.viewport_size().width;
@@ -2372,6 +2997,8 @@ impl Video {
     pub fn bar(&self, window: &mut Window, cx: &mut Context<super::Desktop>) -> AnyElement {
         let state = self.player.state();
         let track = self.track.as_ref();
+        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        let steps = self.osd_steps(now.as_deref(), &state).into_iter();
         div()
             .flex_shrink_0()
             .bg(rgb(0x101319))
@@ -2423,31 +3050,30 @@ impl Video {
                                 }
                             })),
                     )
-                    .child(self.button("previous", IconName::SkipBack, "Previous", cx))
-                    .child(self.button(
-                        "space",
-                        if state.paused { IconName::Play } else { IconName::Pause },
-                        if state.paused { "Play" } else { "Pause" },
-                        cx,
-                    ))
-                    .child(self.button("next", IconName::SkipForward, "Next", cx))
+                    .children(
+                        steps
+                            .filter(|key| matches!(*key, "previous" | "space" | "next"))
+                            .map(|key| self.step_button(key, &state, cx)),
+                    )
                     .child(div().px_2().child(format!(
                         "{} / {}",
-                        timestamp(state.position),
+                        timestamp(self.osd_position(&state)),
                         timestamp(state.duration.unwrap_or_default())
                     )))
-                    .child(self.button(
-                        "m",
-                        if state.muted {
-                            IconName::VolumeX
-                        } else {
-                            IconName::Volume2
-                        },
-                        if state.muted { "Unmute" } else { "Mute" },
-                        cx,
-                    ))
-                    // The remote of a TV has its own keys for the volume.
-                    .when(!super::is_tv(), |d| {
+                    .when(is_known("m", is_phone()), |d| {
+                        d.child(self.button(
+                            "m",
+                            if state.muted {
+                                IconName::VolumeX
+                            } else {
+                                IconName::Volume2
+                            },
+                            if state.muted { "Unmute" } else { "Mute" },
+                            cx,
+                        ))
+                    })
+                    // The remote of a TV has its own keys for the volume, and so has a phone.
+                    .when(!super::is_tv() && !is_phone(), |d| {
                         d.child(
                             div()
                                 .w_24()
@@ -2460,7 +3086,8 @@ impl Video {
     }
 
     fn is_on_bar(&self, position: Point<Pixels>) -> bool {
-        self.bars.get().iter().any(|bar| bar.contains(&position))
+        let [above, below, _] = self.bars.get();
+        above.contains(&position) || below.contains(&position)
     }
 
     fn bar_area(&self, index: usize) -> impl IntoElement + use<> {
@@ -2484,7 +3111,7 @@ impl Video {
         quality::original_label(&now.source, limit)
     }
 
-    /// The subtitles that the app draws. They keep away from the controls of a TV.
+    /// The subtitles that the app draws. They keep away from the controls.
     #[cfg(target_os = "android")]
     pub(super) fn subtitles(&self, window: &Window) -> Vec<AnyElement> {
         if self.layer.is_none() {
@@ -2492,7 +3119,7 @@ impl Video {
         }
         let style = &self.store.get().playback.subtitle_style;
         let height = window.viewport_size().height;
-        let covered = self.osd.covered.map(|part| height * part);
+        let covered = self.covered.map(|part| height * part);
         let [first, second] = &self.subtitles;
         let scale = window.scale_factor();
         let pictures = self.subtitle_pictures.iter().flat_map(|pictures| &pictures.images);
@@ -2581,7 +3208,12 @@ impl Video {
         if super::is_tv() {
             return view.child(slot).into_any_element();
         }
-        if self.controls_visible {
+        let mut areas = self.bars.get();
+        areas[2] = Bounds::default();
+        self.bars.set(areas);
+        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
+        let row = self.controls_visible.then(|| self.row(now.as_deref(), &state, window));
+        if let Some(row) = &row {
             view = view.child(
                 div()
                     .flex()
@@ -2592,11 +3224,13 @@ impl Video {
                     .child(self.bar_area(0))
                     .child(self.button("back", IconName::ArrowLeft, "Back", cx))
                     .child(div().flex_1().truncate().text_lg().child(self.title.clone()))
-                    .when(state.width > 0, |d| {
+                    .when(state.width > 0 && !row.has_dots, |d| {
                         let label = format!("Decoder: {}", self.decoder_label(&state));
                         d.child(self.button("decoder", IconName::Cpu, label, cx))
                     })
-                    .child(self.button("i", IconName::ChartColumn, "Stats for Nerds (I)", cx))
+                    .when(!row.has_dots, |d| {
+                        d.child(self.button("i", IconName::ChartColumn, "Stats for Nerds (I)", cx))
+                    })
                     .child(self.status(&state)),
             );
         }
@@ -2672,7 +3306,6 @@ impl Video {
                 cx.notify();
             }
         })));
-        let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
         if let Some((_, message)) = &self.notice {
             view = view.child(
                 div().flex().justify_end().p_4().child(
@@ -2829,13 +3462,17 @@ impl Video {
             }
             view = view.child(panel);
         }
-        if !self.controls_visible {
+        let Some(row) = row else {
             return view.into_any_element();
-        }
+        };
         if let Some(kind) = self.menu
             && let Some(now) = &now
         {
-            let choices = self.choices(kind, now, &state);
+            let choices = if kind == MORE {
+                Vec::new()
+            } else {
+                self.choices(kind, now, &state)
+            };
             let second = choices
                 .iter()
                 .position(|(choice, ..)| matches!(choice, Choice::SecondSubtitle(_)));
@@ -2848,7 +3485,9 @@ impl Video {
                 .p_2()
                 .rounded_lg()
                 .bg(rgba(0x0c1017f5));
-            if choices.is_empty() {
+            if kind == MORE {
+                menu = menu.children(self.dots(&row.buttons, now, &state, cx));
+            } else if choices.is_empty() {
                 menu = menu.child(format!("No {} available", kind.to_lowercase()));
             }
             if kind == "Audio" || (kind == "Subtitle" && now.subtitle_stream_index != NO_SUBTITLE) {
@@ -2931,93 +3570,35 @@ impl Video {
                         })),
                 );
             }
-            view = view.child(div().flex().justify_end().px_4().child(menu));
+            view = view.child(div().min_h_0().flex().justify_end().px_4().child(menu));
         }
-        let total = state.duration.unwrap_or_default();
-        let has = |kind| self.has_menu(kind, now.as_deref());
-        let version = now.as_ref().filter(|_| has("Version")).map(|now| {
-            let label = quality::format_label(&now.source);
-            self.button("Version", IconName::Layers, format!("Version: {label}"), cx)
+        let line = || div().flex().items_center();
+        let steps = row.steps.iter().map(|(key, is_there)| match is_there {
+            true => self.step_button(key, &state, cx),
+            false => div().size_10().flex_shrink_0().into_any_element(),
         });
-        let quality = now.as_ref().filter(|_| has("Quality")).map(|now| {
-            let label = self.quality_label(now);
-            self.button("Quality", IconName::SlidersHorizontal, format!("Quality: {label}"), cx)
-        });
-        let settings = self.store.get();
-        let has_chapters = has("Chapters");
-        let last_channel = self.session.as_ref().filter(|_| self.sync.is_none());
-        let last_channel = last_channel.and_then(PlaybackSession::last_channel);
-        let sleep = match self.sleep_label() {
-            None => "Sleep timer".into(),
-            Some(label) => format!("Sleep timer: {label}"),
+        let steps: Vec<_> = steps.collect();
+        let mut right = Vec::new();
+        for key in &row.buttons {
+            right.push(self.bar_button(key, &state, window, cx));
+            if *key == "m" && !row.has_dots {
+                right.extend(self.volume(&state).map(IntoElement::into_any_element));
+            }
+        }
+        if row.has_dots {
+            right.push(self.button(MORE, IconName::Ellipsis, "More", cx));
+        }
+        let times = [self.osd_position(&state), state.duration.unwrap_or_default()].map(timestamp);
+        let times = div().px_2().child(times.join(" / "));
+        let bar = line().px_3().pb_3();
+        let bar = if row.has_two_lines {
+            // With a large scale even these need more room than there is.
+            let above = line().flex_wrap().child(times).child(div().flex_1()).children(right);
+            let below = line().flex_wrap().justify_center().children(steps);
+            bar.flex_col().items_stretch().child(above).child(below)
+        } else {
+            bar.children(steps).child(times).child(div().flex_1()).children(right)
         };
-        let row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .px_3()
-            .pb_3()
-            .children(steps(true, has_chapters, true).into_iter().map(|key| {
-                let label = step_label(key, state.paused, &settings.playback);
-                self.button(key, step_icon(key, state.paused), label, cx)
-            }))
-            .child(
-                div()
-                    .px_2()
-                    .child(format!("{} / {}", timestamp(state.position), timestamp(total))),
-            )
-            .child(div().flex_1())
-            .child(self.button(
-                "m",
-                if state.muted {
-                    IconName::VolumeX
-                } else {
-                    IconName::Volume2
-                },
-                if state.muted { "Unmute" } else { "Mute" },
-                cx,
-            ))
-            .child(
-                div()
-                    .w_24()
-                    .child(Slider::new(&self.volume).accessibility_label("Volume")),
-            )
-            .child(div().w_12().text_center().child(format!("{:.0}%", state.volume)))
-            .when(has("Speed"), |d| {
-                d.child(self.button("Speed", IconName::Gauge, "Playback speed", cx))
-            })
-            .children(last_channel.map(|channel| {
-                let label = format!("Last channel: {}", channel.name);
-                self.button("backspace", IconName::Undo2, label, cx)
-            }))
-            .when(has_chapters, |d| {
-                d.child(self.button("Chapters", IconName::BookOpen, "Chapters", cx))
-            })
-            .when(has("Queue"), |d| {
-                d.child(self.button("Queue", IconName::ListVideo, "Play queue", cx))
-                    .child(self.button("Sleep", IconName::Moon, sleep, cx))
-            })
-            .when(has("Aspect"), |d| {
-                d.child(self.button("Aspect", IconName::Proportions, "Aspect ratio", cx))
-            })
-            .children(version)
-            .children(quality)
-            .child(self.button("Audio", IconName::AudioLines, "Audio", cx))
-            .child(self.button("Subtitle", IconName::Captions, "Subtitles", cx))
-            .child(self.button(
-                "f",
-                if window.is_fullscreen() {
-                    IconName::Minimize
-                } else {
-                    IconName::Maximize
-                },
-                if window.is_fullscreen() {
-                    "Exit fullscreen"
-                } else {
-                    "Fullscreen"
-                },
-                cx,
-            ));
         view.child(
             styles.apply(
                 div()
@@ -3025,7 +3606,7 @@ impl Video {
                     .child(self.bar_area(1))
                     .child(slot)
                     .child(self.seek_bar(&state, window, cx))
-                    .child(row),
+                    .child(bar),
                 "videoOsdBottom",
             ),
         )
@@ -3347,6 +3928,116 @@ mod tests {
             super::steps(false, true, false),
             ["pagedown", "space", "left", "right", "pageup"]
         );
+        let menus = super::MENUS.iter();
+        for key in menus.chain(&["m", "backspace", "f"]) {
+            assert!(super::BUTTONS.contains(key), "{key}");
+        }
+        assert_eq!(super::BUTTONS.len(), super::MENUS.len() + 3);
+    }
+
+    #[test]
+    fn a_phone_has_neither_volume_nor_sleep_timer() {
+        let missing = |is_phone: bool| {
+            let all = super::BUTTONS.into_iter().chain(super::MENUS);
+            all.filter(|key| !super::is_known(key, is_phone)).collect::<Vec<_>>()
+        };
+        assert_eq!(missing(true), ["m", "Sleep", "Sleep"]);
+        assert!(missing(false).is_empty());
+    }
+
+    #[test]
+    fn the_buttons_of_an_episode_do_not_move() {
+        // The server has not said yet what comes before and after it.
+        let first = super::places(&super::steps(false, true, false), true);
+        let later = super::places(&super::steps(true, true, true), true);
+        let keys = |places: &[(&'static str, bool)]| places.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+        assert_eq!(keys(&first), keys(&later));
+        assert!(later.iter().all(|(_, is_there)| *is_there));
+        let empty = first.into_iter().filter(|(_, is_there)| !is_there).collect::<Vec<_>>();
+        assert_eq!(keys(&empty), ["previous", "next"]);
+        let film = super::steps(false, false, false);
+        assert_eq!(keys(&super::places(&film, false)), film);
+    }
+
+    #[test]
+    fn the_times_keep_their_width() {
+        assert_eq!(
+            [0., 599., 600., 3600.].map(|position| super::times_width(position, 7200.)),
+            [9.5; 4]
+        );
+        // A channel without an end.
+        assert_eq!(super::times_width(3600., 0.), 9.5);
+    }
+
+    #[test]
+    fn a_held_key_is_one_press() {
+        let start = Instant::now();
+        let after = |ms: u64| start + super::Duration::from_millis(ms);
+        let held = super::Held {
+            key: "enter".into(),
+            seen: start,
+        };
+        assert!(held.is_same("enter", after(660)));
+        assert!(!held.is_same("space", after(30)));
+        // The window can lose the focus before the key is let go.
+        assert!(!held.is_same("enter", after(1300)));
+    }
+
+    #[test]
+    fn no_button_is_lost_when_the_row_is_narrow() {
+        // The times of a film take 9.5 rem.
+        let fit = |width: f32| super::fit_buttons(super::BUTTONS.to_vec(), &[], 7, 9.5, width);
+        let all = 19. * 2.5 + 9. + 9.5;
+        assert_eq!(fit(all), (super::BUTTONS.to_vec(), Vec::new()));
+        for width in [all - 0.1, 47., 21.] {
+            let (row, hidden) = fit(width);
+            assert_eq!(row, ["backspace", "Audio", "Subtitle"]);
+            assert_eq!(row.len() + hidden.len(), super::BUTTONS.len());
+        }
+        let (row, _) = super::fit_buttons(super::BUTTONS.to_vec(), &["m", "Sleep"], 7, 9.5, 21.);
+        assert_eq!(row, ["m", "backspace", "Sleep", "Audio", "Subtitle"]);
+        // A song has fewer of them.
+        let song = vec!["m", "Speed", "Queue", "Sleep", "Audio"];
+        assert_eq!(super::fit_buttons(song.clone(), &[], 5, 6., 40.), (song, Vec::new()));
+    }
+
+    #[test]
+    fn a_held_key_gets_through_every_video() {
+        let presses = |total: f64| {
+            let mut position = 0.;
+            let presses = (0..1000).take_while(|repeats| {
+                let before = position;
+                position = super::moved(position, super::step(30., total, *repeats), total);
+                position > before
+            });
+            (presses.count(), position)
+        };
+        assert_eq!(presses(20.), (9, 19.5));
+        let (film, end) = presses(7200.);
+        assert!((60..100).contains(&film), "{film}");
+        assert_eq!(end, 7195.);
+        let (long, _) = presses(12. * 3600.);
+        assert!((150..250).contains(&long), "{long}");
+    }
+
+    #[test]
+    fn a_press_does_not_end_the_video() {
+        assert_eq!(super::moved(100., 30., 7200.), 130.);
+        assert_eq!(super::moved(5., -10., 7200.), 0.);
+        assert_eq!(super::moved(7190., 30., 7200.), 7195.);
+        // A press to the right never goes back.
+        assert_eq!(super::moved(7198., 30., 7200.), 7198.);
+    }
+
+    #[test]
+    fn subtitles_stand_above_the_bar() {
+        assert_eq!(super::subtitle_places(100, [0.; 2]), [100, 0]);
+        assert_eq!(super::subtitle_places(100, [0.065, 0.145]), [89, 3]);
+        // They are higher already, or have to stay below the upper bar.
+        assert_eq!(super::subtitle_places(80, [0.065, 0.145]), [80, 3]);
+        assert_eq!(super::subtitle_places(0, [0.095, 0.095]), [6, 6]);
+        // The controls lie next to a low picture.
+        assert_eq!(super::subtitle_places(95, [-0.1, -0.05]), [95, 0]);
     }
 
     #[test]

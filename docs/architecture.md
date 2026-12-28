@@ -109,6 +109,15 @@ The cascade is: built-in base sheet, enabled themes in order, plugin styles, Qui
 
 The CSS engine is based on the one in Equicord-2 (GPL-3.0).
 
+## Player
+
+`src/player.rs` is the player of every version. It has the menus, the list behind the three dots, the buttons that move in the video, and what a key does. `src/tv/player.rs` draws it for a remote and holds what only a TV needs.
+
+- -10, +30, the arrow keys and the buttons for chapters change `Video::target`, and the bar shows that position at once. The video follows when no other press comes. Home, End, the digits and a click on the bar move the video at once. -10, +30 and the arrow keys stop 5 seconds before the end, in a short video 1% of its length, because the next title would start there. A target that is already behind that point stays where it is, and a chapter can start there.
+- `Video::confirm` is what Enter, the space bar and OK of a gamepad do. They skip a segment or play the next episode while the app offers that, and pause otherwise. In the first 0.7 seconds of an offer they pause, because the press was not meant for it, and after a pause they go on. K and a click on the video only pause. `Video::held` is the key that is down. Some systems send a held key again without saying so, and it has to count once.
+- While the controls are on the screen, `Video::cover` moves the subtitles away from them. The app moves the subtitles that it draws itself, and mpv gets a new place for the others. A plugin that sets `sub-pos` loses its value when the controls come or go. If the user has a file for mpv, that file decides alone.
+- A button that cannot do anything for a title is not there. An episode has an empty place for the previous and the next one until the server has answered, so that the others do not move. Phones and tablets have no volume, mute button and sleep timer, see `NOT_ON_PHONES`. When the row is too narrow for the rest, audio, subtitles and what is on stay, and the others go behind the three dots. A test fails when a menu has no button.
+
 ## TV
 
 On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere else `is_tv()` is false and that folder does nothing.
@@ -131,9 +140,8 @@ On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere
 - A search on a TV sends one request for each row of results. In a single list, hundreds of episodes would come before the first movie. The rows of the word before stay until the first answer for the new word. Then the selection goes back to the field, because nobody has seen the new titles yet. If a request fails, the other rows stay.
 - On the page to sign in, the name, the password and the PIN belong to one server. They are gone when the user selects another server or opens the keyboard for the address.
 - A question like "Sign out?" is a list at the side that starts on the line that changes nothing.
-- The player is in `player.rs`. What a menu contains and what a choice does comes from `Video::choices` and `Video::choose`, for the desktop too. `Osd` holds what only a TV needs, such as the selected button.
+- What a menu of the player contains and what a choice does comes from `Video::choices` and `Video::choose`, for the desktop too. `Osd` holds what only a TV needs, such as the selected button.
 - `tv_player_tick` runs after every key press and in between. It hides the bar, moves the video after the user has let go of the key, and asks for a new frame only if `osd_shown` has changed. Something new on the screen has to be in `osd_shown`, or it appears too late. Without the bar the app draws nothing over the video, except for its own subtitles.
-- While the bar is visible, subtitles move up. `Osd::covered` says how much of the screen the bar takes. The app moves the subtitles that it draws itself, and mpv gets a new place for the others.
 - No theme can put a blur behind the controls. On Android the app cannot read the video behind its window, and reading it back would end HDR.
 
 ## Plugins

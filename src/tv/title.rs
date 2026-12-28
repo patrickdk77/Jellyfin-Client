@@ -6,6 +6,7 @@ use super::{
     list::Line,
     *,
 };
+use crate::player::{jump_icon, track_name};
 use jfc_core::{
     api::MediaStream,
     quality::{format_label, version_labels},
@@ -75,6 +76,8 @@ pub(super) struct Season {
 pub(super) struct Piece {
     pub(super) icon: Option<(IconName, f32)>,
     pub(super) name: String,
+    /// The number in a circle arrow.
+    pub(super) seconds: Option<f64>,
     progress: Option<f32>,
     note: String,
     pub(super) is_on: bool,
@@ -115,21 +118,6 @@ pub(crate) fn next_episode(client: &Client, item: &Item) -> jfc_core::api::Resul
     }
     let series = item.series_id.as_deref().unwrap_or_default();
     Ok(next_in(&browse::season_episodes(client, series, &item.id)?).cloned())
-}
-
-/// "English 5.1"
-pub(super) fn track_name(stream: &MediaStream) -> String {
-    let title = stream.display_title.as_ref().or(stream.title.as_ref());
-    let name = title.and_then(|title| title.split(" - ").next());
-    let name = name.or(stream.language.as_deref()).unwrap_or(&stream.codec);
-    let layout = stream
-        .channel_layout
-        .as_deref()
-        .and_then(|layout| layout.split('(').next());
-    match layout.filter(|layout| stream.kind == "Audio" && !name.contains(layout)) {
-        Some(layout) => format!("{name} {layout}"),
-        None => name.to_owned(),
-    }
 }
 
 /// The tracks as the lists show them. Behind the name of a subtitle is its kind, so the codec is not in the name.
@@ -428,13 +416,7 @@ impl Desktop {
         let streams = self.opened_streams(item);
         let find = |index: Option<i32>| streams.iter().find(|stream| Some(stream.index) == index);
         let (audio, subtitle) = self.tv_usual_tracks(item);
-        let piece = |icon, name| Piece {
-            icon: Some((icon, 28.)),
-            name,
-            progress: None,
-            note: String::new(),
-            is_on: false,
-        };
+        let piece = |icon, name| Piece::new(Some((icon, 28.)), name);
         let mut tracks = Vec::new();
         if item.media_sources.len() > 1 || source.video().is_some() {
             let format = format_label(source);
@@ -473,13 +455,7 @@ impl Desktop {
         let Some(item) = self.tv_opened() else {
             return Vec::new();
         };
-        let piece = |icon, size, name: &str| Piece {
-            icon: Some((icon, size)),
-            name: name.to_owned(),
-            progress: None,
-            note: String::new(),
-            is_on: false,
-        };
+        let piece = |icon, size, name: &str| Piece::new(Some((icon, size)), name.to_owned());
         let button = |press: Press| match press {
             Press::Play => {
                 let next = self.tv_next();
@@ -1199,6 +1175,9 @@ impl Desktop {
             bar.child(div().h_full().w(relative(progress)).rounded(u(4.)).bg(accent))
         });
         let icon = piece.icon.as_ref().map(|(icon, size)| {
+            if let Some(seconds) = piece.seconds {
+                return jump_icon(*icon, seconds, u(*size).0);
+            }
             // Like the mark on a card.
             let (size, disc) = if piece.is_on {
                 (size * 0.75, 48.)

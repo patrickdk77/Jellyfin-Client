@@ -387,6 +387,16 @@ impl Desktop {
                 _ => return forward(window, cx),
             }
         }
+        // A gamepad on the desktop does not say when a button is let go, and does not send this one again either.
+        if is_key
+            && key == "enter"
+            && self.watching()
+            && let Some(video) = &mut self.video
+            && !video.is_new_press(pressed)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if is_tv() && self.tv_key(key, window, cx) {
             cx.stop_propagation();
             cx.notify();
@@ -399,8 +409,10 @@ impl Desktop {
         {
             match key {
                 // Escape would only leave fullscreen.
-                "escape" if window.is_fullscreen() && video.menu.is_none() => video.key("back", window),
-                "enter" => video.key(if video.skip.is_some() { "skip" } else { "space" }, window),
+                "escape" if window.is_fullscreen() && video.menu.is_none() && video.next.is_none() => {
+                    video.key("back", window);
+                }
+                "enter" => video.confirm(window),
                 "up" | "down" => {
                     video.active = std::time::Instant::now();
                     video.controls_visible = true;
