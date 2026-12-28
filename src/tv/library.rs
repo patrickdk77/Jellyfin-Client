@@ -281,7 +281,8 @@ impl Desktop {
         if is_playable {
             chips.extend([Chip::Sort, Chip::Filter]);
             if self.tv_has_cards() && options.tab() != "Collections" {
-                chips.extend([Chip::Shuffle, Chip::Play]);
+                chips.extend(Self::can_shuffle(&options.kind).then_some(Chip::Shuffle));
+                chips.push(Chip::Play);
             }
         }
         chips

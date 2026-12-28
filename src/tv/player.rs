@@ -683,7 +683,7 @@ impl Desktop {
             Menu::Queue => {
                 let mut lines: Vec<_> = choices(menu).map(line).collect();
                 // The first title comes after shuffle and repeat.
-                if let Some(line) = lines.get_mut(2) {
+                if let Some(line) = lines.get_mut(if video.listed().can_shuffle { 2 } else { 1 }) {
                     line.is_apart = true;
                 }
                 lines

@@ -1407,7 +1407,9 @@ impl Desktop {
             item.kind.as_str(),
             "Series" | "Season" | "Playlist" | "MusicAlbum" | "PhotoAlbum"
         ) {
-            for (label, icon) in [("Play All", IconName::Play), ("Shuffle", IconName::Shuffle)] {
+            let actions_here = [("Play All", IconName::Play), ("Shuffle", IconName::Shuffle)];
+            let count = if Self::can_shuffle(&item.kind) { 2 } else { 1 };
+            for (label, icon) in actions_here.into_iter().take(count) {
                 let media = item.clone();
                 actions = actions.child(start_here(action(label, icon, label), label == "Play All").on_click(
                     cx.listener(move |app, _, window, cx| {
@@ -1877,6 +1879,7 @@ impl Desktop {
                 view = view.child(tabs);
             }
             let playable = options.kind != "books" && !matches!(tab, "Suggestions" | "Upcoming" | "Genres" | "Studios");
+            let can_shuffle = Self::can_shuffle(&options.kind);
             let mut toolbar = div().flex().flex_wrap().items_center().gap_2().pt_3();
             let total = self.content.total;
             let size = self.content.rows.iter().map(|r| r.1.len()).sum::<usize>();
@@ -1900,7 +1903,10 @@ impl Desktop {
             for (label, icon, command) in [
                 ("Play All", IconName::Play, "Play library"),
                 ("Shuffle", IconName::Shuffle, "Shuffle library"),
-            ] {
+            ]
+            .into_iter()
+            .take(if can_shuffle { 2 } else { 1 })
+            {
                 play = play.child(
                     div()
                         .id(command)
@@ -1913,8 +1919,9 @@ impl Desktop {
                         .text_sm()
                         .text_color(white())
                         .child(Icon::new(icon).size_4())
-                        .when(label == "Play All", |d| {
-                            d.child(label).border_r_1().border_color(rgba(0x00000044))
+                        .when(label == "Play All", |d| d.child(label))
+                        .when(label == "Play All" && can_shuffle, |d| {
+                            d.border_r_1().border_color(rgba(0x00000044))
                         })
                         .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx))
                         .when_else(
