@@ -152,14 +152,27 @@ pub(super) enum Fact {
     Rating(String),
 }
 
+/// The picture that stands in place of the name of a title.
+#[derive(Clone)]
+pub(super) struct Logo(pub(super) Arc<RenderImage>);
+
+impl std::hash::Hash for Logo {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.id.hash(state);
+    }
+}
+
 /// What stands about a title at the top of a page.
 #[derive(Default, Hash)]
 pub(super) struct Words {
     pub(super) name: String,
+    pub(super) logo: Option<Logo>,
     /// A smaller line below the name.
     pub(super) second: String,
     pub(super) facts: Vec<Fact>,
     pub(super) plot: String,
+    /// The remote is on the plot, or on the facts if there is none.
+    pub(super) is_selected: bool,
 }
 
 /// Where it stands there.
@@ -177,9 +190,15 @@ pub(super) struct Space {
     pub(super) gaps: [f32; 2],
     /// The plot has no more lines than this.
     pub(super) lines: usize,
+    /// Room at the left side for the frame around the selected plot.
+    pub(super) inset: f32,
 }
 
 const NAME_LINE: f32 = 1.12;
+/// The space for a logo. It ends where the letters of the name would end, and is higher.
+pub(super) const LOGO: (f32, f32) = (700., 128.);
+/// What the name has below its letters.
+const DESCENT: f32 = 0.16;
 const FACTS: f32 = 40.;
 const SECOND: f32 = 56.;
 pub(super) const PLOT_LINE: f32 = 42.;
@@ -192,6 +211,15 @@ impl Space {
         } else {
             (self.size, 1)
         }
+    }
+
+    /// How large a logo of this size is, and how far it reaches above the place of the name.
+    pub(super) fn logo(&self, words: &Words, width: f32, height: f32) -> (f32, f32, f32) {
+        let (size, lines) = self.name(words);
+        let name = size * (NAME_LINE * lines as f32 - DESCENT);
+        let high = LOGO.1.max(name).min(name + self.top - 40.);
+        let scale = (LOGO.0.min(self.width) / width).min(high / height);
+        (width * scale, height * scale, height * scale - name)
     }
 
     /// Where the plot starts.
@@ -381,6 +409,7 @@ impl Desktop {
         let is_gone = match self.tv.place.spot {
             Spot::Cards => shelves.get(row).is_none_or(|shelf| shelf.len == 0),
             spot @ (Spot::Tracks | Spot::Chips) => !self.tv_title_lines().contains(&spot),
+            Spot::Words => !self.tv_has_about(),
             _ => false,
         };
         if is_gone && self.tv_form() == Some(Form::Title) {
@@ -739,6 +768,7 @@ impl Desktop {
                 most: 26,
                 gaps: [20., 22.],
                 lines: 3,
+                inset: 0.,
             };
             self.tv_words(self.tv_facts(item), space, screen - LEFT - RIGHT, cx)
         });
@@ -780,6 +810,7 @@ impl Desktop {
             second: String::new(),
             facts,
             plot: plot(show),
+            ..Words::default()
         }
     }
 
@@ -796,6 +827,8 @@ impl Desktop {
         const INFO: &str = "#itemDetailPage page libraryPage itemDetailPage > detailPageWrapperContainer > detailPagePrimaryContainer padded-left padded-right > infoWrapper";
         /// Room for letters like g, which the line height would cut off.
         const TAIL: f32 = 14.;
+        /// From the plot to the outside of the frame around it.
+        const FRAME: (f32, f32) = (26., 16.);
         let paint = &self.tv.paint;
         let (size, lines) = space.name(words);
         let name = div()
@@ -803,10 +836,16 @@ impl Desktop {
             .line_height(u(size * NAME_LINE))
             .font_weight(FontWeight::BOLD)
             .w(u(space.width))
-            .pb(u(TAIL))
-            .line_clamp(lines)
-            .text_ellipsis()
-            .child(words.name.clone());
+            .pb(u(TAIL));
+        let name = match &words.logo {
+            Some(Logo(logo)) => {
+                let own = logo.size(0).map(|side| side.0.max(1) as f32);
+                let (width, height, above) = space.logo(words, own.width, own.height);
+                let logo = img(logo.clone()).mt(u(-above)).w(u(width)).h(u(height));
+                name.pb(u(TAIL + size * DESCENT)).child(logo)
+            }
+            None => name.line_clamp(lines).text_ellipsis().child(words.name.clone()),
+        };
         let has_second = !words.second.is_empty();
         let second = has_second.then(|| {
             div()
@@ -844,7 +883,20 @@ impl Desktop {
                 .child(Icon::new(IconName::Star).size(u(28.)))
                 .child(text.clone()),
         });
+        let frame = |is_here: bool| {
+            let edge = div()
+                .absolute()
+                .left(u(-FRAME.0))
+                .right(u(-FRAME.0))
+                .top(u(-FRAME.1))
+                .bottom(u(-FRAME.1))
+                .rounded(u(18.))
+                .border(u(6.))
+                .border_color(paint.fill);
+            (words.is_selected && is_here).then_some(edge)
+        };
         let facts = div()
+            .relative()
             .mt(u(space.gaps[0] - TAIL))
             .h(u(FACTS))
             .flex()
@@ -853,6 +905,7 @@ impl Desktop {
             .text_size(u(28.))
             .line_height(u(FACTS))
             .text_color(paint.dim(0.85))
+            .children(frame(words.plot.is_empty()))
             .children(facts);
         let lines = ((space.height - space.plot(words) - 6.) / PLOT_LINE).max(0.) as usize;
         let lines = if words.plot.is_empty() {
@@ -861,15 +914,14 @@ impl Desktop {
             lines.min(space.lines)
         };
         let plot = div()
-            .mt(u(space.gaps[1]))
-            .w(u(space.width))
+            .w_full()
             .text_size(u(28.))
             .line_height(u(PLOT_LINE))
             .text_color(paint.dim(0.8))
             .line_clamp(lines)
             .text_ellipsis()
             .child(words.plot.clone());
-        let info = div().size_full().overflow_hidden().pt(u(space.top));
+        let info = div().size_full().overflow_hidden().pt(u(space.top)).pl(u(space.inset));
         self.styles
             .look(info, INFO)
             .bg(transparent_black())
@@ -888,10 +940,12 @@ impl Desktop {
                     .look(facts, "infoWrapper > itemMiscInfo itemMiscInfo-primary"),
             )
             .children((lines > 0).then(|| {
-                self.styles.look(
+                let plot = self.styles.look(
                     plot,
                     "detailPageContent > detailPagePrimaryContent > <p overview detail-clamp-text",
-                )
+                );
+                let place = div().relative().w(u(space.width)).mt(u(space.gaps[1]));
+                place.children(frame(true)).child(plot)
             }))
     }
 

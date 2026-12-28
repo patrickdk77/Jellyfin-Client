@@ -410,7 +410,7 @@ impl Desktop {
         }
     }
 
-    fn detail_url(&self, id: &str, tag: &str, kind: ImageKind, width: u32) -> Option<String> {
+    pub(super) fn detail_url(&self, id: &str, tag: &str, kind: ImageKind, width: u32) -> Option<String> {
         let format = if matches!(kind, ImageKind::Logo) { "Png" } else { "Jpg" };
         self.client
             .as_ref()?
@@ -575,6 +575,9 @@ impl Desktop {
                     ["Mark watched", "Mark unwatched"],
                 ),
             ] {
+                if !is_favorite && !tv::has_mark(item) {
+                    continue;
+                }
                 let (app, id) = (app.clone(), item.id.clone());
                 let entry = PopupMenuItem::new(names[usize::from(is_on)]).icon(icon);
                 menu = menu.item(entry.on_click(move |_, _, cx| {
@@ -766,6 +769,9 @@ impl Desktop {
                     if played { "Mark unwatched" } else { "Mark watched" },
                 ),
             ] {
+                if key == "watched" && !tv::has_mark(item) {
+                    continue;
+                }
                 let id = item.id.clone();
                 controls = controls.child(
                     div()
@@ -1438,6 +1444,9 @@ impl Desktop {
                 },
             ),
         ] {
+            if !favorite && !tv::has_mark(&item) {
+                continue;
+            }
             let id = item.id.clone();
             actions = actions.child(
                 action(label, icon, tip)

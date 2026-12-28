@@ -195,6 +195,8 @@ On Android TV and Fire TV the app draws its own pages, from `src/tv`. Everywhere
 - The app draws everything on one thread, and TV boxes have slow processors. `tv_part` draws a part of the page again only when its key has changed, so the key has to contain everything that the part shows. A row of cards is one part.
 - A library loads 100 titles at a time around the selection and keeps up to 600 of them.
 - The page of a title is in `title.rs`. Until the server answers it shows what the list knew about the title, so the user can press Play at once. The episodes of the open season are a row of `Content` that only a TV has.
+- The logo of a film, show or season stands in place of its name. It ends where the name would end, so nothing moves when it arrives. Up from the buttons selects the description. OK opens all of it, with the directors, studios, genres and tags.
+- `has_mark` says for every version which titles can be marked as watched. The server ignores that for albums and for playlists with songs.
 - A button that cannot do anything for a title is not there. A TV offers no downloads, and links only if it has a browser.
 - The settings, the themes and the plugins are one page in `settings.rs`: groups at the left, lines at the right. An `Entry` from `entry.rs` is a line and says what OK does with it. The page to sign in uses the same entries.
 - `Line::choice` is one value of a setting. OK on the value that is set only closes the list. `with_own` adds that value if the list does not have it.

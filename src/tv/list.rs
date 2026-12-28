@@ -467,7 +467,7 @@ impl Desktop {
             "left" | "escape" => match kind {
                 // Goes back to the line that has opened it.
                 Kind::Facet(facet) => self.tv_open_list_on(Kind::Filter, browse::FACETS[facet].0, cx),
-                Kind::About => self.tv_open_list_on(Kind::More, title::ABOUT, cx),
+                Kind::About if self.tv.place.spot != Spot::Words => self.tv_open_list_on(Kind::More, title::ABOUT, cx),
                 Kind::Player(menu) => self.tv_leave_player_list(menu, cx),
                 Kind::Dialog => {
                     self.plugins.close_dialog(None);

@@ -26,7 +26,7 @@ pub(super) use list::Question;
 use part::key;
 pub(super) use player::Osd;
 pub(super) use search::WIDE;
-pub(super) use title::next_episode;
+pub(super) use title::{has_mark, next_episode};
 
 /// Where the usual form of a page starts, in rem. It keeps `TV_SIDE` to the edges itself.
 pub(super) const INSIDE: f32 = 2.5;
@@ -52,6 +52,8 @@ enum Spot {
     Cards,
     Chips,
     Letters,
+    /// The description on the page of a title. OK opens all of it.
+    Words,
     /// The buttons on the page of a title, and below them the version and the tracks.
     Buttons,
     Tracks,
@@ -559,7 +561,7 @@ impl Desktop {
             Spot::Letters => self.tv_letters_key(key, window, cx),
             Spot::Field => self.tv_field_key(key, window, cx),
             Spot::Groups | Spot::Lines => self.tv_settings_key(key, window, cx),
-            Spot::Buttons | Spot::Tracks | Spot::Chips => self.tv_title_key(key, window, cx),
+            Spot::Words | Spot::Buttons | Spot::Tracks | Spot::Chips => self.tv_title_key(key, window, cx),
         }
         true
     }

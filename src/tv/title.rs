@@ -1,7 +1,7 @@
 //! The page of a title: a film, a show with the episodes of a season, a person, a collection or a playlist.
 use super::{
-    card::{Cards, Row, Seat, Shape, episode_number, is_played, is_watchable, length, progress},
-    home::{Fact, PLOT_LINE, SEASON, Shelf, Space, TITLE, Words, plot, quality},
+    card::{Cards, Mark, Row, Seat, Shape, episode_number, is_played, is_watchable, length, progress},
+    home::{Fact, LOGO, Logo, PLOT_LINE, SEASON, Shelf, Space, TITLE, Words, plot, quality},
     library::{OPEN_TAB, TAB},
     list::Line,
     *,
@@ -79,6 +79,8 @@ pub(super) struct Piece {
     pub(super) seconds: Option<f64>,
     progress: Option<f32>,
     note: String,
+    /// How many episodes of a season are not watched, or that all of them are.
+    mark: Option<Mark>,
     pub(super) is_on: bool,
 }
 
@@ -138,6 +140,7 @@ fn space((screen, bottom): (f32, f32), words: &Words, is_show: bool, lines: usiz
         most: (width * if is_show { 0.024 } else { 0.021 }) as usize,
         gaps: if is_show { [22., 22.] } else { [26., 26.] },
         lines: if is_show && bottom < 1200. { 2 } else { 4 },
+        inset: SHADOW,
     };
     let plot = match space.plot_lines(words) {
         0 => -space.gaps[1],
@@ -157,6 +160,17 @@ fn has_place(name: &str, has_top: bool) -> bool {
         CAST => has_top,
         _ => name != SIMILAR,
     }
+}
+
+/// Whether the user can mark it as watched. The server keeps no such mark for an album or a playlist with songs.
+pub(crate) fn has_mark(item: &Item) -> bool {
+    is_watchable(item) || item.kind == "Audio" || (item.kind == "Playlist" && item.media_type == "Video")
+}
+
+/// How many episodes of a show or a season are left.
+fn unwatched(item: &Item) -> Option<String> {
+    let count = item.user_data.unplayed_item_count.filter(|count| *count > 0)?;
+    Some(format!("{count} unwatched"))
 }
 
 fn count(number: usize, one: &str) -> String {
@@ -365,7 +379,7 @@ impl Desktop {
             (Press::Restart, has_file && is_file && item.resume_position() > 0.),
             (Press::Shuffle, has_file && is_list),
             (Press::Trailer, item.local_trailer_count > 0),
-            (Press::Watched, is_watchable(item)),
+            (Press::Watched, has_mark(item)),
             (Press::Favorite, true),
             (Press::More, true),
         ];
@@ -474,6 +488,7 @@ impl Desktop {
                 let seasons = self.tv_list_of("Seasons").iter().enumerate();
                 let seasons = seasons.map(|(n, season)| Piece {
                     icon: None,
+                    mark: self.tv_mark(season),
                     is_on: open == Some(n),
                     ..piece(IconName::Tv, 0., &season.name)
                 });
@@ -550,6 +565,18 @@ impl Desktop {
         let lines = self.tv_title_lines();
         let line = lines.iter().position(|line| *line == spot).unwrap_or(0);
         let at = self.tv_piece(spot);
+        if spot == Spot::Words {
+            match key {
+                "left" => self.tv_open_menu(),
+                "enter" => self.tv_open_list(Kind::About, cx),
+                "up" => self.tv_leave(false, window, cx),
+                "down" => {
+                    self.tv_enter_line(0);
+                }
+                _ => {}
+            }
+            return;
+        }
         match key {
             "left" if at == 0 => self.tv_open_menu(),
             "left" => self.tv_select_piece(spot, at - 1),
@@ -558,6 +585,7 @@ impl Desktop {
             "up" if line > 0 => {
                 self.tv_enter_line(line - 1);
             }
+            "up" if self.tv_has_about() => self.tv.place.spot = Spot::Words,
             "up" => self.tv_leave(false, window, cx),
             "down" if line + 1 < lines.len() => {
                 self.tv_enter_line(line + 1);
@@ -760,6 +788,12 @@ impl Desktop {
         lines
     }
 
+    /// Whether there is a text about the title that the user can open.
+    pub(super) fn tv_has_about(&self) -> bool {
+        self.tv_opened()
+            .is_some_and(|item| !self.tv_about_parts(item).is_empty())
+    }
+
     /// The whole text about a title: its heading, if it has one, and the text.
     fn tv_about_parts(&self, item: &Item) -> Vec<(&'static str, String)> {
         let ui = &self.settings.ui;
@@ -841,12 +875,14 @@ impl Desktop {
                 facts.extend(years.map(Fact::Text));
                 let seasons = seasons.filter(|season| season.index_number != Some(0)).count();
                 facts.extend((seasons > 0).then(|| Fact::Text(count(seasons, "season"))));
+                facts.extend(unwatched(item).map(Fact::Text));
             }
             "Season" => {
                 let episodes = self.tv_list_of(EPISODES).len();
                 facts.extend((episodes > 0).then(|| Fact::Text(count(episodes, "episode"))));
+                facts.extend(unwatched(item).map(Fact::Text));
             }
-            "Episode" | "Person" => {
+            "Episode" | "Movie" | "Person" => {
                 let date = browse::release_date(item, &ui.date_format).filter(|_| is_shown("Release date"));
                 facts.extend(date.map(Fact::Text));
             }
@@ -857,13 +893,11 @@ impl Desktop {
         let time = source
             .and_then(|source| source.run_time_ticks)
             .map(|ticks| ticks as f64 / 1e7);
-        if let Some(time) = time
-            .or_else(|| item.duration())
-            .filter(|time| *time > 0. && !item.is_folder)
-        {
+        if let Some(time) = time.or_else(|| item.duration()).filter(|time| *time > 0.) {
+            // For a show it is the usual length of an episode.
             facts.extend(is_shown("Runtime").then(|| Fact::Text(length(time))));
             let end = browse::end_time(clock_format(), &jiff::Zoned::now(), time, item.resume_position());
-            facts.extend(end.filter(|_| is_shown("Ends at")).map(Fact::Text));
+            facts.extend(end.filter(|_| is_shown("Ends at") && !item.is_folder).map(Fact::Text));
         }
         let rating = item.official_rating.clone().filter(|rating| !rating.is_empty());
         facts.extend(rating.filter(|_| is_shown("Age rating")).map(Fact::Tag));
@@ -887,7 +921,24 @@ impl Desktop {
             } else {
                 String::new()
             },
+            logo: None,
+            is_selected: self.tv_selects(Spot::Words),
         }
+    }
+
+    /// The picture of the name. An episode has none, like on the desktop.
+    fn tv_logo(&self, item: &Item, window: &mut Window, cx: &mut Context<Self>) -> Option<Logo> {
+        let own = item.image_tags.get("Logo").map(|tag| (&item.id, tag));
+        let parent = item
+            .parent_logo_item_id
+            .as_ref()
+            .zip(item.parent_logo_image_tag.as_ref());
+        // Most logos are white, and nobody could read them on a light page.
+        let is_readable = item.kind != "Episode" && self.tv.paint.paper.l < 0.6;
+        let (id, tag) = own.or(parent).filter(|_| is_readable)?;
+        let width = f32::from(u(LOGO.0).to_pixels(window.rem_size())) * window.scale_factor();
+        let url = self.detail_url(id, tag, ImageKind::Logo, width.ceil() as u32)?;
+        Some(Logo(self.artwork(url)?.use_render_image(window, cx)?))
     }
 
     /// Whether the facts and the buttons are on the screen, and not only the rows. `end` is where the rows start.
@@ -920,7 +971,8 @@ impl Desktop {
         let shelves = self.tv_shelves();
         let is_show = matches!(item.kind.as_str(), "Series" | "Season");
         let lines = self.tv_title_lines();
-        let words = self.tv_title_words(item);
+        let mut words = self.tv_title_words(item);
+        words.logo = self.tv_logo(item, window, cx);
         let space = space(self.tv.screen, &words, is_show, lines.len());
         let below = LINE[usize::from(is_show)];
         let last = lines.len().saturating_sub(1);
@@ -954,8 +1006,18 @@ impl Desktop {
             let rows = self.tv_rows(ROW + head, window, cx);
             return page.child(name).children(rows);
         }
-        let words = self.tv_words(words, space, screen - 2. * RIGHT, cx);
-        let words = div().absolute().left(u(RIGHT)).top_0().child(words);
+        let words = self.tv_words(words, space, screen - 2. * RIGHT + space.inset, cx);
+        let words = div().absolute().left(u(RIGHT - space.inset)).top_0().child(words);
+        let words = words.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|app, _, _, cx| {
+                if app.tv_has_about() {
+                    app.tv.place.spot = Spot::Words;
+                    app.tv_open_list(Kind::About, cx);
+                    cx.notify();
+                }
+            }),
+        );
         let buttons = lines.iter().enumerate().map(|(n, spot)| {
             let height = if *spot == Spot::Buttons { BUTTON } else { 60. };
             let y = space.height + below * n as f32 - SHADOW;
@@ -1049,6 +1111,7 @@ impl Desktop {
                 &piece.name,
                 piece.progress.map(f32::to_bits),
                 &piece.note,
+                &piece.mark,
                 piece.is_on,
             )
         });
@@ -1087,7 +1150,14 @@ impl Desktop {
                     _ => TAB,
                 };
                 let icon = piece.icon.as_ref().map(|(icon, _)| *icon);
-                self.tv_chip(icon, &piece.name, look, piece.is_on, is_selected)
+                let chip = self.tv_chip(icon, &piece.name, look, piece.is_on, is_selected);
+                chip.children(piece.mark.as_ref().map(|mark| {
+                    let mark = match mark {
+                        Mark::Played => Icon::new(IconName::Check).size(u(28.)).into_any_element(),
+                        Mark::Count(count) => count.clone().into_any_element(),
+                    };
+                    div().opacity(0.6).child(mark)
+                }))
             };
             line.on_mouse_down(
                 MouseButton::Left,
@@ -1213,7 +1283,8 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{
-        BUTTON, LINE, ORDER, PLOT_LINE, Press, SIMILAR, Words, first_press, has_form, has_place, next_in, space,
+        BUTTON, LINE, ORDER, PLOT_LINE, Press, SIMILAR, Words, first_press, has_form, has_mark, has_place, next_in,
+        space, unwatched,
     };
     use jfc_core::api::Item;
     use serde_json::json;
@@ -1259,6 +1330,49 @@ mod tests {
         let mut missing = episodes(&[seen, new, new]);
         missing[1].location_type = Some("Virtual".into());
         assert_eq!(next_in(&missing).unwrap().id, "2");
+    }
+
+    #[test]
+    fn a_show_says_how_many_episodes_are_left() {
+        let show = |data| serde_json::from_value::<Item>(json!({"Type": "Series", "UserData": data})).unwrap();
+        assert_eq!(
+            unwatched(&show(json!({"UnplayedItemCount": 12}))).unwrap(),
+            "12 unwatched"
+        );
+        assert_eq!(unwatched(&show(json!({"UnplayedItemCount": 0, "Played": true}))), None);
+        assert_eq!(unwatched(&show(json!({}))), None);
+    }
+
+    #[test]
+    fn an_album_or_a_playlist_with_songs_cannot_be_watched() {
+        let has = |kind: &str, media: &str| {
+            has_mark(&serde_json::from_value(json!({"Type": kind, "MediaType": media})).unwrap())
+        };
+        assert!(has("Playlist", "Video") && has("Movie", "Video") && has("Series", "Unknown") && has("Audio", "Audio"));
+        assert!(!has("Playlist", "Audio") && !has("MusicAlbum", "Unknown") && !has("Person", "Unknown"));
+    }
+
+    #[test]
+    fn a_logo_ends_where_the_name_would_end() {
+        let words = |name: &str| Words {
+            name: name.into(),
+            ..Default::default()
+        };
+        for (screen, is_show) in [((2260., 1271.), false), ((1920., 1080.), true), ((1130., 636.), false)] {
+            for name in ["Harbor Street", &"Long name ".repeat(9)] {
+                let words = words(name);
+                let space = space(screen, &words, is_show, 2);
+                // From the top of the page to the end of the name.
+                let end = |logo: (f32, f32, f32)| space.top - logo.2 + logo.1;
+                let (high, wide) = (space.logo(&words, 400., 400.), space.logo(&words, 1600., 100.));
+                assert!((end(high) - end(wide)).abs() < 0.1, "{screen:?} {name}");
+                assert!(space.top - high.2 >= 39.9 && high.0 == high.1, "{screen:?} {high:?}");
+                assert!(
+                    wide.0 <= space.width && (wide.0 / wide.1 - 16.).abs() < 0.01,
+                    "{wide:?}"
+                );
+            }
+        }
     }
 
     #[test]
