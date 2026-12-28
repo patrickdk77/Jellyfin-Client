@@ -618,6 +618,10 @@ impl Desktop {
             return self.tv_show_tracks(name == "Subtitles", cx);
         }
         let Some(video) = &mut self.video else {
+            let target = self.target.as_mut().filter(|target| target.item().is_some());
+            if let Some((target, order)) = target.zip(order_for(name)) {
+                return target.press(order);
+            }
             return self.shortcut(name, window, cx);
         };
         // The desktop sends these only once.
@@ -724,9 +728,19 @@ impl Desktop {
     }
 }
 
+/// What the other device does for a key while nothing plays here.
+fn order_for(name: &str) -> Option<&'static str> {
+    match name {
+        "Play or pause" => Some("Playing/PlayPause"),
+        "Previous" => Some("Playing/PreviousTrack"),
+        "Next" => Some("Playing/NextTrack"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{action, bound, next, stops};
+    use super::{action, bound, next, order_for, stops};
     use gpui_kit::{Bounds, ClickTarget, point, px, size};
     use std::collections::BTreeMap;
 
@@ -806,6 +820,16 @@ mod tests {
             target(0., 0., 1000., 600.),
         ];
         assert_eq!(stops(all, view).len(), 3);
+    }
+
+    #[test]
+    fn the_keys_of_a_remote_reach_the_other_device() {
+        let order = |key| order_for(action(&BTreeMap::new(), key).unwrap());
+        assert_eq!(order("media pause"), Some("Playing/PlayPause"));
+        assert_eq!(order("media next"), Some("Playing/NextTrack"));
+        assert_eq!(order("media previous"), Some("Playing/PreviousTrack"));
+        // This one opens a page here.
+        assert_eq!(order("search"), None);
     }
 
     #[test]
