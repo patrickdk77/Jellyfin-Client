@@ -18,6 +18,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.provider.Settings;
@@ -72,6 +73,14 @@ public class MainActivity extends GpuiInputActivity {
     public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         configurationChanged();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        // The app is off the list of the last ones. Android keeps a process that plays, but the app cannot start in it
+        // a second time.
+        if (isFinishing()) Process.killProcess(Process.myPid());
     }
 
     private static native void configurationChanged();
@@ -199,6 +208,19 @@ public class MainActivity extends GpuiInputActivity {
 
     public void showDownloads(String channel, String title, String text, String stop, int percent, boolean isFree) {
         DownloadJob.show(this, channel, title, text, stop, percent, isFree);
+    }
+
+    /** Shows a song that plays or waits. Returns false if Android does not allow it now. */
+    public boolean showPlayback(String title, String artist, String album, String cover, String channel,
+            String previous, String pause, String play, String next, long duration, long position, float speed,
+            boolean isPlaying, boolean hasPrevious, boolean hasNext) {
+        String[] names = {channel, previous, pause, play, next};
+        return PlaybackService.show(this, title, artist, album, cover, names, duration, position, speed, isPlaying,
+                hasPrevious, hasNext);
+    }
+
+    public void endPlayback() {
+        PlaybackService.end();
     }
 
     public void endDownloads(String title, String text) {

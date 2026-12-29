@@ -35,6 +35,10 @@ enum State {
 #[derive(Default)]
 pub(super) struct Sound {
     state: State,
+    /// The next title is on its way.
+    is_loading: bool,
+    /// The next title starts with a pause, because somebody has pressed it before the title was there.
+    pauses_next: bool,
 }
 
 impl Sound {
@@ -51,14 +55,31 @@ impl Sound {
         matches!(self.state, State::Pausing(_) | State::Waiting(_))
     }
 
-    /// A title starts. Says whether the app has to pause it, because another app has the sound.
+    pub(super) fn load(&mut self) {
+        self.is_loading = true;
+    }
+
+    /// A button outside the app. Between two titles mpv is paused by itself, and the next one starts without that. So a
+    /// pause there is kept for the next one, and then this returns true. Any other button takes it back.
+    pub(super) fn pauses_next(&mut self, is_pause: bool, has_ended: bool) -> bool {
+        self.pauses_next = is_pause && (self.is_loading || has_ended);
+        self.pauses_next
+    }
+
+    /// A title starts. Says whether the app has to pause it, because another app has the sound or because of a pause
+    /// that came before the title.
     pub(super) fn start(&mut self) -> bool {
         self.state = match self.state {
             State::Pausing(News::Back) | State::GoingOn => State::Held,
             State::Waiting(news) => State::Pausing(news),
             state => state,
         };
-        self.is_lent()
+        self.is_loading = false;
+        let is_paused = std::mem::take(&mut self.pauses_next);
+        if is_paused {
+            self.stay_paused();
+        }
+        is_paused || self.is_lent()
     }
 
     /// Something else has paused the title too, so it stays paused when the other app gives the sound back.
@@ -227,6 +248,38 @@ mod tests {
         assert_eq!(sound.step(None, true, true), None);
         // Nobody else wants the sound.
         assert!(!Sound::default().start());
+    }
+
+    #[test]
+    fn a_pause_between_two_songs_is_for_the_next_one() {
+        let playing = || {
+            let mut sound = Sound::default();
+            sound.step(None, true, true);
+            sound
+        };
+        let mut sound = playing();
+        assert!(sound.pauses_next(true, true));
+        sound.load();
+        assert!(sound.start());
+        assert_eq!(sound.step(None, false, true), Some(Step::GiveBack));
+        // It is only for this one.
+        assert!(!sound.start());
+        // The server is slow, and the user presses play again before the song is there.
+        let mut sound = playing();
+        sound.load();
+        assert!(sound.pauses_next(true, false));
+        assert!(!sound.pauses_next(false, false));
+        assert!(!sound.start());
+        // While a song plays, the player takes the pause itself.
+        assert!(!sound.pauses_next(true, false));
+        assert!(!sound.start());
+        // A call that ends does not undo it.
+        let mut sound = playing();
+        sound.step(Some(News::Lent), true, true);
+        sound.pauses_next(true, true);
+        assert!(sound.start());
+        assert_eq!(sound.step(None, false, true), Some(Step::GiveBack));
+        assert_eq!(sound.step(Some(News::Back), false, true), None);
     }
 
     #[test]

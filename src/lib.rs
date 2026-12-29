@@ -29,6 +29,8 @@ mod on_now;
 mod orders;
 mod phone;
 mod photos;
+#[cfg(any(test, target_os = "android"))]
+mod playback;
 mod player;
 mod plugins;
 mod reader;
@@ -536,7 +538,12 @@ impl Desktop {
                             app.focus.focus(window, cx);
                         }
                         watching = app.watching();
-                        let is_still = app.video.as_ref().is_some_and(Video::is_still);
+                        // Nobody sees the page of a song while the app is not on the screen. The song plays without it.
+                        let is_only_heard = cfg!(mobile) && !window.is_visible();
+                        let is_still = app
+                            .video
+                            .as_ref()
+                            .is_some_and(|video| video.is_still() || (is_only_heard && video.track.is_some()));
                         delay = if watching && !is_still {
                             if cfg!(windows) { 33 } else { 16 }
                         } else if app.theme.as_ref().is_some_and(|theme| theme.picture.is_some()) {

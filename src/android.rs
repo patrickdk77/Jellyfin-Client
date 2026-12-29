@@ -1,4 +1,4 @@
-use super::{keys::Typing, sound::News};
+use super::{keys::Typing, playback::Song, sound::News};
 use ::jni::{
     jni_sig, jni_str,
     objects::{Global, JObject, JValue, JValueOwned},
@@ -19,6 +19,7 @@ use gpui_mobile::{
 };
 use jfc_core::mpv::Player;
 use jfc_text::t;
+use souvlaki::{MediaControlEvent, MediaPosition};
 use std::collections::VecDeque;
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -337,6 +338,86 @@ unsafe extern "C" fn Java_io_github_thororen1234_jellyfin_MainActivity_soundChan
         _ => return,
     };
     news().push_back(change);
+}
+
+/// Where the keys of the notification, the lock screen and a headset go.
+static MEDIA_KEYS: Mutex<Option<flume::Sender<MediaControlEvent>>> = Mutex::new(None);
+
+pub(super) fn listen_to_media_keys(keys: flume::Sender<MediaControlEvent>) {
+    *MEDIA_KEYS.lock().unwrap_or_else(PoisonError::into_inner) = Some(keys);
+}
+
+/// `key` is one of the numbers in `PlaybackService`, and `position` is in milliseconds.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn Java_io_github_thororen1234_jellyfin_PlaybackService_pressed(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    key: c_int,
+    position: i64,
+) {
+    let position = std::time::Duration::from_millis(position.max(0) as u64);
+    let key = match key {
+        0 => MediaControlEvent::Play,
+        1 => MediaControlEvent::Pause,
+        2 => MediaControlEvent::Next,
+        3 => MediaControlEvent::Previous,
+        4 => MediaControlEvent::Stop,
+        _ => MediaControlEvent::SetPosition(MediaPosition(position)),
+    };
+    if let Some(keys) = &*MEDIA_KEYS.lock().unwrap_or_else(PoisonError::into_inner) {
+        let _ = keys.send(key);
+    }
+}
+
+/// Shows a song in the notification and on the lock screen, and keeps the app running for it. False if Android does not
+/// allow that now.
+pub(super) fn show_playback(song: &Song, position: f64) -> bool {
+    let Song {
+        title,
+        artist,
+        album,
+        cover,
+        ..
+    } = song;
+    let names = [t!("Playback"), t!("Previous"), t!("Pause"), t!("Play"), t!("Next")];
+    let texts: Vec<_> = [title, artist, album, cover]
+        .into_iter()
+        .map(String::as_str)
+        .chain(names)
+        .collect();
+    let shown = jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let texts = texts
+            .iter()
+            .map(|text| env.new_string(text))
+            .collect::<Result<Vec<_>, _>>();
+        let shown = texts.and_then(|texts| {
+            let mut all: Vec<_> = texts.iter().map(|text| JValue::Object(text)).collect();
+            all.extend([
+                JValue::Long((song.length * 1000.) as i64),
+                JValue::Long((position * 1000.) as i64),
+                JValue::Float(song.speed as f32),
+                JValue::Bool(song.is_playing),
+                JValue::Bool(song.has_previous),
+                JValue::Bool(song.has_next),
+            ]);
+            let signature = jni_sig!(
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJFZZZ)Z"
+            );
+            env.call_method(&activity, jni_str!("showPlayback"), signature, &all)?.z()
+        });
+        shown.map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })
+    });
+    shown
+        .inspect_err(|error| log::error!("The song is not shown: {error}"))
+        .unwrap_or(false)
+}
+
+pub(super) fn end_playback() {
+    call(jni_str!("endPlayback"), jni_sig!("()V"), &[]);
 }
 
 /// The names that Android has for `ActivityInfo.screenOrientation`.
