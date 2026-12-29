@@ -413,6 +413,12 @@ impl Desktop {
                 div().flex_none().text_color(rgb(HEART)).child(heart)
             });
             let line = div().h(side(SECOND)).flex().items_center().gap(side(5.));
+            let has_year = item.kind != "Episode" && item.current_program.is_none();
+            let line = match self.settings.ui.year_alignment.as_str() {
+                "Center" if has_year => line.justify_center(),
+                "Right" if has_year => line.justify_end(),
+                _ => line,
+            };
             line.children(mark.map(crate::downloads::small))
                 .child(text.min_w_0())
                 .children(heart)

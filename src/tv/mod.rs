@@ -48,6 +48,7 @@ pub(super) use photos::{Enlarged, Viewer};
 pub(super) use player::Osd;
 pub(super) use reader::{Reading, with_names};
 pub(super) use search::WIDE;
+pub(crate) use settings::{COLORS, color_name};
 pub(crate) use songs::{are_songs, place_in_book};
 pub(super) use title::{has_mark, next_episode, play_label, unwatched};
 

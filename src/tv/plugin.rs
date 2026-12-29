@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 impl Desktop {
     /// A setting of a plugin with its value.
-    pub(super) fn tv_setting_of(&self, id: &str, key: &str) -> Option<(&Setting, Value)> {
+    pub(crate) fn tv_setting_of(&self, id: &str, key: &str) -> Option<(&Setting, Value)> {
         let plugin = self
             .plugins
             .installed()
@@ -17,7 +17,7 @@ impl Desktop {
         Some((setting, value))
     }
 
-    fn tv_set_plugin(&mut self, id: &str, key: &str, value: Value) {
+    pub(crate) fn tv_set_plugin(&mut self, id: &str, key: &str, value: Value) {
         if let Err(e) = self.plugins.engine.set_setting(id, key, value) {
             self.notice = e.to_string();
         }
@@ -90,9 +90,11 @@ impl Desktop {
 
     /// Sets everything back that the open plugin can be set to.
     pub(super) fn tv_reset_plugin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings::Opened::Plugin(id) = self.tv.place.opened.clone() else {
-            return;
+        let id = match self.tv.place.opened.clone() {
+            settings::Opened::Plugin(id) => Some(id),
+            _ => self.phone_open_plugin(),
         };
+        let Some(id) = id else { return };
         let plugin = self.plugins.installed().iter().find(|plugin| plugin.manifest.id == id);
         let all = plugin
             .map(|plugin| plugin.manifest.settings.clone())
@@ -104,5 +106,6 @@ impl Desktop {
             }
             self.tv_set_plugin(&id, &setting.key, setting.default);
         }
+        self.plugins.forget_sliders(&id);
     }
 }

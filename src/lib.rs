@@ -121,6 +121,8 @@ struct View {
     is_complete: bool,
     /// The open section of the settings.
     section: SettingsSection,
+    /// What a phone has open there.
+    opened: phone::Opened,
     spot: phone::Spot,
 }
 
@@ -378,13 +380,7 @@ impl Desktop {
             let input = cx.new(|cx| InputState::new(window, cx).default_value(value.to_owned()));
             cx.subscribe(&input, |app, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    let lines = app
-                        .episode_lines
-                        .each_ref()
-                        .map(|line| line.read(cx).value().to_string());
-                    app.store
-                        .update(|s| s.ui.episode_format = (lines != browse::EPISODE_PRESETS[0].1).then_some(lines));
-                    cx.notify();
+                    app.keep_episode_lines(cx);
                 }
             })
             .detach();
@@ -398,17 +394,7 @@ impl Desktop {
         cx.subscribe(&device_name, |app, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let name = input.read(cx).value().trim().to_owned();
-                if let Some(client) = &app.client {
-                    client.set_device_name(&name);
-                }
-                app.store.update(|s| s.device_name = name);
-                // The server shows a new name only after the old connection is gone.
-                if app.video.is_none() && app.group.is_none() {
-                    app.rename = Some(cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(RENAME_WAIT).await;
-                        let _ = this.update(cx, |app, _| app.rename = None);
-                    }));
-                }
+                app.rename_device(name, cx);
             }
         })
         .detach();
@@ -805,6 +791,31 @@ impl Desktop {
             app.find_servers(cx)
         }
         app
+    }
+
+    /// Keeps what the two fields say about the lines below the card of an episode.
+    fn keep_episode_lines(&mut self, cx: &mut Context<Self>) {
+        let lines = self
+            .episode_lines
+            .each_ref()
+            .map(|line| line.read(cx).value().to_string());
+        self.store
+            .update(|s| s.ui.episode_format = (lines != browse::EPISODE_PRESETS[0].1).then_some(lines));
+        cx.notify();
+    }
+
+    fn rename_device(&mut self, name: String, cx: &mut Context<Self>) {
+        if let Some(client) = &self.client {
+            client.set_device_name(&name);
+        }
+        self.store.update(|s| s.device_name = name);
+        // The server shows a new name only after the old connection is gone.
+        if self.video.is_none() && self.group.is_none() {
+            self.rename = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(RENAME_WAIT).await;
+                let _ = this.update(cx, |app, _| app.rename = None);
+            }));
+        }
     }
 
     fn forgot_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1279,6 +1290,7 @@ impl Desktop {
                 known: self.tv.known.take(),
                 is_complete: self.tv.is_complete,
                 section: self.section,
+                opened: std::mem::take(&mut self.phone.opened),
                 spot: std::mem::take(&mut self.phone.spot),
             }
         })
@@ -1358,7 +1370,7 @@ impl Desktop {
         self.load(None, cx);
     }
 
-    fn load(&mut self, view: Option<View>, cx: &mut Context<Self>) {
+    fn load(&mut self, mut view: Option<View>, cx: &mut Context<Self>) {
         self.phone_end_choice();
         self.media_dialog = None;
         if self.client.is_none() {
@@ -1407,6 +1419,8 @@ impl Desktop {
         let is_shown = view.as_ref().is_some_and(has_content);
         self.aim_at = view.as_ref().map(|view| view.aimed).filter(|_| self.steer);
         self.section = view.as_ref().map_or(self.section, |view| view.section);
+        let opened = view.as_mut().map(|view| std::mem::take(&mut view.opened));
+        self.phone_start_settings(opened);
         self.tv.load();
         View {
             content: self.content,
@@ -2094,7 +2108,8 @@ gpui_kit::assets::icon_assets!(
         GripHorizontal,
         KeyRound,
         LifeBuoy,
-        SearchX
+        SearchX,
+        ClipboardPaste
     ]
 );
 

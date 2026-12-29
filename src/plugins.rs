@@ -14,7 +14,7 @@ use jfc_core::{
 };
 use jfc_plugins::{
     Completion, Content, Engine, Host, HostCommand, HostRequest, HttpResponse, MenuPlace, Message, Node, PlayerCommand,
-    PluginInfo, Registration, Server, Session, SettingKind, User, View as PluginView,
+    PluginInfo, Registration, Server, Session, Setting, SettingKind, User, View as PluginView,
 };
 use jfc_text::t;
 use serde_json::{Value, json};
@@ -497,15 +497,7 @@ impl Plugins {
                     })
                     .child(
                         button(t!("Rescan"), "plugins-scan").on_click(cx.listener(|app, _, _, cx| {
-                            let plugins = &mut app.plugins;
-                            for p in &plugins.installed {
-                                if p.enabled {
-                                    plugins.engine.disable(&p.manifest.id);
-                                }
-                            }
-                            plugins.errors.clear();
-                            plugins.scan();
-                            plugins.initialized = false;
+                            app.plugins.rescan();
                             cx.notify();
                         })),
                     ),
@@ -602,36 +594,11 @@ impl Plugins {
                     card = card.child(row);
                     continue;
                 }
-                if setting.kind == SettingKind::Number
-                    && let (Some(min), Some(max)) = (setting.min, setting.max)
-                    && min < max
-                {
+                if let Some(slider) = Self::slider(&mut self.sliders, &m.id, setting, value, cx) {
                     let id = m.id.clone();
                     let key = setting.key.clone();
                     let step = setting.step.filter(|s| *s > 0.).unwrap_or(1.) as f32;
-                    let slider = self.sliders.entry((id.clone(), key.clone())).or_insert_with(|| {
-                        let state = cx.new(|_| {
-                            SliderState::new()
-                                .min(min as f32)
-                                .max(max as f32)
-                                .step(step)
-                                .default_value(value.as_f64().unwrap_or(min) as f32)
-                        });
-                        let id = id.clone();
-                        let key = key.clone();
-                        cx.subscribe(&state, move |app, _, event: &SliderEvent, cx| {
-                            if let SliderEvent::Release(value) = event {
-                                let n = ((f64::from(value.start()) * 1e6).round() / 1e6).clamp(min, max);
-                                if let Err(e) = app.plugins.engine.set_setting(&id, &key, json!(n)) {
-                                    app.notice = e.to_string();
-                                }
-                            }
-                            cx.notify();
-                        })
-                        .detach();
-                        state
-                    });
-                    let current = (f64::from(slider.read(cx).value().start()) * 1e6).round() / 1e6;
+                    let current = shown_number(&slider, cx);
                     card = card.child(
                         div()
                             .flex()
@@ -646,7 +613,7 @@ impl Plugins {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Slider::new(slider).accessibility_label(setting.label.clone())),
+                                    .child(Slider::new(&slider).accessibility_label(setting.label.clone())),
                             );
                         }
                         let state = slider.clone();
@@ -714,6 +681,69 @@ impl Plugins {
             grid = grid.child(card);
         }
         list.child(grid).into_any_element()
+    }
+
+    /// Reads the folder with the plugins again and starts the ones that are on.
+    pub fn rescan(&mut self) {
+        for plugin in self.installed.iter().filter(|plugin| plugin.enabled) {
+            self.engine.disable(&plugin.manifest.id);
+        }
+        self.errors.clear();
+        self.scan();
+        self.initialized = false;
+    }
+
+    /// The slider for a setting that is a number between two others.
+    fn slider(
+        sliders: &mut HashMap<(String, String), Entity<SliderState>>,
+        id: &str,
+        setting: &Setting,
+        value: &Value,
+        cx: &mut Context<Desktop>,
+    ) -> Option<Entity<SliderState>> {
+        let (min, max) = setting.min.zip(setting.max).filter(|(min, max)| min < max)?;
+        if setting.kind != SettingKind::Number {
+            return None;
+        }
+        let (id, key) = (id.to_owned(), setting.key.clone());
+        let slider = sliders.entry((id.clone(), key.clone())).or_insert_with(|| {
+            let step = setting.step.filter(|s| *s > 0.).unwrap_or(1.) as f32;
+            let state = cx.new(|_| {
+                SliderState::new()
+                    .min(min as f32)
+                    .max(max as f32)
+                    .step(step)
+                    .default_value(value.as_f64().unwrap_or(min) as f32)
+            });
+            cx.subscribe(&state, move |app, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Release(value) = event {
+                    let n = ((f64::from(value.start()) * 1e6).round() / 1e6).clamp(min, max);
+                    if let Err(e) = app.plugins.engine.set_setting(&id, &key, json!(n)) {
+                        app.notice = e.to_string();
+                    }
+                }
+                cx.notify();
+            })
+            .detach();
+            state
+        });
+        Some(slider.clone())
+    }
+
+    /// The slider of a setting with this value, for a page that has only one plugin.
+    pub fn slider_of(
+        &mut self,
+        id: &str,
+        setting: &Setting,
+        value: &Value,
+        cx: &mut Context<Desktop>,
+    ) -> Option<Entity<SliderState>> {
+        Self::slider(&mut self.sliders, id, setting, value, cx)
+    }
+
+    /// The sliders of a plugin start again with what the settings say.
+    pub fn forget_sliders(&mut self, id: &str) {
+        self.sliders.retain(|(plugin, _), _| plugin != id);
     }
 
     /// The field for a setting that is text.
@@ -1066,6 +1096,11 @@ fn is_slot(selector: &str, name: &str) -> bool {
             (name, selector),
             ("home", "#homeTab") | ("details", ".detailPageContent") | ("player", ".videoOsdBottom")
         )
+}
+
+/// The number that a slider shows, without the noise of its small precision.
+pub(super) fn shown_number(slider: &Entity<SliderState>, cx: &App) -> f64 {
+    (f64::from(slider.read(cx).value().start()) * 1e6).round() / 1e6
 }
 
 fn button(label: impl Into<SharedString>, id: impl Into<SharedString>) -> Stateful<Div> {

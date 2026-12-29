@@ -137,7 +137,7 @@ fn numbers(min: f64, max: f64, step: f64, current: f64) -> Vec<f64> {
 }
 
 /// The colors that a remote can choose without typing.
-const COLORS: [(&str, u32); 16] = [
+pub(crate) const COLORS: [(&str, u32); 16] = [
     (texts!("White"), 0xffffff),
     (texts!("Light gray"), 0xc8c8c8),
     (texts!("Gray"), 0x808080),
@@ -156,7 +156,7 @@ const COLORS: [(&str, u32); 16] = [
     (texts!("Brown"), 0x6d4c41),
 ];
 
-fn color_name(color: Rgba) -> String {
+pub(crate) fn color_name(color: Rgba) -> String {
     let known = COLORS.iter().find(|(_, known)| rgb(*known) == color);
     known.map_or_else(
         || {

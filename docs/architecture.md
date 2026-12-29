@@ -306,6 +306,8 @@ The app asks Linux and macOS once, when it starts. The tables of the administrat
 - Themes reach these pages through `Styles::look`, as on a TV. The root element has the class `layout-mobile`.
 - `src/phone/sign_in.rs` has the page to sign in, which has no frame. `Step` is what it asks for. A code, a PIN and a start with a saved account come before that, because `Desktop` knows them already. The address goes to the server first, and the page for the name and the password shows the name that the server has given itself. If the server does not take a saved account any more, that page opens with the name in it.
 - A field for text is `phone_field`. When the keyboard opens over it, the page scrolls until the field, its name and its button are in view. A phone on its side has almost no room above the keyboard, so forms and sheets put their fields and the button into one line when `Screen::is_low` says so.
+- `PLACES` in `src/phone/settings.rs` puts every setting of the desktop into a group. A test fails for a setting that is in none. What the user has opened on the pages with settings, themes and plugins is in `Opened`. It stays with the page in the history, and Back closes it step by step. From a width of 600 dp on the groups stand beside the lines.
+- `src/phone/choices.rs` has the lines of these pages. A line is a switch, or it opens a page, a list of values, a field or colors. The last three are sheets. A long press on a setting of a plugin sets it back.
 - `NOT_ON_PHONES` in `src/settings.rs` has the settings that do nothing on a phone. The profile keeps their values.
 
 ### Music, photos and books on a phone
