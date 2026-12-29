@@ -1,4 +1,4 @@
-//! The dialog, the page and the marks on a desktop and a phone.
+//! The dialog, the page and the marks on a desktop. A phone has the marks from here too.
 use super::*;
 use crate::ui::button;
 use gpui_kit::component::{
@@ -161,6 +161,9 @@ impl Desktop {
     /// The button that says how far the download of a title is. Its list has what can be done.
     pub(crate) fn mark_button(&self, item: &Item, cx: &mut Context<Self>) -> Option<Div> {
         let mark = self.mark_of(&item.id)?;
+        if self.is_on_phone() {
+            return Some(self.phone_mark_button(item, mark, cx));
+        }
         let app = cx.weak_entity();
         let title = item.clone();
         let menu = move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
@@ -537,38 +540,6 @@ impl Desktop {
                 column.child(title).child(room)
             }
         };
-        #[cfg(target_os = "android")]
-        if overview.waits_for == WaitsFor::Network && !is_tv() {
-            let icon = Icon::new(IconName::Wifi).size(rems(1.2)).text_color(rgb(0xffb86b));
-            let allow = button("mobile-data", t!("Use mobile data"))
-                .text_size(rems(0.85))
-                .px(rems(0.7))
-                .flex_shrink_0();
-            let card = div()
-                .mx(side)
-                .mt(rems(0.9))
-                .px(rems(0.9))
-                .py(rems(0.7))
-                .rounded_lg()
-                .bg(rgb(0x222326))
-                .flex()
-                .items_center()
-                .gap(rems(0.8))
-                .child(icon.flex_shrink_0())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(rems(0.9))
-                        .line_height(relative(1.35))
-                        .child(t!("No Wi-Fi. The downloads go on when it is back.")),
-                )
-                .child(allow.on_click(cx.listener(|_, _, _, cx| {
-                    keeper::MAY_COST.store(true, std::sync::atomic::Ordering::Relaxed);
-                    cx.notify();
-                })));
-            column = column.child(card);
-        }
         let mut n = 0;
         for part in parts {
             if !part.name.is_empty() {

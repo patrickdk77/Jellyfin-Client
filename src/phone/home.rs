@@ -12,7 +12,7 @@ use crate::{
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_core::api::Item;
-use jfc_text::t;
+use jfc_text::{known, t};
 use std::sync::atomic::Ordering;
 
 /// The space above the first row and above the others, in dp.
@@ -29,7 +29,7 @@ pub(super) struct Top {
 }
 
 /// How many screens a part of the page is away from the one that is shown.
-fn away(top: Pixels, height: Pixels, scrolled: Pixels, screen: Pixels) -> f32 {
+pub(super) fn away(top: Pixels, height: Pixels, scrolled: Pixels, screen: Pixels) -> f32 {
     (top - scrolled - screen).max(scrolled - top - height).max(px(0.)) / screen
 }
 
@@ -51,9 +51,13 @@ impl Desktop {
     /// The libraries are the first row of the answer, and the profile says where it stands.
     fn phone_home_shelves(&self, rows: &[(String, Vec<Item>)], screen: &Screen) -> Vec<Shelf> {
         let sections = &self.settings.ui.home_sections;
+        let is_from_disk = self.content.is_from_disk;
         let rows = rows.iter().enumerate();
         let shown = rows.filter_map(|(index, (name, items))| {
-            let place = browse::home_place(name, sections).filter(|_| !items.is_empty())?;
+            // The downloads have rows of their own, in the right order.
+            let place = is_from_disk.then_some(index);
+            let place = place.or_else(|| browse::home_place(name, sections));
+            let place = place.filter(|_| !items.is_empty())?;
             Some((place, index, name, items))
         });
         let mut shown: Vec<_> = shown.collect();
@@ -72,7 +76,12 @@ impl Desktop {
             };
             Shelf {
                 index,
-                name: browse::row_title(name).into(),
+                name: if is_from_disk {
+                    known(name)
+                } else {
+                    browse::row_title(name)
+                }
+                .into(),
                 goal: self.phone_latest(index),
                 shape,
                 width,
@@ -115,7 +124,7 @@ impl Desktop {
             .on_click(cx.listener(|app, _, _, cx| app.phone_open_devices(cx)));
         let line = Line {
             lead: Lead::Logo,
-            buttons: vec![cast.into_any_element()],
+            buttons: (!self.is_away()).then(|| cast.into_any_element()).into_iter().collect(),
             ..Line::new(server)
         };
         self.phone.names = self.content.names();
@@ -145,10 +154,11 @@ impl Desktop {
             let slot = self.plugins.slot("home", None, cx);
             div().px(side(screen.margin())).py(side(8.)).child(slot)
         });
-        // The blocks of plugins have the only height that is not known before.
+        let strip = self.phone_away(screen, cx);
+        // These have the only heights that are not known before.
         let room = screen.room();
-        let before = match (&slot, self.scroll.bounds_for_item(0)) {
-            (Some(_), Some(bounds)) => bounds.size.height,
+        let before = match (slot.is_some() || strip.is_some(), self.scroll.bounds_for_item(0)) {
+            (true, Some(bounds)) => bounds.size.height,
             _ => px(0.),
         };
         let height = |n: usize, shelf: &Shelf| {
@@ -175,7 +185,7 @@ impl Desktop {
             .restrict_scroll_to_axis()
             .pt(room)
             .pb(screen.end())
-            .child(div().children(slot));
+            .child(div().children(strip).children(slot));
         for (n, shelf) in shelves.iter_mut().enumerate() {
             let (name, items) = &rows[shelf.index];
             shelf.away = away(starts[n], starts[n + 1] - starts[n], scrolled, page.height);

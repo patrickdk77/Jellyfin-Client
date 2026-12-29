@@ -1411,7 +1411,7 @@ impl Desktop {
             self.plugins.render_page(route);
             return;
         }
-        if matches!(page, Page::Downloads(_)) {
+        if matches!(page, Page::Downloads(_)) || self.phone_shows_downloads() {
             self.look_at_downloads();
             return;
         }

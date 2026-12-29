@@ -1,5 +1,6 @@
 //! What the user sees of the downloads: how a title is marked, what the page lists and what the dialog asks for.
-//! `src/downloads/desktop.rs` draws it for a desktop and a phone, and `src/tv/downloads.rs` for a TV.
+//! `src/downloads/desktop.rs` draws it for a desktop, `src/phone/downloads.rs` for a phone, and `src/tv/download.rs` for
+//! a TV.
 use super::*;
 use gpui_kit::assets::IconName;
 use jfc_core::{
@@ -1447,4 +1448,4 @@ impl Desktop {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

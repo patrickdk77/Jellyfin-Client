@@ -272,7 +272,17 @@ impl Desktop {
         at: (usize, usize),
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let app = cx.weak_entity();
+        self.phone_rests(card, move |app, cx| app.phone_open_menu(Some(at), cx), cx)
+    }
+
+    /// Does something when a finger rests on an element, and for a right click.
+    pub(super) fn phone_rests(
+        &self,
+        element: Stateful<Div>,
+        run: impl Fn(&mut Self, &mut Context<Self>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (app, clicked) = (cx.weak_entity(), run.clone());
         let rests = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox: Hitbox, window, _| {
@@ -281,16 +291,17 @@ impl Desktop {
                     if is_start && hitbox.is_hovered_at(event.start_position, window) {
                         window.prevent_default();
                         cx.stop_propagation();
-                        let _ = app.update(cx, |app, cx| app.phone_open_menu(Some(at), cx));
+                        let _ = app.update(cx, |app, cx| run(app, cx));
                     }
                 });
             },
         );
-        card.relative()
+        element
+            .relative()
             .child(rests.absolute().inset_0())
             .on_aux_click(cx.listener(move |app, event: &ClickEvent, _, cx| {
                 if event.is_secondary() {
-                    app.phone_open_menu(Some(at), cx);
+                    clicked(app, cx);
                 }
             }))
     }
@@ -321,6 +332,8 @@ impl Desktop {
         let title = words(side(if shape == Shape::Wide { 14. } else { 13. }), 1.25);
         let title = title.h(side(NAME)).font_weight(FontWeight::MEDIUM).child(name);
         let title = self.phone_themed(title, TITLE[shape as usize], look);
+        // Without the server everything on the page is here.
+        let mark = self.mark_of(&item.id).filter(|_| !self.is_away());
         let second = shelf.has_second.then(|| {
             let text = words(side(12.), 1.35).text_color(look.low()).child(second);
             let text = self.phone_themed(text, SUBTITLE[shape as usize], look);
@@ -329,7 +342,9 @@ impl Desktop {
                 div().flex_none().text_color(rgb(HEART)).child(heart)
             });
             let line = div().h(side(SECOND)).flex().items_center().gap(side(5.));
-            line.child(text.min_w_0()).children(heart)
+            line.children(mark.map(crate::downloads::small))
+                .child(text.min_w_0())
+                .children(heart)
         });
         let words = div().w(width).child(title).children(second);
         let card = div()

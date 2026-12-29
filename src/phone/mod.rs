@@ -6,6 +6,7 @@ mod card;
 #[cfg(not(target_os = "android"))]
 mod device;
 mod dialog;
+mod downloads;
 mod frame;
 mod home;
 mod libraries;
@@ -14,6 +15,7 @@ mod parts;
 mod player;
 mod remote;
 mod sheet;
+mod takes;
 mod touch;
 
 #[cfg(target_os = "android")]

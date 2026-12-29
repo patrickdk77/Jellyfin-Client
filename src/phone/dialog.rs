@@ -593,6 +593,10 @@ impl Desktop {
                 });
                 return Some((head, lines.collect()));
             }
+            Some(Sheet::Download(item)) => return self.phone_download_menu(item, look, screen, window, cx),
+            Some(Sheet::Downloads) => return Some(self.phone_downloads_menu(screen, cx)),
+            Some(Sheet::Keep(show)) => return Some(self.phone_keep_list(show, screen, cx)),
+            Some(&Sheet::Wanted(list)) => return self.phone_wanted_list(list, screen, cx),
             None => {}
         }
         match self.media_dialog.as_ref()? {
@@ -614,8 +618,10 @@ impl Desktop {
                 let words = [title, text.into(), t!("Cancel").into(), t!("Delete").into()];
                 Some(self.phone_question_of(words, screen, |app, _, cx| app.delete_chosen(cx), cx))
             }
-            // The one with the downloads has more than two answers.
-            &Dialog::Ask(question) if question != Question::SignOutWith => {
+            Dialog::Download(wanted) => Some(self.phone_wanted(wanted, screen, cx)),
+            // It has more than two answers.
+            Dialog::Ask(Question::SignOutWith) => Some(self.phone_sign_out(screen, cx)),
+            &Dialog::Ask(question) => {
                 let [title, no, yes] = question.words();
                 let text = explained(question).unwrap_or_default();
                 let agree = move |app: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
@@ -654,6 +660,10 @@ impl Desktop {
             Sheet::NewGroup => 5,
             Sheet::NewList => 6,
             Sheet::Chosen => 7,
+            Sheet::Download(_) => 31,
+            Sheet::Downloads => 32,
+            Sheet::Keep(_) => 33,
+            Sheet::Wanted(list) => 34 + *list as usize,
         };
         let dialog = |dialog: &Dialog| match dialog {
             Dialog::Info(_) => 11,
@@ -681,6 +691,7 @@ impl Desktop {
         if std::mem::replace(&mut self.phone.drawn, kind) != kind {
             self.phone.list = ScrollHandle::new();
             self.phone.drawer.reset();
+            self.phone_place_list();
         }
         let has_remote = self.phone.has_remote && !self.is_covered();
         let mut message = self.phone_message(screen, cx);
@@ -689,6 +700,7 @@ impl Desktop {
             let head = head.children(message.take());
             let most = screen.size.height - screen.safe.top - screen.keyboard - screen.dp(24.);
             let panel = self.phone_panel(screen, &self.phone.drawer, &self.phone.list, most, head, lines);
+            let panel = panel.children(self.phone_sheet_foot(screen, cx));
             // A theme can count on a blur behind it.
             let mut panel = panel;
             let ground = panel

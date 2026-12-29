@@ -38,6 +38,9 @@ impl Desktop {
         if self.target.is_some() {
             bars.push(("device", SONG));
         }
+        if self.phone_has_download_bar() {
+            bars.push(("download", super::downloads::BAR));
+        }
         if self.video.as_ref().is_some_and(|video| video.minimized) {
             bars.push(("song", SONG));
         }
@@ -48,11 +51,12 @@ impl Desktop {
         bars
     }
 
-    /// The message, and below it the group, the other device and the song.
+    /// The message, and below it the group, the other device, the title that loads and the song.
     pub(super) fn phone_above(&self, look: &Look, screen: &Screen, cx: &mut Context<Self>) -> Div {
         let bars = self.phone_bars_above(screen).into_iter().map(|(bar, _)| match bar {
             "group" => self.phone_group_bar(screen, cx),
             "device" => self.phone_device_bar(look, screen, cx),
+            "download" => self.phone_download_bar(look, screen, cx),
             "song" => self.phone_song_bar(look, screen, cx),
             _ => Some(self.phone_choice_bar(look, screen, cx).into_any_element()),
         });
@@ -310,10 +314,15 @@ impl Desktop {
             _ => action,
         };
         choices.extend(others.into_iter().map(|(action, icon)| (action, name(action), icon)));
-        if crate::can_download() {
-            choices.push(("Download", texts!("Download"), IconName::Download));
-        }
+        choices.push(("Download", texts!("Download"), IconName::Download));
         choices.extend(last.into_iter().map(|(action, icon)| (action, action, icon)));
+        let Some(first) = self.selected_items.first() else {
+            return choices;
+        };
+        // The account can lack a right, and without the server only a few of them work.
+        let offered = choices.iter().map(|(action, _, icon)| (*action, *icon)).collect();
+        let offered = self.available(first, offered);
+        choices.retain(|(action, ..)| offered.iter().any(|(other, _)| other == action));
         choices
     }
 

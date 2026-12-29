@@ -509,7 +509,9 @@ pub(super) fn page(store: &Offline, page: &Page, sections: &[String]) -> Option<
 impl Desktop {
     /// The line that says why Home has only the downloads.
     pub(super) fn away_strip(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let away = self.downloads.away.as_ref().filter(|_| self.page == Page::Home)?;
+        // On a phone it belongs to the page, below the line at the top.
+        let is_here = self.page == Page::Home && !self.is_on_phone();
+        let away = self.downloads.away.as_ref().filter(|_| is_here)?;
         let text = self.away_words();
         let icon = Icon::new(IconName::CloudOff).size_5().text_color(rgb(0xffb86b));
         let button = ui::button(
@@ -557,6 +559,11 @@ impl Desktop {
 
     pub(super) fn is_away(&self) -> bool {
         self.downloads.away.is_some()
+    }
+
+    /// Whether the app asks a server that is away right now. `None` if it is there.
+    pub(super) fn is_asking_server(&self) -> Option<bool> {
+        self.downloads.away.as_ref().map(|away| away.asking.is_some())
     }
 
     /// The downloads, if they have to do because the server does not answer.
@@ -686,6 +693,7 @@ impl Desktop {
         cx.notify();
         let is_here = match &self.page {
             Page::Home => true,
+            Page::Libraries => self.phone_shows_downloads(),
             Page::Details(id) => self
                 .downloads
                 .store
@@ -900,7 +908,7 @@ impl Desktop {
         self.downloads.looked = Some(Instant::now());
         let open = match &self.page {
             Page::Downloads(open) => Some(open.clone()),
-            _ => None,
+            _ => self.phone_shows_downloads().then_some(None),
         };
         let is_chosen = !self.store.get().playback.download_folder.is_empty();
         let missing = self.downloads.missing.clone();
