@@ -8,7 +8,7 @@ use jfc_text::{t, texts};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::{is_tv, language, photos, reader::PREFERENCES};
+use crate::{is_tv, language, phone::is_phone, photos, reader::PREFERENCES};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
@@ -174,15 +174,22 @@ pub const DATE_FORMATS: &[&str] = &["%m/%d/%Y", "%d/%m/%Y", "%Y-%m-%d", "%B %-d,
 
 pub fn release_date(item: &Item, format: &str) -> Option<String> {
     let taken = photos::taken(item).map(|time| time.date());
-    taken
-        .or_else(|| item.premiere_date.as_deref()?.get(..10)?.parse().ok())
-        // The server sends 0001-01-01 for a song without a date.
-        .filter(|date| date.year() > 1)
-        .map(|date| {
-            let is_known = DATE_FORMATS.contains(&format) || format == t!("%B %-d, %Y");
-            language::date(date, if is_known { format } else { t!("%m/%d/%Y") })
-        })
-        .or_else(|| item.production_year.map(|year| year.to_string()))
+    let date = taken.or_else(|| item.premiere_date.as_deref()?.get(..10)?.parse().ok());
+    let date = date.and_then(|date| shown_day(date, format));
+    date.or_else(|| item.production_year.map(|year| year.to_string()))
+}
+
+/// A date of the server the way the user wants it.
+pub fn day(date: &str, format: &str) -> Option<String> {
+    shown_day(date.get(..10)?.parse().ok()?, format)
+}
+
+fn shown_day(date: jiff::civil::Date, format: &str) -> Option<String> {
+    // The server sends 0001-01-01 for a song without a date.
+    (date.year() > 1).then(|| {
+        let is_known = DATE_FORMATS.contains(&format) || format == t!("%B %-d, %Y");
+        language::date(date, if is_known { format } else { t!("%m/%d/%Y") })
+    })
 }
 
 /// The rows that the app names. They keep the English names in `Content`, because the pages and the cache know them by
@@ -235,12 +242,17 @@ pub fn row_title(name: &str) -> String {
 }
 
 pub fn end_time(format: &str, now: &jiff::Zoned, duration: f64, position: f64) -> Option<String> {
+    end(format, now, duration, position).map(|time| t!("Ends at %{time}", time = time))
+}
+
+/// The time when a title is over.
+pub fn end(format: &str, now: &jiff::Zoned, duration: f64, position: f64) -> Option<String> {
     let seconds = (duration - position).ceil() as i64;
     if seconds <= 0 {
         return None;
     }
     let end = now.checked_add(std::time::Duration::from_secs(seconds as u64)).ok()?;
-    Some(t!("Ends at %{time}", time = end.strftime(format)))
+    Some(end.strftime(format).to_string())
 }
 
 pub fn episode_label(
@@ -1348,7 +1360,16 @@ impl Page {
                                 if let Some(Err(_)) = answer {
                                     content.lose(texts!("Extras"), true);
                                 }
-                                let first = answer.and_then(|videos| videos.ok()?.into_iter().next());
+                                let mut videos = answer.and_then(|videos| videos.ok()).unwrap_or_default();
+                                if is_phone() {
+                                    // Its page shows the videos themselves.
+                                    groups.append(&mut videos);
+                                    groups.extend(
+                                        (remote && has_more_trailers(&item)).then(|| extras_card(label, &item)),
+                                    );
+                                    continue;
+                                }
+                                let first = videos.into_iter().next();
                                 if first.is_some() || remote {
                                     let still = first.filter(|video| video.image_tags.contains_key("Primary"));
                                     groups.push(extras_card(label, still.as_ref().unwrap_or(&item)));
@@ -1825,6 +1846,11 @@ pub fn web_trailers(item: &Item) -> impl Iterator<Item = &ExternalUrl> {
     let is_web = |url: url::Url| matches!(url.scheme(), "https" | "http");
     let links = item.remote_trailers.iter();
     links.filter(move |link| url::Url::parse(&link.url).is_ok_and(is_web))
+}
+
+/// Whether the button for the trailer plays the only one on the server although there are others on the web.
+fn has_more_trailers(item: &Item) -> bool {
+    item.local_trailer_count == 1 && web_trailers(item).next().is_some()
 }
 
 pub fn season_episodes(client: &Client, series: &str, season: &str) -> Result<Vec<Item>> {
@@ -2975,6 +3001,19 @@ pub(crate) mod tests {
         let film: Item = serde_json::from_value(json!({"RemoteTrailers": links})).unwrap();
         let links: Vec<_> = web_trailers(&film).map(|link| link.url.as_str()).collect();
         assert_eq!(links, ["https://example.com/1"]);
+    }
+
+    #[test]
+    fn a_trailer_on_the_server_does_not_hide_the_ones_on_the_web() {
+        let film = |local: u32, url: &str| -> Item {
+            let film = json!({"LocalTrailerCount": local, "RemoteTrailers": [{"Url": url}]});
+            serde_json::from_value(film).unwrap()
+        };
+        let web = "https://example.com/1";
+        assert!(has_more_trailers(&film(1, web)));
+        // The button opens the page with all of them then.
+        assert!(!has_more_trailers(&film(0, web)) && !has_more_trailers(&film(2, web)));
+        assert!(!has_more_trailers(&film(1, "file:///tmp/trailer.mkv")));
     }
 
     #[test]

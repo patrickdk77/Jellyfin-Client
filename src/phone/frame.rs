@@ -1,13 +1,19 @@
 //! The frame of every page: the five places, the line at the top, and what stands above the places.
 
 use super::{
-    Screen, device,
+    Screen,
+    card::Drawn,
+    device,
+    episodes::Season,
+    facts::Topic,
     home::Top,
     is_phone,
     menu::Subject,
     parts::{Look, words},
     sheet::Drawer,
     takes::List,
+    title::Kept,
+    tracks::Track,
 };
 use crate::{
     Desktop, Item, Visited,
@@ -15,7 +21,10 @@ use crate::{
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_text::{t, texts};
-use std::time::{Duration, Instant};
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
 
 /// The line at the top, and the bar at the bottom without what the system needs, in dp.
 const LINE: f32 = 48.;
@@ -121,6 +130,10 @@ pub(super) enum Sheet {
     Keep(Box<Item>),
     /// A list of the dialog that asks what to take along.
     Wanted(List),
+    /// The versions or the tracks of a title, by its id. It is the one of the page.
+    Tracks(Track, String),
+    /// All values of a line of its facts.
+    Facts(Topic, String),
 }
 
 /// What stands at the left end of the line at the top.
@@ -129,6 +142,8 @@ pub(super) enum Lead {
     Nothing,
     Logo,
     Back,
+    /// The same on a round ground, over a picture.
+    Round,
     /// Ends the selection.
     Close,
 }
@@ -259,6 +274,15 @@ pub(crate) struct Frame {
     pub(super) is_away: bool,
     /// How far the dialog that asks what to take along was scrolled when one of its lists opened.
     pub(super) asked_at: Pixels,
+    /// A picture is behind the status bar.
+    pub(super) is_over_picture: bool,
+    /// The season of a show that the user has opened.
+    pub(super) season: Option<Season>,
+    /// The title whose whole text is shown.
+    pub(super) plot: Option<String>,
+    pub(crate) kept: Kept,
+    /// The decoded pictures of the pages.
+    pub(super) drawn_pictures: RefCell<Drawn>,
 }
 
 /// Enter or the button of a gamepad is down.
@@ -561,7 +585,8 @@ impl Desktop {
         let screen = Screen::of(window);
         let is_free = !self.is_covered() && self.screensaver_view(window).is_none();
         let has_status = is_free && (!screen.has_rail() || screen.is_tablet());
-        let bars = [has_status, is_free, self.phone_look().is_light()];
+        let is_light = self.phone_look().is_light() && !self.phone.is_over_picture;
+        let bars = [has_status, is_free, is_light];
         if self.phone.bars.replace(bars) != Some(bars) {
             device::show_bars(bars);
         }
@@ -608,14 +633,22 @@ impl Desktop {
             return None;
         }
         let screen = &self.phone_screen(window);
-        match &self.page {
+        self.phone.is_over_picture = false;
+        let page = match &self.page {
             Page::Home => Some(self.phone_home(screen, window, cx)),
             Page::Libraries if self.is_away() => Some(self.phone_downloads(None, screen, window, cx)),
             Page::Downloads(open) => Some(self.phone_downloads(open.clone(), screen, window, cx)),
             Page::Libraries => Some(self.phone_libraries(screen, window, cx)),
             Page::Account => Some(self.phone_account(screen, cx)),
+            Page::Details(_) => self.phone_title_page(screen, window, cx),
+            Page::Extras(_, group) => {
+                let group = group.clone();
+                Some(self.phone_extras(&group, screen, window, cx))
+            }
             _ => None,
-        }
+        };
+        self.phone_drop_far(cx);
+        page
     }
 
     /// The name of a page without a form for a phone.
@@ -775,6 +808,24 @@ impl Desktop {
                     app.phone_back(cx);
                 }))
                 .into_any_element()
+            }
+            Lead::Round => {
+                let round = div().absolute().inset(side(4.)).rounded_full();
+                let round = round.bg(black().opacity(0.5 * (1. - ground)));
+                let arrow = Icon::new(IconName::ArrowLeft).size(side(22.));
+                let place = div().id("back").size(side(48.)).ml(side(edge)).relative();
+                let place = place.flex().items_center().justify_center().cursor_pointer();
+                place
+                    .role(Role::Button)
+                    .aria_label(t!("Back"))
+                    // The picture is dark at its upper end, also with a light theme.
+                    .when(ground < 0.5, |d| d.text_color(white()))
+                    .child(round)
+                    .child(div().relative().child(arrow))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.phone_back(cx);
+                    }))
+                    .into_any_element()
             }
             Lead::Close => {
                 let close = button("clear", t!("Clear"), IconName::Close).ml(side(edge - 4.).max(px(0.)));

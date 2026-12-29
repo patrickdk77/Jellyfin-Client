@@ -113,7 +113,7 @@ pub(super) struct Place {
     button: title::Press,
     track: usize,
     /// The season that the user has opened on the page of a show, and the one whose episodes are in the row.
-    season: Option<String>,
+    pub(super) season: Option<String>,
     shown: Option<String>,
     /// The width of the page that `row` counts the rows of a long list for.
     width: f32,

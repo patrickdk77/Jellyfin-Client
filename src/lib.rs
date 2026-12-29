@@ -114,6 +114,7 @@ struct View {
     lines: grid::Lines,
     aimed: Point<Pixels>,
     place: tv::Place,
+    kept: phone::Kept,
     known: Option<Item>,
     is_complete: bool,
     /// The open section of the settings.
@@ -1248,6 +1249,7 @@ impl Desktop {
                 lines: std::mem::take(&mut self.lines),
                 aimed: self.aimed,
                 place: std::mem::take(&mut self.tv.place),
+                kept: std::mem::take(&mut self.phone.kept),
                 known: self.tv.known.take(),
                 is_complete: self.tv.is_complete,
                 section: self.section,
@@ -1386,6 +1388,7 @@ impl Desktop {
             top_card: self.top_card,
             lines: self.lines,
             place: self.tv.place,
+            kept: self.phone.kept,
             known: self.tv.known,
             is_complete: self.tv.is_complete,
             ..
@@ -1500,7 +1503,8 @@ impl Desktop {
                             search.is_done = done;
                         }
                         match result {
-                            Ok(content) => {
+                            Ok(mut content) => {
+                                app.phone_fill_title(&mut content);
                                 if !app.tv_has_old_results() {
                                     app.keep_shelves(&content);
                                 }
@@ -1597,6 +1601,7 @@ impl Desktop {
         self.requests.borrow_mut().done.clear();
         self.tv_load_season(cx);
         self.tv_search_first(cx);
+        self.phone_load_season(is_complete, cx);
         if self.selected_source.is_none()
             && let Some(item) = &self.content.item
         {

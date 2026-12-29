@@ -14,7 +14,7 @@ use crate::{
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_core::api::Item;
 use jfc_text::t;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 /// From the end of a picture to the words, the height of the two lines, and what a finger has below them, in dp.
 const WORDS: f32 = 7.;
@@ -31,6 +31,40 @@ const TARGET: f32 = 48.;
 /// Rows that are farther away than this have no cards, in screens.
 const FAR: f32 = 0.6;
 const HEART: u32 = 0xff6b81;
+/// How many pictures of cards and lines stay decoded.
+const MOST: usize = 150;
+
+/// The pictures that cards and lines have shown, each with the last frame that it was in. gpui keeps the decoded form
+/// until the app drops it, and the ones of a long list would fill the memory.
+#[derive(Default)]
+pub(super) struct Drawn {
+    frame: usize,
+    last: HashMap<Arc<str>, usize>,
+}
+
+impl Drawn {
+    /// Ends a frame. If there are too many pictures, the ones that were on the screen the longest time ago can go.
+    fn end(&mut self) -> Vec<Arc<str>> {
+        let count = self.last.len().saturating_sub(MOST);
+        let is_past = |(_, frame): &(&Arc<str>, &usize)| **frame < self.frame;
+        let mut far: Vec<_> = match count {
+            0 => Vec::new(),
+            _ => self
+                .last
+                .iter()
+                .filter(is_past)
+                .map(|(url, frame)| (*frame, url.clone()))
+                .collect(),
+        };
+        far.sort();
+        far.truncate(count);
+        self.frame += 1;
+        for (_, url) in &far {
+            self.last.remove(url);
+        }
+        far.into_iter().map(|(_, url)| url).collect()
+    }
+}
 
 /// A row of cards that a finger moves.
 pub(super) struct Shelf {
@@ -65,6 +99,11 @@ impl Shelf {
     pub(super) fn height(&self) -> f32 {
         let second = if self.has_second { SECOND } else { 0. };
         self.shape.height(self.width) + WORDS + NAME + second + BELOW
+    }
+
+    /// Whether a tap on the picture plays the title. The card for all trailers stands between videos and opens a page.
+    fn starts(&self, item: &Item) -> bool {
+        self.plays && item.kind != "Extras"
     }
 }
 
@@ -126,6 +165,11 @@ impl Desktop {
     ) -> Option<Arc<Image>> {
         let url = self.sized_art(item, shape == Shape::Wide, width, window)?;
         if let Some(image) = self.images.get(&*url) {
+            if image.is_some() {
+                let mut drawn = self.phone.drawn_pictures.borrow_mut();
+                let frame = drawn.frame;
+                drawn.last.insert(url, frame);
+            }
             return image.clone();
         }
         let mut requests = self.requests.borrow_mut();
@@ -135,6 +179,28 @@ impl Desktop {
             requests.visible.push(url.to_string());
         }
         None
+    }
+
+    /// Drops the decoded pictures that are far away on a long page.
+    pub(super) fn phone_drop_far(&self, cx: &mut Context<Self>) {
+        let mut drawn = self.phone.drawn_pictures.borrow_mut();
+        if self.is_grid() {
+            // `tv_follow` does that there.
+            *drawn = Drawn::default();
+            return;
+        }
+        let far = drawn.end();
+        if far.is_empty() {
+            return;
+        }
+        let image = |url: &Arc<str>| self.images.get(&**url).cloned().flatten();
+        let kept: Vec<_> = drawn.last.keys().filter_map(image).map(|image| image.id()).collect();
+        for image in far.iter().filter_map(image) {
+            // Two titles can have the same picture.
+            if !kept.contains(&image.id()) {
+                image.release_asset(cx);
+            }
+        }
     }
 
     /// The frame of a picture in the form that the theme gives it, with a sign if there is no picture.
@@ -167,7 +233,7 @@ impl Desktop {
 
     /// Takes the font and the color of a theme for words on the page. A theme can count on a card behind them, and the
     /// page has none.
-    fn phone_themed(&self, mut words: Div, part: &'static str, look: &Look) -> Div {
+    pub(super) fn phone_themed(&self, mut words: Div, part: &'static str, look: &Look) -> Div {
         let mut text = self.styles.look(StyleRefinement::default(), part).text;
         text.color = text.color.filter(|color| (color.l - look.paper.l).abs() > 0.3);
         words.style().text.refine(&text);
@@ -200,7 +266,7 @@ impl Desktop {
             );
             marks.push(bar.absolute().inset_0().into_any_element());
         }
-        if shelf.plays && self.selected_items.is_empty() {
+        if shelf.starts(item) && self.selected_items.is_empty() {
             let sign = filled(IconName::Play, "stroke-width=\"2\"").size(side(16.));
             let sign = div()
                 .absolute()
@@ -359,7 +425,7 @@ impl Desktop {
             card
         };
         let open = cx.listener(move |app, _, window, cx| app.open_card(at.0, at.1, window, cx));
-        if !shelf.plays {
+        if !shelf.starts(item) {
             let card = card
                 .role(Role::Button)
                 .aria_label(label)
@@ -497,7 +563,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{BELOW, HEAD, SHARED, Screen, Shape, Shelf, TARGET, UNDER, head};
+    use super::{BELOW, Drawn, HEAD, MOST, SHARED, Screen, Shape, Shelf, TARGET, UNDER, head};
     use gpui_kit::{Edges, px, size};
 
     fn screen(width: f32, height: f32) -> Screen {
@@ -515,6 +581,44 @@ mod tests {
             has_second: true,
             away: 0.,
         }
+    }
+
+    #[test]
+    fn the_pictures_that_are_far_away_go() {
+        let mut drawn = Drawn::default();
+        let mut show = |from: usize| {
+            for n in from..from + 20 {
+                drawn.last.insert(n.to_string().into(), drawn.frame);
+            }
+            let gone: Vec<usize> = drawn.end().iter().map(|url| url.parse().unwrap()).collect();
+            (gone, drawn.last.len())
+        };
+        for n in 0..=(MOST - 20) / 10 {
+            assert_eq!(show(n * 10), (Vec::new(), 20 + n * 10));
+        }
+        // The first ones were on the screen before all others.
+        let (mut gone, count) = show(MOST - 10);
+        gone.sort();
+        assert_eq!((gone, count), ((0..10).collect(), MOST));
+        // Back at the start they are there again, and others go.
+        let (mut gone, count) = show(0);
+        gone.sort();
+        assert_eq!((gone, count), ((20..30).collect(), MOST));
+        // A page that shows more than that at once keeps all of them.
+        for n in 1000..1000 + 2 * MOST {
+            drawn.last.insert(n.to_string().into(), drawn.frame);
+        }
+        assert!(drawn.end().iter().all(|url| url.parse::<usize>().unwrap() < 1000));
+        assert_eq!(drawn.last.len(), 2 * MOST);
+    }
+
+    #[test]
+    fn the_card_for_all_trailers_opens_its_page() {
+        let item = |kind: &str| serde_json::from_value(serde_json::json!({"Id": "a", "Type": kind})).unwrap();
+        let row = shelf(Shape::Wide, 160., true);
+        assert!(row.starts(&item("Trailer")) && row.starts(&item("Video")));
+        assert!(!row.starts(&item("Extras")));
+        assert!(!shelf(Shape::Wide, 160., false).starts(&item("Video")));
     }
 
     #[test]

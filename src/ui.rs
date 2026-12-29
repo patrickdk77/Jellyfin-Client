@@ -517,12 +517,13 @@ impl Desktop {
     /// Whether the page of a title has a button for its trailers.
     pub(super) fn has_trailer(item: &Item) -> bool {
         let is_on_web = has_browser() && browse::web_trailers(item).next().is_some();
-        item.kind == "Movie" && (item.local_trailer_count > 0 || is_on_web)
+        // The page of a phone has room for the one of a show too.
+        (item.kind == "Movie" || phone::is_phone()) && (item.local_trailer_count > 0 || is_on_web)
     }
 
     /// Whether the buttons of the title have just made room for the trailer. A click then was meant for what stood there
     /// before.
-    fn has_moved_buttons(&self) -> bool {
+    pub(super) fn has_moved_buttons(&self) -> bool {
         const TIME: Duration = Duration::from_millis(500);
         self.trailer_came.is_some_and(|at| at.elapsed() < TIME)
     }

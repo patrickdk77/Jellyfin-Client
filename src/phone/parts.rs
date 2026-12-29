@@ -42,6 +42,18 @@ impl Look {
         if self.accent.s < 0.15 { self.ink } else { self.accent }
     }
 
+    /// The color of words that lead somewhere.
+    pub(super) fn link(&self) -> Hsla {
+        if self.is_light() {
+            return self.bright();
+        }
+        Hsla {
+            l: self.accent.l.max(0.73),
+            s: self.accent.s * 0.85,
+            ..self.accent
+        }
+    }
+
     /// The color for the words and signs of what is on. The accent can be too close to the page.
     pub(super) fn bright(&self) -> Hsla {
         if self.is_light() {
