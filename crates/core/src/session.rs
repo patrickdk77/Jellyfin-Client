@@ -1436,12 +1436,17 @@ impl Worker {
         let Some(current) = &self.current else { return };
         let state = self.backend.state();
         let left = state.duration.map_or(f64::MAX, |duration| duration - state.position);
-        if state.id != current.id || left > PREPARE_NEXT || self.next.is_some() {
+        if state.id != current.id || state.ended || left > PREPARE_NEXT || self.next.is_some() {
             return;
         }
         let after = current.id;
         let Some(entry) = self.next_song() else { return };
         let opened = self.open_or_convert(&entry, &PlayOptions::default(), false);
+        if self.backend.state().ended {
+            // The server was slow. mpv has paused itself at the end of the song, and one that is added now would start
+            // paused. `start_next` loads it.
+            return;
+        }
         let loaded = opened.ok().map(|(now, load)| (self.backend.load_next(load), now));
         self.next = Some(Next { after, loaded });
     }

@@ -667,6 +667,38 @@ fn the_next_song_is_ready_before_the_end() {
 }
 
 #[test]
+fn a_song_that_comes_too_late_does_not_start_paused() {
+    let (gate, wait) = flume::bounded::<()>(0);
+    let s = setup_with(move |line, text| {
+        if line.contains("/Items/b/PlaybackInfo") && !wait.is_disconnected() {
+            let _ = wait.recv();
+        }
+        answer(line, text)
+    });
+    let song = |id: &str| -> Item {
+        serde_json::from_value(
+            json!({ "Id": id, "Type": "Audio", "MediaType": "Audio", "RunTimeTicks": 1_000_000_000_i64 }),
+        )
+        .unwrap()
+    };
+    s.session.play(["a", "b"].map(song).to_vec(), 0, PlayOptions::default());
+    until("first", || s.loads() == 1);
+    s.player.emit(Event::Started { id: 1 });
+    s.player.state.lock().unwrap().position = 86.;
+    s.player.emit(Event::Position { id: 1, position: 86. });
+    until("asked", || !s.sent("/Items/b/PlaybackInfo").is_empty());
+    // The song is over, and mpv has paused itself.
+    let state = |state: &mut State| (state.ended, state.paused) = (true, true);
+    state(&mut s.player.state.lock().unwrap());
+    s.player.emit(Event::Ended { id: 1 });
+    drop(gate);
+    until("second", || s.loads() == 2);
+    assert!(s.player.next.lock().unwrap().is_empty());
+    let loads = s.player.loads.lock().unwrap();
+    assert!(loads[1].url.contains("/Audio/b/") && !loads[1].paused);
+}
+
+#[test]
 fn the_last_channel_is_the_one_before() {
     let last = Arc::new(LastPlayed::default());
     let channel = |id: &str| -> Item {
