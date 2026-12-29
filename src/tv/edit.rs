@@ -177,7 +177,7 @@ fn shape(kind: ImageKind, title: &str) -> Shape {
 fn kind_name(kind: usize, title: &str) -> &'static str {
     match (KINDS[kind].0, title) {
         (ImageKind::Primary, "Movie" | "Series" | "Season" | "BoxSet" | "Trailer" | "MusicVideo") => t!("Poster"),
-        (ImageKind::Primary, "Audio" | "MusicAlbum" | "Book" | "AudioBook") => t!("Cover"),
+        (ImageKind::Primary, "Audio" | "MusicAlbum" | "Book" | "AudioBook") => t!("Cover", context = "image"),
         (_, _) => t(KINDS[kind].1),
     }
 }

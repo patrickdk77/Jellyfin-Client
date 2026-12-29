@@ -380,6 +380,7 @@ impl Desktop {
             .on_click(play);
         let mark = self.mark_of(&item.id).filter(|_| !self.is_away());
         let second = words(side(13.), 1.35).text_color(look.low()).child(second);
+        let second = second.whitespace_normal().line_clamp(2);
         let second = div()
             .mt(side(3.))
             .flex()
