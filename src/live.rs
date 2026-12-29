@@ -229,9 +229,10 @@ fn lists_titles(page: &Page) -> bool {
 }
 
 /// The pages with planned recordings. The desktop asks on them whether the user is sure, and forgets that with a new
-/// answer.
+/// answer. On a phone the menu of a channel says whether its program is recorded.
 fn lists_recordings(page: &Page) -> bool {
-    is_tv() && matches!(page, Page::Guide(_) | Page::Timers(_))
+    let is_menu = phone::is_phone() && *page == Page::LiveTv;
+    is_menu || (has_long_guide() && matches!(page, Page::Guide(_) | Page::Timers(_)))
 }
 
 /// The administration has nothing to edit on a TV.
@@ -325,7 +326,7 @@ impl Desktop {
                 }
             }
             SocketEvent::UserDataChanged(marks) => self.live_marks(marks),
-            // "TimerCreated", "SeriesTimerCancelled" and the like. A TV marks what will be recorded in the guide.
+            // "TimerCreated", "SeriesTimerCancelled" and the like. A TV and a phone mark what will be recorded in the guide.
             SocketEvent::Other { kind, .. } if kind.contains("Timer") && lists_recordings(&self.page) => {
                 self.live.message(Instant::now());
             }

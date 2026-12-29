@@ -259,7 +259,7 @@ impl Desktop {
     pub(super) fn part_size(&self) -> usize {
         match self.page {
             Page::Library(..) => browse::PAGE_SIZE,
-            Page::Guide(_) if is_tv() => browse::PAGE_SIZE,
+            Page::Guide(_) if has_long_guide() => browse::PAGE_SIZE,
             Page::Guide(_) => browse::GUIDE_CHANNELS,
             _ => browse::SHORT_PAGE,
         }

@@ -920,7 +920,7 @@ impl Desktop {
                 if gone(&app.page) {
                     app.back(cx);
                 } else if app.page == page {
-                    app.refresh(cx);
+                    app.refresh_behind(cx);
                 }
                 if deleted.is_empty() {
                     app.notice = message;

@@ -202,7 +202,7 @@ impl Desktop {
             move |client| client.create_playlist(&name, &[]).map(drop),
             |app, (), cx| {
                 if app.page == Page::Playlists {
-                    app.refresh(cx);
+                    app.refresh_behind(cx);
                 }
                 app.tell(t!("Playlist created"));
             },

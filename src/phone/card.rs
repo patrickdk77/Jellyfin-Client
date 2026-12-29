@@ -432,6 +432,9 @@ impl Desktop {
             .h(side(shelf.height()));
         let card = if Self::has_card_menu(item) {
             self.phone_card_menu(card, at, cx)
+        } else if item.kind == "TvChannel" {
+            let channel = item.clone();
+            self.phone_rests(card, move |app, cx| app.phone_choose_channel(channel.clone(), cx), cx)
         } else {
             card
         };

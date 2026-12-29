@@ -684,6 +684,7 @@ impl Desktop {
         match (self.tv_form(), &self.page) {
             (Some(_), _) => self.tv_is_long(),
             (None, Page::Library(_, _, options)) => !matches!(options.tab(), "Suggestions" | "Upcoming"),
+            (None, Page::LiveTv | Page::Guide(_) | Page::Recordings) => phone::is_phone(),
             (None, page) => *page == Page::Favorites && !phone::is_phone(),
         }
     }
@@ -803,7 +804,7 @@ impl Desktop {
             }
         }
         match self.tv_form() {
-            None if self.is_grid() => {}
+            None if self.is_grid() => self.tv_take_programs(&mut content),
             None => return content,
             Some(Form::Settings | Form::Downloads | Form::SignIn) => return content,
             Some(Form::Edit) => return self.tv_take_edit(content),

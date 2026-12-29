@@ -45,7 +45,9 @@ Every user who is signed in has one WebSocket to the server. The server announce
 
 ## What is on now
 
-A program ends while its card is on the screen. Once a minute `src/on_now.rs` looks for channels on Home and on the page with the channels whose program is over, and asks for all of them in one request. The player asks for the program of its channel in the same way. The guide has the times of its programs and only draws again. An open guide starts at the present again when its time is over, on every version. A user who has gone back to an earlier time stays there.
+A program ends while its card is on the screen. Once a minute `src/on_now.rs` looks for channels on Home and on the page with the channels whose program is over, and asks for all of them in one request. The player asks for the program of its channel in the same way. The guide has the times of its programs and only draws again. So does the page with the channels on a phone, which shows how much of a program is over. An open guide starts at the present again when its time is over, on every version. A user who has gone back to an earlier time stays there.
+
+When a recording ends, the server sends no message. The app then asks for the open page with the recordings or the schedule again, once for each end and 10 to 70 seconds after it. A phone also draws the schedule, the recordings and an open sheet about a program again every minute.
 
 ## Settings
 
@@ -88,8 +90,8 @@ The server scales a picture when somebody asks for it the first time, and that c
 
 - It works the same on a desktop, a phone and a TV. Only what makes a screen differs. That is the window, or rows and cards on a TV.
 - Five threads load pictures, first the ones on the screen, then the ones of the next screen with the nearest first. The next screen is further down, and further to the right in rows that scroll. One thread always stays free for the screen.
-- When the pictures on the screen are here, `load_part` loads the next part of a long list. In the TV guide, Live TV and the recordings on a desktop and a phone "Next" shows it at once, with its first pictures, and asks the server again.
-- In a library, in the favorites and in every list on a TV the part joins the list, before it or after it. The titles that are there keep their places, even when the list on the server has changed meanwhile. The app leaves out a title that is there already, and drops a part that does not touch the list, unless the selection has left the list. Loading the page again brings the other changes.
+- When the pictures on the screen are here, `load_part` loads the next part of a long list. In the TV guide, Live TV and the recordings on a desktop "Next" shows it at once, with its first pictures, and asks the server again.
+- In a library, in the favorites, in Live TV on a phone and in every list on a TV the part joins the list, before it or after it. The titles that are there keep their places, even when the list on the server has changed meanwhile. The app leaves out a title that is there already, and drops a part that does not touch the list, unless the selection has left the list. Loading the page again brings the other changes.
 - The next remote images in the image editor load the same way. "Next" shows them without another request.
 - A part ahead that fails shows no error. "Next" asks again and shows it then. In a list without "Next" that happens when the selection or the window gets close to the missing titles. The message goes away when they come.
 - All of this goes through `Desktop::loader`, a `Client` with the same session and its own connections. `stop_loading` closes them when the user opens something or leaves the page. The app shows no error then, and the picture does not count as missing. A request that is still connecting goes on until the server answers or the time limit is over.
@@ -98,7 +100,7 @@ The server scales a picture when somebody asks for it the first time, and that c
 
 ## Long lists on a desktop and a phone
 
-`src/grid.rs` has the lines of libraries, and of the favorites on a desktop. The titles come in parts, and at most 600 stay in memory, with the functions of `src/tv/library.rs`. `is_grid` says which pages work like this. `library` in `src/ui.rs` draws them for a desktop, and `src/phone/library.rs` for a phone.
+`src/grid.rs` has the lines of libraries, and of the favorites on a desktop. It also finds the rows of Live TV on a phone. The titles come in parts, and at most 600 stay in memory, with the functions of `src/tv/library.rs`. `is_grid` says which pages work like this. `library` in `src/ui.rs` draws them for a desktop, and `src/phone/library.rs` for a phone.
 
 - Only the lines in the window and one line above and below it are built. Empty space stands for the others, so a frame takes as long with 3,000 titles as with 100.
 - A theme can make cards higher or give them margins, so `Lines` measures the lines that were drawn. The others count as high as these on average, until they come into the window.
@@ -274,7 +276,7 @@ The app asks Linux and macOS once, when it starts. The tables of the administrat
 `src/phone` draws the pages and the player of phones and tablets. Loading, `Page`, `Content` and the actions are the same as on the desktop.
 
 - `src/phone/frame.rs` has the frame. The five places stand at the bottom, and at the left side from a width of 600 dp on. Live TV is only there if the server has it.
-- `Frame::left` keeps the page and the history of every place. `take_view` names the pages that also keep how far they are scrolled. The guide, the schedule, the administration and the pages of plugins are not among them and start at the top again. A tap on another place shows it as the user has left it. `Desktop::go` with the first page of a place, for a key or a command of another device, opens that first page. Back on the first page of a place goes to Home, and on Home the app goes to the background.
+- `Frame::left` keeps the page and the history of every place. `take_view` names the pages that also keep how far they are scrolled. The administration and the pages of plugins are not among them and start at the top again. A tap on another place shows it as the user has left it. `Desktop::go` with the first page of a place, for a key or a command of another device, opens that first page. Back on the first page of a place goes to Home, and on Home the app goes to the background.
 - A tap on the open place goes to the top of its first page. If that page is empty or had an error, the app asks the server again.
 - The places are not there until the first answer of the server says whether it has Live TV. A place that comes later would move the others under a finger.
 - `phone_page` names the pages that have a form for a phone. A form returns a `PhonePage` with its line at the top. It scrolls with `Desktop::scroll`, leaves `Screen::room` free above and `Screen::end` below. The other pages show the form of the desktop in the frame, with a line that has their name. Next to the places at the left side they end above the line of the system.
@@ -320,6 +322,16 @@ The app asks Linux and macOS once, when it starts. The tables of the administrat
 - `src/phone/photos.rs` draws an album and a library with photos as squares, at least three in a line. Albums and videos have their names on them. A library loads its photos while it moves, with the lines of `src/grid.rs`. `photos::facts` lists what the camera has written, in the sheet "Details" and on the page of a photo.
 - In the viewer a finger moves the photo with the ones beside it. It goes on when the finger was far enough or fast enough, see `step`. A tap hides the buttons, and waits a moment because a second one makes the photo larger.
 - `src/phone/reader.rs` draws the reader. A tap at a side turns the page and one in the middle shows and hides the two lines. The text is always between the lines, so it does not move when they come and go. Until a finger moves the text, `whole_lines` in `src/reader.rs` leaves out the lines that are cut at the ends of the page, and the next page starts with them.
+
+### Live TV on a phone
+
+- The channels, the guide, the recordings and the schedule are tabs in `src/phone/live.rs`. Each is a `Page` of its own, and a tab puts it into the place of the one before without an entry in the history. So Back leads to Home from all of them, and the place keeps the one that was open.
+- `src/phone/guide.rs` only draws the guide. `src/tv/guide.rs` knows the programs, asks for them in parts and goes on with the time, see [TV](#tv). `tv_guide_show_rows` tells it which rows are on the screen, and `tv_guide_slots` gives the boxes of a row. `has_long_guide` is true for both versions. The desktop has a guide in pages of 12 channels.
+- An upright phone has a list. Each channel shows the program at the chosen time and the next one, and half a row is as high as a finger needs it. From a width of 600 dp on it is a grid. `Board` gives it a whole number of half hours.
+- The times stay below the line at the top while the page moves. `phone_line_settled` says where that line is before the frame draws it.
+- A box of the grid is narrower than 48 dp if its program takes ten minutes or less. The name of the channel opens all its programs in lines of the full height.
+- `src/phone/program.rs` has the sheets of a channel and of a program. `Show::orders` in `src/tv/timers.rs` says what can be done with a program, and `tv_order` sends it. A phone then shows a message, because the open page can be one without a mark for it.
+- `Page::Timers` loads the planned recordings and the series for a phone, because `src/phone/schedule.rs` has both on one page. It builds only the lines close to the screen. One series can plan hundreds of recordings.
 
 ### Player of a phone
 

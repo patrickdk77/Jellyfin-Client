@@ -589,7 +589,7 @@ impl Desktop {
         lines: Vec<AnyElement>,
     ) -> Div {
         let side = |side: f32| screen.dp(side);
-        let is_wide = !screen.is_upright() || screen.is_tablet();
+        let is_wide = screen.has_sheet_beside();
         let below = match (is_wide, screen.is_tablet()) {
             // The keyboard covers the line of the system.
             _ if screen.keyboard > px(0.) => side(12.),
@@ -618,10 +618,7 @@ impl Desktop {
             .absolute()
             .bottom(screen.keyboard - pulled)
             .map(|d| match is_wide {
-                true => {
-                    let edge = screen.pick(12., 24.).max(screen.safe.right);
-                    d.right(edge).w(screen.pick(340., 400.).min(screen.size.width - edge))
-                }
+                true => d.right(screen.sheet_edge()).w(screen.sheet_width()),
                 false => d.left_0().right_0(),
             })
             .max_h(most)

@@ -4,7 +4,7 @@ use super::{
     Screen,
     bars::Pulled,
     frame::{Cover, Sheet},
-    parts::{End, Entry, Kind, Look, words},
+    parts::{End, Entry, Kind, Look, WORDS, words},
     sheet::phone_head,
 };
 use crate::{
@@ -22,6 +22,10 @@ use std::time::{Duration, Instant};
 /// The height of the lines of a list, and of the ones with a second line, in dp.
 const LINE: f32 = 52.;
 const TALL: f32 = 64.;
+/// The space at both sides of a question, between its answers and at both sides of their words, in dp.
+const SIDE: f32 = 16.;
+const GAP: f32 = 10.;
+const PAD: f32 = 8.;
 /// How light a dark page is behind a sheet.
 const SHADE: f32 = 0.05;
 /// How often the app asks for the groups while their list is open.
@@ -38,6 +42,12 @@ fn explained(question: Question) -> Option<&'static str> {
         Question::Restart | Question::ShutDown => None,
         Question::Keys | Question::Plugin | Question::Recording { .. } => None,
     }
+}
+
+/// Whether the answers of a question fit next to each other. `sheet` and the `words` are widths in dp.
+fn are_beside(sheet: f32, words: [f32; 2]) -> bool {
+    let room = (sheet - 2. * SIDE - GAP) / 2. - 2. * PAD;
+    words.into_iter().all(|words| words <= room)
 }
 
 /// What is left of a color that lets a dark page through when nothing is behind it.
@@ -479,35 +489,51 @@ impl Desktop {
         (head, lines.collect())
     }
 
-    /// A question with its two answers. The one that changes nothing comes first.
+    /// How wide the words of a button are, in the font of the theme.
+    fn phone_button_words(&self, words: &str, screen: &Screen, window: &Window) -> f32 {
+        let mut style = window.text_style();
+        let page = self.styles.look(StyleRefinement::default(), "backgroundContainer");
+        style.refine(&page.text);
+        style.font_weight = FontWeight::SEMIBOLD;
+        let run = style.to_run(words.len());
+        let system = window.text_system();
+        let line = system.shape_line(words.to_owned().into(), screen.dp(WORDS), &[run], None);
+        line.width / screen.dp(1.)
+    }
+
+    /// A question with its two answers. The one that changes nothing comes first. They stand below each other if the
+    /// words of one of them are too long.
     pub(super) fn phone_question_of(
         &self,
         [title, text, no, yes]: [String; 4],
-        screen: &Screen,
+        (screen, window): (&Screen, &Window),
         agree: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Parts {
         let side = |side: f32| screen.dp(side);
-        let no = self
-            .phone_wide_button(screen, "close-media", no, None, Kind::Plain)
-            .px(side(8.))
-            .flex_1()
-            .min_w_0()
+        let widths = [&no, &yes].map(|words| self.phone_button_words(words, screen, window));
+        let is_beside = are_beside(screen.sheet_width() / side(1.), widths);
+        let place = |button: Stateful<Div>| {
+            let button = button.px(side(PAD));
+            if is_beside {
+                button.flex_1().min_w_0()
+            } else {
+                button.w_full()
+            }
+        };
+        let no = self.phone_wide_button(screen, "close-media", no, None, Kind::Plain);
+        let no = place(no)
             .relative()
             .child(self.tv_start_here(true))
             .on_click(cx.listener(|app, _, _, cx| {
                 app.close_dialog();
                 cx.notify();
             }));
-        let yes = self
-            .phone_wide_button(screen, "agree", yes, None, Kind::Danger)
-            .px(side(8.))
-            .flex_1()
-            .min_w_0()
-            .on_click(cx.listener(move |app, _, window, cx| {
-                agree(app, window, cx);
-                cx.notify();
-            }));
+        let yes = self.phone_wide_button(screen, "agree", yes, None, Kind::Danger);
+        let yes = place(yes).on_click(cx.listener(move |app, _, window, cx| {
+            agree(app, window, cx);
+            cx.notify();
+        }));
         let text = (!text.is_empty()).then(|| {
             let text = div()
                 .mt(side(6.))
@@ -516,9 +542,11 @@ impl Desktop {
                 .child(text);
             text.opacity(0.72)
         });
+        let answers = div().mt(side(20.)).flex().gap(side(GAP));
+        let answers = answers.when(!is_beside, |d| d.flex_col());
         let question = div()
             .flex_none()
-            .px(side(16.))
+            .px(side(SIDE))
             .pt(side(10.))
             .child(
                 div()
@@ -528,7 +556,7 @@ impl Desktop {
                     .child(title),
             )
             .children(text)
-            .child(div().mt(side(20.)).flex().gap(side(10.)).child(no).child(yes));
+            .child(answers.child(no).child(yes));
         let head = div().flex_none().child(super::sheet::phone_handle(screen));
         (head, vec![question.into_any_element()])
     }
@@ -635,6 +663,12 @@ impl Desktop {
             Some(Sheet::List(choices)) => return Some(self.phone_list_sheet(choices, screen, cx)),
             Some(Sheet::Text(ask)) => return Some(self.phone_text_sheet(ask, screen, window, cx)),
             Some(Sheet::Color(color)) => return Some(self.phone_color_sheet(color, screen, window, cx)),
+            Some(Sheet::Live) => return Some(self.phone_live_menu(screen, cx)),
+            Some(Sheet::Days) => return Some(self.phone_guide_days(screen, cx)),
+            Some(Sheet::Kinds) => return Some(self.phone_guide_kinds(screen, cx)),
+            Some(Sheet::Channel) => return self.phone_channel_menu(look, screen, window, cx),
+            Some(Sheet::Day) => return self.phone_day(look, screen, window, cx),
+            Some(&Sheet::Program { is_of_day }) => return self.phone_program(is_of_day, screen, cx),
             None => {}
         }
         match self.media_dialog.as_ref()? {
@@ -654,19 +688,23 @@ impl Desktop {
                     ""
                 };
                 let words = [title, text.into(), t!("Cancel").into(), t!("Delete").into()];
-                Some(self.phone_question_of(words, screen, |app, _, cx| app.delete_chosen(cx), cx))
+                Some(self.phone_question_of(words, (screen, window), |app, _, cx| app.delete_chosen(cx), cx))
             }
             Dialog::Download(wanted) => Some(self.phone_wanted(wanted, screen, cx)),
             // It has more than two answers.
             Dialog::Ask(Question::SignOutWith) => Some(self.phone_sign_out(screen, cx)),
             &Dialog::Ask(question) => {
                 let [title, no, yes] = question.words();
-                let text = explained(question).unwrap_or_default();
+                let text = match question {
+                    Question::Recording { .. } => self.tv_timer_text(),
+                    _ => explained(question).unwrap_or_default().to_owned(),
+                };
                 let agree = move |app: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                     app.media_dialog = None;
                     question.agree(app, window, cx);
                 };
-                Some(self.phone_question_of([title, text, no, yes].map(str::to_owned), screen, agree, cx))
+                let words = [title.to_owned(), text, no.to_owned(), yes.to_owned()];
+                Some(self.phone_question_of(words, (screen, window), agree, cx))
             }
             Dialog::Queue(_) => None,
             _ => {
@@ -717,6 +755,12 @@ impl Desktop {
             Sheet::List(_) => 8,
             Sheet::Text(_) => 9,
             Sheet::Color(_) => 10,
+            Sheet::Live => 111,
+            Sheet::Days => 112,
+            Sheet::Kinds => 113,
+            Sheet::Channel => 114,
+            Sheet::Day => 115,
+            Sheet::Program { .. } => 116,
         };
         let dialog = |dialog: &Dialog| match dialog {
             Dialog::Info(_) => 11,
@@ -803,7 +847,9 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{IconName, Item, Question, device_icon, explained, info, length};
+    use super::{IconName, Item, Question, are_beside, device_icon, explained, info, length};
+    use crate::phone::Screen;
+    use gpui_kit::{Edges, px, size};
     use serde_json::json;
 
     fn item(value: serde_json::Value) -> Item {
@@ -855,6 +901,24 @@ mod tests {
             text,
             "Container: mkv\n\nVideo\nCodec: HEVC\n\nAudio\nCodec: EAC3\nChannels: 6 ch"
         );
+    }
+
+    #[test]
+    fn long_answers_stand_below_each_other() {
+        let sheet = |width: f32, height: f32| {
+            let screen = Screen::new(size(px(width), px(height)), Edges::default(), px(16.));
+            screen.sheet_width() / screen.dp(1.)
+        };
+        assert_eq!(
+            [sheet(360., 780.), sheet(780., 360.), sheet(800., 1280.)],
+            [360., 340., 400.]
+        );
+        // "Keep the recording" and "Cancel recording", and the same in Polish and Japanese.
+        assert!(are_beside(360., [127., 124.]));
+        assert!(!are_beside(360., [127., 159.]) && !are_beside(360., [195., 100.]));
+        // The words end where the round ends of the button start.
+        assert!(are_beside(360., [143., 143.]) && !are_beside(360., [144., 143.]));
+        assert!(are_beside(400., [159., 127.]) && !are_beside(340., [143., 100.]));
     }
 
     #[test]

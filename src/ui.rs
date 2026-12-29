@@ -2074,6 +2074,9 @@ impl Desktop {
             };
             options.facets[facet] = title;
             self.go(Page::Library(id.clone(), name.clone(), options), cx)
+        } else if item.kind == "Program" && self.is_on_phone() {
+            let program = item.clone();
+            self.phone_open_program(program, cx);
         } else if item.kind == "RemoteTrailer"
             && let Some(link) = item.external_urls.first()
         {
