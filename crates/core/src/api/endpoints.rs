@@ -678,7 +678,11 @@ impl Client {
     }
 
     pub fn create_playlist(&self, name: &str, item_ids: &[String]) -> Result<String> {
-        let body = json!({ "Name": name, "Ids": item_ids, "UserId": self.user_id()? });
+        let mut body = json!({ "Name": name, "Ids": item_ids, "UserId": self.user_id()? });
+        if item_ids.is_empty() {
+            // The server would take it for a list of songs.
+            body["MediaType"] = "Video".into();
+        }
         let created: NamedItem = self.post("Playlists", &[], Some(&body))?;
         Ok(created.id)
     }

@@ -39,6 +39,8 @@ pub(super) struct Lines {
     space: Pixels,
     /// How far the first line is from the top of the page.
     head: Pixels,
+    /// How much of the window something covers at its upper end.
+    above: Pixels,
     /// How far the first line in the window is from the top of the page, unless it is the first one of all.
     top: Option<Pixels>,
     /// How many titles are in the window.
@@ -68,6 +70,22 @@ impl Lines {
 
     fn columns(&self) -> usize {
         self.look.0.saturating_sub(self.fewer).max(1)
+    }
+
+    /// Something covers `above` of the window at its upper end. `head` is where the first line starts, for as long as it
+    /// was not drawn.
+    pub(super) fn start_below(&mut self, above: Pixels, head: Pixels) {
+        // Without the bar the first line moves up to the edge, so that the one before does not come into the window.
+        let way = above - std::mem::replace(&mut self.above, above);
+        self.top = self.top.map(|top| top + way);
+        if self.head == px(0.) {
+            self.head = head;
+        }
+    }
+
+    /// Whether the page is on its way to a letter, or still there.
+    pub(super) fn is_at_letter(&self) -> bool {
+        self.pressed.is_some()
     }
 
     /// The letter is blue until its titles are here and the user scrolls on.
@@ -108,7 +126,8 @@ impl Lines {
         let last = count.saturating_sub(1);
         if let Some(title) = self.jump.take() {
             *at = title;
-            *offset = (self.space / 2. - self.head - starts[(title / columns).min(last)]).min(px(0.));
+            let top = self.above + self.space / 2.;
+            *offset = (top - self.head - starts[(title / columns).min(last)]).min(px(0.));
             self.is_landing = true;
         } else if let Some(top) = self.top {
             // The lines above have other heights now, or the title is in another line. It stays where it was.
@@ -118,7 +137,7 @@ impl Lines {
                 *offset += moved;
             }
         }
-        let from = -*offset - self.head;
+        let from = self.above - *offset - self.head;
         // The space below a card is not a part of its line here.
         let line_at = |y: Pixels| (0..last).find(|line| starts[line + 1] - self.space > y).unwrap_or(last);
         let first = line_at(from);
@@ -257,7 +276,7 @@ impl Desktop {
             let column = title % self.lines.columns();
             let side = margin(window.rem_size() * 2., TV_SIDE);
             let x = view.left() + side + step * (column as f32 + 0.5);
-            self.aim_at = Some(point(x, view.top() + self.lines.usual * 0.3));
+            self.aim_at = Some(point(x, view.top() + self.lines.above + self.lines.usual * 0.3));
         }
         shown
     }
@@ -330,7 +349,7 @@ impl Desktop {
         }
     }
 
-    /// Asks for the titles and pictures that come next, and finds the letter for the bar.
+    /// Asks for the titles and pictures that come next.
     pub(super) fn look_around(&mut self, shown: &Shown, wide: bool, cx: &mut Context<Self>) {
         let count = shown.next.len().max(1) as f32;
         for (n, title) in shown.next.clone().enumerate() {
@@ -338,7 +357,13 @@ impl Desktop {
                 self.ask_for((0, at), wide, n as f32 / count);
             }
         }
-        self.tv_follow(shown.before.start..shown.next.end, wide, cx);
+        let picture = |app: &Self, item: &Item| app.picture_url(item, wide).map(Arc::from);
+        self.tv_follow(shown.before.start..shown.next.end, picture, cx);
+        self.follow_letter(cx);
+    }
+
+    /// Finds the letter of the first line for the bar.
+    pub(super) fn follow_letter(&mut self, cx: &mut Context<Self>) {
         let offset = self.scroll.offset().y;
         let is_there = |place: Option<Pixels>| place.is_none_or(|place| (place - offset).abs() < px(1.));
         self.lines.pressed = self.lines.pressed.filter(|(_, place)| is_there(*place));
@@ -477,6 +502,32 @@ mod tests {
         offset = 0.;
         show(&mut lines, &mut at, &mut offset);
         assert_eq!((at, offset, lines.named), (0, 0., None));
+    }
+
+    #[test]
+    fn a_title_keeps_away_from_what_covers_the_window() {
+        let (mut lines, mut at, mut offset) = (lines(), 0, 0.);
+        lines.start_below(px(32.), px(1.));
+        lines.jump(Some(1002));
+        let shown = show(&mut lines, &mut at, &mut offset);
+        assert_eq!((shown.start, offset), (px(60_000.), -60_163.));
+        // Its line counts as the first one, although the one before is still below the upper end of the window.
+        assert_eq!((at, lines.named), (1002, Some(1004)));
+        assert_eq!(titles(&shown)[..2], [995..1000, 1000..1025]);
+        show(&mut lines, &mut at, &mut offset);
+        assert_eq!((at, offset), (1002, -60_163.));
+        // The phone lies on its side, and has no status bar there.
+        lines.start_below(px(0.), px(1.));
+        show(&mut lines, &mut at, &mut offset);
+        assert_eq!((at, offset), (1002, -60_195.));
+        // A page that has just opened stays at its start until its lines are drawn.
+        let (mut lines, mut at, mut offset) = (Lines::default(), 0, 0.);
+        lines.set_look(5, px(90.), false);
+        lines.start_below(px(32.), px(128.));
+        show(&mut lines, &mut at, &mut offset);
+        lines.head = px(132.);
+        show(&mut lines, &mut at, &mut offset);
+        assert_eq!((at, offset, lines.top), (0, 0., None));
     }
 
     #[test]

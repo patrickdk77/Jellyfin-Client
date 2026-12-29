@@ -1332,7 +1332,7 @@ impl Desktop {
     }
 
     fn load(&mut self, view: Option<View>, cx: &mut Context<Self>) {
-        self.selected_items.clear();
+        self.phone_end_choice();
         self.media_dialog = None;
         if self.client.is_none() {
             self.download = None;
@@ -1557,6 +1557,7 @@ impl Desktop {
             // The program whose details are open.
             content.item = self.content.item.clone();
         }
+        self.live.keep_edited(&mut content, &self.content, from.1);
         if serial == Some(self.home_serial)
             && let Some(sections) = &content.sections
         {
@@ -2056,7 +2057,11 @@ gpui_kit::assets::icon_assets!(
         LibraryBig,
         RadioTower,
         ServerCog,
-        Smartphone
+        Smartphone,
+        LayoutGrid,
+        Grid3x3,
+        CircleMinus,
+        GripHorizontal
     ]
 );
 

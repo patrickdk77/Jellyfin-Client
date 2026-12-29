@@ -20,7 +20,7 @@ const LINE: f32 = 76.;
 const PICTURE: [f32; 2] = [112., 63.];
 /// The lines without a picture, and the ones that stand next to those with one.
 const ENTRY: f32 = 60.;
-const BESIDE: f32 = 72.;
+pub(super) const BESIDE: f32 = 72.;
 /// The width that two columns need.
 const TWO: f32 = 600.;
 

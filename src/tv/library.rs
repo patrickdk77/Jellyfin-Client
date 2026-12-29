@@ -13,7 +13,7 @@ pub(super) const OPEN_TAB: &str = "skinHeader > headerTabs sectionTabs > emby-ta
 const HIGH_TOP: f32 = 150.;
 /// Room for the ring around the cards at the left and upper side.
 pub(super) const RING: f32 = 16.;
-const LETTERS: &str = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+pub(crate) const LETTERS: &str = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 /// How many titles stay in memory, and how far the selection can go beyond them before others replace them.
 const KEPT: usize = 600;
 const AHEAD: usize = 60;
@@ -72,12 +72,12 @@ fn letter_of(item: &Item) -> char {
 }
 
 /// The filter that comes from the card that has opened the list is part of its name, and not one of the user.
-pub(super) fn is_filtered(options: &browse::LibraryOptions) -> bool {
+pub(crate) fn is_filtered(options: &browse::LibraryOptions) -> bool {
     let mut facets = options.facets.iter().enumerate();
     options.filter > 0 || facets.any(|(n, value)| !value.is_empty() && options.opened != Some(n))
 }
 
-pub(super) fn clear_filters(options: &mut browse::LibraryOptions) {
+pub(crate) fn clear_filters(options: &mut browse::LibraryOptions) {
     options.filter = 0;
     for (n, value) in options.facets.iter_mut().enumerate() {
         if options.opened != Some(n) {
@@ -394,7 +394,7 @@ impl Desktop {
     }
 
     /// The letters jump, so they need a list in the order of the names.
-    fn tv_has_letters(&self) -> bool {
+    pub(crate) fn tv_has_letters(&self) -> bool {
         let Page::Library(_, _, options) = &self.page else {
             return false;
         };
@@ -684,7 +684,7 @@ impl Desktop {
         match (self.tv_form(), &self.page) {
             (Some(_), _) => self.tv_is_long(),
             (None, Page::Library(_, _, options)) => !matches!(options.tab(), "Suggestions" | "Upcoming"),
-            (None, page) => *page == Page::Favorites,
+            (None, page) => *page == Page::Favorites && !phone::is_phone(),
         }
     }
 
@@ -1180,8 +1180,14 @@ impl Desktop {
         self.tv.decoded = shown;
     }
 
-    /// Loads the titles near the window of a desktop or a phone, and drops the pictures that are far away.
-    pub(crate) fn tv_follow(&mut self, near: Range<usize>, wide: bool, cx: &mut Context<Self>) {
+    /// Loads the titles near the window of a desktop or a phone, and drops the pictures that are far away. `picture` is
+    /// the address of the one on a card.
+    pub(crate) fn tv_follow(
+        &mut self,
+        near: Range<usize>,
+        picture: impl Fn(&Self, &Item) -> Option<Arc<str>>,
+        cx: &mut Context<Self>,
+    ) {
         if self.tv.near == near {
             return;
         }
@@ -1190,7 +1196,7 @@ impl Desktop {
             // It takes time to find the pictures, so the ones around stay until the page is that far.
             let kept = near.start.saturating_sub(AHEAD)..near.end + AHEAD;
             let titles = kept.clone().filter_map(|at| self.tv_item(at));
-            let shown = titles.filter_map(|item| self.picture_url(item, wide)).map(Arc::from);
+            let shown = titles.filter_map(|item| picture(self, item));
             self.keep_pictures(shown.collect(), &[], cx);
             self.tv.kept = kept;
         }

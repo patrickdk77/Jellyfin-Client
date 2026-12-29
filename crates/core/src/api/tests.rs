@@ -175,6 +175,22 @@ fn filters_and_playlist_edits_use_library_and_entry_ids() {
     assert!(requests[5].contains("ChildCount") && !requests[5].contains("RecursiveItemCount"));
 }
 
+#[test]
+fn an_empty_playlist_is_no_list_of_songs() {
+    let (base, log) = fake_server(|_, _| reply("200 OK", r#"{"Id":"list"}"#));
+    let client = signed_in(&base);
+    for ids in [vec![], vec!["song".to_owned()]] {
+        assert_eq!(client.create_playlist("Rainy", &ids).unwrap(), "list");
+    }
+    let log = log.lock().unwrap();
+    let kinds = log.iter().map(|request| {
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        serde_json::from_str::<serde_json::Value>(body).unwrap()["MediaType"].clone()
+    });
+    // With titles in it the server knows better.
+    assert_eq!(kinds.collect::<Vec<_>>(), [json!("Video"), json!(null)]);
+}
+
 /// Whether the other end has closed the connection. macOS and Windows can report that as a reset.
 pub(crate) fn has_ended(mut stream: impl Read) -> bool {
     match stream.read(&mut [0; 16]) {

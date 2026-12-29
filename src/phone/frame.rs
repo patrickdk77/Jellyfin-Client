@@ -8,8 +8,11 @@ use super::{
     facts::Topic,
     home::Top,
     is_phone,
+    letters::Slide,
+    library,
     menu::Subject,
     parts::{Look, words},
+    playlists::Editing,
     sheet::Drawer,
     takes::List,
     title::Kept,
@@ -134,6 +137,24 @@ pub(super) enum Sheet {
     Tracks(Track, String),
     /// All values of a line of its facts.
     Facts(Topic, String),
+    /// The sorting and the filters of the open library, and what one of `browse::FACETS` can be set to.
+    Filter,
+    Facet(usize),
+    /// What can be done with the open library.
+    Library,
+    /// The name of a new playlist, over the list of all of them.
+    NewPlaylist,
+}
+
+impl Sheet {
+    /// The sheet that Back leads to, like the arrow at the top of this one.
+    fn before(self) -> Option<Self> {
+        match self {
+            Self::Edit(subject) => Some(Self::Menu(subject)),
+            Self::Facet(_) => Some(Self::Filter),
+            _ => None,
+        }
+    }
 }
 
 /// What stands at the left end of the line at the top.
@@ -152,7 +173,11 @@ pub(super) enum Lead {
 pub(crate) struct Line {
     pub(super) lead: Lead,
     pub(super) title: SharedString,
+    /// A number beside the title.
+    pub(super) count: SharedString,
     pub(super) second: SharedString,
+    /// What stands between the title and the buttons.
+    pub(super) middle: Option<AnyElement>,
     pub(super) buttons: Vec<AnyElement>,
     /// How much of the color of the page is behind the line and the status bar. 0 lets a picture through.
     pub(super) ground: f32,
@@ -163,7 +188,9 @@ impl Line {
         Self {
             lead: Lead::Back,
             title: title.into(),
+            count: SharedString::default(),
             second: SharedString::default(),
+            middle: None,
             buttons: Vec::new(),
             ground: 1.,
         }
@@ -213,6 +240,12 @@ impl Hidden {
         }
         // At the start of the page nothing would be in its place.
         self.way = (self.way + way).clamp(px(0.), height).min(scrolled.max(px(0.)));
+    }
+
+    /// The page has gone somewhere by itself. There the line would cover what the user wants to see.
+    fn jump(&mut self, height: Pixels) {
+        self.settles = None;
+        self.way = if self.scrolled < height { px(0.) } else { height };
     }
 
     /// Whether the line rests half way, so that it has to go on.
@@ -283,6 +316,12 @@ pub(crate) struct Frame {
     pub(crate) kept: Kept,
     /// The decoded pictures of the pages.
     pub(super) drawn_pictures: RefCell<Drawn>,
+    pub(super) library: library::Kept,
+    /// The finger on the letters of a library.
+    pub(super) slide: Option<Slide>,
+    pub(super) editing: Editing,
+    /// The user wants to select titles, and there is none yet.
+    pub(crate) is_choosing: bool,
 }
 
 /// Enter or the button of a gamepad is down.
@@ -306,6 +345,11 @@ impl Frame {
             left.page = left.history.swap_remove(0);
             left.history.clear();
         }
+    }
+
+    /// Whether the user changes the page, so that no other answer can take its place.
+    pub(crate) fn is_editing(&self) -> bool {
+        self.editing.is_busy()
     }
 
     /// Shows a message that is no error.
@@ -539,7 +583,27 @@ impl Desktop {
         self.phone.sheet = None;
         self.phone.has_remote = false;
         self.media_dialog = None;
+        self.phone_end_choice();
+    }
+
+    /// Whether a tap on a title selects it.
+    pub(crate) fn phone_is_choosing(&self) -> bool {
+        self.phone.is_choosing || !self.selected_items.is_empty()
+    }
+
+    pub(crate) fn phone_end_choice(&mut self) {
         self.selected_items.clear();
+        self.phone.is_choosing = false;
+    }
+
+    /// How far the line at the top is moved away. `has_jumped` says that the page has gone somewhere by itself.
+    pub(super) fn phone_line_way(&mut self, has_jumped: bool, screen: &Screen) -> Pixels {
+        let (hidden, height) = (&mut self.phone.hidden, screen.line_height());
+        hidden.follow(&self.page, -self.scroll.offset().y, height);
+        if has_jumped {
+            hidden.jump(height);
+        }
+        hidden.way
     }
 
     /// Closes the page of the remote control or the sheet that is on top. Says whether there was one.
@@ -548,8 +612,11 @@ impl Desktop {
             return false;
         }
         match self.phone.sheet.take() {
-            // The other lists are still behind it.
-            Some(_) => true,
+            // The lists of `media_dialog` are still behind it.
+            Some(sheet) => {
+                self.phone.sheet = sheet.before();
+                true
+            }
             None if self.media_dialog.is_none() => std::mem::take(&mut self.phone.has_remote),
             None => false,
         }
@@ -560,8 +627,10 @@ impl Desktop {
         if !self.is_on_phone() || self.is_covered() {
             return false;
         }
-        if !self.selected_items.is_empty() {
-            self.selected_items.clear();
+        if self.phone_is_choosing() {
+            self.phone_end_choice();
+        } else if self.phone_ends_editing() {
+            // The page itself stays.
         } else if !self.history.is_empty() {
             self.back(cx);
         } else if !self.phone_leaves_place(cx) {
@@ -598,6 +667,7 @@ impl Desktop {
         self.phone_follow_server();
         self.phone_follow_title();
         self.phone_follow_download();
+        self.phone_follow_library();
         self.phone_ask_groups(cx);
         if self.target.is_none() {
             self.phone.has_remote = false;
@@ -640,6 +710,10 @@ impl Desktop {
             Page::Downloads(open) => Some(self.phone_downloads(open.clone(), screen, window, cx)),
             Page::Libraries => Some(self.phone_libraries(screen, window, cx)),
             Page::Account => Some(self.phone_account(screen, cx)),
+            Page::Library(..) => self.phone_library_page(screen, window, cx),
+            Page::Favorites => Some(self.phone_favorites(screen, window, cx)),
+            Page::Playlists => Some(self.phone_playlists(screen, window, cx)),
+            Page::Details(_) if self.phone_playlist_here().is_some() => self.phone_playlist(screen, window, cx),
             Page::Details(_) => self.phone_title_page(screen, window, cx),
             Page::Extras(_, group) => {
                 let group = group.clone();
@@ -716,7 +790,7 @@ impl Desktop {
                 ..Line::new(self.phone_title())
             })
         });
-        if !self.selected_items.is_empty() {
+        if self.phone_is_choosing() {
             line = Some(self.phone_choice_line(screen, cx));
         }
         let area = screen.page();
@@ -783,7 +857,9 @@ impl Desktop {
         let Line {
             lead,
             title,
+            count,
             second,
+            middle,
             buttons,
             ground,
         } = line;
@@ -831,7 +907,7 @@ impl Desktop {
                 let close = button("clear", t!("Clear"), IconName::Close).ml(side(edge - 4.).max(px(0.)));
                 close
                     .on_click(cx.listener(|app, _, _, cx| {
-                        app.selected_items.clear();
+                        app.phone_end_choice();
                         cx.notify();
                     }))
                     .into_any_element()
@@ -842,10 +918,26 @@ impl Desktop {
             (Lead::Logo, true) | (_, false) => 20.,
             (_, true) => 22.,
         };
+        let title = words(side(size), 1.35).font_weight(FontWeight::SEMIBOLD).child(title);
+        let count = (!count.is_empty()).then(|| {
+            let count = words(side(size * 0.7), 1.35).text_color(look.low()).child(count);
+            // On one line with the name.
+            count.relative().top(side(size * 0.1)).flex_none().ml(side(8.))
+        });
+        let title = match count {
+            Some(count) => div().flex().items_center().child(title.min_w_0()).child(count),
+            None => title,
+        };
         let names = div()
-            .flex_1()
+            .map(|d| {
+                if middle.is_some() {
+                    d.flex_none().max_w(relative(0.4))
+                } else {
+                    d.flex_1()
+                }
+            })
             .min_w_0()
-            .child(words(side(size), 1.35).font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(title)
             .children((!second.is_empty()).then(|| words(side(12.), 1.35).text_color(look.low()).child(second)));
         div()
             .absolute()
@@ -862,6 +954,7 @@ impl Desktop {
             })
             .child(div().relative().flex_none().child(first))
             .child(names)
+            .children(middle.map(|middle| div().flex_1().min_w_0().child(middle)))
             .children(buttons)
             .into_any_element()
     }
@@ -1023,13 +1116,21 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Frame, Hidden, Left, Place, SETTLES};
+    use super::{Frame, Hidden, Left, Place, SETTLES, Sheet};
     use crate::phone::Screen;
     use crate::{Visited, browse::Page};
     use gpui_kit::{Edges, Pixels, px, size};
     use std::time::{Duration, Instant};
 
     const HEIGHT: Pixels = px(48.);
+
+    #[test]
+    fn back_leads_from_a_second_step_to_the_first_one() {
+        assert!(matches!(Sheet::Facet(3).before(), Some(Sheet::Filter)));
+        for sheet in [Sheet::Filter, Sheet::Library, Sheet::Chosen, Sheet::NewPlaylist] {
+            assert!(sheet.before().is_none());
+        }
+    }
 
     fn screen(width: f32, height: f32, safe: [f32; 4]) -> Screen {
         let [top, right, bottom, left] = safe.map(px);
@@ -1189,6 +1290,21 @@ mod tests {
         // Another page that is scrolled already starts with it.
         scroll(&mut hidden, &[500.]);
         hidden.follow(&Page::Favorites, px(800.), HEIGHT);
+        assert_eq!(hidden.way, px(0.));
+    }
+
+    #[test]
+    fn the_line_does_not_cover_what_the_page_has_gone_to() {
+        let mut hidden = Hidden::default();
+        // From M up to C.
+        assert_eq!(scroll(&mut hidden, &[5000., 3000.]), px(0.));
+        hidden.jump(HEIGHT);
+        assert_eq!(hidden.way, HEIGHT);
+        // It stays away until the user moves the page.
+        assert_eq!(scroll(&mut hidden, &[3000., 2990.]), px(38.));
+        // At the start of the page there is nothing to cover.
+        scroll(&mut hidden, &[20.]);
+        hidden.jump(HEIGHT);
         assert_eq!(hidden.way, px(0.));
     }
 

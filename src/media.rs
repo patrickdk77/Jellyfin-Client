@@ -387,6 +387,7 @@ impl Desktop {
             self.selected_items.remove(i);
         } else if can_select(&item) {
             self.selected_items.push(item);
+            self.phone.is_choosing = false;
         }
         cx.notify();
     }

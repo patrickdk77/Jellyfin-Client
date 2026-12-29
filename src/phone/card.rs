@@ -120,7 +120,7 @@ pub(super) fn head(is_first: bool, is_target: bool, above: f32) -> [f32; 2] {
 }
 
 /// Whether a title is one that a selection can have.
-fn can_choose(item: &Item) -> bool {
+pub(super) fn can_choose(item: &Item) -> bool {
     matches!(item.kind.as_str(), "Movie" | "Series" | "Season" | "Episode")
 }
 
@@ -266,7 +266,7 @@ impl Desktop {
             );
             marks.push(bar.absolute().inset_0().into_any_element());
         }
-        if shelf.starts(item) && self.selected_items.is_empty() {
+        if shelf.starts(item) && !self.phone_is_choosing() {
             let sign = filled(IconName::Play, "stroke-width=\"2\"").size(side(16.));
             let sign = div()
                 .absolute()
@@ -283,7 +283,7 @@ impl Desktop {
             marks.push(sign.into_any_element());
         }
         let count = item.user_data.unplayed_item_count.filter(|count| *count > 0);
-        if tv::is_watchable(item) && (count.is_some() || tv::is_played(item)) {
+        if tv::is_watchable(item) && (count.is_some() || tv::is_played(item)) && !self.phone_is_choosing() {
             let mark = div().bg(look.accent).text_color(white());
             let mark = self
                 .styles
@@ -308,7 +308,7 @@ impl Desktop {
             };
             marks.push(mark.into_any_element());
         }
-        if !self.selected_items.is_empty() && can_choose(item) {
+        if self.phone_is_choosing() && can_choose(item) {
             let is_chosen = self.selected_items.iter().any(|chosen| chosen.id == item.id);
             let ring = div()
                 .absolute()
@@ -372,6 +372,11 @@ impl Desktop {
             }))
     }
 
+    /// Where a title of a long list is now. More titles can have come before it since the card was drawn.
+    pub(super) fn phone_now_at(&self, n: usize, start: usize) -> usize {
+        (n + start).saturating_sub(self.offset)
+    }
+
     pub(super) fn phone_card(
         &self,
         shelf: &Shelf,
@@ -424,7 +429,10 @@ impl Desktop {
         } else {
             card
         };
-        let open = cx.listener(move |app, _, window, cx| app.open_card(at.0, at.1, window, cx));
+        let start = self.offset;
+        let open = cx.listener(move |app, _, window, cx| {
+            app.open_card(at.0, app.phone_now_at(at.1, start), window, cx);
+        });
         if !shelf.starts(item) {
             let card = card
                 .role(Role::Button)
@@ -435,10 +443,10 @@ impl Desktop {
         }
         let id = item.id.clone();
         let play = cx.listener(move |app, _, window, cx| {
-            if app.selected_items.is_empty() {
-                app.quick_play(&id, window, cx);
+            if app.phone_is_choosing() {
+                app.open_card(at.0, app.phone_now_at(at.1, start), window, cx);
             } else {
-                app.open_card(at.0, at.1, window, cx);
+                app.quick_play(&id, window, cx);
             }
         });
         let play = div()

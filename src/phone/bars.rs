@@ -328,6 +328,9 @@ impl Desktop {
 
     /// The ones that have no place in the bar.
     fn phone_choice_more(&self) -> Vec<(&'static str, IconName)> {
+        if self.selected_items.is_empty() {
+            return Vec::new();
+        }
         let choices = self.phone_choices_of().into_iter();
         let choices = choices.filter(|(action, ..)| !is_in_choice_bar(action));
         choices.map(|(action, _, icon)| (action, icon)).collect()

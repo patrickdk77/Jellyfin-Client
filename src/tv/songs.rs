@@ -47,7 +47,7 @@ pub(super) fn is_music(item: &Item) -> bool {
 }
 
 /// Whether a playlist has only what one can hear. The others show their covers.
-pub(super) fn are_songs(items: &[Item]) -> bool {
+pub(crate) fn are_songs(items: &[Item]) -> bool {
     !items.is_empty() && items.iter().all(|item| item.media_type == "Audio")
 }
 

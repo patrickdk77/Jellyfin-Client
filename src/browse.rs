@@ -8,7 +8,12 @@ use jfc_text::{t, texts};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::{is_tv, language, phone::is_phone, photos, reader::PREFERENCES};
+use crate::{
+    is_tv, language,
+    phone::{self, is_phone},
+    photos,
+    reader::PREFERENCES,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
@@ -334,7 +339,9 @@ impl LibraryOptions {
 
     pub fn tabs(&self) -> &'static [&'static str] {
         match self.kind.as_str() {
-            "movies" if is_tv() => texts!(&["Movies", "Suggestions", "Genres", "Collections", "Studios"]),
+            "movies" if is_tv() || phone::is_phone() => {
+                texts!(&["Movies", "Suggestions", "Genres", "Collections", "Studios"])
+            }
             "movies" => texts!(&["Movies", "Suggestions", "Genres", "Studios", "Collections"]),
             "tvshows" => texts!(&["Shows", "Suggestions", "Upcoming", "Episodes", "Genres", "Studios"]),
             "music" => texts!(&["Albums", "Suggestions", "Album artists", "Artists", "Songs", "Genres"]),
@@ -1671,6 +1678,9 @@ impl Page {
                 }
             }
             Self::Search(term) if !term.is_empty() => search(client, term, &mut content, publish)?,
+            Self::Favorites if phone::is_phone() => {
+                by_kind(|row| favorites(client, row, 0), &mut content, publish)?;
+            }
             Self::Library(..) | Self::Favorites => {
                 let mut query = ItemsQuery {
                     start,
@@ -1740,9 +1750,18 @@ pub fn titles(client: &Client, id: &str) -> Result<Vec<Item>> {
     Ok(client.items(&query)?.items)
 }
 
+fn search(client: &Client, term: &str, content: &mut Content, publish: impl FnMut(&Content) -> bool) -> Result<()> {
+    by_kind(|row| results(client, term, row, 0), content, publish)
+}
+
 /// Asks for each of `RESULTS` on its own. What has come is published also when others fail. Nothing more is asked for
 /// when `publish` says that nobody waits for it.
-fn search(client: &Client, term: &str, content: &mut Content, mut publish: impl FnMut(&Content) -> bool) -> Result<()> {
+fn by_kind(
+    titles: impl Fn(&str) -> Result<Vec<Item>> + Sync,
+    content: &mut Content,
+    mut publish: impl FnMut(&Content) -> bool,
+) -> Result<()> {
+    let titles = &titles;
     let (ask, asked) = flume::unbounded::<&str>();
     let (done, found) = flume::unbounded();
     let mut rest = RESULTS.iter().map(|(name, _)| *name);
@@ -1752,7 +1771,7 @@ fn search(client: &Client, term: &str, content: &mut Content, mut publish: impl 
             let (asked, done) = (asked.clone(), done.clone());
             scope.spawn(move || {
                 for name in asked {
-                    let _ = done.send((name, results(client, term, name, 0)));
+                    let _ = done.send((name, titles(name)));
                 }
             });
             let _ = ask.send(name);
@@ -1787,17 +1806,34 @@ fn search(client: &Client, term: &str, content: &mut Content, mut publish: impl 
 
 /// The titles for one of `RESULTS`.
 pub fn results(client: &Client, term: &str, row: &str, start: usize) -> Result<Vec<Item>> {
+    let query = ItemsQuery {
+        search: Some(term.to_owned()),
+        ..Default::default()
+    };
+    titles_of(client, query, row, start)
+}
+
+/// The favorites that belong to one of `RESULTS`.
+pub fn favorites(client: &Client, row: &str, start: usize) -> Result<Vec<Item>> {
+    let query = ItemsQuery {
+        filters: vec!["IsFavorite".into()],
+        sort_by: vec!["SortName".into()],
+        ..Default::default()
+    };
+    titles_of(client, query, row, start)
+}
+
+fn titles_of(client: &Client, query: ItemsQuery, row: &str, start: usize) -> Result<Vec<Item>> {
     let kinds = RESULTS
         .iter()
         .find(|(name, _)| *name == row)
         .map_or(&[][..], |(_, kinds)| kinds);
     let query = ItemsQuery {
         types: kinds.iter().map(|kind| (*kind).to_owned()).collect(),
-        search: Some(term.to_owned()),
         recursive: true,
         start,
         limit: Some(results_size()),
-        ..Default::default()
+        ..query
     };
     Ok(client.items(&query)?.items)
 }
@@ -2077,6 +2113,33 @@ pub(crate) mod tests {
         kinds.sort();
         kinds.dedup();
         assert_eq!(kinds.len(), count);
+    }
+
+    #[test]
+    fn the_favorites_of_a_phone_come_by_kind() {
+        let client = serve(|request, _| {
+            let is_right = ["filters=IsFavorite", "sortBy=SortName", "recursive=true", "limit=20"];
+            if !is_right.iter().all(|part| request.contains(part)) || request.contains("searchTerm") {
+                return ("400 Bad Request", request.to_owned());
+            }
+            let title = match request {
+                _ if request.contains("startIndex=20") => r#"{"Id":"late"}"#,
+                _ if request.contains("includeItemTypes=Movie&") => r#"{"Id":"film"}"#,
+                _ if request.contains("includeItemTypes=Episode&") => r#"{"Id":"episode"}"#,
+                _ => "",
+            };
+            ("200 OK", format!(r#"{{"Items":[{title}]}}"#))
+        });
+        let mut content = Content::default();
+        super::by_kind(|row| super::favorites(&client, row, 0), &mut content, |_| true).unwrap();
+        let names: Vec<_> = content.rows.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, super::RESULTS.map(|(name, _)| name));
+        let full = content.rows.iter().filter(|(_, titles)| !titles.is_empty());
+        let full: Vec<_> = full
+            .map(|(name, titles)| (name.as_str(), titles[0].id.as_str()))
+            .collect();
+        assert_eq!(full, [("Movies", "film"), ("Episodes", "episode")]);
+        assert_eq!(super::favorites(&client, "Movies", 20).unwrap()[0].id, "late");
     }
 
     #[test]
