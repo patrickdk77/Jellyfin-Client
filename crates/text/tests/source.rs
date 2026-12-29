@@ -39,6 +39,7 @@ const NOT_FOR_USERS: &[&str] = &[
     "entry {n}",
     "gamepad ",
     "html ",
+    "living room",
     "media ",
     "new password",
     "pkexec",

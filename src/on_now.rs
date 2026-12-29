@@ -92,7 +92,7 @@ impl Desktop {
             return self.tv_follow_guide(window);
         }
         let now = Timestamp::now().as_second();
-        for visited in &mut self.history {
+        for visited in self.history.iter_mut().chain(self.phone.visited()) {
             if let Page::Guide(start) = &mut visited.page {
                 *start = go_on(*start, before, now);
             }

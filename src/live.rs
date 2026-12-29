@@ -156,7 +156,7 @@ fn shows_titles(page: &Page, item: Option<&Item>, change: &LibraryChange) -> boo
         return false;
     }
     match page {
-        Page::Home | Page::Favorites | Page::Playlists => true,
+        Page::Home | Page::Libraries | Page::Favorites | Page::Playlists => true,
         Page::Search(term) => !term.is_empty(),
         Page::Library(id, ..) => {
             let folders = [
@@ -196,6 +196,7 @@ fn lists_titles(page: &Page) -> bool {
         page => matches!(
             page,
             Page::Home
+                | Page::Libraries
                 | Page::Favorites
                 | Page::Playlists
                 | Page::Library(..)
@@ -220,8 +221,8 @@ fn shows_server(page: &Page) -> bool {
 }
 
 /// The titles of the pages that the user can go back to.
-fn kept_titles(history: &mut [Visited]) -> impl Iterator<Item = &mut Item> {
-    let views = history.iter_mut().filter_map(|visited| visited.view.as_mut());
+fn kept_titles<'a>(history: impl IntoIterator<Item = &'a mut Visited>) -> impl Iterator<Item = &'a mut Item> {
+    let views = history.into_iter().filter_map(|visited| visited.view.as_mut());
     views.flat_map(|view| view.content.titles().chain(&mut view.known))
 }
 
@@ -329,7 +330,7 @@ impl Desktop {
         let next = self.next.iter_mut().flat_map(|next| &mut next.content);
         let titles = self.content.titles().chain(&mut self.tv.known).chain(photos);
         let titles = titles.chain(next.flat_map(Content::titles));
-        for item in titles.chain(kept_titles(&mut self.history)) {
+        for item in titles.chain(kept_titles(self.history.iter_mut().chain(self.phone.visited()))) {
             if let Some(mark) = marks.iter().find(|mark| mark.item_id == item.id) {
                 item.user_data = mark.clone();
             }
@@ -515,7 +516,7 @@ fn has_menu(window: &Window) -> bool {
 mod tests {
     use super::{
         AGAIN, APART, Content, Duration, Instant, Item, LATE, LibraryChange, Live, Page, REPORT_WAIT, SystemTime, Ui,
-        UserData, View, Visited, WAIT, browse, follow, kept_titles, lists_by_marks, load, shows_titles,
+        UserData, View, Visited, WAIT, browse, follow, kept_titles, lists_by_marks, lists_titles, load, shows_titles,
     };
     use browse::LibraryOptions;
     use serde_json::json;
@@ -558,8 +559,14 @@ mod tests {
         };
         let shows = |page: &Page, kind: &str, change: &LibraryChange| shows_titles(page, Some(&item(kind)), change);
         let film = change(&["films"]);
-        for page in [Page::Home, Page::Favorites, Page::Playlists, Page::Search("a".into())] {
-            assert!(shows(&page, "", &film), "{page:?}");
+        for page in [
+            Page::Home,
+            Page::Libraries,
+            Page::Favorites,
+            Page::Playlists,
+            Page::Search("a".into()),
+        ] {
+            assert!(shows(&page, "", &film) && lists_titles(&page), "{page:?}");
         }
         let films = library(|_| {});
         assert!(shows(&films, "", &film) && shows(&films, "", &change(&[])));

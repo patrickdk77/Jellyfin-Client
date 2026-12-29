@@ -11,15 +11,23 @@ const PART: Duration = Duration::from_millis(100);
 
 /// A card. The server can send another order while its menu is open, and a playlist can have a title twice.
 #[derive(Clone)]
-pub(super) struct Chosen {
+pub(crate) struct Chosen {
     id: String,
     entry: Option<String>,
     at: (usize, usize),
 }
 
 impl Chosen {
+    pub(crate) fn new(item: &Item, at: (usize, usize)) -> Self {
+        Self {
+            id: item.id.clone(),
+            entry: item.playlist_item_id.clone(),
+            at,
+        }
+    }
+
     /// Where the card is now. `None` if it is gone.
-    fn find(&self, rows: &[(String, Vec<Item>)]) -> Option<(usize, usize)> {
+    pub(crate) fn find(&self, rows: &[(String, Vec<Item>)]) -> Option<(usize, usize)> {
         let is_it = |item: &Item| item.id == self.id && item.playlist_item_id == self.entry;
         let find = |row: usize| Some((row, media::find_again(&rows.get(row)?.1, self.at.1, is_it)?));
         find(self.at.0).or_else(|| (0..rows.len()).find_map(find))
@@ -55,11 +63,7 @@ impl Desktop {
         let is_selecting = !self.selected_items.is_empty();
         let has_menu = |item: &&Item| is_selecting || Self::has_card_menu(item) || item.kind == "TvChannel";
         let item = self.media_item(Some(at)).filter(has_menu)?;
-        Some(Chosen {
-            id: item.id.clone(),
-            entry: item.playlist_item_id.clone(),
-            at,
-        })
+        Some(Chosen::new(item, at))
     }
 
     /// Whether OK waits on a card. The card opens when the user lets go of the key, and its menu if that takes longer.

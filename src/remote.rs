@@ -18,15 +18,15 @@ type Command = (&'static str, Vec<(String, String)>, Option<Value>);
 
 pub(super) struct Target {
     pub id: String,
-    name: String,
+    pub name: String,
     commands: flume::Sender<Command>,
     updates: flume::Receiver<Result<Value, String>>,
-    state: Value,
-    item: Option<Item>,
+    pub state: Value,
+    pub item: Option<Item>,
     changed: Instant,
-    position: f64,
-    seek: Entity<SliderState>,
-    volume: Entity<SliderState>,
+    pub position: f64,
+    pub seek: Entity<SliderState>,
+    pub volume: Entity<SliderState>,
     adjusting: bool,
 }
 
@@ -111,6 +111,11 @@ impl Target {
         self.state["VolumeLevel"] = volume.into();
         let body = json!({ "Name": "SetVolume", "Arguments": { "Volume": volume.round().to_string() } });
         let _ = self.commands.send(("Command", vec![], Some(body)));
+    }
+
+    /// Sends a command that needs nothing else.
+    pub(super) fn send(&self, command: &'static str) {
+        let _ = self.commands.send((command, vec![], None));
     }
 
     pub(super) fn play(&self, items: &[Item], options: PlayOptions) -> Option<String> {
@@ -319,9 +324,7 @@ impl Desktop {
                 .child(Icon::new(icon).size_5())
                 .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
                 .on_click(cx.listener(move |app, _, window, cx| match &app.target {
-                    Some(target) if command != "Play on" => {
-                        let _ = target.commands.send((command, vec![], None));
-                    }
+                    Some(target) if command != "Play on" => target.send(command),
                     _ => app.shortcut(command, window, cx),
                 }))
         };

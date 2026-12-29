@@ -2183,6 +2183,12 @@ fn is_known(key: &str, is_phone: bool) -> bool {
     !is_phone || !NOT_ON_PHONES.contains(&key)
 }
 
+/// Whether "Stop" stands in a list on the page of a song. Back only makes the song small, and the small bar of a phone has
+/// no button for it.
+fn stops_in_list(is_phone: bool, is_song: bool) -> bool {
+    is_phone && is_song
+}
+
 /// Parts these buttons into the ones of the row and the ones behind the three dots. When the row has no room for all of
 /// them, only what people use all the time stays there, and what is `on`. The sizes are in rem.
 fn fit_buttons(
@@ -3207,6 +3213,8 @@ impl Video {
             (state.width > 0).then(|| line("decoder", IconName::Cpu, t!("Decoder"), self.decoder_label(state))),
             Some(line("i", IconName::ChartColumn, t!("Statistics"), on(self.stats))),
             (!cfg!(mobile)).then(|| line("f", IconName::Maximize, t!("Fullscreen"), String::new())),
+            stops_in_list(is_phone(), self.track.is_some())
+                .then(|| line("stop", IconName::Square, t!("Stop"), String::new())),
         ];
         let others = others.into_iter().flatten();
         menus.chain(others.filter(|line| !shown.contains(&line.key))).collect()
@@ -3515,6 +3523,8 @@ impl Video {
         let label = label.into();
         div()
             .id(key)
+            .role(Role::Button)
+            .aria_label(label.clone())
             .size_10()
             .flex_shrink_0()
             .rounded_full()
@@ -3676,6 +3686,8 @@ impl Video {
             let key = line.key;
             div()
                 .id(key)
+                .role(Role::Button)
+                .aria_label(line.name)
                 .flex()
                 .items_center()
                 .gap_3()
@@ -4440,6 +4452,11 @@ impl Video {
             for stepper in self.steppers(kind, now, &state) {
                 list = list.child(Self::stepper(stepper, cx));
             }
+            if kind == "Queue" && !row.has_dots && stops_in_list(is_phone(), self.track.is_some()) {
+                // It is the last line of the dots, and without them this is the only list.
+                let stop = self.dots(&row.buttons, now, &state, cx).pop();
+                list = list.children(stop);
+            }
             let choices = self.choices(kind, now, &state);
             if choices.is_empty() && kind != MORE {
                 list = list.child(match kind {
@@ -4940,6 +4957,13 @@ mod tests {
         };
         assert_eq!(missing(true), ["m", "Sleep", "Sleep"]);
         assert!(missing(false).is_empty());
+    }
+
+    #[test]
+    fn only_a_song_on_a_phone_stops_in_a_list() {
+        let forms = [(true, true), (true, false), (false, true), (false, false)];
+        let stops = forms.map(|(is_phone, is_song)| super::stops_in_list(is_phone, is_song));
+        assert_eq!(stops, [true, false, false, false]);
     }
 
     #[test]

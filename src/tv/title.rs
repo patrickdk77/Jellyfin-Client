@@ -834,9 +834,7 @@ impl Desktop {
         let (playing, others): (Vec<_>, Vec<_>) = actions.into_iter().partition(|(name, _)| name.starts_with("Play"));
         let mut lines: Vec<_> = playing.into_iter().map(action).collect();
         if matches!(item.kind.as_str(), "MusicAlbum" | "Audio") {
-            if !self.is_away() {
-                lines.push(action((texts!("Instant Mix"), IconName::ListMusic)));
-            }
+            lines.push(action((texts!("Instant Mix"), IconName::ListMusic)));
             lines.extend(self.tv_music_links(item));
         }
         let name_of = |name: &Option<String>| name.clone().filter(|name| !name.is_empty());

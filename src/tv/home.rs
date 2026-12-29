@@ -369,11 +369,7 @@ impl Desktop {
             return rows.map(shelf).collect();
         }
         let settings = self.store.get();
-        let place = |name: &str| {
-            let name = if name.starts_with("Latest ") { "Latest" } else { name };
-            let section = browse::HOME_SECTIONS.iter().find(|(_, label)| *label == name)?.0;
-            settings.ui.home_sections.iter().position(|shown| shown == section)
-        };
+        let place = |name: &str| browse::home_place(name, &settings.ui.home_sections);
         let shown = rows.clone().filter_map(|row| Some((place(&row.1.0)?, row)));
         let mut shown: Vec<_> = shown.collect();
         shown.sort_by_key(|(place, _)| *place);

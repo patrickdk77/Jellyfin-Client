@@ -3,7 +3,7 @@ use jfc_core::store::EpisodeArtwork;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Shape {
+pub(crate) enum Shape {
     Poster,
     Wide,
     Square,
@@ -11,7 +11,7 @@ pub(super) enum Shape {
 
 impl Shape {
     /// The shape of a row or a grid with these titles.
-    pub(super) fn of(items: &[Item], is_wide: bool) -> Self {
+    pub(crate) fn of(items: &[Item], is_wide: bool) -> Self {
         let is_square = items.first().is_some_and(|item| {
             matches!(
                 item.kind.as_str(),
@@ -25,7 +25,7 @@ impl Shape {
         }
     }
 
-    pub(super) fn height(self, width: f32) -> f32 {
+    pub(crate) fn height(self, width: f32) -> f32 {
         match self {
             Self::Poster => width * 1.5,
             Self::Wide => (width * 0.5625).round(),
@@ -45,14 +45,14 @@ macro_rules! part {
     };
 }
 
-type Part = [&'static str; 3];
+pub(crate) type Part = [&'static str; 3];
 
 const FRAME: Part = part!("cardScalable");
-const PICTURE: Part = part!("cardScalable > cardImageContainer coveredImage cardContent itemAction");
-const TITLE: Part = part!("cardText cardTextCentered cardText-first");
-const SUBTITLE: Part = part!("cardText cardTextCentered cardText-secondary");
-const PLAYED: Part = part!("cardScalable > cardIndicators > playedIndicator indicator");
-const COUNT: Part = part!("cardScalable > cardIndicators > countIndicator indicator");
+pub(crate) const PICTURE: Part = part!("cardScalable > cardImageContainer coveredImage cardContent itemAction");
+pub(crate) const TITLE: Part = part!("cardText cardTextCentered cardText-first");
+pub(crate) const SUBTITLE: Part = part!("cardText cardTextCentered cardText-secondary");
+pub(crate) const PLAYED: Part = part!("cardScalable > cardIndicators > playedIndicator indicator");
+pub(crate) const COUNT: Part = part!("cardScalable > cardIndicators > countIndicator indicator");
 const BAR: Part = part!(
     "cardScalable > cardImageContainer > innerCardFooter fullInnerCardFooter innerCardFooterClear > itemProgressBar"
 );
@@ -152,7 +152,7 @@ pub(crate) fn episode_number(item: &Item) -> Option<String> {
 }
 
 /// The two lines below a card.
-pub(super) fn caption(item: &Item, episode_format: Option<&[String; 2]>, is_season: bool) -> [String; 2] {
+pub(crate) fn caption(item: &Item, episode_format: Option<&[String; 2]>, is_season: bool) -> [String; 2] {
     let join = |parts: [Option<String>; 2]| parts.into_iter().flatten().collect::<Vec<_>>().join(", ");
     if let Some(program) = &item.current_program {
         return [item.name.clone(), program.name.clone()];
@@ -302,11 +302,15 @@ pub(super) struct Plain {
 impl Desktop {
     /// The address of the picture on a card, in the size that the card has on the screen.
     pub(super) fn tv_art(&self, item: &Item, cards: &Cards, window: &Window) -> Option<Arc<str>> {
-        let client = self.client.as_ref()?;
         let width = u(cards.width).to_pixels(window.rem_size());
-        let width = f32::from(width) * photos::overhang(item, cards.shape);
-        let width = (width * window.scale_factor() / 20.).ceil() as u32 * 20;
-        let is_wide = cards.shape == Shape::Wide;
+        let width = px(f32::from(width) * photos::overhang(item, cards.shape));
+        self.sized_art(item, cards.shape == Shape::Wide, width, window)
+    }
+
+    /// The same for a card of this width. The addresses stay until the page is loaded again.
+    pub(crate) fn sized_art(&self, item: &Item, is_wide: bool, width: Pixels, window: &Window) -> Option<Arc<str>> {
+        let client = self.client.as_ref()?;
+        let width = (f32::from(width) * window.scale_factor() / 20.).ceil() as u32 * 20;
         let mut art = self.tv.art.borrow_mut();
         let urls = art.entry(key((&item.id, is_wide, width))).or_insert_with(|| {
             let own = Some(self.settings.ui.episode_artwork);
@@ -499,7 +503,7 @@ impl Desktop {
 }
 
 /// Whether a title can be marked as watched.
-pub(super) fn is_watchable(item: &Item) -> bool {
+pub(crate) fn is_watchable(item: &Item) -> bool {
     item.kind != "Program"
         && (matches!(item.kind.as_str(), "Season" | "Series" | "BoxSet" | "Folder")
             || item.media_type == "Book"
@@ -512,17 +516,17 @@ fn is_recording(item: &Item) -> bool {
     item.status.as_deref() == Some("InProgress")
 }
 
-pub(super) fn is_played(item: &Item) -> bool {
+pub(crate) fn is_played(item: &Item) -> bool {
     item.user_data.played || item.user_data.played_percentage.is_some_and(|part| part >= 100.)
 }
 
-pub(super) fn progress(item: &Item) -> Option<f32> {
+pub(crate) fn progress(item: &Item) -> Option<f32> {
     let part = item.user_data.played_percentage? as f32 / 100.;
     (part > 0. && !is_played(item)).then_some(part.min(1.))
 }
 
 /// Stands for a picture that the server does not have.
-pub(super) fn icon(item: &Item) -> IconName {
+pub(crate) fn icon(item: &Item) -> IconName {
     match item.kind.as_str() {
         "Movie" => IconName::Clapperboard,
         "Series" | "Season" | "Episode" => IconName::Tv,
@@ -595,7 +599,7 @@ impl Finish {
 }
 
 /// The color of the progress on a card, which stands for the accent of the theme.
-pub(super) fn accent(styles: &Styles) -> Option<Hsla> {
+pub(crate) fn accent(styles: &Styles) -> Option<Hsla> {
     solid(&styles.look(StyleRefinement::default(), FILL[Shape::Poster as usize]))
 }
 

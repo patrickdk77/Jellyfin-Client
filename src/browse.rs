@@ -13,6 +13,9 @@ use crate::{is_tv, language, photos, reader::PREFERENCES};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
     Home,
+    /// Only a phone has this page and the next one.
+    Libraries,
+    Account,
     Favorites,
     Playlists,
     Admin(&'static str),
@@ -123,6 +126,14 @@ pub const HOME_SECTIONS: [(&str, &str); 8] = [
     ("latest", texts!("Latest")),
     ("active_recordings", texts!("Active Recordings")),
 ];
+
+/// The place that the profile gives a row of Home. `None` if it does not show the row.
+pub fn home_place(name: &str, sections: &[String]) -> Option<usize> {
+    let name = if name.starts_with("Latest ") { "Latest" } else { name };
+    let section = HOME_SECTIONS.iter().find(|(_, label)| *label == name)?.0;
+    sections.iter().position(|shown| shown == section)
+}
+
 /// How many titles of a row of results the server sends at once.
 pub fn results_size() -> usize {
     if is_tv() { SHORT_PAGE } else { 20 }
@@ -1134,6 +1145,8 @@ impl Page {
     pub fn route(&self) -> &str {
         match self {
             Self::Home => "home",
+            Self::Libraries => "libraries",
+            Self::Account => "account",
             Self::Favorites => "favorites",
             Self::Playlists => "playlists",
             Self::Admin(_)
@@ -1169,7 +1182,7 @@ impl Page {
     ) -> Result<Content> {
         let mut content = Content::default();
         match self {
-            Self::Settings => content.rows.push((texts!("My Media").into(), client.views()?)),
+            Self::Settings | Self::Libraries => content.rows.push((texts!("My Media").into(), client.views()?)),
             Self::Home => {
                 std::thread::scope(|scope| -> Result<()> {
                     let fetch = |section: &str| {

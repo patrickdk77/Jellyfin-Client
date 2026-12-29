@@ -17,10 +17,13 @@ Modified for this project:
 - `surface` on Linux, which draws an RGBA image from a DMA-BUF. The wgpu renderer imports the buffer through Vulkan. `gpu_specs` returns the render node and the format modifiers to allocate it with.
 - On X11 a held key sends no releases before its repeats, only one when it is let go.
 - `Window::monitors` and `Window::set_fullscreen_monitor`, on X11 and Wayland.
+- Menus keep away from `safe_area`, so that no line of one is behind the buttons of the system. The change is in `anchored.rs` of `gpui`.
+- `Window::stop_touch_momentum` in `gpui`, for a sheet that a finger throws down. The scroll went on without anything to move, and the next tap only stopped it.
 - `Window::click_targets`, which lists what can be clicked and how to scroll to it, for remotes and gamepads.
 - `set_keyboard_input` in `gpui-mobile` works on Android, too. The activity asks for a keyboard without suggestions for a password, and the return key of a field with an action arrives as the key `enter`. A new setting also reaches a keyboard that is open already. The app builds its own copy of the activity, `android/src/main/java/dev/gpui/mobile/GpuiInputActivity.java`. A change belongs into both files.
 - In `gpui-mobile`, a window is visible from onStart to onStop of the activity, and draws as long as it is. Before, it was hidden as soon as it lost the focus, and `set_hidden_without_focus` keeps it that way for a TV. This is for `run_event_loop`. With the loop in `host.rs` a window is always visible.
 - In `gpui-mobile`, the space bar is the key `space` as on every other system, and still types a space. `is_held` says that a key only comes again because it is down.
+- `insets_changed` in `gpui-mobile`, for the activity to call when a bar of the system or the keyboard comes or goes. The height of the keyboard is in `ime` and not in `safe_area`. `getInsets` tells them apart from Android 11 on, before that the stable insets do.
 - The activity of `gpui-mobile` drops an event of AccessKit that comes after the last screen reader has left. Android throws for it, and AccessKit ended the app because of that.
 - `open_url` in `gpui-mobile` opens links on Android, with its own package `url_launcher`. `can_launch_url` does not count the stub that Google TV has in place of a browser.
 - In `gpui-mobile`, names for gamepad, media and color keys, triggers as keys, and volume keys left to Android. `set_high_frame_rate` lets a video on another layer decide about the refresh rate. Android gets grayscale text, because subpixel text has no opacity of its own.

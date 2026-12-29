@@ -522,7 +522,7 @@ impl Plugins {
             }
         }
         list = list.child(links);
-        let columns = (((window.viewport_size().width / window.rem_size() - sidebar_width) * 16. - 52.) / 280.)
+        let columns = (((crate::phone::page_width(window) / window.rem_size() - sidebar_width) * 16. - 52.) / 280.)
             .floor()
             .clamp(1., 4.) as u16;
         let mut grid = div().grid().grid_cols(columns).gap_3().w_full();
@@ -957,6 +957,32 @@ impl Plugins {
     }
 
     pub fn dialog(&self, cx: &mut Context<Desktop>) -> Option<AnyElement> {
+        let panel = div()
+            .id("plugin-dialog")
+            .w(rems(30.))
+            .max_w_full()
+            .max_h(rems(30.))
+            .overflow_y_scroll()
+            .bg(rgb(0x242424))
+            .rounded_lg()
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3();
+        let overlay = div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x000000a0))
+            .child(self.dialog_panel(panel, cx)?);
+        Some(overlay.into_any_element())
+    }
+
+    /// Puts everything that the dialog has into the `panel`.
+    pub fn dialog_panel(&self, panel: Stateful<Div>, cx: &mut Context<Desktop>) -> Option<Stateful<Div>> {
         let Some((
             _,
             HostRequest::Dialog {
@@ -970,20 +996,7 @@ impl Plugins {
         else {
             return None;
         };
-        let mut panel = div()
-            .id("plugin-dialog")
-            .w(rems(30.))
-            .max_w_full()
-            .max_h(rems(30.))
-            .overflow_y_scroll()
-            .bg(rgb(0x242424))
-            .rounded_lg()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(title.clone())
-            .children(text.clone());
+        let mut panel = panel.child(title.clone()).children(text.clone());
         if let Some(node) = body {
             panel = panel.child(tree(node, "dialog".into(), cx));
         }
@@ -1002,18 +1015,7 @@ impl Plugins {
                 cx.notify();
             })),
         );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x000000a0))
-                .child(panel)
-                .into_any_element(),
-        )
+        Some(panel)
     }
 }
 
