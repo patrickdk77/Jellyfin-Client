@@ -17,7 +17,14 @@ top=$(cd "$top" && pwd)
 
 fetch() {
     local file=$top/sources/$1
-    [[ -f $file ]] || curl -fsSL --retry 3 -o "$file" "$2"
+    if [[ ! -f $file ]]; then
+        echo "Downloading $2"
+        if ! curl -fsSL --retry 5 --retry-all-errors --remove-on-error -o "$file" "$2"; then
+            [[ -n ${4:-} ]] || return 1
+            echo "Downloading $4"
+            curl -fsSL --retry 3 --remove-on-error -o "$file" "$4"
+        fi
+    fi
     echo "$3  $file" | sha256sum --check --quiet
 }
 github=https://github.com
@@ -29,7 +36,8 @@ fetch mbedtls.tar.bz2 $github/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/m
 fetch curl.tar.gz https://curl.se/download/curl-8.23.0.tar.gz e3de77cfa6367083c776a26647fc9f633b538c06c3baa73d931a252ac8f72b49
 fetch lua.tar.gz https://www.lua.org/ftp/lua-5.2.4.tar.gz b9e2e4aad6789b3b63a056d442f7b39f0ecfca3ae0f1fc0ae4e9614401b69f4b
 fetch libxml2.tar.xz https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz 98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
-fetch freetype.tar.xz https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz 93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5
+fetch freetype.tar.xz https://download-mirror.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz 93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5 \
+    https://distfiles.macports.org/freetype/freetype-2.15.0.tar.xz
 fetch fribidi.tar.xz $github/fribidi/fribidi/releases/download/v1.0.18/fribidi-1.0.18.tar.xz 1de5e8073d035388b71d0b2d452b1da1f8caeea8a7702997b401fe1b6250727f
 fetch harfbuzz.tar.xz $github/harfbuzz/harfbuzz/releases/download/15.1.0/harfbuzz-15.1.0.tar.xz 0fc7c565443a5f4be7da65ac5ee5bd737d9b158dc908708b7689a0a5796b0c8d
 fetch fontconfig.tar.xz https://gitlab.freedesktop.org/api/v4/projects/890/packages/generic/fontconfig/2.18.3/fontconfig-2.18.3.tar.xz 4f7b554a38cdf78c033f666c8871f3749e14a094f65a07f630c91ed0b43d35e3
