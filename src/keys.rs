@@ -211,9 +211,11 @@ impl Desktop {
             });
         };
         let state = field.read(cx);
+        // A password stays one when the user has made it readable. A PIN becomes the new password.
+        let is_password = field == self.password || self.phone.secret.get() == Some(field.entity_id());
         Some(Typing {
             is_address: field == self.address,
-            is_secret: state.presentation().is_masked(),
+            is_secret: is_password || state.presentation().is_masked(),
             action: if is_tv() {
                 TextInputAction::Go
             } else {
@@ -458,7 +460,10 @@ impl Desktop {
                 _ => return forward(window, cx),
             }
         }
-        if key == "escape" && (self.close_dialog() || self.stop_sign_in(cx) || self.phone_back(cx)) {
+        let leaves = |app: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            app.close_dialog() || app.stop_sign_in(cx) || app.phone_leaves_sign_in(window, cx) || app.phone_back(cx)
+        };
+        if key == "escape" && leaves(self, window, cx) {
             cx.stop_propagation();
             return cx.notify();
         }

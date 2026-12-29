@@ -6,7 +6,8 @@ use super::{
     device,
     episodes::Season,
     facts::Topic,
-    home::Top,
+    field,
+    home::Spot,
     is_phone,
     letters::Slide,
     library,
@@ -15,6 +16,7 @@ use super::{
     parts::{Look, words},
     playlists::Editing,
     sheet::Drawer,
+    sign_in::SignIn,
     takes::List,
     title::Kept,
     tracks::Track,
@@ -26,7 +28,7 @@ use crate::{
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_text::{t, texts};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     time::{Duration, Instant},
 };
 
@@ -297,12 +299,16 @@ pub(crate) struct Frame {
     pub(super) has_remote: bool,
     /// The field for the name of something new.
     pub(super) field: Option<Entity<crate::InputState>>,
+    pub(super) raised: Option<field::Kept>,
+    /// The field for a password that the user types into. It can be readable.
+    pub(crate) secret: Cell<Option<EntityId>>,
+    pub(super) sign_in: SignIn,
     pub(super) devices: Option<Vec<serde_json::Value>>,
     pub(super) groups: Option<Vec<serde_json::Value>>,
     pub(super) asked_groups: Option<Instant>,
-    /// The names of the rows on Home, and the row at the top of the page.
+    /// The names of the rows on Home, and where the user is on the page.
     pub(super) names: Vec<(String, usize)>,
-    pub(super) top: Top,
+    pub(crate) spot: Spot,
     /// The message that is shown, since when, and whether it is no error.
     notice: Option<(String, Instant)>,
     good_news: String,
@@ -778,6 +784,7 @@ impl Desktop {
                 let group = group.clone();
                 Some(self.phone_extras(&group, screen, window, cx))
             }
+            Page::Search(_) => Some(self.phone_search(screen, window, cx)),
             _ => None,
         };
         self.phone_drop_far(cx);
