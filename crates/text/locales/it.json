@@ -561,7 +561,6 @@
     "Download %{count} titles_one": "Scarica %{count} titolo",
     "Download %{count} titles_other": "Scarica %{count} titoli",
     "Download %{name}": "Scarica %{name}",
-    "Download %{version}": "Scarica %{version}",
     "Download All": "Scarica tutto",
     "Download cancelled": "Download annullato",
     "Download cancelled. Still in Android's downloads: %{count}": "Download annullato. Ancora nei download di Android: %{count}",

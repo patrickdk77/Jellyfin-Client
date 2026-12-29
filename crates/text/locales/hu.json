@@ -561,7 +561,6 @@
     "Download %{count} titles_one": "%{count} cím letöltése",
     "Download %{count} titles_other": "%{count} cím letöltése",
     "Download %{name}": "%{name} letöltése",
-    "Download %{version}": "%{version} letöltése",
     "Download All": "Összes letöltése",
     "Download cancelled": "Letöltés megszakítva",
     "Download cancelled. Still in Android's downloads: %{count}": "Letöltés megszakítva. Még az Android letöltései között: %{count}",

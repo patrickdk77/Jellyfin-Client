@@ -596,7 +596,6 @@
     "Download %{count} titles_many": "Pobierz %{count} tytułów",
     "Download %{count} titles_one": "Pobierz %{count} tytuł",
     "Download %{name}": "Pobierz %{name}",
-    "Download %{version}": "Pobierz %{version}",
     "Download All": "Pobierz wszystko",
     "Download cancelled": "Anulowano pobieranie",
     "Download cancelled. Still in Android's downloads: %{count}": "Anulowano pobieranie. Nadal w pobranych Androida: %{count}",

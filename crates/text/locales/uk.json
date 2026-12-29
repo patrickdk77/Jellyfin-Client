@@ -596,7 +596,6 @@
     "Download %{count} titles_many": "Завантажити %{count} тайтлів",
     "Download %{count} titles_one": "Завантажити %{count} тайтл",
     "Download %{name}": "Завантажити %{name}",
-    "Download %{version}": "Завантажити %{version}",
     "Download All": "Завантажити все",
     "Download cancelled": "Завантаження скасовано",
     "Download cancelled. Still in Android's downloads: %{count}": "Завантаження скасовано. Ще в завантаженнях Android: %{count}",

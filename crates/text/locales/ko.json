@@ -526,7 +526,6 @@
     "Download": "다운로드",
     "Download %{count} titles_other": "%{count}개 다운로드",
     "Download %{name}": "%{name} 다운로드",
-    "Download %{version}": "%{version} 다운로드",
     "Download All": "전부 다운로드",
     "Download cancelled": "다운로드 취소됨",
     "Download cancelled. Still in Android's downloads: %{count}": "다운로드를 취소했습니다. Android 다운로드에 남은 항목: %{count}",

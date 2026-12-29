@@ -526,7 +526,6 @@
     "Download": "ダウンロード",
     "Download %{count} titles_other": "%{count}件を保存",
     "Download %{name}": "%{name}を保存",
-    "Download %{version}": "%{version}をダウンロード",
     "Download All": "全てダウンロード",
     "Download cancelled": "ダウンロード中止済み",
     "Download cancelled. Still in Android's downloads: %{count}": "ダウンロードを中止しました。Androidのダウンロードに残っている件数: %{count}",

@@ -561,7 +561,6 @@
     "Download %{count} titles_one": "Ladda ned %{count} titel",
     "Download %{count} titles_other": "Ladda ned %{count} titlar",
     "Download %{name}": "Ladda ned %{name}",
-    "Download %{version}": "Ladda ned %{version}",
     "Download All": "Ladda ned alla",
     "Download cancelled": "Nedladdning avbruten",
     "Download cancelled. Still in Android's downloads: %{count}": "Nedladdningen avbröts. Kvar i Androids hämtningar: %{count}",

@@ -596,7 +596,6 @@
     "Download %{count} titles_one": "Stáhnout %{count} titul",
     "Download %{count} titles_other": "Stáhnout %{count} titulů",
     "Download %{name}": "Stáhnout %{name}",
-    "Download %{version}": "Stáhnout %{version}",
     "Download All": "Stáhnout vše",
     "Download cancelled": "Stahování zrušeno",
     "Download cancelled. Still in Android's downloads: %{count}": "Stahování zrušeno. Ve stahování Androidu zůstává: %{count}",

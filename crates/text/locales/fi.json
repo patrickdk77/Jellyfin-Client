@@ -561,7 +561,6 @@
     "Download %{count} titles_one": "Lataa %{count} nimike",
     "Download %{count} titles_other": "Lataa %{count} nimikettä",
     "Download %{name}": "Lataa %{name}",
-    "Download %{version}": "Lataa %{version}",
     "Download All": "Lataa kaikki",
     "Download cancelled": "Lataus peruutettu",
     "Download cancelled. Still in Android's downloads: %{count}": "Lataus peruutettu. Yhä Androidin latauksissa: %{count}",

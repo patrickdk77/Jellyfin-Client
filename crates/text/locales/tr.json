@@ -561,7 +561,6 @@
     "Download %{count} titles_one": "%{count} içerik indir",
     "Download %{count} titles_other": "%{count} içerik indir",
     "Download %{name}": "%{name} indir",
-    "Download %{version}": "%{version} indir",
     "Download All": "Hepsini indir",
     "Download cancelled": "İndirme iptal edildi",
     "Download cancelled. Still in Android's downloads: %{count}": "İndirme iptal edildi. Android indirmelerinde kalan: %{count}",

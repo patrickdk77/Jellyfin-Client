@@ -526,7 +526,6 @@
     "Download": "下載",
     "Download %{count} titles_other": "下載 %{count} 項",
     "Download %{name}": "下載 %{name}",
-    "Download %{version}": "下載 %{version}",
     "Download All": "全部下載",
     "Download cancelled": "已取消下載",
     "Download cancelled. Still in Android's downloads: %{count}": "已取消下載。Android 下載中仍有：%{count}",

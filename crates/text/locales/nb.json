@@ -561,7 +561,6 @@
     "Download %{count} titles_one": "Last ned %{count} tittel",
     "Download %{count} titles_other": "Last ned %{count} titler",
     "Download %{name}": "Last ned %{name}",
-    "Download %{version}": "Last ned %{version}",
     "Download All": "Last ned alt",
     "Download cancelled": "Nedlasting avbrutt",
     "Download cancelled. Still in Android's downloads: %{count}": "Nedlasting avbrutt. Fortsatt i Androids nedlastinger: %{count}",

@@ -3169,13 +3169,11 @@ impl Render for Desktop {
                 if let Some(version) = self.update.as_ref().map(|update| update.version.to_string()) {
                     let (glyph, tip) = if self.downloading {
                         (IconName::LoaderCircle, t!("Updating to %{version}", version = version))
-                    } else if self.installer.is_some() {
+                    } else {
                         (
-                            IconName::RotateCw,
+                            IconName::Download,
                             t!("Restart and install %{version}", version = version),
                         )
-                    } else {
-                        (IconName::Download, t!("Download %{version}", version = version))
                     };
                     right = right.child(
                         button("update", "")
@@ -3191,53 +3189,59 @@ impl Render for Desktop {
                                 if app.downloading {
                                     return;
                                 }
-                                if let Some(installer) = app.installer.take() {
-                                    if let Err(e) = app.store.flush() {
-                                        app.notice = e.to_string();
-                                        app.installer = Some(installer);
-                                        return cx.notify();
+                                let Some(update) = app.update.clone() else { return };
+                                app.downloading = true;
+                                let cached = app.installer.take();
+                                let download = cx.background_spawn(async move {
+                                    match cached {
+                                        Some(installer) => Ok(installer),
+                                        None => update.download().map_err(|e| e.to_string()),
                                     }
-                                    app.downloading = true;
-                                    let task = cx.background_spawn(async move {
-                                        let result = installer.install().map_err(|e| e.to_string());
-                                        (installer, result)
-                                    });
-                                    cx.spawn(async move |this, cx| {
-                                        let (installer, result) = task.await;
-                                        let _ = this.update(cx, |app, cx| {
+                                });
+                                cx.spawn(async move |this, cx| {
+                                    let result = download.await;
+                                    let Ok(Some(task)) = this.update(cx, |app, cx| {
+                                        let installer = match result {
+                                            Ok(installer) => installer,
+                                            Err(e) => {
+                                                app.downloading = false;
+                                                app.notice = t!("Update failed. %{error}", error = e);
+                                                cx.notify();
+                                                return None;
+                                            }
+                                        };
+                                        if let Err(e) = app.store.flush() {
                                             app.downloading = false;
+                                            app.notice = e.to_string();
                                             app.installer = Some(installer);
-                                            match result {
-                                                #[cfg(windows)]
-                                                Ok(()) => cx.quit(),
-                                                #[cfg(target_os = "linux")]
-                                                Ok(()) => {
-                                                    cx.set_restart_path(super::update::INSTALLED.into());
-                                                    cx.restart()
-                                                }
-                                                Err(e) => app.notice = t!("Update failed. %{error}", error = e),
-                                            }
                                             cx.notify();
-                                        });
-                                    })
-                                    .detach();
-                                } else if let Some(update) = app.update.clone() {
-                                    app.downloading = true;
-                                    let task = cx
-                                        .background_spawn(async move { update.download().map_err(|e| e.to_string()) });
-                                    cx.spawn(async move |this, cx| {
-                                        let result = task.await;
-                                        let _ = this.update(cx, |app, cx| {
-                                            app.downloading = false;
-                                            match result {
-                                                Ok(installer) => app.installer = Some(installer),
-                                                Err(e) => app.notice = t!("Update failed. %{error}", error = e),
+                                            return None;
+                                        }
+                                        Some(cx.background_spawn(async move {
+                                            let result = installer.install().map_err(|e| e.to_string());
+                                            (installer, result)
+                                        }))
+                                    }) else {
+                                        return;
+                                    };
+                                    let (installer, result) = task.await;
+                                    let _ = this.update(cx, |app, cx| {
+                                        app.downloading = false;
+                                        app.installer = Some(installer);
+                                        match result {
+                                            #[cfg(windows)]
+                                            Ok(()) => cx.quit(),
+                                            #[cfg(target_os = "linux")]
+                                            Ok(()) => {
+                                                cx.set_restart_path(super::update::INSTALLED.into());
+                                                cx.restart()
                                             }
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
-                                }
+                                            Err(e) => app.notice = t!("Update failed. %{error}", error = e),
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
                                 cx.notify();
                             })),
                     );
