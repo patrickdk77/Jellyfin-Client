@@ -1994,6 +1994,8 @@ impl Desktop {
         };
         if self.phone_is_choosing() && !is_library {
             self.toggle_item(Some((row, n)), cx);
+        } else if phone::is_phone() && item.kind == "Audio" {
+            self.tv_play_from(row, n, window, cx);
         } else if is_live {
             let channel = item.clone();
             self.play_queue(vec![channel], Default::default(), window, cx);

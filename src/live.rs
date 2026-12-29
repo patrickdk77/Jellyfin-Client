@@ -347,7 +347,13 @@ impl Desktop {
     pub(super) fn set_marks(&mut self, marks: Vec<UserData>) {
         let photos = self.photos.iter_mut().flat_map(|photos| &mut photos.items);
         let next = self.next.iter_mut().flat_map(|next| &mut next.content);
-        let titles = self.content.titles().chain(&mut self.tv.known).chain(photos);
+        let track = self.video.iter_mut().filter_map(|video| video.track.as_mut());
+        let titles = self
+            .content
+            .titles()
+            .chain(&mut self.tv.known)
+            .chain(photos)
+            .chain(track);
         let titles = titles.chain(next.flat_map(Content::titles));
         for item in titles.chain(kept_titles(self.history.iter_mut().chain(self.phone.visited()))) {
             if let Some(mark) = marks.iter().find(|mark| mark.item_id == item.id) {

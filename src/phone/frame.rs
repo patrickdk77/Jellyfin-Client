@@ -11,6 +11,7 @@ use super::{
     letters::Slide,
     library,
     menu::Subject,
+    music::Music,
     parts::{Look, words},
     playlists::Editing,
     sheet::Drawer,
@@ -144,6 +145,12 @@ pub(super) enum Sheet {
     Library,
     /// The name of a new playlist, over the list of all of them.
     NewPlaylist,
+    /// How a library with photos is sorted.
+    Wall,
+    /// What is known about the open photo.
+    Photo,
+    /// The chapters of the open book.
+    Contents,
 }
 
 impl Sheet {
@@ -322,6 +329,20 @@ pub(crate) struct Frame {
     pub(super) editing: Editing,
     /// The user wants to select titles, and there is none yet.
     pub(crate) is_choosing: bool,
+    /// What lies over the page.
+    pub(super) cover: Cover,
+    pub(super) music: Music,
+}
+
+/// What covers the whole page.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Cover {
+    #[default]
+    Nothing,
+    Video,
+    Song,
+    Photo,
+    Book,
 }
 
 /// Enter or the button of a gamepad is down.
@@ -608,7 +629,7 @@ impl Desktop {
 
     /// Closes the page of the remote control or the sheet that is on top. Says whether there was one.
     pub(crate) fn phone_close_sheet(&mut self) -> bool {
-        if self.is_covered() {
+        if self.phone_cover() == Cover::Video {
             return false;
         }
         match self.phone.sheet.take() {
@@ -617,7 +638,7 @@ impl Desktop {
                 self.phone.sheet = sheet.before();
                 true
             }
-            None if self.media_dialog.is_none() => std::mem::take(&mut self.phone.has_remote),
+            None if self.media_dialog.is_none() && !self.is_covered() => std::mem::take(&mut self.phone.has_remote),
             None => false,
         }
     }
@@ -652,12 +673,41 @@ impl Desktop {
     /// Shows the bars of the system over the pages. A video, a photo and a book have the whole screen.
     pub(super) fn phone_system_bars(&mut self, window: &Window) {
         let screen = Screen::of(window);
-        let is_free = !self.is_covered() && self.screensaver_view(window).is_none();
+        let is_free = self.phone_has_bars() && self.screensaver_view(window).is_none();
         let has_status = is_free && (!screen.has_rail() || screen.is_tablet());
-        let is_light = self.phone_look().is_light() && !self.phone.is_over_picture;
+        let is_light = self.phone_is_light() && !self.phone.is_over_picture;
         let bars = [has_status, is_free, is_light];
         if self.phone.bars.replace(bars) != Some(bars) {
             device::show_bars(bars);
+        }
+    }
+
+    /// Whether the bars of the system are there. They go with the buttons over a photo and a book.
+    fn phone_has_bars(&self) -> bool {
+        match self.phone_cover() {
+            Cover::Nothing | Cover::Song => true,
+            Cover::Video => false,
+            Cover::Photo => self.photos.as_ref().is_some_and(|photos| photos.controls),
+            Cover::Book => self.reader.as_ref().is_some_and(|reader| reader.controls),
+        }
+    }
+
+    /// Whether what is below the bars of the system is light.
+    fn phone_is_light(&self) -> bool {
+        match self.phone_cover() {
+            Cover::Nothing => self.phone_look().is_light(),
+            Cover::Book => self.phone_book_is_light(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn phone_cover(&self) -> Cover {
+        match &self.video {
+            Some(video) if video.is_song_on_phone() => Cover::Song,
+            Some(video) if !video.minimized => Cover::Video,
+            _ if self.photos.is_some() => Cover::Photo,
+            _ if self.reader.is_some() => Cover::Book,
+            _ => Cover::Nothing,
         }
     }
 
@@ -672,7 +722,8 @@ impl Desktop {
         if self.target.is_none() {
             self.phone.has_remote = false;
         }
-        if self.is_covered() {
+        let cover = self.phone_cover();
+        if std::mem::replace(&mut self.phone.cover, cover) != cover {
             // Another device can start a video while a sheet is open. After the video its list would be old.
             self.phone.sheet = None;
         }
@@ -710,11 +761,19 @@ impl Desktop {
             Page::Downloads(open) => Some(self.phone_downloads(open.clone(), screen, window, cx)),
             Page::Libraries => Some(self.phone_libraries(screen, window, cx)),
             Page::Account => Some(self.phone_account(screen, cx)),
-            Page::Library(..) => self.phone_library_page(screen, window, cx),
+            Page::Library(..) => {
+                let page = self.phone_photos(screen, window, cx);
+                page.or_else(|| self.phone_library_page(screen, window, cx))
+            }
             Page::Favorites => Some(self.phone_favorites(screen, window, cx)),
             Page::Playlists => Some(self.phone_playlists(screen, window, cx)),
             Page::Details(_) if self.phone_playlist_here().is_some() => self.phone_playlist(screen, window, cx),
-            Page::Details(_) => self.phone_title_page(screen, window, cx),
+            Page::Details(_) => {
+                let page = self.phone_music(screen, window, cx);
+                let page = page.or_else(|| self.phone_photos(screen, window, cx));
+                let page = page.or_else(|| self.phone_photo_page(screen, window, cx));
+                page.or_else(|| self.phone_title_page(screen, window, cx))
+            }
             Page::Extras(_, group) => {
                 let group = group.clone();
                 Some(self.phone_extras(&group, screen, window, cx))

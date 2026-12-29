@@ -26,6 +26,7 @@ const NOT_FOR_USERS: &[&str] = &[
     "Low Tide",
     "More from ",
     "Not Rated",
+    "Noto Serif",
     "Play library",
     "Plugins cannot use the player property",
     "Refresh guide",

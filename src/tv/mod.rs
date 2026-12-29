@@ -48,7 +48,7 @@ pub(super) use photos::{Enlarged, Viewer};
 pub(super) use player::Osd;
 pub(super) use reader::{Reading, with_names};
 pub(super) use search::WIDE;
-pub(crate) use songs::are_songs;
+pub(crate) use songs::{are_songs, place_in_book};
 pub(super) use title::{has_mark, next_episode, play_label, unwatched};
 
 /// Where the usual form of a page starts, in rem. It keeps `TV_SIDE` to the edges itself.

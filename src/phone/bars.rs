@@ -402,6 +402,8 @@ fn is_in_choice_bar(action: &str) -> bool {
 pub(super) enum Pulled {
     Sheet,
     Song,
+    /// The list over the page of a song.
+    List,
 }
 
 impl Desktop {
@@ -409,6 +411,23 @@ impl Desktop {
         match what {
             Pulled::Sheet => &mut self.phone.drawer,
             Pulled::Song => &mut self.phone.song,
+            Pulled::List => match &mut self.video {
+                Some(video) => &mut video.phone.drawer,
+                None => &mut self.phone.drawer,
+            },
+        }
+    }
+
+    /// The list in a sheet.
+    fn phone_list_of(&self, what: Pulled) -> ScrollHandle {
+        let video = self.video.as_ref().filter(|_| what == Pulled::List);
+        video.map_or(&self.phone.list, |video| video.phone_list()).clone()
+    }
+
+    fn phone_let_down(&mut self, what: Pulled, window: &mut Window, cx: &mut Context<Self>) {
+        match what {
+            Pulled::List => self.phone_close(cx),
+            _ => self.phone_dismiss(window, cx),
         }
     }
 
@@ -443,10 +462,10 @@ impl Desktop {
                     }
                     let screen = Screen::of(window);
                     let is_taken = other.update(cx, |app, cx| {
-                        let list = app.phone.list.clone();
-                        let [is_taken, closes] = app.phone.drawer.scroll(event, &list, &screen);
+                        let list = app.phone_list_of(what);
+                        let [is_taken, closes] = app.phone_drawer(what).scroll(event, &list, &screen);
                         if closes {
-                            app.phone_dismiss(window, cx);
+                            app.phone_let_down(what, window, cx);
                         }
                         if is_taken {
                             cx.notify();
@@ -477,10 +496,10 @@ impl Desktop {
         let screen = Screen::of(window);
         let at = event.position;
         if event.phase == TouchPhase::Started {
-            let list = &self.phone.list;
+            let list = self.phone_list_of(what);
             // gpui offers a long press only for a finger that nobody has taken, and a text field needs it.
             let is_free = list.max_offset().y > px(0.) || self.phone_has_field();
-            if what == Pulled::Sheet && is_free && list.bounds().contains(&at) {
+            if what != Pulled::Song && is_free && list.bounds().contains(&at) {
                 return false;
             }
             self.phone_drawer(what).finger = Some(Finger::new(at, false));
@@ -499,14 +518,14 @@ impl Desktop {
         }
         let is_done = event.phase == TouchPhase::Ended;
         let closes = match what {
-            Pulled::Sheet => drawer.let_go(&screen),
+            Pulled::Sheet | Pulled::List => drawer.let_go(&screen),
             Pulled::Song => std::mem::take(&mut drawer.pulled) > screen.dp(STOPS),
         };
         if is_done && finger.is_tap() {
             Self::click_at(at, window, cx);
         } else if is_done && closes {
             match what {
-                Pulled::Sheet => self.phone_dismiss(window, cx),
+                Pulled::Sheet | Pulled::List => self.phone_let_down(what, window, cx),
                 Pulled::Song => {
                     if let Some(video) = &mut self.video {
                         video.key("stop", window);

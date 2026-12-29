@@ -66,6 +66,27 @@ impl Desktop {
         });
     }
 
+    pub(super) fn find_lyrics(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        self.page_task("Found", cx, move |client| find_lyrics(client, &id));
+    }
+
+    pub(super) fn upload_lyrics(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        self.pick_file(t!("Choose lyrics"), cx, move |app, file, cx| {
+            let item_id = id.clone();
+            app.lyric_task(&id, cx, move |client| {
+                let format = file.extension().and_then(|e| e.to_str()).unwrap_or_default();
+                let format = format.to_ascii_lowercase();
+                if !["lrc", "elrc", "txt"].contains(&format.as_str()) {
+                    return Err(Error::Refused(t!("Choose an LRC, ELRC or TXT file").into()));
+                }
+                let bytes = std::fs::read(file).map_err(|e| Error::Refused(e.to_string()))?;
+                client.save_lyrics(&item_id, &format!("lyrics.{format}"), &bytes)
+            });
+        });
+    }
+
     pub(super) fn lyric_editor(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
         let data = &self.content.server_data;
         let mut view = self.item_page("lyric-editor", cx);
@@ -83,25 +104,12 @@ impl Desktop {
                 .gap_3()
                 .child(
                     button("find-lyrics", t!("Search")).on_click(cx.listener(move |app, _, _, cx| {
-                        let id = find_id.clone();
-                        app.page_task("Found", cx, move |client| find_lyrics(client, &id));
+                        app.find_lyrics(&find_id, cx);
                     })),
                 )
                 .child(
                     button("upload-lyrics", t!("Upload")).on_click(cx.listener(move |app, _, _, cx| {
-                        let id = upload_id.clone();
-                        app.pick_file(t!("Choose lyrics"), cx, move |app, file, cx| {
-                            let item_id = id.clone();
-                            app.lyric_task(&id, cx, move |client| {
-                                let format = file.extension().and_then(|e| e.to_str()).unwrap_or_default();
-                                let format = format.to_ascii_lowercase();
-                                if !["lrc", "elrc", "txt"].contains(&format.as_str()) {
-                                    return Err(Error::Refused(t!("Choose an LRC, ELRC or TXT file").into()));
-                                }
-                                let bytes = std::fs::read(file).map_err(|e| Error::Refused(e.to_string()))?;
-                                client.save_lyrics(&item_id, &format!("lyrics.{format}"), &bytes)
-                            });
-                        });
+                        app.upload_lyrics(&upload_id, cx);
                     })),
                 )
                 .children((!lines.is_empty()).then(|| {

@@ -3,7 +3,7 @@
 use super::{
     Screen,
     bars::Pulled,
-    frame::Sheet,
+    frame::{Cover, Sheet},
     parts::{End, Entry, Kind, Look, words},
     sheet::phone_head,
 };
@@ -107,6 +107,8 @@ fn info(item: &Item) -> (Vec<(String, String)>, String) {
 impl Desktop {
     pub(super) fn phone_open_sheet(&mut self, sheet: Sheet, cx: &mut Context<Self>) {
         self.phone.sheet = Some(sheet);
+        // The photo or the song that was over the page can be closed for it.
+        self.phone.cover = self.phone_cover();
         // Another list starts at its first line.
         self.phone.drawn = 0;
         cx.notify();
@@ -627,6 +629,9 @@ impl Desktop {
                 let back = back.on_click(cx.listener(|app, _, window, cx| app.phone_dismiss(window, cx)));
                 return Some(self.phone_name(t!("New playlist"), t!("Create"), back, screen, cx));
             }
+            Some(Sheet::Wall) => return self.phone_wall_lines(screen, cx),
+            Some(Sheet::Photo) => return self.phone_photo_facts(screen, cx),
+            Some(Sheet::Contents) => return self.phone_book_contents(screen, cx),
             None => {}
         }
         match self.media_dialog.as_ref()? {
@@ -668,9 +673,9 @@ impl Desktop {
         }
     }
 
-    /// The sheet that belongs to the page. A video that another device starts is over it until the next tick.
+    /// The sheet that is open. A video that another device starts is over it until the next tick.
     fn phone_own_sheet(&self) -> Option<&Sheet> {
-        self.phone.sheet.as_ref().filter(|_| !self.is_covered())
+        self.phone.sheet.as_ref().filter(|_| self.phone_cover() != Cover::Video)
     }
 
     /// Whether the open sheet has a field for text.
@@ -703,6 +708,9 @@ impl Desktop {
             Sheet::Library => 71,
             Sheet::NewPlaylist => 72,
             Sheet::Facet(facet) => 80 + *facet,
+            Sheet::Wall => 73,
+            Sheet::Photo => 74,
+            Sheet::Contents => 75,
         };
         let dialog = |dialog: &Dialog| match dialog {
             Dialog::Info(_) => 11,
@@ -730,6 +738,9 @@ impl Desktop {
         if std::mem::replace(&mut self.phone.drawn, kind) != kind {
             self.phone.list = ScrollHandle::new();
             self.phone.drawer.reset();
+            if matches!(self.phone.sheet, Some(Sheet::Contents)) {
+                self.phone_show_chapter(screen);
+            }
             self.phone_place_list();
             self.phone_show_track();
             self.phone_show_filter(screen);
