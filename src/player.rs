@@ -44,8 +44,8 @@ use std::{
 };
 #[cfg(windows)]
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT, RECT},
-    Graphics::Gdi::ClientToScreen,
+    Foundation::{HWND, RECT},
+    Graphics::Gdi::MapWindowPoints,
     UI::WindowsAndMessaging::*,
 };
 
@@ -476,18 +476,19 @@ impl Video {
             let RawWindowHandle::Win32(h) = handle.as_raw() else {
                 return Err(t!("Playback requires Windows").into());
             };
+            let top = h.hwnd.get() as HWND;
             let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
             let host = unsafe {
                 CreateWindowExW(
-                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    0,
                     class.as_ptr(),
                     std::ptr::null(),
-                    WS_POPUP | WS_CLIPCHILDREN,
+                    WS_CHILD | WS_DISABLED | WS_CLIPCHILDREN,
                     0,
                     0,
                     10,
                     10,
-                    std::ptr::null_mut(),
+                    top,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     std::ptr::null(),
@@ -498,7 +499,7 @@ impl Video {
             }
             let surface = Surface {
                 host,
-                top: h.hwnd.get() as HWND,
+                top,
                 background: component::Theme::global(cx).tokens.background,
                 refresh: (None, super::display::matcher(h.hwnd.get())),
             };
@@ -1364,24 +1365,21 @@ impl Video {
             if self.track.is_some() || IsIconic(top) != 0 || IsWindowVisible(top) == 0 {
                 ShowWindow(host, SW_HIDE);
             } else if self.output.is_none() || before.is_some() {
-                // The first time it waits until the bars are drawn, because the desktop would show there.
-                let mut r: RECT = std::mem::zeroed();
-                let mut p = POINT { x: 0, y: 0 };
+                let mut r = RECT::default();
                 GetClientRect(top, &mut r);
-                ClientToScreen(top, &mut p);
-                p.x += (r.right - output.width) / 2;
-                p.y += (r.bottom - output.height) / 2;
-                let mut old: RECT = std::mem::zeroed();
+                let x = (r.right - output.width) / 2;
+                let y = (r.bottom - output.height) / 2;
+                let mut old = RECT::default();
                 GetWindowRect(host, &mut old);
-                if old.left != p.x
-                    || old.top != p.y
+                MapWindowPoints(std::ptr::null_mut(), top, (&raw mut old).cast(), 2);
+                if old.left != x
+                    || old.top != y
                     || old.right - old.left != output.width
                     || old.bottom - old.top != output.height
                     || IsWindowVisible(host) == 0
-                    || GetWindow(top, GW_HWNDNEXT) != host
                 {
-                    let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-                    SetWindowPos(host, top, p.x, p.y, output.width, output.height, flags);
+                    let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW;
+                    SetWindowPos(host, std::ptr::null_mut(), x, y, output.width, output.height, flags);
                 }
             }
         }
@@ -4205,7 +4203,6 @@ impl Video {
         }
         #[cfg(windows)]
         if let Some(output) = self.output {
-            // mpv has its own window behind this one, and nothing else is behind the bars.
             let scale = window.scale_factor();
             let view_size = window.viewport_size();
             view = view.child(

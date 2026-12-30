@@ -6,6 +6,7 @@
 
 Modified for this project:
 
+- On Windows, DirectComposition draws the controls above the mpv child window so window capture includes both.
 - `backdrop_filter` style, with a blur and color matrix pass in the D3D11 renderer. The wgpu renderer ignores it.
 - `has_system_feature` in `gpui-mobile`, which asks Android's package manager.
 - `set_logical_width` in `gpui-mobile`, which gives the window the same width in logical pixels in every mode of a TV.
