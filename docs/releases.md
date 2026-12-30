@@ -24,7 +24,7 @@ Keep the same signing key across releases. Installed clients trust the public ke
 
 Set the package version in the root Cargo.toml, update Cargo.lock and commit both. Push the commit and a matching stable tag such as `v0.1.0`. The workflow runs the tests, builds the installer, signs it with the version in the trusted comment and verifies the resulting files before publishing a GitHub release. Manual runs on a branch build a test artifact without publishing.
 
-Publish the first Kasafin update from `thororen1234/Jellyfin-Client` before renaming the repository to `thororen1234/Kasafin`. The Windows and Debian downloads take their names from the repository. Older clients require the original URLs and filenames. Give users time to install this release before publishing the next one under the new name.
+Keep the spelling `Kasafin` in Windows and Debian filenames and update URLs. Installed clients check the exact URL, including capitalization, even when GitHub displays the repository as `KasaFin`.
 
 Kasafin checks `thororen1234/Kasafin` first. If the manifest returns 404, it checks `thororen1234/Jellyfin-Client`. The Windows app checks `latest.json` and the Linux app checks `latest-linux.json` next to it. The arm64 builds check `latest-arm64.json` and `latest-linux-arm64.json`. Linux only checks when it runs from the installed Debian package. Release assets must be publicly readable. A newer stable version shows a download arrow in the header. One click downloads the update, verifies it and starts the installer. On Windows the installer waits for the old process to exit and relaunches the client. On Linux pkexec asks for the password, apt installs the package and the client restarts.
 

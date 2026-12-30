@@ -191,10 +191,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           version=${GITHUB_REF_NAME#v}
-          name=${GITHUB_REPOSITORY##*/}-$version-$(dpkg --print-architecture).deb
+          name=Kasafin-$version-$(dpkg --print-architecture).deb
           pnpm dlx @tauri-apps/cli@2.13.1 signer sign --app-version "$version" "target/dist/$name"
           jq -n --arg version "$version" --arg platform "linux-$(uname -m)" --rawfile signature "target/dist/$name.sig" \
-            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/$name" \
+            --arg url "https://github.com/thororen1234/Kasafin/releases/download/v$version/$name" \
             '{version: $version, platforms: {($platform): {signature: ($signature | rtrimstr("\n")), url: $url}}}' \
             > target/dist/${{ matrix.manifest }}
       - name: Verify signed package

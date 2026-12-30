@@ -35,8 +35,7 @@ Depends: $depends, libxkbcommon-x11-0, libwayland-client0, libfontconfig1, libvu
 Description: Kasafin, a native Jellyfin client with local themes and plugins
 EOF
     chmod 755 "$stage"
-    repository=${GITHUB_REPOSITORY:-thororen1234/Kasafin}
-    dpkg-deb --root-owner-group --build "$stage" "target/dist/${repository##*/}-$version-$arch.deb"
+    dpkg-deb --root-owner-group --build "$stage" "target/dist/Kasafin-$version-$arch.deb"
     ;;
 Darwin)
     arch=${1:-$(uname -m)}
