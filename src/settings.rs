@@ -11,7 +11,14 @@ type Change = dyn Fn(&mut Settings);
 
 /// The pages of a phone have their own sizes and forms, so these do nothing there. The profile keeps their values for
 /// the desktop.
-pub(super) const NOT_ON_PHONES: [&str; 4] = ["Cards per row", "Movie and show layout", "Episode layout", "Actions"];
+pub(super) const NOT_ON_PHONES: [&str; 6] = [
+    "Cards per row",
+    "Movie and show layout",
+    "Episode layout",
+    "Actions",
+    "Playback time",
+    "End time position",
+];
 
 pub(super) struct Choice {
     pub(super) name: String,
@@ -751,6 +758,25 @@ fn playback(known: &Known) -> Vec<Group> {
     });
     vec![
         group(None, first),
+        group(
+            Some(texts!("Player controls")),
+            vec![
+                Setting::new(
+                    texts!("Playback time"),
+                    t!("The seek bar shows elapsed and remaining time. The controls show elapsed and total time."),
+                    [(true, t!("Beside the seek bar")), (false, t!("Beside Play"))],
+                    playback.times_on_seek_bar,
+                    |s, on| s.playback.times_on_seek_bar = on,
+                ),
+                Setting::new(
+                    texts!("End time position"),
+                    t!("Where to show when the video ends."),
+                    [(true, t!("At the top")), (false, t!("Beside the buttons"))],
+                    playback.end_time_on_top,
+                    |s, on| s.playback.end_time_on_top = on,
+                ),
+            ],
+        ),
         group(Some(texts!("Subtitle style")), subtitle_style(&playback.subtitle_style)),
         group(Some(texts!("Skip segments")), skip.into()),
         group(Some(texts!("Audio")), audio(playback, known.audio_devices)),
@@ -1014,7 +1040,11 @@ mod tests {
             places: &[],
             is_moving: false,
         };
-        let sections = [SettingsSection::Details, SettingsSection::Media];
+        let sections = [
+            SettingsSection::Details,
+            SettingsSection::Media,
+            SettingsSection::Playback,
+        ];
         let groups = sections.into_iter().flat_map(|section| of(section, &known));
         let names: Vec<_> = groups
             .flat_map(|group| group.settings)

@@ -39,7 +39,7 @@ pub const JELLYFIN_SETTINGS: [(&str, &str); 12] = [
     ("home_sections", "homesection0"), // to homesection9, one per slot
 ];
 /// Settings of the Jellyfin profile that only this app has.
-pub const APP_SETTINGS: [&str; 38] = [
+pub const APP_SETTINGS: [&str; 41] = [
     "subtitle_style",
     "normalization",
     "audio_night_mode",
@@ -47,6 +47,9 @@ pub const APP_SETTINGS: [&str; 38] = [
     "next_episode_popup",
     "ask_after_episodes",
     "resume_preroll",
+    "times_on_seek_bar",
+    "player_controls",
+    "end_time_on_top",
     "cinema_mode",
     "skip",
     "episode_list",
@@ -249,6 +252,9 @@ pub struct Playback {
     #[serde(rename = "seek_backward")]
     pub seek_back: f64,
     pub seek_forward: f64,
+    pub times_on_seek_bar: bool,
+    pub player_controls: Vec<String>,
+    pub end_time_on_top: bool,
     pub use_mpv_config: bool,
     pub discord_presence: bool,
     /// The folder of the downloads. Empty is `download_dir()`.
@@ -267,6 +273,22 @@ pub struct Playback {
 }
 
 impl Playback {
+    pub const CONTROLS: [&'static str; 8] = [
+        "previous", "pagedown", "space", "left", "right", "pageup", "next", "end_time",
+    ];
+
+    pub fn controls(&self, available: &[&'static str]) -> Vec<&'static str> {
+        let mut controls = Vec::new();
+        for key in &self.player_controls {
+            if let Some(&name) = available.iter().find(|&&name| name == key)
+                && !controls.contains(&name)
+            {
+                controls.push(name);
+            }
+        }
+        controls
+    }
+
     pub fn resume_from(&self, position: f64) -> f64 {
         (position - f64::from(self.resume_preroll)).max(0.)
     }
@@ -313,6 +335,9 @@ impl Default for Playback {
             .into(),
             seek_back: 30.0,
             seek_forward: 30.0,
+            times_on_seek_bar: true,
+            player_controls: Self::CONTROLS.map(str::to_owned).into(),
+            end_time_on_top: true,
             use_mpv_config: false,
             discord_presence: false,
             download_folder: String::new(),

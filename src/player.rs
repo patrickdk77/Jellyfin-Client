@@ -2314,14 +2314,6 @@ pub(super) fn steps(has_previous: bool, has_chapters: bool, has_next: bool) -> V
     steps.map(|(key, _)| key).collect()
 }
 
-/// The same buttons with whether each can do something. The server needs a moment to say which episodes come before and
-/// after this one. Their buttons have an empty place until then, so that the others do not move.
-fn places(steps_now: &[&'static str], is_episode: bool) -> Vec<(&'static str, bool)> {
-    let has = |key: &str| steps_now.contains(&key);
-    let all = steps(is_episode || has("previous"), has("pageup"), is_episode || has("next"));
-    all.into_iter().map(|key| (key, has(key))).collect()
-}
-
 /// The width of the times in rem. It must not change while the video plays, because the row would get another form.
 fn times_width(position: f64, total: f64) -> f32 {
     // A digit is about half as wide as a line of text is high, and there is some room at both sides.
@@ -2331,8 +2323,9 @@ fn times_width(position: f64, total: f64) -> f32 {
 
 /// How the buttons of the bar fit into the window.
 struct Row {
-    /// See `places`.
-    steps: Vec<(&'static str, bool)>,
+    steps: Vec<&'static str>,
+    clock: [String; 2],
+    times_on_seek_bar: bool,
     /// The ones of `BUTTONS` that are not behind the three dots.
     buttons: Vec<&'static str>,
     has_dots: bool,
@@ -3632,19 +3625,44 @@ impl Video {
 
     fn row(&self, now: Option<&NowPlaying>, state: &jfc_core::mpv::State, window: &Window) -> Row {
         let width = window.viewport_size().width / window.rem_size() - 1.5;
-        let is_episode = self.item.as_ref().is_some_and(|item| item.kind == "Episode");
-        let steps = places(&self.osd_steps(now, state), is_episode);
-        let times = times_width(self.osd_position(state), state.duration.unwrap_or_default());
+        let playback = &self.store.get().playback;
+        let mut clock = self.osd_clock(state);
+        if !playback.player_controls.iter().any(|key| key == "end_time") {
+            clock[1].clear();
+        }
+        let mut available = self.osd_steps(now, state);
+        if !playback.end_time_on_top && !clock[1].is_empty() {
+            available.push("end_time");
+        }
+        let steps = playback.controls(&available);
+        let times_on_seek_bar = playback.times_on_seek_bar;
+        let mut times = if times_on_seek_bar {
+            0.
+        } else {
+            times_width(self.osd_position(state), state.duration.unwrap_or_default())
+        };
+        let has_end = steps.contains(&"end_time");
+        let count = steps.len() - usize::from(has_end);
+        if has_end {
+            let run = window.text_style().to_run(clock[1].len());
+            let label =
+                window
+                    .text_system()
+                    .shape_line(clock[1].clone().into(), window.rem_size() * 0.875, &[run], None);
+            times += label.width / window.rem_size() + 1.;
+        }
         // The dots stay as long as their list is open.
         let room = if self.menu == Some(MORE) { 0. } else { width };
         // Nobody should have to look for the reason why there is no sound, or why the video will stop.
         let on = [("m", state.muted), ("Sleep", self.sleep.is_some())];
         let on: Vec<_> = on.into_iter().filter(|(_, is_on)| *is_on).map(|(key, _)| key).collect();
-        let (buttons, others) = fit_buttons(self.buttons(now, state), &on, steps.len(), times, room);
+        let (buttons, others) = fit_buttons(self.buttons(now, state), &on, count, times, room);
         let has_dots = !others.is_empty();
-        let taken = (steps.len() + buttons.len() + 1) as f32 * BUTTON + times;
+        let taken = (count + buttons.len() + 1) as f32 * BUTTON + times;
         Row {
             steps,
+            clock,
+            times_on_seek_bar,
             buttons,
             has_dots,
             has_two_lines: has_dots && taken > width,
@@ -3790,6 +3808,7 @@ impl Video {
     fn seek_bar(
         &self,
         state: &jfc_core::mpv::State,
+        times_on_seek_bar: bool,
         window: &mut Window,
         cx: &mut Context<super::Desktop>,
     ) -> impl IntoElement + use<> {
@@ -3800,8 +3819,15 @@ impl Video {
         } else {
             0.
         };
-        let width = window.viewport_size().width;
         let rem = window.rem_size();
+        let viewport = window.viewport_size().width;
+        let inset = if times_on_seek_bar {
+            (rem * times_width(position, total) * 0.5).min(viewport * 0.4)
+        } else {
+            px(0.)
+        };
+        let width = viewport - inset * 2.;
+        let ratio_at = move |x: Pixels| ((x - inset) / width.max(px(1.))).clamp(0., 1.);
         let dot = rem * 0.75;
         let gap = rem * 0.1875;
         let chapters = Some(self.chapters()).filter(|chapters| total > 0. && chapters.len() > 1);
@@ -3834,10 +3860,10 @@ impl Video {
                     .bg(rgb(0x090b10))
             })
             .collect();
-        div()
+        let track = div()
             .id("seek")
             .relative()
-            .w_full()
+            .w(width)
             .h_6()
             .flex()
             .items_center()
@@ -3896,7 +3922,6 @@ impl Video {
                     .bg(ground)
                     .text_center()
                     .children(hovered.map(|(name, _)| name.pt_1().when(!has_time, |d| d.pb_1())))
-                    // The time of the position is below the bar already.
                     .when(has_time, |d| {
                         d.child(div().py_1().child(timestamp(total * f64::from(ratio))))
                     });
@@ -3922,11 +3947,11 @@ impl Video {
                         .child(self.bar_area(2)),
                 )
             })
-            .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, window, cx| {
+            .on_mouse_move(cx.listener(move |app, event: &MouseMoveEvent, _, cx| {
                 if !app.steer
                     && let Some(video) = app.video.as_mut()
                 {
-                    video.seek_hover = Some((event.position.x / window.viewport_size().width).clamp(0., 1.));
+                    video.seek_hover = Some(ratio_at(event.position.x));
                     cx.notify();
                 }
             }))
@@ -3936,19 +3961,33 @@ impl Video {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, _| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, _| {
                 if let Some(video) = &mut this.video
                     && total > 0.
                 {
-                    let ratio = event.position().x / window.viewport_size().width;
-                    let time = total * f64::from(ratio.clamp(0., 1.));
-                    video.seek(time);
+                    video.seek(total * f64::from(ratio_at(event.position().x)));
                 }
-            }))
+            }));
+        div()
+            .flex()
+            .items_center()
+            .when(times_on_seek_bar, |d| {
+                d.child(div().w(inset).text_center().child(timestamp(position)))
+            })
+            .child(track)
+            .when(times_on_seek_bar && total > 0., |d| {
+                d.child(
+                    div()
+                        .w(inset)
+                        .text_center()
+                        .child(format!("-{}", timestamp((total - position).max(0.)))),
+                )
+            })
     }
 
     pub fn bar(&self, window: &mut Window, cx: &mut Context<super::Desktop>) -> AnyElement {
         let state = self.player.state();
+        let times_on_seek_bar = !is_phone() && self.store.get().playback.times_on_seek_bar;
         let track = self.track.as_ref();
         let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
         let steps = self.osd_steps(now.as_deref(), &state).into_iter();
@@ -3957,7 +3996,7 @@ impl Video {
             .bg(rgb(0x101319))
             .text_color(rgb(0xffffff))
             .text_sm()
-            .child(self.seek_bar(&state, window, cx))
+            .child(self.seek_bar(&state, times_on_seek_bar, window, cx))
             .child(
                 div()
                     .flex()
@@ -4008,11 +4047,13 @@ impl Video {
                             .filter(|key| matches!(*key, "previous" | "space" | "next"))
                             .map(|key| self.step_button(key, &state, cx)),
                     )
-                    .child(div().px_2().child(format!(
-                        "{} / {}",
-                        timestamp(self.osd_position(&state)),
-                        timestamp(state.duration.unwrap_or_default())
-                    )))
+                    .when(!times_on_seek_bar, |d| {
+                        d.child(div().px_2().child(format!(
+                            "{} / {}",
+                            timestamp(self.osd_position(&state)),
+                            timestamp(state.duration.unwrap_or_default())
+                        )))
+                    })
                     .when(is_known("m", is_phone()), |d| {
                         d.child(self.button(
                             "m",
@@ -4214,7 +4255,8 @@ impl Video {
             } else {
                 self.osd_words()
             };
-            let [time, end] = self.osd_clock(&state);
+            let [time, end] = &row.clock;
+            let show_end = !end.is_empty() && !row.steps.contains(&"end_time");
             view = view.child(
                 div()
                     .flex()
@@ -4246,8 +4288,8 @@ impl Video {
                             .flex_none()
                             .max_w(relative(0.4))
                             .text_right()
-                            .child(div().text_lg().child(time))
-                            .when(!end.is_empty(), |d| d.child(div().opacity(0.72).child(end))),
+                            .child(div().text_lg().child(time.clone()))
+                            .when(show_end, |d| d.child(div().opacity(0.72).child(end.clone()))),
                     ),
             );
         }
@@ -4580,9 +4622,9 @@ impl Video {
             view = view.child(div().min_h_0().flex().justify_end().px_4().child(menu));
         }
         let line = || div().flex().items_center();
-        let steps = row.steps.iter().map(|(key, is_there)| match is_there {
-            true => self.step_button(key, &state, cx),
-            false => div().size_10().flex_shrink_0().into_any_element(),
+        let steps = row.steps.iter().map(|key| match *key {
+            "end_time" => div().px_2().child(row.clock[1].clone()).into_any_element(),
+            _ => self.step_button(key, &state, cx),
         });
         let steps: Vec<_> = steps.collect();
         let mut right = Vec::new();
@@ -4595,16 +4637,21 @@ impl Video {
         if row.has_dots {
             right.push(self.button(MORE, IconName::Ellipsis, t!("More"), cx));
         }
-        let times = [self.osd_position(&state), state.duration.unwrap_or_default()].map(timestamp);
-        let times = div().px_2().child(times.join(" / "));
+        let times = (!row.times_on_seek_bar).then(|| {
+            let times = [self.osd_position(&state), state.duration.unwrap_or_default()].map(timestamp);
+            div().px_2().child(times.join(" / "))
+        });
         let bar = line().px_3().pb_3();
         let bar = if row.has_two_lines {
             // With a large scale even these need more room than there is.
-            let above = line().flex_wrap().child(times).child(div().flex_1()).children(right);
+            let above = line().flex_wrap().children(times).child(div().flex_1()).children(right);
             let below = line().flex_wrap().justify_center().children(steps);
             bar.flex_col().items_stretch().child(above).child(below)
         } else {
-            bar.children(steps).child(times).child(div().flex_1()).children(right)
+            bar.children(steps)
+                .children(times)
+                .child(div().flex_1())
+                .children(right)
         };
         view.child(
             styles.apply(
@@ -4612,7 +4659,7 @@ impl Video {
                     .bg(bar_color(0x090b10dd, 0x08090e))
                     .child(self.bar_area(1))
                     .child(slot)
-                    .child(self.seek_bar(&state, window, cx))
+                    .child(self.seek_bar(&state, row.times_on_seek_bar, window, cx))
                     .child(bar),
                 "videoOsdBottom",
             ),
@@ -5030,17 +5077,16 @@ mod tests {
     }
 
     #[test]
-    fn the_buttons_of_an_episode_do_not_move() {
-        // The server has not said yet what comes before and after it.
-        let first = super::places(&super::steps(false, true, false), true);
-        let later = super::places(&super::steps(true, true, true), true);
-        let keys = |places: &[(&'static str, bool)]| places.iter().map(|(key, _)| *key).collect::<Vec<_>>();
-        assert_eq!(keys(&first), keys(&later));
-        assert!(later.iter().all(|(_, is_there)| *is_there));
-        let empty = first.into_iter().filter(|(_, is_there)| !is_there).collect::<Vec<_>>();
-        assert_eq!(keys(&empty), ["previous", "next"]);
-        let film = super::steps(false, false, false);
-        assert_eq!(keys(&super::places(&film, false)), film);
+    fn the_player_keeps_the_order_of_available_controls() {
+        let mut playback = jfc_core::store::Playback::default();
+        let mut available = super::steps(false, false, true);
+        assert_eq!(playback.controls(&available), ["space", "left", "right", "next"]);
+        playback.player_controls = ["previous", "left", "space", "end_time", "right", "space"]
+            .map(str::to_owned)
+            .into();
+        assert_eq!(playback.controls(&available), ["left", "space", "right"]);
+        available.push("end_time");
+        assert_eq!(playback.controls(&available), ["left", "space", "end_time", "right"]);
     }
 
     #[test]

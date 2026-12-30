@@ -1235,11 +1235,73 @@ impl Desktop {
         Self::setting_line(setting.name, setting.about, list)
     }
 
-    fn settings_panel(panel: Div, groups: Vec<settings::Group>, cx: &Context<Self>) -> Div {
+    fn settings_panel(&self, panel: Div, groups: Vec<settings::Group>, cx: &Context<Self>) -> Div {
         groups.into_iter().fold(panel, |panel, group| {
             let title = group.title.map(|title| div().mt_5().mb_1().text_lg().child(t(title)));
             let settings = group.settings.into_iter().map(|setting| Self::setting(setting, cx));
-            panel.children(title).children(settings)
+            let panel = panel.children(title).children(settings);
+            if group.title != Some("Player controls") {
+                return panel;
+            }
+            let playback = &self.store.get().playback;
+            let mut controls = jfc_core::store::Playback::CONTROLS;
+            let shown = playback.controls(&controls);
+            let mut order = shown.clone();
+            if playback.end_time_on_top {
+                order.retain(|key| *key != "end_time");
+            }
+            controls.sort_by_key(|key| order.iter().position(|k| k == key).unwrap_or(order.len()));
+            panel.children(controls.into_iter().enumerate().map(|(i, key)| {
+                let visible = shown.contains(&key);
+                let label = match key {
+                    "space" => t!("Play or pause").into(),
+                    "end_time" => t!("Ends at").into(),
+                    _ => player::step_label(key, true, playback),
+                };
+                let arrows = [
+                    ("up", IconName::ArrowUp, t!("Move up"), i.wrapping_sub(1)),
+                    ("down", IconName::ArrowDown, t!("Move down"), i + 1),
+                ];
+                let arrows = arrows.map(|(id, icon, tip, index)| {
+                    let other = order.get(index).copied().filter(|_| i < order.len());
+                    Button::new(format!("control-{key}-{id}"))
+                        .ghost()
+                        .icon(Icon::new(icon))
+                        .tooltip(tip)
+                        .disabled(other.is_none())
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.store.update(|s| {
+                                let keys = &mut s.playback.player_controls;
+                                if let Some(other) = other
+                                    && let Some(a) = keys.iter().position(|k| k == key)
+                                    && let Some(b) = keys.iter().position(|k| k == other)
+                                {
+                                    keys.swap(a, b);
+                                }
+                            });
+                            cx.notify();
+                        }))
+                });
+                let toggle = Switch::new(format!("control-{key}"))
+                    .checked(visible)
+                    .on_click(cx.listener(move |app, checked, _, cx| {
+                        app.store.update(|s| {
+                            let keys = &mut s.playback.player_controls;
+                            keys.retain(|k| k != key);
+                            if *checked {
+                                keys.push(key.into());
+                            }
+                        });
+                        cx.notify();
+                    }));
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().text_sm().when(!visible, |d| d.opacity(0.5)).child(label))
+                    .children(arrows)
+                    .child(toggle)
+            }))
         })
     }
 
@@ -3745,9 +3807,10 @@ impl Render for Desktop {
                                 );
                                 let panel =
                                     panel.when(!self.home.libraries.is_empty(), |d| d.child(self.library_settings(cx)));
-                                Self::settings_panel(panel, groups, cx)
+                                Self::settings_panel(self, panel, groups, cx)
                             }
                             Details => Self::settings_panel(
+                                self,
                                 panel.child(div().text_2xl().mb_3().child(t!("Details"))),
                                 groups,
                                 cx,
@@ -3771,6 +3834,7 @@ impl Render for Desktop {
                                     ),
                             ),
                             Media => Self::settings_panel(
+                                self,
                                 panel.child(div().text_2xl().mb_3().child(t!("My Media"))),
                                 groups,
                                 cx,
@@ -3857,6 +3921,7 @@ impl Render for Desktop {
                                     )
                             }
                             Playback => Self::settings_panel(
+                                self,
                                 panel.child(div().text_2xl().mb_3().child(t!("Playback"))),
                                 groups,
                                 cx,
@@ -3919,7 +3984,7 @@ impl Render for Desktop {
                                     t!("The server and your other devices show this name."),
                                     div().w(px(240.)).child(Input::new(&self.device_name)),
                                 );
-                                Self::settings_panel(panel.child(name), groups, cx)
+                                Self::settings_panel(self, panel.child(name), groups, cx)
                             }
                             Header => {
                                 let mut panel = panel.child(div().text_2xl().mb_3().child(t!("Header")));

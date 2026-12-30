@@ -104,6 +104,7 @@ fn place(section: SettingsSection, title: Option<&str>, name: &str) -> Option<Gr
         ("Language", _) => return None,
         ("Subtitles" | "Subtitle language" | "Remember subtitle track", _) => Group::Subtitles,
         (_, SettingsSection::Playback) => match title {
+            Some("Player controls") => return None,
             Some("Subtitle style") => Group::Subtitles,
             Some("Audio") => Group::Sound,
             _ => Group::Playback,
@@ -1129,7 +1130,10 @@ mod tests {
     /// The list has them on Android, and `video_output` on Linux if the desktop can show HDR.
     const ANDROID: [&str; 2] = ["keep_tv_on", "video_output"];
     /// A TV has no header, no window and one screen, and other forms of the pages that these belong to.
-    const NOT_ON_A_TV: [&str; 19] = [
+    const NOT_ON_A_TV: [&str; 22] = [
+        "times_on_seek_bar",
+        "player_controls",
+        "end_time_on_top",
         "download_on_wifi_only",
         "downloads_stopped",
         "header",

@@ -2685,11 +2685,17 @@ pub(crate) mod tests {
         local.ui.scale = 150;
         assert!(home.unsent(&local).is_none());
         local.playback.cinema_mode = false;
+        local.playback.times_on_seek_bar = false;
+        local.playback.end_time_on_top = false;
+        local.playback.player_controls = ["left", "space", "right", "end_time"].map(str::to_owned).into();
         local.playback.subtitle_style.size = 54.;
         local.ui.header.insert("Home".into(), Placement::Icon);
         home.unsent(&local).unwrap().save(&client).unwrap();
         let mut second = first.clone();
         second["cinema_mode"] = "false".into();
+        second["times_on_seek_bar"] = "false".into();
+        second["end_time_on_top"] = "false".into();
+        second["player_controls"] = r#"["left","space","right","end_time"]"#.into();
         second["header"] = r#"{"Home":"Icon","Themes":"Icon"}"#.into();
         second["subtitle_style"] = local.shared()["subtitle_style"].to_string().into();
         assert_eq!(posted.try_recv().unwrap()["CustomPrefs"], second);
