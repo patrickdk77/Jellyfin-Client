@@ -6,12 +6,12 @@ use jfc_core::api::{ImageKind, ImageOptions};
 use std::ops::Range;
 
 mod actions;
-mod admin;
+pub(crate) mod admin;
 mod card;
 mod detail;
 mod dialogs;
 mod download;
-mod edit;
+pub(crate) mod edit;
 mod entry;
 mod guide;
 mod home;

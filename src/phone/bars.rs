@@ -71,7 +71,8 @@ impl Desktop {
     /// The message of the app, if nothing lies over the page. A sheet and the page of the remote control have it then.
     pub(super) fn phone_page_message(&self, screen: &Screen, cx: &mut Context<Self>) -> Option<AnyElement> {
         let is_free = !self.phone.has_remote && self.phone_sheet_kind() == 0;
-        is_free.then(|| self.phone_message(screen, cx)).flatten()
+        let message = is_free.then(|| self.phone_message(screen, cx)).flatten();
+        message.map(|message| div().pb(self.phone.foot).child(message).into_any_element())
     }
 
     /// It would cover the field above the keyboard of a phone on its side, so there it waits.

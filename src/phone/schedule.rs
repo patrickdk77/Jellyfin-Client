@@ -57,7 +57,7 @@ fn parts(starts: &[Option<i64>], series: usize, now: i64) -> Vec<Part> {
 
 /// The parts that are on the screen or close to it, and how high the ones above and below them are together. The list can
 /// have got shorter since the page was scrolled.
-fn near(heights: &[f32], scrolled: f32, screen: f32) -> (Range<usize>, f32, f32) {
+pub(super) fn near(heights: &[f32], scrolled: f32, screen: f32) -> (Range<usize>, f32, f32) {
     let all: f32 = heights.iter().sum();
     let scrolled = scrolled.min((all - screen).max(0.));
     let (from, until) = (scrolled - screen / 2., scrolled + screen * 1.5);

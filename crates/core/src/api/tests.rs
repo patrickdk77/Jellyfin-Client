@@ -1238,6 +1238,92 @@ fn server_editors_check_current_values_and_send_typed_bodies() {
 }
 
 #[test]
+fn a_folder_that_leaves_the_options_leaves_the_library() {
+    let (base, log) = fake_server(|line, _| {
+        if !line.starts_with("GET ") {
+            return reply("204 No Content", "");
+        }
+        let body = if line.starts_with("GET /stable/Users/Me ") {
+            r#"{"Policy":{"IsAdministrator":true}}"#
+        } else {
+            r#"[{"Name":"Films","ItemId":"a","LibraryOptions":{"PathInfos":[{"Path":"/one"},{"Path":"/two, b"}]}}]"#
+        };
+        reply("200 OK", body)
+    });
+    let c = signed_in(&base);
+    let editor = AdminEditor::Library("a".into());
+    let original = c.editor_data(&editor).unwrap();
+    let edited = json!({"PathInfos":[{"Path":"/one"},{"Path":"/new"}]});
+    assert_eq!(editor.folders_gone(&original, &edited), ["/two, b"]);
+    c.apply_editor(&editor, &original, &edited, false).unwrap();
+    let calls = log.lock().unwrap();
+    let writes: Vec<_> = calls.iter().filter(|c| !c.starts_with("GET")).collect();
+    assert_eq!(writes.len(), 3);
+    assert!(writes[0].starts_with("POST /stable/Environment/ValidatePath ") && writes[0].contains("/new"));
+    // The folder is still in the options, so nothing is lost if the last request does not reach the server.
+    assert!(writes[1].starts_with("POST /stable/Library/VirtualFolders/LibraryOptions "));
+    assert!(writes[1].contains("/new") && writes[1].contains("/two, b"));
+    assert!(writes[2].starts_with("DELETE /stable/Library/VirtualFolders/Paths?name=Films&path=%2Ftwo%2C+b "));
+}
+
+#[test]
+fn a_folder_that_the_server_does_not_have_changes_nothing() {
+    let (base, log) = fake_server(|line, _| {
+        if line.starts_with("POST /stable/Environment/ValidatePath ") {
+            return reply("404 Not Found", "");
+        }
+        if !line.starts_with("GET ") {
+            return reply("204 No Content", "");
+        }
+        let body = if line.starts_with("GET /stable/Users/Me ") {
+            r#"{"Policy":{"IsAdministrator":true}}"#
+        } else {
+            r#"[{"Name":"Films","ItemId":"a","LibraryOptions":{"PathInfos":[{"Path":"/media/films"}]}}]"#
+        };
+        reply("200 OK", body)
+    });
+    let c = signed_in(&base);
+    let editor = AdminEditor::Library("a".into());
+    let original = c.editor_data(&editor).unwrap();
+    let edited = json!({"PathInfos":[{"Path":"/media/film"}]});
+    let error = c.apply_editor(&editor, &original, &edited, false).unwrap_err();
+    assert_eq!(error, Error::Refused("The server has no folder /media/film".into()));
+    let calls = log.lock().unwrap();
+    assert_eq!(calls.iter().filter(|c| !c.starts_with("GET")).count(), 1);
+}
+
+#[test]
+fn an_administrator_renames_a_user_and_sets_the_password() {
+    let (base, log) = fake_server(|line, _| {
+        if !line.starts_with("GET ") {
+            return reply("204 No Content", "");
+        }
+        let body = match line.split_whitespace().nth(1).unwrap() {
+            "/stable/Users/Me" => r#"{"Policy":{"IsAdministrator":true}}"#,
+            "/stable/Users/u2" => r#"{"Id":"u2","Name":"Ada","Configuration":{"PlayDefaultAudioTrack":true}}"#,
+            _ => r#"[{"Id":"u2","Name":"Ada","Policy":{"IsHidden":false}}]"#,
+        };
+        reply("200 OK", body)
+    });
+    let c = signed_in(&base);
+    let user = json!({"Id":"u2","Name":"Ada","Policy":{"IsHidden":false}});
+    c.save_user(&user, "Lee", &json!({})).unwrap();
+    c.save_user(&user, "Ada", &json!({"IsHidden":true})).unwrap();
+    // Nothing has changed.
+    assert!(c.save_user(&user, "Ada", &json!({})).is_err());
+    c.set_password("u2", "new").unwrap();
+    assert!(c.set_password("u2", "").is_err());
+    let calls = log.lock().unwrap();
+    let writes: Vec<_> = calls.iter().filter(|c| !c.starts_with("GET")).collect();
+    assert_eq!(writes.len(), 3);
+    assert!(writes[0].starts_with("POST /stable/Users?userId=u2 ") && writes[0].contains(r#""Name":"Lee""#));
+    // The server takes the settings of the user from the same body.
+    assert!(writes[0].contains(r#""PlayDefaultAudioTrack":true"#));
+    assert!(writes[1].starts_with("POST /stable/Users/u2/Policy ") && writes[1].contains(r#""IsHidden":true"#));
+    assert!(writes[2].starts_with("POST /stable/Users/Password?userId=u2 ") && writes[2].contains(r#""NewPw":"new""#));
+}
+
+#[test]
 fn restore_fails_after_admin_access_is_revoked() {
     let (base, log) = fake_server(|_, _| reply("200 OK", r#"{"Policy":{"IsAdministrator":false}}"#));
     let c = signed_in(&base);

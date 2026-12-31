@@ -40,7 +40,8 @@ fn android_main(app: AndroidApp) {
         // A TV shows one app at a time, so what takes the focus is in front of the video.
         set_hidden_without_focus();
     }
-    if let Some(dir) = app.internal_data_path() {
+    let files = app.internal_data_path();
+    if let Some(dir) = &files {
         unsafe { std::env::set_var("JELLYFIN_CLIENT_DIR", dir) };
     }
     unsafe { std::env::set_var("SSL_CERT_DIR", "/system/etc/security/cacerts") };
@@ -60,6 +61,10 @@ fn android_main(app: AndroidApp) {
     };
     if let Err(error) = hardware {
         log::error!("Hardware decoding is unavailable: {error}");
+    }
+    // Android has both folders next to each other.
+    if let Some(cache) = files.map(|dir| dir.with_file_name("cache")) {
+        std::thread::spawn(move || super::manage::forget_picked(&cache));
     }
     let platform = jni::shared_platform().expect("the platform was just set up");
     super::run(Application::with_platform(platform.into_rc()));

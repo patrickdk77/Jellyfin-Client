@@ -1189,6 +1189,9 @@ impl Desktop {
     }
 
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.phone_asks_before(&page, cx) {
+            return;
+        }
         self.close_photos(cx);
         self.close_reader(cx);
         self.tv.close();
@@ -1204,6 +1207,7 @@ impl Desktop {
         if self.phone_goes_to_place(&page, cx) {
             return;
         }
+        self.phone_closes_user(cx);
         if page == Page::Home {
             self.history.clear()
         } else if self.page != page && !is_guide {
@@ -1285,11 +1289,14 @@ impl Desktop {
             self.page,
             Page::Settings | Page::Themes | Page::Plugins | Page::Downloads(_) | Page::Account
         );
+        // On a phone what is there stays while the server is asked again.
+        let is_server = matches!(self.page, Page::Admin(_) | Page::Editor(..) | Page::Metadata(_));
+        let is_server = phone::is_phone() && is_server && !self.content.server_data.is_null();
         let is_empty = self.content.rows.is_empty() && self.content.item.is_none();
         // The results of a search come one kind after the other.
         let is_loading = self.loading && !matches!(self.page, Page::Search(_));
         let is_ready = (!is_empty && !is_loading) || self.tv_is_usable();
-        (is_settings || (is_list && is_ready)).then(|| {
+        (is_settings || is_server || (is_list && is_ready)).then(|| {
             self.tv_come_back();
             View {
                 content: std::mem::take(&mut self.content),
@@ -1350,25 +1357,39 @@ impl Desktop {
                     if is_here {
                         app.loading = !app.tv.is_complete && !app.tv.has_failed;
                     }
+                    let done = app.phone_done(is_here && result.is_ok());
                     match result {
                         Ok(()) if !is_here => {}
                         Ok(()) if matches!(app.page, Page::Editor(jfc_core::api::AdminEditor::Backup(_), _)) => {
                             app.history.pop();
                             app.page = Page::Admin("Backups");
                             app.content = Content::default();
+                            // The server needs a minute, so the page does not ask by itself.
+                            app.tv.has_failed = true;
                             cx.notify();
-                            app.notice = t!("Restore requested. The server will restart.").into();
+                            app.tell(t!("Restore requested. The server will restart."));
                         }
-                        Ok(()) if app.page == Page::Admin("Overview") => {
-                            app.notice = t!("Server power request accepted").into();
+                        Ok(()) if app.page == Page::Admin("Overview") && done.is_none() => {
+                            app.tell(t!("Server power request accepted"));
                             cx.notify();
                         }
+                        // Something was changed after the order was sent.
+                        Ok(()) if app.phone_form_is_changed(cx) => app.refresh(cx),
                         Ok(()) if matches!(app.page, Page::Editor(..) | Page::Metadata(_)) => app.back(cx),
-                        Ok(()) => app.refresh(cx),
+                        Ok(()) => {
+                            app.phone_leaves_user(cx);
+                            app.refresh(cx);
+                        }
                         Err(e) => {
+                            if is_here {
+                                app.phone_sends_form(false, cx);
+                            }
                             app.notice = e.to_string();
                             cx.notify();
                         }
+                    }
+                    if let Some(done) = done {
+                        app.tell(done);
                     }
                 });
             }
@@ -1666,7 +1687,8 @@ impl Desktop {
             cx.with_window(id, Self::close_menu);
         }
         let known = std::mem::take(&mut content.news);
-        self.content = content;
+        let old = std::mem::replace(&mut self.content, content);
+        self.phone_new_form(old, cx);
         self.news_rows(known);
         self.show_next(next);
         self.requests.borrow_mut().done.clear();
@@ -1678,7 +1700,7 @@ impl Desktop {
         {
             self.selected_source = self.version_here(&item.id).or_else(|| self.last_played.version(item));
         }
-        if is_tv() && self.page == Page::Admin("Overview") {
+        if (is_tv() || phone::is_phone()) && self.page == Page::Admin("Overview") {
             self.library_scan(false, cx);
         }
     }
@@ -2140,7 +2162,18 @@ gpui_kit::assets::icon_assets!(
         KeyRound,
         LifeBuoy,
         SearchX,
-        ClipboardPaste
+        ClipboardPaste,
+        Archive,
+        FileUp,
+        FolderSync,
+        Images,
+        Lock,
+        Monitor,
+        MonitorSmartphone,
+        Package,
+        SatelliteDish,
+        ScrollText,
+        Tags
     ]
 );
 

@@ -17,6 +17,29 @@ pub enum AdminEditor {
     Log(String),
 }
 
+/// The folders of a library that the other options do not have.
+fn folders_without<'a>(options: &'a Value, others: &Value) -> Vec<&'a Value> {
+    let folders = |options: &'a Value| options["PathInfos"].as_array().into_iter().flatten();
+    let has = |folder: &Value| {
+        let others = others["PathInfos"].as_array().into_iter().flatten();
+        others.into_iter().any(|other| other["Path"] == folder["Path"])
+    };
+    folders(options).filter(|folder| !has(folder)).collect()
+}
+
+impl AdminEditor {
+    /// The folders that a library does not have any more with these options.
+    pub fn folders_gone(&self, original: &Value, edited: &Value) -> Vec<String> {
+        if !matches!(self, Self::Library(_)) {
+            return Vec::new();
+        }
+        let paths = folders_without(original, edited).into_iter();
+        paths
+            .filter_map(|folder| Some(folder["Path"].as_str()?.to_owned()))
+            .collect()
+    }
+}
+
 impl Client {
     pub fn editor_data(&self, editor: &AdminEditor) -> Result<Value> {
         use AdminEditor::*;
@@ -149,12 +172,42 @@ impl Client {
                 Some(&json!({"ArchiveFileName":path})),
             ),
             Device(id) => self.call(Method::POST, "Devices/Options", &[("id", id)], Some(edited)),
-            Library(id) => self.call(
-                Method::POST,
-                "Library/VirtualFolders/LibraryOptions",
-                &[],
-                Some(&json!({"Id":id,"LibraryOptions":edited})),
-            ),
+            Library(id) => {
+                // With the options the server takes a folder that is not there.
+                for folder in folders_without(edited, original) {
+                    let path = folder["Path"].as_str().unwrap_or_default();
+                    let folder = json!({"Path":path,"IsFile":false});
+                    let answer = self.call(Method::POST, "Environment/ValidatePath", &[], Some(&folder));
+                    answer.map_err(|error| match error {
+                        Error::NotFound => Error::Refused(t!("The server has no folder %{path}", path = path)),
+                        error => error,
+                    })?;
+                }
+                // The options add folders, but they take none out. One that goes stays in them until it is out.
+                let gone = folders_without(original, edited);
+                let mut options = edited.clone();
+                let mut name = String::new();
+                if !gone.is_empty() {
+                    let list: Vec<Value> = self.get("Library/VirtualFolders", &[])?;
+                    let library = list.iter().find(|library| library["ItemId"] == *id);
+                    let library = library.ok_or(Error::NotFound)?;
+                    name = library["Name"].as_str().unwrap_or_default().to_owned();
+                    if let Some(folders) = options["PathInfos"].as_array_mut() {
+                        folders.extend(gone.iter().map(|folder| (*folder).clone()));
+                    }
+                }
+                let mut answer = self.call(
+                    Method::POST,
+                    "Library/VirtualFolders/LibraryOptions",
+                    &[],
+                    Some(&json!({"Id":id,"LibraryOptions":options})),
+                )?;
+                for path in gone.iter().filter_map(|folder| folder["Path"].as_str()) {
+                    let query = [("name", name.as_str()), ("path", path)];
+                    answer = self.call(Method::DELETE, "Library/VirtualFolders/Paths", &query, None)?;
+                }
+                Ok(answer)
+            }
             Tuner(id) | Provider(id) => {
                 let tuner = matches!(editor, Tuner(_));
                 let path = if tuner {

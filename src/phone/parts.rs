@@ -11,9 +11,9 @@ use gpui_kit::{
 use std::rc::Rc;
 
 /// A button that does what it says.
-const FILL: u32 = 0x007da9;
+pub(super) const FILL: u32 = 0x007da9;
 /// A button after which something is gone.
-const DANGER: u32 = 0xb3303c;
+pub(super) const DANGER: u32 = 0xb3303c;
 
 /// The colors of a page.
 #[derive(Clone, Copy)]

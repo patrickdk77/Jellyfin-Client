@@ -10,6 +10,7 @@ use gpui_kit::component::{
 use jfc_core::api::{ImageKind, ImageOptions};
 use jfc_core::quality::version_labels;
 use jfc_core::store::{EpisodeArtwork, OriginalTitle, Placement};
+use manage::Picked;
 use player::{LET_GO, chosen_track, track_lines};
 
 use gpui_kit::assets::IconName;
@@ -1423,13 +1424,13 @@ impl Desktop {
             let selection = picker.await;
             let task = cx.background_spawn(async move {
                 let path = match selection {
-                    Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
+                    Ok(Ok(Some(mut paths))) if !paths.is_empty() => Picked(paths.remove(0)),
                     Ok(Ok(_)) => return Ok(None),
                     _ => {
                         return Err(t!("Could not open the file picker").to_string());
                     }
                 };
-                let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+                let bytes = std::fs::read(&*path).map_err(|e| e.to_string())?;
                 client.set_avatar(&bytes).map_err(|e| e.to_string())?;
                 let url = client.me().ok().and_then(|user| client.user_image_url(&user));
                 Ok(Some((url, art_image(bytes))))

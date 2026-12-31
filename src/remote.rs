@@ -527,7 +527,7 @@ impl Desktop {
                         "ToggleFullscreen" => window.toggle_fullscreen(),
                         "DisplayMessage" => self.notice = arg("Text").to_string(),
                         "Back" if !self.watching() => {
-                            if !self.close_dialog() {
+                            if !self.close_dialog() && !self.phone_back(cx) {
                                 self.back(cx);
                             }
                         }
