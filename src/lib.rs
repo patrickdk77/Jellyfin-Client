@@ -1065,6 +1065,7 @@ impl Desktop {
                         app.remote = None;
                         app.live.sign_in();
                         app.news = Default::default();
+                        app.phone.leave_playlist();
                         app.client = Some(client);
                         app.go(Page::Home, cx);
                         app.begin_downloads(cx);

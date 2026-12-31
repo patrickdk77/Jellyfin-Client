@@ -430,6 +430,11 @@ impl Frame {
         self.editing.is_busy()
     }
 
+    /// The next account has nothing to do with the playlist of this one.
+    pub(crate) fn leave_playlist(&mut self) {
+        self.editing.leave();
+    }
+
     /// Shows a message that is no error.
     pub(super) fn tell(&mut self, text: String, now: Instant) {
         self.good_news.clone_from(&text);
@@ -568,6 +573,7 @@ impl Desktop {
         }
         if self.client.is_none() {
             // The next account starts with nothing of this one.
+            self.phone.leave_playlist();
             self.phone = Frame {
                 bars: self.phone.bars,
                 ..Default::default()

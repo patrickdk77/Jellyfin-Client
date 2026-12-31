@@ -55,6 +55,13 @@ impl Editing {
         self.lifted.is_some() || self.waiting > 0
     }
 
+    /// Starts again for another account. What is still on its way goes to the server from before.
+    pub(super) fn leave(&mut self) {
+        if let Some(sends) = std::mem::take(self).sends {
+            sends.detach();
+        }
+    }
+
     /// Whether a tap on a red sign is meant for that title, and not a second one for the title that was there before.
     fn removes(&mut self, now: Instant) -> bool {
         let is_meant = self.removed.is_none_or(|at| now - at >= STAYS);
@@ -555,15 +562,9 @@ impl Desktop {
         }
     }
 
-    /// Moves an entry of the open playlist up or down by one place, or takes it away with 0.
-    pub(super) fn phone_step_entry(&mut self, entry: &str, direction: isize, cx: &mut Context<Self>) {
-        let entries = self.phone_entries();
-        let is_it = |item: &Item| item.playlist_item_id.as_deref() == Some(entry);
-        let to = entries
-            .iter()
-            .position(is_it)
-            .map(|at| at.saturating_add_signed(direction));
-        if let Some(to) = to.filter(|to| *to < entries.len()) {
+    /// Moves an entry of the open playlist up or down by one place, or takes it away with 0. On every version.
+    pub(crate) fn phone_step_entry(&mut self, entry: &str, direction: isize, cx: &mut Context<Self>) {
+        if let Some(to) = step(self.phone_entries(), entry, direction) {
             self.phone_change_entry(entry.to_owned(), (direction != 0).then_some(to), cx);
         }
     }
@@ -611,12 +612,31 @@ impl Desktop {
     }
 }
 
+/// Where an entry goes with one step. `None` if it is gone or at the end.
+fn step(entries: &[Item], entry: &str, direction: isize) -> Option<usize> {
+    let is_it = |item: &Item| item.playlist_item_id.as_deref() == Some(entry);
+    let to = entries.iter().position(is_it)?.saturating_add_signed(direction);
+    (to < entries.len()).then_some(to)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CARRIES, EDGE, Editing, Item, Lifted, STAYS, drift, place, slot, summary};
+    use super::{CARRIES, EDGE, Editing, Item, Lifted, STAYS, drift, place, slot, step, summary};
+    use crate::browse::Content;
     use gpui_kit::{point, px};
     use serde_json::json;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn another_account_does_not_wait_for_the_playlist_of_this_one() {
+        let mut editing = Editing {
+            waiting: 1,
+            ..Default::default()
+        };
+        assert!(editing.is_busy());
+        editing.leave();
+        assert!(!editing.is_busy());
+    }
 
     #[test]
     fn a_title_goes_to_the_place_that_it_covers_most() {
@@ -624,6 +644,27 @@ mod tests {
         assert_eq!([at(-50.), at(0.), at(35.), at(37.), at(216.)], [0, 0, 0, 1, 3]);
         assert_eq!([at(432.), at(9000.)], [6, 6]);
         assert_eq!(slot(px(500.), px(72.), 0), 0);
+    }
+
+    #[test]
+    fn a_second_step_starts_where_the_first_one_ended() {
+        let title = |entry| serde_json::from_value(json!({"Id": "a", "PlaylistItemId": entry})).unwrap();
+        let mut content = Content {
+            rows: vec![("Playlist".into(), ["1", "2", "3", "4"].map(title).into())],
+            ..Default::default()
+        };
+        // What the server is told for each press, without an answer in between.
+        let mut press = |entry, direction| {
+            let to = step(&content.rows[0].1, entry, direction)?;
+            content.move_entry(0, entry, (direction != 0).then_some(to));
+            Some(to)
+        };
+        assert_eq!(
+            [press("4", -1), press("4", -1), press("4", 1)],
+            [Some(2), Some(1), Some(2)]
+        );
+        assert_eq!([press("4", 1), press("4", 1)], [Some(3), None]);
+        assert_eq!([press("1", 0), press("1", 0)], [Some(0), None]);
     }
 
     #[test]
