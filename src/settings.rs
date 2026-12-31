@@ -324,7 +324,7 @@ fn media(settings: &Settings) -> Vec<Setting> {
         Setting::new(
             texts!("Latest shows"),
             t!("What stands below a show in the rows with new titles."),
-            [(false, t!("Updated \u{b7} Years")), (true, t!("Years only"))],
+            [(false, t!("New and next episodes")), (true, t!("Years only"))],
             ui.hide_updated,
             |s, hide| s.ui.hide_updated = hide,
         ),

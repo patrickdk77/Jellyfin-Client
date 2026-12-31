@@ -24,6 +24,7 @@ mod lyrics;
 mod manage;
 mod media;
 mod metadata;
+mod news;
 mod offline;
 mod on_now;
 mod orders;
@@ -200,6 +201,7 @@ struct Desktop {
     searching: Option<ahead::Search>,
     remote: Option<remote::Remote>,
     live: live::Live,
+    news: news::News,
     on_now: on_now::OnNow,
     target: Option<remote::Target>,
     group: Option<syncplay::Group>,
@@ -484,6 +486,7 @@ impl Desktop {
                             .is_some_and(|v| !v.tick(app.client.as_ref(), &app.cache_dir, window, cx));
                         Plugins::tick(app, window, cx);
                         app.live_tick(window, cx);
+                        app.news_tick(window, cx);
                         app.follow_watched(cx);
                         app.offline_tick(window, cx);
                         app.remote_events(window, cx);
@@ -612,6 +615,7 @@ impl Desktop {
             searching: None,
             remote: None,
             live: Default::default(),
+            news: Default::default(),
             on_now: Default::default(),
             target: None,
             group: None,
@@ -1060,6 +1064,7 @@ impl Desktop {
                         app.plugins.session(Some(&client));
                         app.remote = None;
                         app.live.sign_in();
+                        app.news = Default::default();
                         app.client = Some(client);
                         app.go(Page::Home, cx);
                         app.begin_downloads(cx);
@@ -1505,6 +1510,9 @@ impl Desktop {
         let offline = self.away_store();
         let downloads = self.downloads.store.as_ref().map(|store| store.watch());
         self.live.load();
+        if !self.live.has_connected() {
+            self.news.forget();
+        }
         self.loading = !is_shown;
         let (tx, rx) = flume::unbounded();
         std::thread::spawn(move || {
@@ -1649,12 +1657,14 @@ impl Desktop {
             self.trailer_came = Some(Instant::now());
         }
         let next = self.tv_next().map(|next| next.id.clone());
-        let content = self.tv_take(content, from, is_complete);
+        let mut content = self.tv_take(content, from, is_complete);
         if !self.content.keeps_places(&content) {
             let id = cx.entity_id();
             cx.with_window(id, Self::close_menu);
         }
+        let known = std::mem::take(&mut content.news);
         self.content = content;
+        self.news_rows(known);
         self.show_next(next);
         self.requests.borrow_mut().done.clear();
         self.tv_load_season(cx);

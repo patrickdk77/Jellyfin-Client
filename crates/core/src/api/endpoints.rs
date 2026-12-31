@@ -387,6 +387,27 @@ impl Client {
         Ok(self.get::<ItemsPage>("Shows/NextUp", &query)?.items)
     }
 
+    /// The episodes of a library or a show, the newest ones on the server first. They only have what says which ones they
+    /// are and when they came.
+    pub fn newest_episodes(&self, parent_id: &str, limit: Option<usize>) -> Result<Vec<Item>> {
+        let (user, limit) = (self.user_id()?, limit.map(|limit| limit.to_string()));
+        let mut query = vec![
+            ("userId", user.as_str()),
+            ("parentId", parent_id),
+            ("includeItemTypes", "Episode"),
+            ("recursive", "true"),
+            ("isMissing", "false"),
+            ("sortBy", "DateCreated"),
+            ("sortOrder", "Descending"),
+            ("fields", "DateCreated"),
+            ("enableImages", "false"),
+            ("enableUserData", "false"),
+            ("enableTotalRecordCount", "false"),
+        ];
+        query.extend(limit.as_deref().map(|limit| ("limit", limit)));
+        Ok(self.get::<ItemsPage>("Items", &query)?.items)
+    }
+
     pub fn latest(&self, view_id: &str, limit: usize) -> Result<Vec<Item>> {
         let (user, limit) = (self.user_id()?, limit.to_string());
         let query = [

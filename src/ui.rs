@@ -150,12 +150,12 @@ fn has_season(rows: &[(String, Vec<Item>)], next: Option<&String>) -> bool {
 
 /// The line below the name of a title that is not an episode. The name of a season says nothing without its show, except
 /// on the page of that show.
-fn detail(item: &Item, tab: &str, is_updated: bool, is_show: bool) -> Option<String> {
+fn detail(item: &Item, tab: &str, is_show: bool) -> Option<String> {
     if matches!(tab, "Songs" | "Albums") && item.album_artist.is_some() {
         return item.album_artist.clone();
     }
     match item.kind.as_str() {
-        "Series" => browse::series_caption(item, is_updated),
+        "Series" => browse::series_caption(item),
         "Season" if !is_show => item.series_name.clone(),
         _ => item.production_year.map(|year| year.to_string()),
     }
@@ -2719,6 +2719,7 @@ impl Desktop {
             if is_long && handle.bounds_for_item(0).is_some_and(is_same) {
                 row = row.min_h(handle.bounds().size.height);
             }
+            let has_news = self.has_news(name, items);
             let mut cards = Vec::new();
             for at in lines.map_or(0..items.len(), |lines| lines.before.start..lines.here.end) {
                 let Some((n, item)) = at.checked_sub(start).and_then(|n| Some((n, items.get(n)?))) else {
@@ -2739,6 +2740,9 @@ impl Desktop {
                     continue;
                 }
                 let title = browse::card_name(item);
+                // The line is there before its words, so that the page does not move then.
+                let filled = |words: String| if words.is_empty() { "\u{a0}".into() } else { words };
+                let news = (has_news && item.kind == "Series").then(|| filled(self.news_of(&item.id)));
                 let (caption, sub) = if live {
                     (
                         (title.clone(), vec![]),
@@ -2773,8 +2777,7 @@ impl Desktop {
                     }
                     (first, (!second.0.trim().is_empty()).then_some(second))
                 } else {
-                    let is_updated = home && name.starts_with("Latest ") && !settings.ui.hide_updated;
-                    let detail = detail(item, tab, is_updated, is_show);
+                    let detail = news.or_else(|| detail(item, tab, is_show));
                     ((title.clone(), Vec::new()), detail.map(|detail| (detail, Vec::new())))
                 };
                 let left = tv::time_left(item).filter(|_| !live);
@@ -4247,9 +4250,9 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(detail(&item("Season"), "", false, false).as_deref(), Some("A show"));
-        assert_eq!(detail(&item("Season"), "", false, true).as_deref(), Some("2012"));
-        assert_eq!(detail(&item("Movie"), "", false, false).as_deref(), Some("2012"));
+        assert_eq!(detail(&item("Season"), "", false).as_deref(), Some("A show"));
+        assert_eq!(detail(&item("Season"), "", true).as_deref(), Some("2012"));
+        assert_eq!(detail(&item("Movie"), "", false).as_deref(), Some("2012"));
     }
 
     #[test]

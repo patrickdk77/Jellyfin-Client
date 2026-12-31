@@ -1,6 +1,8 @@
 use crate::{Client, Content, Image, Page, Secret, art_image, is_tv, photos};
+use jfc_core::news::Words;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -63,6 +65,7 @@ pub fn page(dir: &Path, page: &Page, offset: usize) -> Option<Content> {
     let mut content = Content::default();
     if *page == Page::Home {
         content.rows = serde_json::from_str(&data.0).ok()?;
+        content.news = news(dir).unwrap_or_default();
     } else {
         (content.rows, content.total, content.more) = serde_json::from_str(&data.0).ok()?;
     }
@@ -91,6 +94,20 @@ pub fn save_page(dir: &Path, page: &Page, offset: usize, content: &Content) {
         && *page != Page::Home
     {
         prune(&dir.join("pages"), PAGE_LIMIT);
+    }
+}
+
+/// The words below the shows of Home.
+fn news(dir: &Path) -> Option<HashMap<String, Words>> {
+    let data: Secret = serde_json::from_slice(&read(&dir.join("home-news"), DAY)?).ok()?;
+    serde_json::from_str(&data.0).ok()
+}
+
+pub fn save_news(dir: &Path, news: &HashMap<String, Words>) {
+    if let Ok(data) = serde_json::to_string(news)
+        && let Ok(bytes) = serde_json::to_vec(&Secret(data))
+    {
+        let _ = write(&dir.join("home-news"), &bytes);
     }
 }
 
@@ -176,7 +193,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(page(&dir, &Page::Home, 0).unwrap().rows[0].1[0].id, "test");
+        let shown = page(&dir, &Page::Home, 0).unwrap();
+        assert_eq!((shown.rows[0].1[0].id.as_str(), shown.news.len()), ("test", 0));
+        let words = Words {
+            new: Some(jfc_core::news::New::Count(3)),
+            next: None,
+        };
+        save_news(&dir, &HashMap::from([("show".into(), words)]));
+        assert!(page(&dir, &Page::Home, 0).unwrap().news["show"].new.is_some());
         assert!(page(&directory(tmp.path(), "server", "other", "url"), &Page::Home, 0).is_none());
         assert!(page(&directory(tmp.path(), "other", "user", "url"), &Page::Home, 0).is_none());
         write(&dir.join("home-v2"), b"broken").unwrap();
