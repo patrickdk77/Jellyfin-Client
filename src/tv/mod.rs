@@ -30,6 +30,7 @@ mod sign_in;
 mod songs;
 mod timers;
 mod title;
+mod trial;
 
 pub(crate) use actions::Chosen;
 pub(crate) use card::{Shape, caption, icon, is_played, is_watchable, progress};
@@ -160,8 +161,9 @@ pub(super) struct Tv {
     /// Its name. The libraries can arrive while the menu is open.
     entry: String,
     entries: ScrollHandle,
-    /// Width and height of the page in the pixels of `u`.
+    /// Width and height of the page in the pixels of `u`, and how many pixels of the screen one of these has.
     screen: (f32, f32),
+    pixel: f32,
     /// Where the button is that plays, on the page of a title without a form for a TV, or the one that changes nothing
     /// in a dialog that asks.
     first: std::rc::Rc<std::cell::Cell<Option<Point<Pixels>>>>,
@@ -225,6 +227,8 @@ pub(super) struct Tv {
     name: Option<Entity<InputState>>,
     groups: Option<serde_json::Value>,
     downloads: ScrollHandle,
+    /// The backdrops on the small pages of a theme, and what they stand for.
+    backdrops: Option<(u64, [Option<Arc<RenderImage>>; 2])>,
     /// The line of the administration whose list is open.
     subject: String,
     /// The height of the window. The page can have less.
@@ -904,6 +908,7 @@ impl Desktop {
             let paint = if has_panel { paint.on_panel(Part::SignIn) } else { paint };
             self.tv_follow_look(paint);
             self.tv.screen = self.tv_size(window);
+            self.tv.pixel = f32::from(u(1.).to_pixels(window.rem_size())) * window.scale_factor();
             self.tv.window = window.viewport_size().height / window.rem_size() * 32.;
             // A field that has the keyboard is white, like everything that is selected. The one for a name is not.
             let is_visible = (paint.accent.l - paint.fill.l).abs() > 0.3;
@@ -918,6 +923,9 @@ impl Desktop {
             }
         }
         let form = self.tv_form()?;
+        if form != Form::Settings {
+            self.tv_close_trial(cx);
+        }
         self.tv_fit_rows();
         let page = match (form, &self.page) {
             (Form::SignIn, _) => self.tv_sign_in(window, cx),

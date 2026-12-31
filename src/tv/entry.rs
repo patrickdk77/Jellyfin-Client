@@ -21,7 +21,6 @@ pub(super) enum What {
         is_error: bool,
     },
     Face,
-    Picture,
     Press(Rc<Action>),
     /// Opens these lines at the side.
     List(Rc<Lines>),
@@ -146,22 +145,37 @@ impl Entry {
         )
     }
 
-    fn height(&self, is_selected: bool) -> f32 {
+    /// How many lines the sentence below the name takes. Next to the small pages of a theme there is less room.
+    fn about_lines(&self, width: f32) -> usize {
+        if width >= NEXT_TO_PAGES {
+            return if letters(&self.about) > ABOUT_LETTERS { 2 } else { 1 };
+        }
+        let value = letters(&self.value) as f32 * 15. + 32.;
+        let room = (width - 2. * INSET - value).max(150.);
+        letters(&self.about).div_ceil((room / 13.) as usize).clamp(1, 5)
+    }
+
+    fn note_lines(&self, width: f32) -> usize {
+        if width >= NEXT_TO_PAGES {
+            return letters(&self.name).div_ceil(NOTE_LETTERS).min(3);
+        }
+        letters(&self.name)
+            .div_ceil(((width - 2. * INSET) / 13.) as usize)
+            .min(6)
+    }
+
+    fn height(&self, is_selected: bool, width: f32) -> f32 {
         match &self.what {
             What::Title => 84.,
             What::Fact => 64.,
-            What::Note { .. } => 24. + NOTE_LINE * letters(&self.name).div_ceil(NOTE_LETTERS).min(3) as f32,
+            What::Note { .. } => 24. + NOTE_LINE * self.note_lines(width) as f32,
             What::Face => 176.,
-            What::Picture => 320.,
             What::Editor => 400.,
             What::Own(own) => own.height,
-            _ if is_selected && !self.about.is_empty() => {
-                if letters(&self.about) > ABOUT_LETTERS {
-                    136.
-                } else {
-                    112.
-                }
-            }
+            _ if is_selected && !self.about.is_empty() => match self.about_lines(width) {
+                1 => 112.,
+                lines => 70. + 33. * lines as f32,
+            },
             _ => LINE,
         }
     }
@@ -198,6 +212,8 @@ pub(super) const INSET: f32 = 32.;
 const LINE: f32 = 88.;
 /// The text below a name has no more letters than this in one line.
 const ABOUT_LETTERS: usize = 78;
+/// The lines are not as wide as this if the small pages of a theme are next to them.
+const NEXT_TO_PAGES: f32 = 700.;
 const NOTE_LETTERS: usize = 92;
 const NOTE_LINE: f32 = 38.;
 /// The part of the screen above the keyboard of a TV.
@@ -270,6 +286,8 @@ struct Drawn {
     /// The value says what belongs into an empty field.
     is_hint: bool,
     is_selected: bool,
+    /// How many lines the sentence or the note has at most.
+    lines: usize,
 }
 
 impl Desktop {
@@ -377,14 +395,13 @@ impl Desktop {
         lines: &[Entry],
         selected: Option<usize>,
         ((left, width), (top, end)): ((f32, f32), (f32, f32)),
-        picture: Option<Arc<Image>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let heights = lines
             .iter()
             .enumerate()
-            .map(|(n, line)| line.height(selected == Some(n)));
+            .map(|(n, line)| line.height(selected == Some(n), width));
         let heights: Vec<_> = heights.collect();
         let first = lines.iter().position(Entry::can_select);
         let at = middle(&heights, first, selected.unwrap_or(0), end - top);
@@ -404,24 +421,6 @@ impl Desktop {
             }
             let part = match &line.what {
                 What::Editor => self.tv_draw_editor(selected == Some(n), height),
-                What::Picture => {
-                    // Without the Internet there is an icon, like on a card without a picture.
-                    let icon = Icon::new(IconName::Palette).size(u(72.));
-                    let frame = div()
-                        .h(u(height - 20.))
-                        .w(u((height - 20.) * 16. / 9.))
-                        .rounded(u(12.))
-                        .overflow_hidden()
-                        .bg(self.tv.paint.dim(0.1));
-                    let frame = match picture.clone() {
-                        Some(picture) => frame.child(img(picture).size_full().object_fit(ObjectFit::Cover)),
-                        None => {
-                            let frame = frame.flex().items_center().justify_center();
-                            frame.text_color(self.tv.paint.dim(0.25)).child(icon)
-                        }
-                    };
-                    div().px(u(INSET)).child(frame).into_any_element()
-                }
                 What::Face => self.tv_draw_person(),
                 What::Own(own) => {
                     let is_selected = selected == Some(n);
@@ -533,6 +532,10 @@ impl Desktop {
             value: line.value.clone().into(),
             is_hint: false,
             is_selected,
+            lines: match line.what {
+                What::Note { .. } => line.note_lines(size.0).max(3),
+                _ => line.about_lines(size.0).max(2),
+            },
         };
         let kind = std::mem::discriminant(&line.what);
         let mut typed = None;
@@ -601,7 +604,7 @@ impl Desktop {
 
     fn tv_draw_note(&self, line: &Drawn, _: Option<&Entity<InputState>>) -> Div {
         let note = div().px(u(INSET)).pt(u(8.)).text_size(u(26.)).line_height(u(NOTE_LINE));
-        let text = div().line_clamp(3).text_ellipsis().child(line.name.clone());
+        let text = div().line_clamp(line.lines).text_ellipsis().child(line.name.clone());
         note.text_color(self.tv.paint.dim(0.72)).child(text)
     }
 
@@ -631,7 +634,7 @@ impl Desktop {
             div()
                 .mt(u(4.))
                 .max_w(u(1000.))
-                .line_clamp(2)
+                .line_clamp(line.lines)
                 .text_ellipsis()
                 .text_size(u(24.))
                 .line_height(u(33.))
@@ -713,12 +716,12 @@ mod tests {
 
     #[test]
     fn what_is_above_the_first_line_is_shown() {
-        // The picture of a theme, its author, a title and three variants.
+        // Who is signed in, a sentence, a title and three lines.
         let lines = [320., 62., 84., 112., 88., 88.];
         let first_line = |at: usize, height: f32| shown(&lines, middle(&lines, Some(3), at, height), height).start;
         assert_eq!(first_line(3, 600.), 0);
         assert_eq!(first_line(4, 600.), 1);
-        // The first variant does not fit below the picture.
+        // The first line does not fit below them.
         assert_eq!(first_line(3, 500.), 1);
         // Without a selection the lines start with the first one.
         assert_eq!(first_line(0, 300.), 0);

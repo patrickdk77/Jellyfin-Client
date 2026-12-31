@@ -83,6 +83,8 @@ struct Backings {
     asked: HashMap<Backing, Size<DevicePixels>>,
     /// The ones that cannot be drawn.
     failed: HashSet<Backing>,
+    /// How many were drawn.
+    count: usize,
     /// A page is on the screen whose pictures are not loaded yet.
     has_new_links: bool,
 }
@@ -888,6 +890,17 @@ impl Look {
         wanted.collect()
     }
 
+    /// How often one of its grounds was drawn. A part of a page that is not drawn in every frame has to be drawn again
+    /// then.
+    pub fn drawn(&self) -> usize {
+        self.backings.borrow().count
+    }
+
+    /// Whether something was asked for that nobody draws yet.
+    pub fn has_asked(&self) -> bool {
+        !self.backings.borrow().asked.is_empty()
+    }
+
     /// Takes a ground that is drawn, and gives back the one before it.
     pub fn done(
         &self,
@@ -895,7 +908,9 @@ impl Look {
         size: Size<DevicePixels>,
         image: Arc<RenderImage>,
     ) -> Option<Arc<RenderImage>> {
-        let before = self.backings.borrow_mut().done.insert(backing, (size, image));
+        let mut backings = self.backings.borrow_mut();
+        backings.count += 1;
+        let before = backings.done.insert(backing, (size, image));
         before.map(|(_, image)| image)
     }
 

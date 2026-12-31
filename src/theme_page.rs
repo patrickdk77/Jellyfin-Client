@@ -58,7 +58,7 @@ impl Desktop {
             let is_loading = self.styles.is_loading();
             let label = if is_loading { t!("Loading...") } else { t!("Refresh") };
             heading = heading.child(button("refresh", label).on_click(cx.listener(|app, _, _, cx| {
-                app.styles.refresh(cx);
+                app.styles.refresh();
                 cx.notify();
             })));
         }

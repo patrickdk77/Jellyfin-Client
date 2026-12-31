@@ -28,9 +28,9 @@ const LONG: [&str; 4] = ["Items", "Playlist", "Appears in", "Albums"];
 const ROW: f32 = 134.;
 /// From the start of the episodes to the end of their names.
 const EPISODE: f32 = 312.;
-const BUTTON: f32 = 76.;
+pub(super) const BUTTON: f32 = 76.;
 /// From one row of buttons to the next, on the page of a film and on the one of a show.
-const LINE: [f32; 2] = [110., 124.];
+pub(super) const LINE: [f32; 2] = [110., 124.];
 /// Room for the shadow of the selected button.
 pub(super) const SHADOW: f32 = 40.;
 
@@ -135,7 +135,7 @@ pub(crate) fn play_label(item: &Item, next: Option<&Item>) -> String {
 
 /// Where the words stand on the page. The buttons follow them at once, so that a title without a plot leaves no
 /// hole.
-fn space((screen, bottom): (f32, f32), words: &Words, is_show: bool, lines: usize) -> Space {
+pub(super) fn space((screen, bottom): (f32, f32), words: &Words, is_show: bool, lines: usize) -> Space {
     let top = match (is_show, words.second.is_empty()) {
         (true, _) => 96.,
         (_, true) => 150.,
@@ -167,7 +167,7 @@ fn space((screen, bottom): (f32, f32), words: &Words, is_show: bool, lines: usiz
 }
 
 /// The persons of many themes are in circles.
-fn person_shape() -> Shape {
+pub(super) fn person_shape() -> Shape {
     let is_round = Part::PersonImage.at(look::Place::Title).is_circle();
     if is_round { Shape::Square } else { Shape::Poster }
 }

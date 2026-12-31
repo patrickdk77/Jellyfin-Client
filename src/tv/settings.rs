@@ -1,9 +1,11 @@
 use super::{
     entry::{CUSTOM, Entry, INSET, What, shown},
     list::{Line, with_own},
+    trial::Room,
     *,
 };
 use crate::browse::{HomeEdit, ProfileEdit};
+use crate::preview::KASAFIN;
 use crate::settings;
 use jfc_core::themes::catalog;
 
@@ -557,6 +559,14 @@ impl Desktop {
                 .about(t!("Your own rules, on top of the theme.")),
         );
         lines.push(Entry::title(t!("Catalog")));
+        let kasafin = Entry::press("Kasafin", |app, window, cx| {
+            app.tv_open_set(Opened::Theme(KASAFIN.into()), window, cx);
+        });
+        let value = if self.styles.is_kasafin() { t!("On") } else { "" };
+        lines.push(Entry {
+            id: KASAFIN.into(),
+            ..kasafin.about(t!("By %{author}", author = "Kasafin")).value(value)
+        });
         let enabled = &settings.themes.enabled;
         let themes = catalog::themes().iter();
         let themes = themes.filter(|theme| !theme.variants.is_empty() || !theme.addons.is_empty());
@@ -570,14 +580,20 @@ impl Desktop {
             let open = Entry::press(&theme.name, move |app, window, cx| {
                 app.tv_open_set(Opened::Theme(id.clone()), window, cx);
             });
-            open.about(t!("By %{author}", author = theme.author)).value(on)
+            Entry {
+                id: theme.id.clone(),
+                ..open.about(t!("By %{author}", author = theme.author)).value(on)
+            }
         }));
         if !self.styles.local().is_empty() {
             lines.push(Entry::title(t!("Local themes")));
             lines.extend(self.styles.local().iter().map(|theme| {
                 let source = theme.source.clone();
                 let choose = move |app: &mut Self, _: &mut Window, _: &mut Context<Self>| app.styles.choose(&source);
-                Entry::switch(&theme.name, enabled.contains(&theme.source), choose)
+                Entry {
+                    id: theme.source.clone(),
+                    ..Entry::switch(&theme.name, enabled.contains(&theme.source), choose)
+                }
             }));
         }
         lines
@@ -589,14 +605,24 @@ impl Desktop {
     }
 
     fn tv_theme_lines(&self, id: &str) -> Vec<Entry> {
+        if id == KASAFIN {
+            let choose = |app: &mut Self, _: &mut Window, _: &mut Context<Self>| app.styles.choose_none();
+            let mut lines = vec![
+                Entry::note(&t!("By %{author}", author = "Kasafin"), false),
+                Entry::title(t!("Variants")),
+                Entry::switch("Kasafin", self.styles.is_kasafin(), choose),
+            ];
+            if self.styles.has_quick_css() {
+                let open = Entry::press("QuickCSS", |app, window, cx| app.tv_open_set(Opened::Css, window, cx));
+                lines.push(open.about(t!("Your own rules are still on.")));
+            }
+            return lines;
+        }
         let Some(theme) = catalog::themes().iter().find(|theme| theme.id == id) else {
             return Vec::new();
         };
         let enabled = &self.store.get().themes.enabled;
         let mut lines = Vec::new();
-        if !theme.previews.is_empty() {
-            lines.push(Entry::new("", What::Picture));
-        }
         lines.push(Entry::note(&t!("By %{author}", author = theme.author), false));
         lines.extend(self.tv_theme_notes());
         for (title, choices) in [
@@ -621,7 +647,7 @@ impl Desktop {
             }));
         }
         lines.push(Entry::title(t!("Files")));
-        let again = Entry::press(t!("Load the themes again"), |app, _, cx| app.styles.refresh(cx));
+        let again = Entry::press(t!("Load the themes again"), |app, _, _| app.styles.refresh());
         let state = if self.styles.is_loading() { t!("Loading...") } else { "" };
         lines.push(again.about(t!("Asks the Internet for new versions.")).value(state));
         lines
@@ -858,11 +884,8 @@ impl Desktop {
             Opened::Color("background") => t!("Background").to_owned(),
             Opened::Color("accent") => t!("Accent").to_owned(),
             Opened::Color(_) => t!("Text").to_owned(),
-            Opened::Theme(id) => {
-                let theme = catalog::themes().iter().find(|theme| theme.id == id);
-                theme.map(|theme| theme.name.clone()).unwrap_or_default()
-            }
-            Opened::Plugin(id) => id,
+            // The lines of the catalog have the names that the app knows them by.
+            Opened::Theme(id) | Opened::Plugin(id) => id,
             Opened::Entries(id, key) => {
                 self.tv.place.opened = Opened::Plugin(id);
                 key
@@ -951,11 +974,11 @@ impl Desktop {
         self.tv_follow_subject();
         let lines = self.tv_settings_lines(cx);
         self.tv_keep_set(&lines);
-        let picture = match &self.tv.place.opened {
-            Opened::Theme(id) => catalog::themes().iter().find(|theme| theme.id == *id),
-            _ => None,
-        };
-        let picture = picture.and_then(|theme| self.styles.preview(theme, cx));
+        let selected = self.tv_selects(Spot::Lines).then(|| self.tv.place.line_id.clone());
+        let themes = self.tv_shown_themes(selected.as_deref());
+        if themes.is_none() {
+            self.tv_close_trial(cx);
+        }
         let end = self.tv_end(window, cx);
         let (screen, bottom) = self.tv.screen;
         let place = &self.tv.place;
@@ -981,7 +1004,7 @@ impl Desktop {
             Opened::Color(_) => t!("Color of the text").into(),
             Opened::Theme(id) => {
                 let theme = catalog::themes().iter().find(|theme| theme.id == *id);
-                theme.map(|theme| theme.name.clone()).unwrap_or_default()
+                theme.map_or_else(|| "Kasafin".into(), |theme| theme.name.clone())
             }
             Opened::Plugin(id) => {
                 let plugin = self.plugins.installed().iter().find(|plugin| plugin.manifest.id == *id);
@@ -1034,16 +1057,24 @@ impl Desktop {
         let left = if is_narrow { LEFT - 16. } else { LINES };
         let area = (left, screen - left - self.tv_section_end().unwrap_or(RIGHT));
         let selected = self.tv_selects(Spot::Lines).then_some(place.line);
-        let lines = (!is_narrow || !has_groups).then(|| {
-            let mut parts = self.tv_draw_entries(&lines, selected, (area, (TOP, end)), picture, window, cx);
+        let has_lines = !is_narrow || !has_groups;
+        let title = has_lines.then(|| {
             let left = left + if is_narrow { 16. } else { INSET };
-            parts.push(title(name, left, screen - left - self.tv_head_end()).into_any_element());
-            parts
+            title(name, left, screen - left - self.tv_head_end())
         });
+        // The small pages of a theme stay in view while the lines move. The keyboard needs their place.
+        let is_typing = self.tv_is_typing(window, cx);
+        let room = themes.filter(|_| has_lines && !is_typing);
+        let room = room.map(|themes| (themes, Room::of(area, (TOP, end), bottom / screen)));
+        let area = room.as_ref().map_or(area, |(_, room)| (left, room.lines));
+        let lines = has_lines.then(|| self.tv_draw_entries(&lines, selected, (area, (TOP, end)), window, cx));
+        let trial = room.map(|(themes, room)| self.tv_trial(themes, &room, window, cx));
         div()
             .size_full()
             .children(groups.into_iter().flatten())
             .children(lines.into_iter().flatten())
+            .children(title)
+            .children(trial)
     }
 
     fn tv_draw_group(&self, n: usize, is_open: bool, is_selected: bool, cx: &mut Context<Self>) -> AnyElement {
