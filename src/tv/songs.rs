@@ -273,7 +273,7 @@ impl Song {
         let p = |pixels: f32| u(pixels).to_pixels(rem);
         let is_blue = self.is_playing && !self.is_selected;
         let dim = |strength: f32| match (self.is_selected, is_blue) {
-            (true, _) => paint.on_fill.opacity(0.78),
+            (true, _) => paint.soft(0.78),
             (_, true) => paint.playing,
             _ => paint.dim(strength),
         };
@@ -470,12 +470,9 @@ impl Desktop {
 
     /// Gives a line of a list the look of the theme.
     pub(super) fn tv_list_item(&self, line: Div, is_selected: bool) -> Div {
-        const LOOK: &str = "detailPageContent > childrenCollapsible verticalSection detailVerticalSection > childrenItemsContainer itemsContainer padded-right vertical-list > listItem listItem-border";
         let paint = &self.tv.paint;
-        let mut line = self.styles.look(line, LOOK);
-        on_page(line.text_style(), paint);
-        let line = calm(line.rounded(u(16.)).border_0(), paint);
-        button(line, paint, is_selected)
+        let line = resting(Part::Item.at(self.place()), line.rounded(u(16.)), paint);
+        button(line.border_0(), paint, is_selected)
     }
 
     /// The line before the first song of a disc.

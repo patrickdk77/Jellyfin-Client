@@ -5,7 +5,6 @@ use super::{
         progress,
     },
     home::{Fact, LOGO, Logo, PLOT_LINE, SEASON, Shelf, Space, TITLE, Words, plot, quality},
-    library::{OPEN_TAB, TAB},
     list::{Line, apart},
     *,
 };
@@ -165,6 +164,12 @@ fn space((screen, bottom): (f32, f32), words: &Words, is_show: bool, lines: usiz
     space.height = f32::min(end, last);
     space.top = f32::min(top, (space.height - 200.).max(48.));
     space
+}
+
+/// The persons of many themes are in circles.
+fn person_shape() -> Shape {
+    let is_round = Part::PersonImage.at(look::Place::Title).is_circle();
+    if is_round { Shape::Square } else { Shape::Poster }
 }
 
 /// Whether a row can be on the page while others are on their way. A later one must not push it down.
@@ -377,6 +382,11 @@ impl Desktop {
             }
             let is_season = name == EPISODES;
             let is_wide = is_season || name.starts_with(SEASON) || name == "Extras";
+            let shape = if name == CAST {
+                person_shape()
+            } else {
+                Shape::of(items, is_wide)
+            };
             let shelf = Shelf {
                 title: (!is_season).then(|| name.clone()),
 
@@ -388,7 +398,7 @@ impl Desktop {
                     SIMILAR if is_book => Second::Author,
                     _ => Second::Usual,
                 },
-                ..Shelf::new(index, items.len(), Shape::of(items, is_wide))
+                ..Shelf::new(index, items.len(), shape)
             };
             if !LONG.contains(&name.as_str()) {
                 shelves.push(shelf);
@@ -913,7 +923,7 @@ impl Desktop {
 
     /// The whole text about a title, for the list at the side.
     pub(super) fn tv_about(&self, scroll: &ScrollHandle) -> AnyElement {
-        let paint = &self.tv.paint;
+        let paint = self.tv.paint.on_panel(Part::Menu);
         let parts = match self.tv_opened() {
             Some(item) => self.tv_about_parts(item),
             None => vec![("", self.tv_program_about())],
@@ -1116,7 +1126,7 @@ impl Desktop {
         if !self.tv_is_at_top(&shelves, end) {
             let name = item.series_name.clone().filter(|name| !name.is_empty());
             let name = name.unwrap_or_else(|| item.name.clone());
-            let name = div()
+            let line = div()
                 .absolute()
                 .left(u(RIGHT))
                 .top(u(48.))
@@ -1124,11 +1134,8 @@ impl Desktop {
                 .truncate()
                 .text_size(u(48.))
                 .line_height(u(66.))
-                .font_weight(FontWeight::BOLD)
-                .child(name);
-            let name = self
-                .styles
-                .look(name, "skinHeader > headerTop > headerLeft > <h3 pageTitle");
+                .font_weight(FontWeight::BOLD);
+            let name = self.tv_headline(line, name);
             // Without a title of its own the row sits at the same height.
             let selected = shelves.get(self.tv.place.row);
             let head = selected.filter(|_| !has_photos);
@@ -1278,20 +1285,17 @@ impl Desktop {
         selected: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        const PLAY: &str = "detailPagePrimaryContainer padded-left padded-right detailRibbon > mainDetailButtons focuscontainer-x > <button button-flat btnPlay detailButton emby-button";
-        const OTHER: &str = "detailPagePrimaryContainer padded-left padded-right detailRibbon > mainDetailButtons focuscontainer-x > <button button-flat detailButton emby-button";
-        const TRACK: &str = "detailPagePrimaryContainer padded-left padded-right > trackSelections focuscontainer-x > selectContainer trackSelectionFieldContainer > <select detailTrackSelect emby-select-withcolor emby-select";
         let is_button = spot == Spot::Buttons;
         let is_play = |piece: &Piece| matches!(piece.icon, Some((IconName::Play | IconName::BookOpen, _)));
         let row = pieces.iter().enumerate().map(|(n, piece)| {
             let is_selected = selected == Some(n);
             let line = if is_button {
-                self.tv_button(piece, is_selected, BUTTON, if is_play(piece) { PLAY } else { OTHER })
+                let part = if is_play(piece) { Part::Play } else { Part::Button };
+                self.tv_button(&self.tv.paint, piece, is_selected, BUTTON, part)
             } else {
-                let look = match (spot, piece.is_on) {
-                    (Spot::Tracks, _) => TRACK,
-                    (_, true) => OPEN_TAB,
-                    _ => TAB,
+                let look = match spot {
+                    Spot::Tracks => Part::Tracks.at(self.place()),
+                    _ => self.tv_tab(piece.is_on),
                 };
                 let icon = piece.icon.as_ref().map(|(icon, _)| *icon);
                 let chip = self.tv_chip(icon, &piece.name, look, piece.is_on, is_selected);
@@ -1324,8 +1328,8 @@ impl Desktop {
             .into_any_element()
     }
 
-    pub(super) fn tv_button(&self, piece: &Piece, is_selected: bool, height: f32, look: &'static str) -> Div {
-        let paint = &self.tv.paint;
+    /// `paint` has the colors of what is behind the button.
+    pub(super) fn tv_button(&self, paint: &Paint, piece: &Piece, is_selected: bool, height: f32, part: Part) -> Div {
         let is_round = piece.name.is_empty();
         // The buttons of the player are a little smaller.
         let (side, text) = if height < BUTTON { (28., 26.) } else { (34., 28.) };
@@ -1341,8 +1345,7 @@ impl Desktop {
             .text_size(u(text))
             .line_height(u(38.))
             .bg(paint.dim(0.14));
-        let line = self.styles.look(line, look);
-        let mut line = calm(line.rounded(u(height / 2.)), paint);
+        let mut line = resting(part.at(self.place()), line, paint);
         // Themes can have the same color for the button and what is on it.
         let own = solid(line.style()).filter(|color| color.a > 0.5);
         let ground = if is_selected {
@@ -1388,11 +1391,12 @@ impl Desktop {
                     .size(u(size)),
                 )
         });
+        let is_light = look::contrast(paint.paper, white()) < SEEN;
         let shadow = BoxShadow {
             offset: point(px(0.), u(10.).to_pixels(px(16. * self.styles.scale))),
             blur_radius: u(36.).to_pixels(px(16. * self.styles.scale)),
             spread_radius: px(0.),
-            color: black().opacity(0.6),
+            color: black().opacity(if is_light { 0.2 } else { 0.6 }),
             inset: false,
         };
         // Bold text would push the buttons after it to the side.
@@ -1400,7 +1404,7 @@ impl Desktop {
             .font_weight(FontWeight::MEDIUM)
             .when(is_selected, |d| d.shadow(vec![shadow]))
             .children(icon)
-            .children((!is_round).then(|| div().max_w(u(480.)).truncate().child(piece.name.clone())))
+            .children((!is_round).then(|| div().max_w(u(480.)).truncate().child(part.words(piece.name.clone()))))
             .children(bar)
             .children((!piece.note.is_empty()).then(|| {
                 let note = div().font_weight(FontWeight::NORMAL);

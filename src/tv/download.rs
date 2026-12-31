@@ -104,10 +104,8 @@ impl Desktop {
                 .truncate()
                 .text_size(u(48.))
                 .line_height(u(66.))
-                .font_weight(FontWeight::BOLD)
-                .child(text);
-            self.styles
-                .look(title, "skinHeader > headerTop > headerLeft > <h3 pageTitle")
+                .font_weight(FontWeight::BOLD);
+            self.tv_headline(title, text)
         };
         let shown = self.downloads.shown.clone();
         let open = match &self.page {
@@ -254,19 +252,15 @@ impl Desktop {
             .overflow_hidden()
             .bg(paint.dim(0.1))
             .children(art);
-        let quiet = if is_selected {
-            paint.on_fill.opacity(0.7)
-        } else {
-            paint.dim(0.62)
-        };
+        let quiet = if is_selected { paint.soft(0.7) } else { paint.dim(0.62) };
         let warning = matches!(line.mark, Mark::Failed(_)).then(|| {
             Icon::new(IconName::TriangleAlert)
                 .size(u(26.))
                 .flex_none()
-                .text_color(rgb(0xff8a7a))
+                .text_color(look::signal(0xff8a7a))
         });
         let bar = line.percent().map(|percent| {
-            let full = div().h_full().w(relative(percent / 100.)).bg(paint.accent);
+            let full = div().h_full().w(relative(percent / 100.)).bg(paint.mark(is_selected));
             div()
                 .mt(u(10.))
                 .h(u(7.))

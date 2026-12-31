@@ -569,7 +569,7 @@ impl Desktop {
 
     /// The facts of the open photo, and the words that somebody has written about it.
     pub(super) fn tv_photo_facts(&self, scroll: &ScrollHandle) -> AnyElement {
-        let paint = &self.tv.paint;
+        let paint = self.tv.paint.on_panel(Part::Menu);
         let ui = &self.settings.ui;
         let item = self.photos.as_ref().map(|photos| {
             let current = photos.current();
@@ -763,8 +763,6 @@ impl Desktop {
 
     /// The album and the time of the photo at the left side, the clock and its place in the album at the right one.
     fn tv_photo_top(&self, cx: &mut Context<Self>) -> AnyElement {
-        const TITLE: &str = "skinHeader osdHeader > headerTop > headerLeft > <h3 pageTitle";
-        const CLOCK: &str = "skinHeader osdHeader > headerTop > headerRight > headerClock";
         let Some(photos) = &self.photos else {
             return div().into_any_element();
         };
@@ -791,16 +789,11 @@ impl Desktop {
             move |app, _, _| {
                 let paint = &app.tv.paint;
                 let line = |size: f32, height: f32| div().text_size(u(size)).line_height(u(height)).truncate();
-                let look = |line: Div, look| {
-                    let mut line = app.styles.look(line, look);
-                    readable(line.text_style(), paint.paper.l);
-                    line
-                };
                 let small = |text: &String| line(26., 36.).text_color(paint.dim(0.72)).child(text.clone());
-                let name = line(40., 54.).font_weight(FontWeight::SEMIBOLD).child(name.clone());
+                let title = app.tv_headline(line(40., 54.).font_weight(FontWeight::SEMIBOLD), name.clone());
                 let clock = line(32., 44.).font_weight(FontWeight::MEDIUM).child(clock.clone());
-                let left = div().flex_1().min_w_0().child(look(name, TITLE));
-                let right = div().flex_none().text_right().child(look(clock, CLOCK));
+                let left = div().flex_1().min_w_0().child(title);
+                let right = div().flex_none().text_right().child(app.tv_clock(clock));
                 div()
                     .size_full()
                     .px(u(RIGHT))
@@ -828,7 +821,6 @@ impl Desktop {
         let size = (self.tv.screen.0 - 2. * (RIGHT - SHADOW), BUTTON + 2. * SHADOW);
         let row = self.tv_part(("photo-buttons", 0), key, size, cx, move || {
             move |app, _, cx| {
-                const LOOK: &str = "#videoOsdPage page libraryPage > videoOsdBottom videoOsdBottom-maincontrols > osdControls > buttons focuscontainer-x > <button paper-icon-button-light autoSize";
                 let piece = |press: Press| {
                     let (icon, name) = match press {
                         Press::Slideshow => (IconName::Play, t!("Slideshow")),
@@ -848,7 +840,7 @@ impl Desktop {
                         row.push(div().flex_1());
                     }
                     let is_selected = selected == Some(n);
-                    let mut line = app.tv_button(&piece(press), is_selected, BUTTON, LOOK);
+                    let mut line = app.tv_button(&app.tv.paint, &piece(press), is_selected, BUTTON, Part::VideoButton);
                     // The photo below can be white.
                     if solid(line.style()).is_none_or(|color| color.a < 0.5) {
                         line = line.bg(rgba(0x3c3c3ccc));

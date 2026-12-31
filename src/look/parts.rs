@@ -189,6 +189,8 @@ parts! {
     Setting: "{form-page} div.selectContainer.fldDisplayMode@4/20 label.selectLabel@0/4", "", None, Ink(0xf6f6f6) on Clear;
     /// What a setting does.
     SettingMore: "{form-page} div.selectContainer.fldDisplayMode@4/20 div.fieldDescription@2/4", "", None, Dim(0xa9a9a9) on Clear;
+    /// A line of the page with the groups of the settings.
+    SettingLine: "{body} div#reactRoot@0/4 div.mainAnimatedPages.skinBody@3/6 div#myPreferencesMenuPage.page.libraryPage.userPreferencesPage.noSecondaryNavPage.mainAnimatedPage[data-role=page] div.padded-left.padded-right.padded-bottom-page.padded-top div.readOnlyContent div.verticalSection.verticalSection-extrabottompadding@0/3 *a.emby-button.listItem-border.lnkDisplayPreferences[is=emby-linkbutton]@2/6 | {body} div#reactRoot@0/4 div.mainAnimatedPages.skinBody@3/6 div#myPreferencesMenuPage.page.libraryPage.userPreferencesPage.noSecondaryNavPage.mainAnimatedPage[data-role=page] div.padded-left.padded-right.padded-bottom-page.padded-top div.readOnlyContent div.verticalSection.verticalSection-extrabottompadding@0/3 *a.emby-button.listItem-border.lnkDisplayPreferences[is=emby-linkbutton]@2/6 div.listItem", "div.listItem div.listItemBody@1/2 div.listItemBodyText", None, Ink(0xf6f6f6) on Clear;
     /// A list to choose from.
     Choice: "{form-page} div.selectContainer.fldDisplayMode@4/20 *select#embyselect1.selectLayout.emby-select-withcolor.emby-select[is=emby-select]@1/4", "", None, Ink(0xf6f6f6) on Raise(0x292929);
     /// A switch or a box that is off.
@@ -416,7 +418,22 @@ pub fn expand(path: &str, form: Form, place: Place) -> String {
         ]
         .concat();
     }
-    path
+    if form == Form::Tv {
+        path.split(' ').map(shows_focus).collect::<Vec<_>>().join(" ")
+    } else {
+        path
+    }
+}
+
+/// On a TV the buttons of the web page have a class more, by which a theme says how a selected one looks.
+fn shows_focus(node: &str) -> String {
+    let is_button =
+        node.starts_with('*') && (node.contains(".emby-button") || node.contains(".paper-icon-button-light"));
+    if !is_button || node.contains(".show-focus") {
+        return node.to_owned();
+    }
+    let end = node.find(['[', ':', '@']).unwrap_or(node.len());
+    [&node[..end], ".show-focus", &node[end..]].concat()
 }
 
 /// The nodes of a path that [`expand`] wrote out. A node is `tag#id.class.class:checked[name=value]@1/8`, the second of

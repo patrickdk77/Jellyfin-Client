@@ -79,7 +79,12 @@ fn line_paint(page: &str, accent: Hsla) -> Paint {
         fill,
         on_fill,
         accent,
+        on_accent: paper,
         playing: ink,
+        panel: paper,
+        panel_ink: ink,
+        least: Default::default(),
+        thin: 1.,
     }
 }
 
@@ -348,8 +353,8 @@ impl Desktop {
         let Some(reader) = &self.reader else { return div() };
         let has_list = self.tv.list.is_some();
         let paint = match &reader.state {
-            State::Text(_) if !has_list => line_paint(&reader.look.theme, self.tv_paint().accent),
-            _ => self.tv_player_paint(),
+            State::Text(_) if !has_list => line_paint(&reader.look.theme, Paint::of_theme().accent),
+            _ => Paint::of_theme().on_dark(),
         };
         self.tv_follow_look(paint);
         let side = |side: Pixels| side / window.rem_size() * 32.;
@@ -381,7 +386,7 @@ impl Desktop {
     }
 
     /// The buttons of the line, with something in the space before the ones at the right side.
-    fn tv_reader_buttons(&self, reader: &Reader, look: &'static str, middle: Div, cx: &mut Context<Self>) -> Div {
+    fn tv_reader_buttons(&self, reader: &Reader, is_comic: bool, middle: Div, cx: &mut Context<Self>) -> Div {
         let presses = presses(reader);
         let selected = presses.iter().position(|press| *press == reader.tv.press).unwrap_or(0);
         let paint = &self.tv.paint;
@@ -393,8 +398,8 @@ impl Desktop {
             }
             let piece = piece(press, &reader.look);
             let is_selected = n == selected && !reader.tv.has_link;
-            let mut button = self.tv_button(&piece, is_selected, BUTTON, look);
-            if look.is_empty() && !is_selected {
+            let mut button = self.tv_button(&self.tv.paint, &piece, is_selected, BUTTON, Part::VideoButton);
+            if !is_comic && !is_selected {
                 // The page has colors of its own, and a theme changes the text everywhere.
                 button = button.bg(paint.dim(0.14)).text_color(paint.ink);
             } else if solid(button.style()).is_none_or(|color| color.a < 0.5) {
@@ -441,7 +446,7 @@ impl Desktop {
             .line_height(u(36.))
             .text_color(paint.dim(0.72))
             .child(format!("{}, {}", reader.item.name, percent(read)));
-        let row = self.tv_reader_buttons(reader, "", words, cx);
+        let row = self.tv_reader_buttons(reader, false, words, cx);
         let p = |pixels: f32| u(pixels).to_pixels(px(16. * self.styles.scale));
         let shadow = BoxShadow {
             offset: point(px(0.), p(-20.)),
@@ -465,9 +470,6 @@ impl Desktop {
 
     /// The name of a comic, the time, the pages that are open, and the buttons.
     fn tv_over_comic(&self, reader: &Reader, book: &PageBook, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        const TITLE: &str = "skinHeader osdHeader > headerTop > headerLeft > <h3 pageTitle";
-        const CLOCK: &str = "skinHeader osdHeader > headerTop > headerRight > headerClock";
-        const BUTTONS: &str = "#videoOsdPage page libraryPage > videoOsdBottom videoOsdBottom-maincontrols > osdControls > buttons focuscontainer-x > <button paper-icon-button-light autoSize";
         let paint = &self.tv.paint;
         let (_, height) = self.tv.screen;
         // A gradient has two colors only.
@@ -482,18 +484,13 @@ impl Desktop {
             shade(0., 0.45, 0.).bottom(u(height * 0.16)).h(u(height * 0.16)),
         ];
         let line = |size: f32, height: f32| div().text_size(u(size)).line_height(u(height)).truncate();
-        let look = |line: Div, look| {
-            let mut line = self.styles.look(line, look);
-            readable(line.text_style(), paint.paper.l);
-            line
-        };
         let name = line(40., 54.).font_weight(FontWeight::SEMIBOLD);
         let clock = jiff::Zoned::now().strftime(clock_format()).to_string();
         let clock = line(32., 44.).font_weight(FontWeight::MEDIUM).child(clock);
         let pages = line(26., 36.).mt(u(6.)).text_color(paint.dim(0.72));
         let pages = pages.child(page_label(&book.shown(reader.look.two_pages), book.count()));
-        let name = look(name.child(reader.item.name.clone()), TITLE);
-        let right = div().flex_none().text_right().child(look(clock, CLOCK)).child(pages);
+        let name = self.tv_headline(name, reader.item.name.clone());
+        let right = div().flex_none().text_right().child(self.tv_clock(clock)).child(pages);
         let top = div()
             .absolute()
             .left(u(RIGHT))
@@ -503,7 +500,7 @@ impl Desktop {
             .gap(u(96.))
             .child(div().flex_1().min_w_0().child(name))
             .child(right);
-        let row = self.tv_reader_buttons(reader, BUTTONS, div().flex_1(), cx);
+        let row = self.tv_reader_buttons(reader, true, div().flex_1(), cx);
         let row = row.absolute().left(u(RIGHT)).right(u(RIGHT)).bottom(u(BUTTONS_END));
         let parts = shades.into_iter().chain([top, row]);
         parts.map(IntoElement::into_any_element).collect()

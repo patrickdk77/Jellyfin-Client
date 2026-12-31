@@ -57,8 +57,6 @@ const CODE: f32 = 164.;
 
 /// A page that is not as wide as this shows one side at a time.
 const NARROW: f32 = 1900.;
-const TITLE_LOOK: &str = "#loginPage page libraryPage standalonePage > padded-left padded-right padded-bottom-page margin-auto-y > <h1 sectionTitle";
-
 const SIGN_IN: &str = texts!("Sign in");
 const PASSWORD: &str = texts!("Name and password");
 const QUICK: &str = texts!("Quick Connect");
@@ -476,8 +474,14 @@ impl Desktop {
         let right = right.map(|right| div().absolute().left(u(side)).top(u(self.tv_side_top())).child(right));
         let line = div().absolute().left(u(920.)).top(u(110.)).w(u(2.)).h(u(bottom - 220.));
         let toast = (is_narrow && is_left && !self.notice.is_empty()).then(|| self.tv_toast(&self.notice, 54.));
+        // The words could not be read on the picture that some themes have there.
+        let panel = Part::SignIn.at(look::Place::Home).is_boxed().then(|| {
+            let panel = div().rounded(u(24.));
+            Part::SignIn.dress(panel).absolute().inset(u(48.))
+        });
         div()
             .size_full()
+            .children(panel)
             .children(hosts)
             .when(!is_narrow, |d| d.child(line.bg(paint.dim(0.12))))
             .children(right)
@@ -538,7 +542,7 @@ impl Desktop {
             .text_color(paint.dim(0.72))
             .child(about);
         div()
-            .child(marked(self.styles.look(title, TITLE_LOOK)))
+            .child(marked(Part::FormHeading.on(title)))
             .child(about)
             .children(parts)
     }
@@ -605,7 +609,7 @@ impl Desktop {
         div()
             .relative()
             .w(u(width))
-            .child(marked(self.styles.look(title, TITLE_LOOK)))
+            .child(marked(Part::FormHeading.on(title)))
             .when(has_about, |d| d.child(about))
             .children(answer)
             .child(div().pt(u(26.)).flex().flex_col().items_start().children(rows))
@@ -665,7 +669,6 @@ impl Desktop {
     }
 
     fn tv_draw_host(&self, name: &str, detail: &str, icon: Option<IconName>, is_open: bool, is_here: bool) -> Div {
-        const LOOK: &str = "#selectServerPage page libraryPage standalonePage > padded-left padded-right padded-bottom-page margin-auto-y > itemsContainer vertical-wrap centered > card overflowSquareCard > cardBox";
         let paint = &self.tv.paint;
         let Some(icon) = icon else {
             let title = div()
@@ -695,13 +698,9 @@ impl Desktop {
             .text_size(u(30.))
             .line_height(u(41.))
             .bg(paint.dim(strength));
-        let line = calm(self.styles.look(line, LOOK).rounded(u(16.)), paint);
+        let line = resting(Part::CardBox.at(look::Place::Home), line, paint);
         let is_selected = is_open && is_here;
-        let soft = if is_selected {
-            paint.on_fill.opacity(0.7)
-        } else {
-            paint.dim(0.62)
-        };
+        let soft = if is_selected { paint.soft(0.7) } else { paint.dim(0.62) };
         let detail = (!detail.is_empty()).then(|| {
             let line = div().truncate().text_size(u(24.)).line_height(u(33.));
             line.font_weight(FontWeight::NORMAL)
@@ -744,7 +743,6 @@ impl Desktop {
     }
 
     fn tv_draw_press(&self, n: usize, entry: &Entry, is_selected: bool, cx: &mut Context<Self>) -> Div {
-        const LOOK: &str = "#loginPage page libraryPage standalonePage > padded-left padded-right padded-bottom-page margin-auto-y > <button raised cancel block btnManual emby-button";
         let is_one_of = |names: [&'static str; 2]| names.iter().any(|name| entry.name == t(name));
         let icon = if is_one_of([PASSWORD, SIGN_IN]) {
             IconName::Users
@@ -760,7 +758,7 @@ impl Desktop {
             app.tv_click_sign_in(n, window, cx);
             cx.notify();
         });
-        self.tv_button(&piece, is_selected, BUTTON, LOOK)
+        self.tv_button(&self.tv.paint, &piece, is_selected, BUTTON, Part::Raised)
             .on_mouse_down(MouseButton::Left, press)
     }
 }

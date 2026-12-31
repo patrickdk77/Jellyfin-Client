@@ -12,11 +12,13 @@ mod ground;
 mod paint;
 mod palette;
 mod parts;
+mod selection;
 
 pub use ground::Picture;
 pub use paint::{web, web_sheet};
 pub use palette::{Computed, Own};
 pub use parts::{Form, Part, Place, Touch};
+pub use selection::THIN;
 
 use color::hex;
 use gpui_kit::{component::theme::ThemeColor, prelude::*, *};
@@ -39,6 +41,7 @@ struct Painted {
     ground: Option<Ground>,
     case: Option<TextTransform>,
     is_hidden: bool,
+    is_circle: bool,
     /// Whether it has a ground or a border.
     is_boxed: bool,
     /// The one color that is nearest to its ground.
@@ -343,6 +346,25 @@ pub fn contrast(color: Hsla, beside: Hsla) -> f32 {
     color::contrast(from_gpui(color.into()), from_gpui(beside.into()))
 }
 
+/// The ground of what is selected with a remote, and the words on it. Everything around it is at least three times
+/// lighter or darker.
+pub fn selection(own: u32, words: u32) -> (Hsla, Hsla) {
+    match now().computed.as_ref().and_then(|computed| computed.selection) {
+        Some((ground, words)) => (hsla(ground), hsla(words)),
+        None => (rgb(own).into(), rgb(words).into()),
+    }
+}
+
+/// The ink, or the next lighter or darker one that can be read on that ground.
+pub fn readable(ink: Hsla, ground: Hsla) -> Hsla {
+    hsla(color::readable(from_gpui(ink.into()), from_gpui(ground.into())))
+}
+
+/// The color, or the next lighter or darker one that stands out from the ground like something selected.
+pub fn seen(color: Hsla, ground: Hsla) -> Hsla {
+    hsla(selection::seen(from_gpui(color.into()), &[from_gpui(ground.into())]))
+}
+
 /// The shade on a picture with words, as RGBA. On a light page the words are dark, so it is light there and covers more.
 pub fn shade(own: u32) -> Hsla {
     let palette = now().palette();
@@ -548,6 +570,63 @@ impl Spot {
         let ground = self.painted(&now(), |painted| painted.middle).flatten();
         ground.unwrap_or_else(|| rgb(own).into())
     }
+
+    /// What the theme makes of its ground, if it has one that can be seen.
+    pub fn told(self) -> Option<Hsla> {
+        let middle = self.painted(&now(), |painted| painted.middle).flatten();
+        middle.filter(|color| color.a > 0.)
+    }
+
+    /// The picture of its ground, for a part that is painted without an element, once it is drawn.
+    pub fn picture(self) -> Option<Arc<RenderImage>> {
+        let look = now();
+        let has_picture = self
+            .painted(&look, |painted| painted.ground.is_some())
+            .unwrap_or_default();
+        let place = if self.part.has_places() {
+            self.place
+        } else {
+            Place::Home
+        };
+        let backing = Backing::Part(self.part, place, self.touch);
+        if !has_picture {
+            return None;
+        }
+        look.ask(backing, look.nominal(self.part));
+        look.image(backing)
+    }
+
+    /// Whether the theme rounds the corners so far that a square becomes a circle.
+    pub fn is_circle(self) -> bool {
+        self.painted(&now(), |painted| painted.is_circle).unwrap_or_default()
+    }
+
+    /// The color that the theme gives to the edge of this part when it is selected: of its border, or of a shadow that
+    /// is as sharp as one.
+    pub fn edge(self) -> Option<Hsla> {
+        let look = now();
+        let computed = look.computed.as_ref()?;
+        let [rest, selected] = [Touch::None, Touch::Selected].map(|touch| computed.paint(self.place, self.part, touch));
+        let border = selected
+            .border
+            .as_ref()
+            .filter(|border| Some(*border) != rest.border.as_ref());
+        let border = border
+            .filter(|border| border.width.bottom > 0.)
+            .map(|border| border.color.bottom);
+        let shadows = selected
+            .shadow
+            .iter()
+            .filter(|shadow| Some(*shadow) != rest.shadow.as_ref())
+            .flatten();
+        let sharp = shadows
+            .filter(|shadow| shadow.blur == 0. && shadow.spread > 0.)
+            .map(|shadow| shadow.color);
+        border
+            .or(sharp.into_iter().next())
+            .filter(|color| color.a > 0.5)
+            .map(hsla)
+    }
 }
 
 fn capitalized(text: &str) -> String {
@@ -684,7 +763,14 @@ impl Look {
         if behind.is_plain {
             return el;
         }
-        let (backing, detail) = (Backing::Page(behind.first), behind.detail.min(self.sharpness()));
+        let backing = Backing::Page(behind.first);
+        // The graphics chip of a TV with 4K has little memory, and nobody sees the difference from the couch.
+        let most = 1920. / (self.env.width * self.scale * self.density());
+        let detail = if super::is_tv() {
+            behind.detail.min(most)
+        } else {
+            behind.detail.min(self.sharpness())
+        };
         self.ask(backing, (self.env.width * detail, self.env.height * detail));
         let Some(image) = self.image(backing) else { return el };
         // A small picture that is stretched mixes its outer half pixel with its neighbors in the graphics memory.
@@ -1117,6 +1203,9 @@ fn painted(paint: &Paint, scale: f32, fonts: &dyn Fn(&str) -> Option<SharedStrin
         ground: picture,
         case: paint.case,
         is_hidden: paint.is_hidden,
+        is_circle: paint
+            .corners
+            .is_some_and(|corners| matches!(corners.top_left, css::Length::Percent(share) if share >= 50.)),
         is_boxed: paint.ground.as_ref().is_some_and(|ground| !ground.is_clear())
             || paint
                 .border

@@ -6,9 +6,6 @@ use jfc_core::api::ItemsQuery;
 use std::collections::HashSet;
 
 pub(super) const TOP: f32 = 236.;
-pub(super) const TAB: &str =
-    "skinHeader > headerTabs sectionTabs > emby-tabs > emby-tabs-slider > <button emby-tab-button emby-button";
-pub(super) const OPEN_TAB: &str = "skinHeader > headerTabs sectionTabs > emby-tabs > emby-tabs-slider > <button emby-tab-button emby-button emby-tab-button-active";
 /// Without tabs and buttons.
 const HIGH_TOP: f32 = 150.;
 /// Room for the ring around the cards at the left and upper side.
@@ -948,30 +945,26 @@ impl Desktop {
             .items_end()
             .gap(u(24.))
             .child(
-                self.styles.look(
+                self.tv_headline(
                     div()
                         .min_w_0()
                         .truncate()
                         .text_size(u(48.))
                         .line_height(u(66.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(name),
-                    "skinHeader > headerTop > headerLeft > <h3 pageTitle",
+                        .font_weight(FontWeight::BOLD),
+                    name,
                 ),
             )
             .when(has_count, |d| {
                 d.child(
-                    self.styles.look(
-                        div()
-                            .flex_none()
-                            .text_size(u(28.))
-                            .line_height(u(38.))
-                            // On one line with the name.
-                            .mb(u(6.))
-                            .text_color(paint.dim(0.5))
-                            .child(count),
-                        "libraryPage > listPaging > <span listTotalRecordCount",
-                    ),
+                    div()
+                        .flex_none()
+                        .text_size(u(28.))
+                        .line_height(u(38.))
+                        // On one line with the name.
+                        .mb(u(6.))
+                        .text_color(paint.dim(0.5))
+                        .child(count),
                 )
             });
         let chips = (self.tv_chips().len(), self.tv.place.chip, self.tv_selects(Spot::Chips));
@@ -1056,7 +1049,8 @@ impl Desktop {
                 .top(u(430.))
                 .size(u(220.))
                 .rounded(u(32.))
-                .bg(paint.panel().opacity(0.94))
+                .bg(paint.panel.opacity(0.94))
+                .text_color(paint.panel_ink)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1112,14 +1106,7 @@ impl Desktop {
         let width = f32::min(grid.width - left, detail::WIDTH);
         let size = (width, grid.cards.shape.height(grid.cards.width));
         // A slot of its own for every row on the screen, so that a step of the list draws only the new one.
-        let text = self.tv_detail(
-            row % (grid.rows + 2),
-            row,
-            selected.is_some(),
-            grid.cards.shape,
-            size,
-            cx,
-        );
+        let text = self.tv_detail(row % (grid.rows + 2), row, selected.is_some(), size, cx);
         let text = text.map(|text| div().absolute().left(u(left)).top_0().child(text));
         let line = line.relative().w(u(grid.width));
         line.child(self.tv_cards(cards, window, cx)).children(text)
@@ -1223,7 +1210,7 @@ impl Desktop {
         &self,
         icon: Option<IconName>,
         name: &str,
-        look: &'static str,
+        spot: look::Spot,
         is_on: bool,
         is_selected: bool,
     ) -> Div {
@@ -1239,26 +1226,22 @@ impl Desktop {
             .text_size(u(26.))
             .line_height(u(36.))
             .bg(paint.dim(0.1));
-        let chosen = |line: Div| {
-            line.bg(paint.accent.opacity(0.28))
-                .text_color(paint.bright(paint.accent))
-        };
-        let line = if is_on { chosen(line) } else { line };
-        let line = self.styles.look(line, look).rounded(u(30.));
-        let line = match is_on {
-            true if self.styles.custom_color("accent").is_some() => chosen(line),
-            true => calm(line, paint),
-            false => line,
-        };
+        let veil = paint.accent.opacity(0.28);
+        let line = line.when(is_on, |d| d.bg(veil).text_color(paint.playing));
+        let line = resting(spot, line, paint);
         // Bold text would push the chips after it to the side.
         button(line, paint, is_selected)
             .font_weight(FontWeight::NORMAL)
             .children(icon.map(|icon| Icon::new(icon).size(u(28.))))
-            .children((!name.is_empty()).then(|| name.to_owned()))
+            .children((!name.is_empty()).then(|| spot.words(name.to_owned())))
+    }
+
+    /// One of the pages of a library, a season or a filter that is used.
+    pub(super) fn tv_tab(&self, is_on: bool) -> look::Spot {
+        if is_on { Part::TabOn } else { Part::Tab }.at(self.place())
     }
 
     pub(super) fn tv_draw_chips(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        const TOOL: &str = "libraryPage > flex padded-top padded-left padded-right > <button paper-icon-button-light autoSize btnFilter btnSort btnShuffle";
         let options = match &self.page {
             Page::Library(_, _, options) => options,
             _ => &Default::default(),
@@ -1271,7 +1254,7 @@ impl Desktop {
         let part = self.tv_guide_squeeze(window);
         let [pad, gap, apart] = CHIP.map(|space| u(space * part));
         let row = chips.iter().enumerate().map(|(n, chip)| {
-            let (icon, name, look) = match chip {
+            let (icon, name) = match chip {
                 Chip::Tab(tab) => {
                     let name = options.tabs()[*tab];
                     let name = match (*tab, name) {
@@ -1281,9 +1264,9 @@ impl Desktop {
                         _ => t(name),
                     };
                     let name = name.to_owned();
-                    (None, name, if options.tab == *tab { OPEN_TAB } else { TAB })
+                    (None, name)
                 }
-                Chip::Sort => (Some(IconName::ArrowDownUp), sort_name(options.sort).to_owned(), TOOL),
+                Chip::Sort => (Some(IconName::ArrowDownUp), sort_name(options.sort).to_owned()),
                 Chip::Filter => {
                     let name = match (options.filter, facets) {
                         (0, 0) => t!("Filter").to_owned(),
@@ -1297,13 +1280,13 @@ impl Desktop {
                             )
                         }
                     };
-                    (Some(IconName::Funnel), name, TOOL)
+                    (Some(IconName::Funnel), name)
                 }
-                Chip::Play if self.content.albums.is_some() => (Some(IconName::Play), t!("Slideshow").to_owned(), TOOL),
-                Chip::Play => (Some(IconName::Play), String::new(), TOOL),
+                Chip::Play if self.content.albums.is_some() => (Some(IconName::Play), t!("Slideshow").to_owned()),
+                Chip::Play => (Some(IconName::Play), String::new()),
                 _ => {
-                    let (icon, name, is_on) = self.tv_live_chip(*chip);
-                    (icon, name, if is_on { OPEN_TAB } else { TAB })
+                    let (icon, name, _) = self.tv_live_chip(*chip);
+                    (icon, name)
                 }
             };
             let is_on = match chip {
@@ -1314,7 +1297,7 @@ impl Desktop {
             };
             let is_first_tool = matches!(chip, Chip::Sort | Chip::Day) && n > 0;
             let chip = *chip;
-            self.tv_chip(icon, &name, look, is_on, selected == Some(n))
+            self.tv_chip(icon, &name, self.tv_tab(is_on), is_on, selected == Some(n))
                 .when(!name.is_empty(), |d| d.px(pad))
                 .when(is_first_tool, |d| d.ml(apart))
                 .on_mouse_down(
@@ -1341,8 +1324,6 @@ impl Desktop {
 
     fn tv_draw_letters(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let paint = &self.tv.paint;
-        const LETTER: &str = "alphaPicker alphaPicker-fixed alphaPicker-vertical alphaPicker-fixed-right > alphaPickerRow alphaPickerRow-vertical > <button alphaPickerButton alphaPickerButton-vertical alphaPickerButton-tv paper-icon-button-light";
-        const HERE: &str = "alphaPicker alphaPicker-fixed alphaPicker-vertical alphaPicker-fixed-right > alphaPickerRow alphaPickerRow-vertical > <button alphaPickerButton alphaPickerButton-vertical alphaPickerButton-tv paper-icon-button-light alphaPickerButton-selected";
         let (_, bottom) = self.tv_size(window);
         let height = ((bottom - 154. - 35.) / LETTERS.len() as f32).min(33.);
         let place = &self.tv.place;
@@ -1358,9 +1339,9 @@ impl Desktop {
                 .text_center()
                 .text_color(paint.dim(0.45))
                 .when(is_here, |d| d.text_color(paint.ink).font_weight(FontWeight::BOLD));
-            let line = self.styles.look(line, if is_here { HERE } else { LETTER });
+            let part = if is_here { Part::LetterOn } else { Part::Letter };
+            let line = resting(part.at(self.place()), line, paint);
             let is_selected = self.tv_selects(Spot::Letters) && place.letter == n;
-            let line = if is_here { calm(line, paint) } else { line };
             button(line.rounded(u(height / 2.)).border_0(), paint, is_selected)
                 .child(letter.to_string())
                 .on_mouse_down(

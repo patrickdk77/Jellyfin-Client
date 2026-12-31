@@ -7,7 +7,7 @@
 use super::{
     card::{Cards, Row, Seat, Shape, length, text_line},
     home::{Fact, Space, Words, plot},
-    library::{CHIP, Chip, OPEN_TAB, RING, TAB},
+    library::{CHIP, Chip, RING},
     *,
 };
 use jfc_core::api::Result;
@@ -40,18 +40,6 @@ const LAST: i64 = 15 * browse::GUIDE_DAY;
 const OLD: Duration = Duration::from_secs(3600);
 /// From an answer with an error to the next try.
 const AGAIN: Duration = Duration::from_secs(10);
-
-const GRID: &str = "guideTab tvguide > programContainer > guideVerticalScroller programGrid";
-const CHANNEL: &str =
-    "tvguide > guideVerticalScroller > channelsContainer > <button guide-channelHeaderCell clearButton itemAction";
-const PROGRAM: [&str; 2] = [
-    "tvguide > guideVerticalScroller > programGrid guideScroller > channelPrograms > <button programCell itemAction",
-    "tvguide > guideVerticalScroller > programGrid guideScroller > channelPrograms > <button programCell itemAction > guideProgramName",
-];
-const RUNNING: [&str; 2] = [
-    "tvguide > guideVerticalScroller > programGrid guideScroller > channelPrograms > <button programCell programCell-active itemAction",
-    "tvguide > guideVerticalScroller > programGrid guideScroller > channelPrograms > <button programCell programCell-active itemAction > guideProgramName",
-];
 
 fn floor(time: i64) -> i64 {
     time.div_euclid(HALF_HOUR) * HALF_HOUR
@@ -1082,22 +1070,19 @@ impl Desktop {
         if let Some((_, finish)) = self.tv.guide.finish.as_ref().filter(|(known, _)| *known == look) {
             return finish.clone();
         }
-        let of = |strength: f32, parts: &[&'static str]| {
-            let ground = paint.dim(strength);
-            let base = StyleRefinement::default().rounded(u(12.)).bg(ground);
-            let mut look = parts.iter().fold(base, |look, part| self.styles.look(look, part));
-            let light = lightness(&look, paint.paper.l);
-            readable(&mut look.text, light);
-            // Some themes have only lines between the programs.
-            if solid(&look).is_none_or(|color| color.a < 0.03) {
-                look = look.bg(ground);
+        let of = |strength: f32, part: Part| {
+            let base = div().rounded(u(12.)).bg(paint.dim(strength));
+            let mut look = resting(part.at(self.place()), base, &paint);
+            // Some themes have only lines between the programs, and none of them says which one runs.
+            if strength > 0.1 || solid(look.style()).is_none_or(|color| color.a < 0.03) {
+                look = look.bg(paint.dim(strength));
             }
             let mut style = Style::default();
-            style.refine(&look);
+            style.refine(look.style());
             style.box_shadow = Vec::new();
             style
         };
-        let finish = Rc::new([of(0.08, &PROGRAM), of(0.17, &RUNNING), of(0., &[CHANNEL])]);
+        let finish = Rc::new([of(0.08, Part::Program), of(0.17, Part::Program), of(0., Part::Channel)]);
         self.tv.guide.finish = Some((look, finish.clone()));
         finish
     }
@@ -1316,13 +1301,12 @@ impl Desktop {
             if icon.is_some() {
                 return sum + 60.;
             }
-            let look = self
-                .styles
-                .look(StyleRefinement::default(), if is_on { OPEN_TAB } else { TAB });
+            let mut tab = self.tv_tab(is_on).font(div());
             let mut style = window.text_style();
-            style.refine(&look.text);
+            style.refine(&tab.style().text);
             style.font_weight = FontWeight::NORMAL;
-            let line = text_line(&name.into(), &style, u(26.).to_pixels(rem), None, window);
+            let name = self.tv_tab(is_on).words(name);
+            let line = text_line(&name, &style, u(26.).to_pixels(rem), None, window);
             sum + line.width() / u(1.).to_pixels(rem)
         });
         let room = self.tv_guide_room(&Layout::new(self.tv.screen.1)) - 2. * RING;
@@ -1359,10 +1343,7 @@ impl Desktop {
         });
         let line = div().size_full().text_size(u(26.)).line_height(u(36.));
         let paint = &self.tv.paint;
-        let mut line = self.styles.look(line.text_color(paint.dim(0.72)), GRID);
-        on_page(line.text_style(), paint);
-        line.text_style().color.get_or_insert(paint.dim(0.72));
-        line.bg(transparent_black()).children(times).into_any_element()
+        line.text_color(paint.dim(0.72)).children(times).into_any_element()
     }
 
     fn tv_guide_painted(&self, channel: Option<&Item>, is_here: bool, now: i64, start: i64, long: i64) -> Painted {

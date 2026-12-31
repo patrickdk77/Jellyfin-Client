@@ -66,7 +66,6 @@ const LETTER: Duration = Duration::from_millis(80);
 /// The space for the clock, and how wide the name of a SyncPlay group before it can be.
 const CLOCK: f32 = 170.;
 const GROUP: f32 = 420.;
-const CLOCK_LOOK: &str = "skinHeader > headerTop > headerRight > headerClock";
 /// Any error can be the reason, and the notice says which one it was.
 const NOT_LOADED: &str = texts!("This could not be loaded");
 
@@ -152,7 +151,7 @@ pub(super) struct Tv {
     paint: Paint,
     look: u64,
     drawn_with: Option<(u64, Arc<Settings>)>,
-    finish: [std::rc::Rc<card::Finish>; 3],
+    finishes: card::Finishes,
     parts: std::cell::RefCell<part::Parts>,
     /// The addresses of the pictures on the cards.
     art: std::cell::RefCell<HashMap<u64, Vec<Arc<str>>>>,
@@ -288,7 +287,12 @@ impl Tv {
     }
 }
 
-/// The colors of the page. The selection is white, or black where the page is light.
+/// How well text can be read, see `look::contrast`.
+const READABLE: f32 = 4.5;
+/// How far what is selected stands out from what is next to it.
+const SEEN: f32 = 3.;
+
+/// The colors of the page. The selection is white without a theme, and has the color of the theme with one.
 #[derive(Clone, Copy, Default)]
 struct Paint {
     ink: Hsla,
@@ -296,33 +300,158 @@ struct Paint {
     fill: Hsla,
     on_fill: Hsla,
     accent: Hsla,
-    /// The line of the song that plays.
+    on_accent: Hsla,
+    /// The accent as the color of text, like the one of the tab that is open and of the song that plays.
     playing: Hsla,
+    /// What lies over the page, and the text on it.
+    panel: Hsla,
+    panel_ink: Hsla,
+    /// How much of its color text needs at least on the page and on what is selected.
+    least: [f32; 2],
+    /// How much of the color of the text the ground of a button can have, so that a selected one stands out from it.
+    thin: f32,
 }
 
 impl Paint {
-    fn dim(&self, strength: f32) -> Hsla {
-        self.ink.opacity(strength)
+    /// The colors of the theme that is on.
+    fn of_theme() -> Self {
+        let (fill, on_fill) = look::selection(0xffffff, 0x101010);
+        let (ink, paper) = (look::ink(0xf6f6f6), look::page(0x101010));
+        // Without a theme it is a little lighter than the page.
+        let lighter = Hsla {
+            l: paper.l + 0.024,
+            ..paper
+        };
+        let panel = if look::now().is_plain() {
+            lighter
+        } else {
+            look::panel(0x161616)
+        };
+        // A theme without an accent has nothing blue either.
+        let now = look::now();
+        let palette = now.palette();
+        // One rule of QuickCSS or one add-on is no theme.
+        let is_theme = palette.page.is_some() || palette.ink.is_some();
+        let has_accent = !is_theme || palette.accent.is_some();
+        let [accent, on_accent, playing] = if has_accent {
+            [
+                look::accent(0x00a4dc),
+                look::on_accent(0xffffff),
+                look::accent_ink(0x75dcff),
+            ]
+        } else {
+            [fill, on_fill, look::readable(fill, paper)]
+        };
+        let paint = Self {
+            ink,
+            paper,
+            fill,
+            on_fill,
+            accent,
+            on_accent,
+            playing,
+            panel,
+            panel_ink: look::readable(ink, panel),
+            least: Default::default(),
+            thin: 1.,
+        };
+        paint.with_least()
     }
 
-    /// A color for text on the page, like the accent for the tab that is open.
-    fn bright(&self, color: Hsla) -> Hsla {
-        Hsla {
-            l: if self.paper.l > 0.6 { 0.3 } else { 0.73 },
-            ..color
-        }
+    /// The less important text, or a thin ground for something on the page.
+    fn dim(&self, strength: f32) -> Hsla {
+        self.ink.opacity(match strength {
+            ..=0.2 => strength.min(self.thin),
+            ..0.4 => strength,
+            _ => strength.max(self.least[0]),
+        })
+    }
+
+    /// The accent of something in a line, as far as it can be seen there. The ground of a selected line can be the same.
+    fn mark(&self, is_selected: bool) -> Hsla {
+        let is_visible = !is_selected || (self.accent.l - self.fill.l).abs() > 0.3;
+        if is_visible { self.accent } else { self.on_fill }
+    }
+
+    /// The less important text on what is selected.
+    fn soft(&self, strength: f32) -> Hsla {
+        self.on_fill.opacity(if strength < 0.4 {
+            strength
+        } else {
+            strength.max(self.least[1])
+        })
     }
 
     fn error(&self) -> Hsla {
-        rgb(if self.paper.l > 0.6 { 0xb00020 } else { 0xffaaaa }).into()
+        look::readable(look::signal(0xffaaaa), self.paper)
     }
 
-    /// What lies over the page is a little lighter than the page.
-    fn panel(&self) -> Hsla {
-        Hsla {
-            l: (self.paper.l + 0.024).min(1.),
-            ..self.paper
+    /// The same colors for what lies over the page, on the ground that the theme has for this part.
+    fn on_panel(self, part: Part) -> Self {
+        let own = part.at(look::Place::Home).told();
+        let panel = own.map_or(self.panel, |own| self.panel.blend(own));
+        let is_seen = look::contrast(self.fill, panel) >= SEEN;
+        let fill = if is_seen {
+            self.fill
+        } else {
+            look::seen(self.fill, panel)
+        };
+        let paint = Self {
+            ink: look::readable(self.panel_ink, panel),
+            paper: panel,
+            fill,
+            on_fill: look::readable(self.on_fill, fill),
+            playing: look::readable(self.playing, panel),
+            panel,
+            ..self
+        };
+        paint.with_least()
+    }
+
+    /// Finds out how much of its color text needs and the ground of a button can have. Without a theme both have the
+    /// strength that they ask for.
+    fn with_least(mut self) -> Self {
+        self.thin = 1.;
+        if !look::now().is_plain() {
+            let is_far = |strength: &f32| {
+                let ground = self.paper.blend(self.ink.opacity(*strength));
+                look::contrast(self.fill, ground) >= SEEN
+            };
+            let strengths = (0..=12).map(|n| 0.2 - n as f32 / 100.);
+            self.thin = strengths.into_iter().find(is_far).unwrap_or(look::THIN);
+            let least = |ink: Hsla, ground: Hsla| {
+                let strengths = (8..20).map(|n| n as f32 / 20.);
+                let mut readable = strengths.filter(|n| look::contrast(ink.opacity(*n), ground) >= READABLE);
+                readable.next().unwrap_or(1.)
+            };
+            self.least = [least(self.ink, self.paper), least(self.on_fill, self.fill)];
         }
+        self
+    }
+
+    /// The colors over a video or a photo, which are bright on dark with every theme.
+    fn on_dark(self) -> Self {
+        let (white, dark): (Hsla, Hsla) = (white(), rgb(0x101010).into());
+        if look::contrast(self.paper, dark) < 1.6 && look::contrast(self.ink, dark) >= 7. {
+            return self;
+        }
+        let (fill, on_fill) = if look::contrast(self.fill, dark) >= SEEN {
+            // The buttons next to it are a little lighter than the ground.
+            let fill = look::seen(self.fill, dark.blend(white.opacity(look::THIN)));
+            (fill, look::readable(self.on_fill, fill))
+        } else {
+            (white, dark)
+        };
+        let paint = Self {
+            ink: white,
+            paper: dark,
+            fill,
+            on_fill,
+            accent: look::seen(self.accent, dark),
+            playing: look::readable(self.playing, dark),
+            ..self
+        };
+        paint.with_least()
     }
 }
 
@@ -330,52 +459,71 @@ fn solid(style: &StyleRefinement) -> Option<Hsla> {
     style.background.as_ref()?.color()?.as_solid()
 }
 
-/// Changes what the theme makes of something that is open or chosen, if it looks like the selection.
-fn calm(mut chosen: Div, paint: &Paint) -> Div {
-    match solid(chosen.style()) {
-        Some(color) if color.a > 0.5 && (color.l - paint.fill.l).abs() < 0.3 => {
-            chosen.bg(color.opacity(0.25)).text_color(paint.ink)
-        }
-        _ => chosen,
+/// Paints a button, a tab or a line that is not selected with what the theme says about it. Many themes give something
+/// that is open or that is the main button the color of the selection. It only shines through then.
+fn resting(spot: look::Spot, line: Div, paint: &Paint) -> Div {
+    if look::now().is_plain() {
+        return line;
     }
+    let mut line = spot.on(line);
+    line.style().backdrop_filter = None;
+    let Some(ground) = spot.told().map(|ground| paint.paper.blend(ground)) else {
+        on_page(line.text_style(), paint);
+        return line;
+    };
+    if look::contrast(ground, paint.fill) >= SEEN {
+        let ink = line.text_style().color.unwrap_or(paint.ink);
+        return line.text_color(look::readable(ink, ground));
+    }
+    let veils = (0..=12).map(|n| paint.fill.opacity(0.2 - n as f32 / 100.));
+    let is_far = |veil: &Hsla| look::contrast(paint.paper.blend(*veil), paint.fill) >= SEEN;
+    let veil = veils.into_iter().find(is_far).unwrap_or(paint.fill.opacity(0.08));
+    let below = paint.paper.blend(veil);
+    let own = line
+        .text_style()
+        .color
+        .filter(|ink| look::contrast(*ink, below) >= READABLE);
+    let ink = own.unwrap_or_else(|| look::readable(paint.ink, below));
+    line.bg(veil).text_color(ink).shadow(Vec::new())
 }
 
-/// How light something looks that lies on a ground.
-fn lightness(style: &StyleRefinement, ground: f32) -> f32 {
-    solid(style).map_or(ground, |color| color.l * color.a + ground * (1. - color.a))
-}
-
-/// Leaves out a color of the theme that nobody can read on this ground.
-fn readable(text: &mut TextStyleRefinement, ground: f32) {
-    text.color = text.color.filter(|color| (color.l - ground).abs() > 0.3);
-}
-
-/// Leaves out a color of the theme that nobody can read on the page. It is for the light card or the light list of the
+/// Leaves out a color of the theme that nobody can read on the page. It is for the light header or the light card of the
 /// theme, which a TV does not draw.
 fn on_page(text: &mut TextStyleRefinement, paint: &Paint) {
-    readable(text, paint.paper.l);
+    text.color = text
+        .color
+        .filter(|color| look::contrast(*color, paint.paper) >= READABLE);
 }
 
-/// Some themes mark a title with a line at its left side. The text keeps away from it.
+/// Whether the theme draws a line at the left side of something.
+fn has_line(style: &StyleRefinement) -> bool {
+    let line = style.border_widths.left.as_ref();
+    line.is_some_and(|line| line.to_pixels(px(16.)) > px(0.))
+}
+
+/// Some themes mark a title with a line at its left side, or have a box around it. The text keeps away from it.
 fn marked(mut title: Div) -> Div {
-    let has_line = title.style().border_widths.left.is_some();
-    title.when(has_line, |d| d.pl(u(16.)))
+    let has_line = has_line(title.style());
+    let has_ground = solid(title.style()).is_some_and(|ground| ground.a > 0.02);
+    title
+        .when(has_line, |d| d.pl(u(16.)))
+        .when(has_ground, |d| d.w_auto().max_w_full().px(u(16.)))
 }
 
-/// Takes the background of a theme for a list or menu over the page. A theme may count on a blur behind it, which not
-/// every renderer has.
-fn over(mut panel: Div, paint: &Paint) -> Div {
-    let ground = lightness(panel.style(), paint.panel().l);
-    if (ground - paint.ink.l).abs() < 0.4 {
-        panel.style().background = None;
-    }
+/// Takes what a theme says about a list or a menu for one that hides the page and has the height of the screen. A theme
+/// may count on a blur behind it, which not every renderer has.
+fn over(part: Part, mut panel: Div) -> Div {
+    panel = part.dress(panel).rounded_none().border_0().shadow(Vec::new());
     panel.style().backdrop_filter = None;
-    panel.rounded_none().shadow(Vec::new())
+    panel.style().opacity = None;
+    panel
 }
 
+/// Paints what is selected.
 fn button(line: Div, paint: &Paint, is_selected: bool) -> Div {
     line.when(is_selected, |d| {
         d.bg(paint.fill)
+            .border_color(paint.fill)
             .text_color(paint.on_fill)
             .font_weight(FontWeight::SEMIBOLD)
     })
@@ -472,36 +620,11 @@ impl Desktop {
         canvas(place, |_, _, _, _| {}).absolute().inset_0()
     }
 
-    fn tv_paint(&self) -> Paint {
-        let (ink, paper) = self.styles.page_colors();
-        let (white, black) = (white(), rgb(0x101010).into());
-        let (fill, on_fill) = if paper.l > 0.6 { (black, white) } else { (white, black) };
-        let own = self.styles.custom_color("accent").map(Hsla::from);
-        let accent = own.or_else(|| card::accent(&self.styles));
-        let accent = accent.unwrap_or(rgb(0x00a4dc).into());
-        // Some themes have an accent with two colors. The name of a page has only one of them.
-        let title = StyleRefinement::default();
-        let title = self
-            .styles
-            .look(title, "skinHeader > headerTop > headerLeft > <h3 pageTitle");
-        let title = title.text.color.filter(|color| own.is_none() && color.s > 0.4);
-        let mut paint = Paint {
-            ink,
-            paper,
-            fill,
-            on_fill,
-            accent,
-            playing: ink,
-        };
-        let playing = title.unwrap_or(accent);
-        // A gray one would look like a line that is off.
-        if playing.s > 0.2 {
-            paint.playing = Hsla {
-                a: 1.,
-                ..paint.bright(playing)
-            };
-        }
-        paint
+    /// The name of a page, with the color and the font that the theme has for it.
+    fn tv_headline(&self, line: Div, name: impl Into<SharedString>) -> Div {
+        let mut line = Part::HeaderTitle.font(line);
+        on_page(line.text_style(), &self.tv.paint);
+        line.child(Part::HeaderTitle.words(name))
     }
 
     /// Width and height of the page in the pixels of `u`.
@@ -752,7 +875,7 @@ impl Desktop {
 
     /// Draws everything again when the colors, the theme or the settings are others than in the last frame.
     fn tv_follow_look(&mut self, paint: Paint) {
-        let colors = [paint.ink, paint.paper, paint.fill, paint.accent];
+        let colors = [paint.ink, paint.paper, paint.fill, paint.accent, paint.panel];
         let colors = colors.map(|color| [color.h, color.s, color.l, color.a].map(f32::to_bits));
         let colors = key((self.styles.revision, colors));
         let is_same =
@@ -760,7 +883,7 @@ impl Desktop {
         if !self.tv.drawn_with.as_ref().is_some_and(is_same) {
             self.tv.look += 1;
             self.tv.drawn_with = Some((colors, self.settings.clone()));
-            self.tv.finish = card::Finish::all(&self.styles, &paint);
+            self.tv.finishes = card::Finishes::new(&paint);
         }
         self.tv.paint = paint;
     }
@@ -776,7 +899,9 @@ impl Desktop {
             return Some(div().into_any_element());
         }
         if is_tv() {
-            let paint = self.tv_paint();
+            let paint = Paint::of_theme();
+            let has_panel = self.client.is_none() && Part::SignIn.at(look::Place::Home).is_boxed();
+            let paint = if has_panel { paint.on_panel(Part::SignIn) } else { paint };
             self.tv_follow_look(paint);
             self.tv.screen = self.tv_size(window);
             self.tv.window = window.viewport_size().height / window.rem_size() * 32.;
@@ -806,14 +931,8 @@ impl Desktop {
             (form, _) => self.tv_library(form, window, cx),
         };
         self.requests.borrow_mut().nearby.extend_from_slice(&self.tv.ahead);
-        Some(
-            div()
-                .relative()
-                .size_full()
-                .overflow_hidden()
-                .child(page)
-                .into_any_element(),
-        )
+        let frame = div().relative().size_full().overflow_hidden();
+        Some(frame.child(page).into_any_element())
     }
 
     /// Whether a picture that just came is on the screen. One that is close to it is decoded, so that it is ready when
@@ -850,6 +969,20 @@ impl Desktop {
                 .font_weight(FontWeight::MEDIUM)
                 .child(time.clone())
         };
+        // The time is dark on a light page, and could not be read on the picture of a title.
+        let is_light = look::contrast(paint.paper, white()) < SEEN;
+        let has_picture = self.tv.hero.picture.is_some() && matches!(self.tv_form(), Some(Form::Title | Form::Rows));
+        let ground = (is_light && has_picture).then(|| {
+            let ground = div()
+                .absolute()
+                .right(u(RIGHT - 20.))
+                .top(u(46.))
+                .h(u(52.))
+                .px(u(20.))
+                .rounded(u(26.));
+            let time = self.tv_clock(clock(0.)).relative().right_0().top(u(4.)).invisible();
+            ground.bg(paint.paper.opacity(0.75)).child(time).into_any_element()
+        });
         let bounds = self.tv.bounds.clone();
         let measure = canvas(
             move |page, window, _| {
@@ -861,21 +994,13 @@ impl Desktop {
         );
         let mut parts = vec![
             measure.absolute().inset_0().into_any_element(),
-            clock(2.).text_color(paint.paper.opacity(0.8)).into_any_element(),
-            {
-                let clock = clock(0.).text_color(paint.ink);
-                let mut clock = self.styles.look(clock, CLOCK_LOOK);
-                if clock
-                    .style()
-                    .text
-                    .color
-                    .is_some_and(|color| (color.l - paint.paper.l).abs() < 0.3)
-                {
-                    clock = clock.text_color(paint.ink);
-                }
-                clock.into_any_element()
-            },
+            // The shade below it has the same font.
+            self.tv_clock(clock(2.))
+                .text_color(paint.paper.opacity(0.8))
+                .into_any_element(),
+            self.tv_clock(clock(0.)).into_any_element(),
         ];
+        parts.splice(1..1, ground);
         let sign = match &self.group {
             _ if !self.selected_items.is_empty() => Some(self.tv_selection_sign(cx)),
             Some(group) => Some(self.tv_group_sign(&group.name, cx)),
@@ -885,7 +1010,7 @@ impl Desktop {
             // The clock is there once more without being seen, because its width depends on the time and the font.
             let clock = div().flex_none().text_size(u(32.)).line_height(u(44.));
             let clock = clock.font_weight(FontWeight::MEDIUM).child(time.clone());
-            let clock = self.styles.look(clock, CLOCK_LOOK).invisible();
+            let clock = self.tv_clock(clock).invisible();
             let place = div().absolute().right(u(RIGHT)).top(u(46.)).flex().items_center();
             place.gap(u(24.)).child(sign).child(clock).into_any_element()
         }));
@@ -954,6 +1079,14 @@ impl Desktop {
         parts
     }
 
+    /// The time looks like the name of the page.
+    fn tv_clock(&self, clock: Div) -> Div {
+        let paint = &self.tv.paint;
+        let mut clock = Part::HeaderTitle.font(clock.text_color(paint.ink));
+        on_page(clock.text_style(), paint);
+        clock
+    }
+
     /// The message of the app for as long as it takes to read it.
     fn tv_notice(&mut self, bottom: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.notice.is_empty() {
@@ -1013,8 +1146,8 @@ impl Desktop {
             .px(u(36.))
             .py(u(20.))
             .rounded(u(16.))
-            .bg(rgb(0x2c2c2c))
-            .text_color(white())
+            .bg(look::panel(0x2c2c2c))
+            .text_color(look::ink(0xffffff))
             .text_size(u(28.))
             .line_height(u(38.))
             .shadow_lg()
@@ -1026,35 +1159,107 @@ impl Desktop {
             .bottom(u(bottom))
             .flex()
             .justify_center()
-            .child(self.styles.look(toast, "toastContainer > toast"))
+            .child(Part::Message.on(toast))
             .into_any_element()
     }
+}
+
+/// The look that a style sheet makes on a TV.
+#[cfg(test)]
+fn look_of(css: &str) -> std::rc::Rc<look::Look> {
+    let theme = jfc_css::Sheet {
+        css,
+        ..Default::default()
+    };
+    let engine = jfc_css::Engine::compile(&[look::web_sheet(), theme]);
+    let env = jfc_css::Env::default();
+    let computed = look::Computed::new(&engine, &env, look::Form::Tv, look::Own::default());
+    let look = look::Look::of(computed, env, 1., &|_| None, HashMap::new());
+    look.into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Hsla, Instant, SECOND_PRESS, StyleRefinement, Styled, TextStyleRefinement, Tv, hsla, lightness, readable,
+        Hsla, Instant, Paint, Part, READABLE, SECOND_PRESS, SEEN, Styled, TextStyleRefinement, Tv, div, hsla, look,
+        look_of, on_page, resting, solid,
     };
 
     #[test]
-    fn a_text_of_the_theme_has_to_be_readable_on_its_ground() {
+    fn every_text_and_the_selection_can_be_seen_with_every_theme() {
+        for (page, chosen) in [("#464646", "#8a8a8a"), ("#040404", "#cc0000"), ("#eff1f5", "#8839ef")] {
+            let theme = format!(
+                "html, body, .backgroundContainer {{ background: {page}; color: #888888 }}
+                 .emby-button:focus {{ background: {chosen} !important }}"
+            );
+            look::with(look_of(&theme), || {
+                let paint = Paint::of_theme();
+                for strength in [0.4, 0.5, 0.62, 1.] {
+                    let (text, soft) = (paint.dim(strength), paint.soft(strength));
+                    assert!(look::contrast(text, paint.paper) >= READABLE, "{page} {strength}");
+                    assert!(look::contrast(soft, paint.fill) >= READABLE, "{page} {strength}");
+                }
+                for strength in [0.05, 0.14, 0.2] {
+                    let button = paint.paper.blend(paint.dim(strength));
+                    assert!(look::contrast(paint.fill, button) >= SEEN, "{page} {strength}");
+                }
+            });
+        }
+        // Without a theme they are as strong as they ask for.
+        let paint = Paint::of_theme();
+        assert_eq!(
+            (paint.dim(0.5).a, paint.dim(0.14).a, paint.soft(0.7).a),
+            (0.5, 0.14, 0.7)
+        );
+    }
+
+    #[test]
+    fn one_rule_that_is_no_theme_leaves_the_accent_of_the_app() {
+        let own = Paint::of_theme().accent;
+        look::with(look_of(".cardText { font-weight: 700 }"), || {
+            assert_eq!(Paint::of_theme().accent, own);
+        });
+        // A theme without an accent has nothing blue.
+        look::with(
+            look_of("html, body, .backgroundContainer { background: #202020 }"),
+            || {
+                let paint = Paint::of_theme();
+                assert_eq!(paint.accent, paint.fill);
+            },
+        );
+    }
+
+    #[test]
+    fn what_is_only_open_does_not_look_selected() {
+        let theme = ".emby-tab-button-active, .btnPlay { background: #cba6f7 !important; color: #111111 !important }";
+        look::with(look_of(theme), || {
+            let paint = Paint::of_theme();
+            let mut tab = resting(Part::TabOn.at(look::Place::Library), div(), &paint);
+            let ground = paint.paper.blend(solid(tab.style()).unwrap());
+            assert!(look::contrast(paint.fill, ground) >= SEEN);
+            assert!(look::contrast(tab.text_style().color.unwrap(), ground) >= READABLE);
+        });
+    }
+
+    #[test]
+    fn a_text_of_the_theme_has_to_be_readable_on_the_page() {
         let (dark, light) = (hsla(0., 0., 0.1, 1.), hsla(0., 0., 0.9, 1.));
-        let is_kept = |color: Hsla, ground: f32| {
+        let is_kept = |color: Hsla, paper: Hsla| {
             let mut text = TextStyleRefinement {
                 color: Some(color),
                 ..Default::default()
             };
-            readable(&mut text, ground);
+            on_page(
+                &mut text,
+                &Paint {
+                    paper,
+                    ..Default::default()
+                },
+            );
             text.color.is_some()
         };
-        assert!(is_kept(light, 0.1) && !is_kept(dark, 0.1));
-        // On a light box dark words are the right ones, and light ones on a page that shines through.
-        let solid = StyleRefinement::default().bg(light);
-        assert!(is_kept(dark, lightness(&solid, 0.1)) && !is_kept(light, lightness(&solid, 0.1)));
-        let thin = StyleRefinement::default().bg(light.opacity(0.1));
-        assert!(is_kept(light, lightness(&thin, 0.1)) && !is_kept(dark, lightness(&thin, 0.1)));
-        assert_eq!(lightness(&StyleRefinement::default(), 0.1), 0.1);
+        assert!(is_kept(light, dark) && !is_kept(dark, dark));
+        assert!(is_kept(dark, light) && !is_kept(light, light));
     }
 
     #[test]

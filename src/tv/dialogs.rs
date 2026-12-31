@@ -678,7 +678,7 @@ impl Desktop {
 
     /// The field for the name and the line below it.
     pub(super) fn tv_draw_name(&self, at: usize, lines: &[Line], cx: &mut Context<Self>) -> Div {
-        let paint = self.tv.paint;
+        let paint = self.tv.paint.on_panel(Part::Menu);
         let field = self.tv.name.as_ref().map(|name| {
             let field = Input::new(name)
                 .appearance(false)
@@ -704,7 +704,7 @@ impl Desktop {
 
     /// "Media Info" as a text, which Up and Down move.
     pub(super) fn tv_draw_info(&self, scroll: &ScrollHandle) -> AnyElement {
-        let paint = &self.tv.paint;
+        let paint = self.tv.paint.on_panel(Part::Menu);
         let mut parts = match &self.tv.asked {
             Some(Dialog::Info(item)) => media_info(&item.raw),
             _ => Vec::new(),

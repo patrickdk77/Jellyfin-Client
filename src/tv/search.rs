@@ -258,7 +258,6 @@ impl Desktop {
     }
 
     fn tv_draw_field(&self, is_selected: bool, is_typing: bool, cx: &mut Context<Self>) -> AnyElement {
-        const LOOK: &str = "#searchPage page libraryPage > searchFields > searchFieldsInner flex align-items-center justify-content-center focuscontainer-x > inputContainer flex-grow > <input searchfields-txtSearch emby-input";
         let paint = &self.tv.paint;
         let line = div()
             .size_full()
@@ -270,7 +269,7 @@ impl Desktop {
             .text_size(u(36.))
             .line_height(u(50.))
             .bg(paint.dim(0.1));
-        let line = calm(self.styles.look(line, LOOK).rounded(u(46.)), paint);
+        let line = resting(Part::Search.at(self.place()), line, paint);
         let field = self.search.read(cx);
         let value = field.value();
         let text = div().flex_1().min_w_0();

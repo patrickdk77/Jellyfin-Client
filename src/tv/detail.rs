@@ -30,7 +30,6 @@ impl Desktop {
         slot: usize,
         at: usize,
         is_selected: bool,
-        shape: Shape,
         size: (f32, f32),
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -48,7 +47,7 @@ impl Desktop {
         let key = key((&name, &note, &text, is_selected, at));
         Some(self.tv_part(("detail", slot), key, size, cx, || {
             move |app, _, cx| {
-                let (paint, finish) = (&app.tv.paint, &app.tv.finish[shape as usize]);
+                let (paint, finish) = (&app.tv.paint, &app.tv.finishes.of(app.place(), None));
                 let mut title = div()
                     .truncate()
                     .text_size(u(32.))

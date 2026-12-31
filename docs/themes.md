@@ -53,4 +53,6 @@ The app keeps what it has downloaded for a theme. At its start it deletes files 
 
 A theme cannot move parts to another place. Animations, `clip-path`, counters and drawings in `::before` or `::after` have no effect.
 
-On a TV the root element has the class `layout-tv` instead of `layout-desktop`. On Home and in the libraries of a TV, a theme changes colors, fonts, corners, borders and shadows. Sizes and positions stay as they are.
+On a TV the root element has the class `layout-tv` instead of `layout-desktop`. A theme changes colors, grounds, fonts, corners, borders and shadows on every page there. Sizes, positions and the space between cards stay as they are.
+
+What you select with the remote takes its colors from the rules for `:focus`, for example `.actionSheetMenuItem:focus` or `.detailButton.show-focus:focus`. The ring around a card takes the border or the shadow of `.card:focus`. If a theme has no such rule, the app takes the accent. It makes the color lighter or darker until it stands out from what is next to it by 3 to 1.

@@ -45,18 +45,14 @@ macro_rules! part {
     };
 }
 
-pub(crate) type Part = [&'static str; 3];
+pub(crate) type Path = [&'static str; 3];
 
-const FRAME: Part = part!("cardScalable");
-pub(crate) const PICTURE: Part = part!("cardScalable > cardImageContainer coveredImage cardContent itemAction");
-pub(crate) const TITLE: Part = part!("cardText cardTextCentered cardText-first");
-pub(crate) const SUBTITLE: Part = part!("cardText cardTextCentered cardText-secondary");
-pub(crate) const PLAYED: Part = part!("cardScalable > cardIndicators > playedIndicator indicator");
-pub(crate) const COUNT: Part = part!("cardScalable > cardIndicators > countIndicator indicator");
-const BAR: Part = part!(
-    "cardScalable > cardImageContainer > innerCardFooter fullInnerCardFooter innerCardFooterClear > itemProgressBar"
-);
-const FILL: Part = part!(
+pub(crate) const PICTURE: Path = part!("cardScalable > cardImageContainer coveredImage cardContent itemAction");
+pub(crate) const TITLE: Path = part!("cardText cardTextCentered cardText-first");
+pub(crate) const SUBTITLE: Path = part!("cardText cardTextCentered cardText-secondary");
+pub(crate) const PLAYED: Path = part!("cardScalable > cardIndicators > playedIndicator indicator");
+pub(crate) const COUNT: Path = part!("cardScalable > cardIndicators > countIndicator indicator");
+const FILL: Path = part!(
     "cardScalable > cardImageContainer > innerCardFooter fullInnerCardFooter innerCardFooterClear > itemProgressBar > itemProgressBarForeground"
 );
 
@@ -313,8 +309,13 @@ impl Desktop {
 
     /// The same for a card of this width. The addresses stay until the page is loaded again.
     pub(crate) fn sized_art(&self, item: &Item, is_wide: bool, width: Pixels, window: &Window) -> Option<Arc<str>> {
+        self.art_of(item, is_wide, f32::from(width) * window.scale_factor())
+    }
+
+    /// The same for a card with this many pixels of the screen.
+    fn art_of(&self, item: &Item, is_wide: bool, width: f32) -> Option<Arc<str>> {
         let client = self.client.as_ref()?;
-        let width = (f32::from(width) * window.scale_factor() / 20.).ceil() as u32 * 20;
+        let width = (width / 20.).ceil() as u32 * 20;
         let mut art = self.tv.art.borrow_mut();
         let urls = art.entry(key((&item.id, is_wide, width))).or_insert_with(|| {
             let own = Some(self.settings.ui.episode_artwork);
@@ -343,10 +344,15 @@ impl Desktop {
             left,
         } = row;
         let (is_home, scale) = (self.page == Page::Home, self.styles.scale.to_bits());
+        let kind = items.first().and_then(|item| item.map(|item| item.kind.as_str()));
+        let finish = self.tv.finishes.of(self.place(), kind);
         let mut content = DefaultHasher::new();
         (is_home, scale, selected, left.to_bits()).hash(&mut content);
+        (std::rc::Rc::as_ptr(&finish) as usize).hash(&mut content);
         (cards.shape as u8, cards.width.to_bits(), items.len()).hash(&mut content);
         let format = self.settings.ui.episode_format.as_ref();
+        let blank = finish.blank.and_then(look::Spot::picture);
+        blank.as_ref().map(|image| image.id).hash(&mut content);
         let mut images = Vec::with_capacity(items.len());
         let mut lines = Vec::with_capacity(items.len());
         for item in &items {
@@ -379,7 +385,7 @@ impl Desktop {
                 .and_then(|item| self.tv_download_mark(item));
             let download = download.map(downloads::Mark::icon);
             download.map(|(icon, _)| icon.path()).hash(&mut content);
-            lines.push(caption.unwrap_or_default());
+            lines.push(finish.words(caption.unwrap_or_default(), url.is_some()));
             images.push((url.is_some(), image));
         }
         let step = cards.width + cards.gap;
@@ -388,7 +394,7 @@ impl Desktop {
         self.tv_part(("cards", n), content.finish(), size, cx, || {
             let pictures = items.iter().zip(images.into_iter().zip(lines)).enumerate().map(
                 |(column, (item, ((has_url, image), lines)))| Picture {
-                    lines: lines.map(SharedString::from),
+                    lines,
                     is_chosen: item.is_some_and(|item| self.tv_is_chosen(item)),
                     is_recording: item.is_some_and(is_recording),
                     mark: item.filter(|_| is_card).and_then(|item| self.tv_mark(item)),
@@ -399,11 +405,12 @@ impl Desktop {
                     icon: item.filter(|_| !has_url).map(icon),
                     image,
                     small: None,
+                    blank: blank.clone().filter(|_| !has_url),
                     cards,
                     is_whole: false,
                     is_selected: selected == Some(column),
                     paint: self.tv.paint,
-                    finish: self.tv.finish[cards.shape as usize].clone(),
+                    finish: finish.clone(),
                 },
             );
             let pictures: std::rc::Rc<[Picture]> = pictures.collect();
@@ -432,6 +439,7 @@ impl Desktop {
         let lines: Vec<_> = plain.iter().map(|card| &card.lines).collect();
         let ids: Vec<_> = images.iter().flatten().map(|image| image.id()).collect();
         let small_ids: Vec<_> = small.iter().map(|image| image.as_ref().map(|image| image.id)).collect();
+        let finish = self.tv.finishes.of(self.place(), None);
         let look = (selected, cards.shape as u8, cards.width.to_bits());
         let key = key((look, lines, ids, small_ids, &icons));
         let step = cards.width + cards.gap;
@@ -443,7 +451,7 @@ impl Desktop {
                 .zip(icons)
                 .enumerate();
             let pictures = pictures.map(|(column, ((card, (image, small)), has_icon))| Picture {
-                lines: card.lines.map(SharedString::from),
+                lines: finish.words(card.lines, false),
                 is_chosen: false,
                 is_recording: false,
                 mark: None,
@@ -452,11 +460,12 @@ impl Desktop {
                 icon: has_icon.then_some(IconName::Image),
                 image,
                 small,
+                blank: None,
                 cards,
                 is_whole: true,
                 is_selected: selected == Some(column),
                 paint: self.tv.paint,
-                finish: self.tv.finish[cards.shape as usize].clone(),
+                finish: finish.clone(),
             });
             let pictures: std::rc::Rc<[Picture]> = pictures.collect();
             move |_, _, cx| Self::tv_draw_pictures(pictures.clone(), step, (seat, left), cx)
@@ -559,51 +568,151 @@ pub(super) enum Mark {
 /// How the theme wants the parts of a card to look.
 #[derive(Default)]
 pub(super) struct Finish {
+    /// The box around all of the card, if the theme has one that can be seen.
+    around: Option<Style>,
     frame: Style,
+    /// The same for a card without a picture. Many themes show their color there.
+    empty: Style,
+    lines: [Option<look::Spot>; 2],
     pub(super) title: TextStyleRefinement,
     pub(super) detail: TextStyleRefinement,
     played: Style,
     count: Style,
     bar: Style,
     fill: Style,
+    /// What the theme shows on a card without a picture, and the color of the sign on it.
+    blank: Option<look::Spot>,
+    sign: Option<Hsla>,
+    /// What is around the selected card, and the color of its title.
+    ring: Hsla,
+    glow: Vec<BoxShadow>,
+    chosen: Option<Hsla>,
+}
+
+/// One for each page of the web page, and for the cards that have parts of their own there.
+#[derive(Default)]
+pub(super) struct Finishes {
+    pages: [std::rc::Rc<Finish>; 4],
+    libraries: std::rc::Rc<Finish>,
+    persons: std::rc::Rc<Finish>,
+}
+
+impl Finishes {
+    pub(super) fn new(paint: &Paint) -> Self {
+        let page = |place| {
+            Finish::new(
+                [Part::CardBox, Part::CardImage, Part::CardText, Part::CardMore],
+                place,
+                paint,
+            )
+        };
+        let library = [Part::LibraryBox, Part::LibraryImage, Part::LibraryText, Part::CardMore];
+        let person = [Part::PersonBox, Part::PersonImage, Part::PersonText, Part::CardMore];
+        Self {
+            pages: look::Place::ALL.map(|place| page(place).into()),
+            libraries: Finish::new(library, look::Place::Home, paint).into(),
+            persons: Finish::new(person, look::Place::Title, paint).into(),
+        }
+    }
+
+    /// The one for cards with titles of this kind.
+    pub(super) fn of(&self, place: look::Place, kind: Option<&str>) -> std::rc::Rc<Finish> {
+        let own = match (place, kind) {
+            (look::Place::Home, Some("CollectionFolder" | "UserView")) => &self.libraries,
+            (look::Place::Title, Some("Person")) => &self.persons,
+            _ => self.pages.get(place as usize).unwrap_or(&self.pages[0]),
+        };
+        own.clone()
+    }
 }
 
 impl Finish {
-    /// One for every shape.
-    pub(super) fn all(styles: &Styles, paint: &Paint) -> [std::rc::Rc<Self>; 3] {
-        [0, 1, 2].map(|shape| Self::new(shape, styles, paint).into())
-    }
-
-    fn new(shape: usize, styles: &Styles, paint: &Paint) -> Self {
-        let look = |base: StyleRefinement, parts: &[Part]| {
-            let look = parts.iter().fold(base, |look, part| styles.look(look, part[shape]));
+    fn new([around, image, title, more]: [Part; 4], place: look::Place, paint: &Paint) -> Self {
+        let [around, image, title, more] = [around, image, title, more].map(|part| part.at(place));
+        let base = StyleRefinement::default;
+        let style = |look: StyleRefinement| {
             let mut style = Style::default();
             style.refine(&look);
+            style.backdrop_filter = None;
             style
         };
-        // The accent of Appearance comes before the one of the theme.
-        let own = styles.custom_color("accent").map(Fill::from);
-        let accented = |mut style: Style| {
-            style.background = own.clone().or(style.background);
-            style
-        };
-        let base = StyleRefinement::default;
-        let words = |part: &Part| {
-            let mut text = look(base(), std::slice::from_ref(part)).text;
-            on_page(&mut text, paint);
+        let mark = base().rounded(u(20.)).bg(paint.accent).text_color(paint.on_accent);
+        let fill = base().rounded(u(4.)).bg(paint.accent);
+        let is_seen = |ground: Hsla| look::contrast(paint.paper.blend(ground), paint.paper) > 1.04;
+        let mut around_look = around.on(base().rounded(u(16.)));
+        let has_line = has_line(&around_look);
+        let has_box = has_line || around.told().is_some_and(is_seen);
+        let below = around
+            .told()
+            .filter(|_| has_box)
+            .map_or(paint.paper, |ground| paint.paper.blend(ground));
+        let words = |spot: look::Spot, strength: f32| {
+            let mut text = spot.on(base()).text;
+            text.color = text.color.filter(|color| look::contrast(*color, below) >= READABLE);
+            if has_box {
+                // The box can be light on a dark page.
+                let own = || look::readable(paint.dim(strength), below);
+                text.color.get_or_insert_with(own);
+            }
             text
         };
-        let mark = base().rounded(u(20.)).bg(paint.accent).text_color(white());
-        let fill = base().rounded(u(4.)).bg(paint.accent);
+        let selected = image.touched(Touch::Selected);
+        let glow = |shadow: &BoxShadow| !shadow.inset && shadow.blur_radius > px(0.);
+        let edges = [image.edge(), around.edge(), Part::Card.at(place).edge()];
+        let seen = |color: &Hsla| look::contrast(*color, paint.paper) >= SEEN;
+        let frame = image.on(base().rounded(u(12.)).bg(paint.dim(0.1)));
+        let empty = match Part::CardSign.at(place).told() {
+            Some(color) => frame.clone().bg(color),
+            None => frame.clone(),
+        };
+        // The sign can be meant for a ground that is only in the web page.
+        let ground = paint.paper.blend(solid(&empty).unwrap_or_default());
+        let sign = Part::CardSign.at(place).ink(0xffffff).opacity(0.75);
+        let sign = if look::contrast(sign, ground) >= 1.8 {
+            sign
+        } else {
+            paint.dim(0.5)
+        };
+        let chosen = title.touched(Touch::Selected).on(base()).text.color;
+        let chosen = chosen.filter(|color| Some(*color) != title.on(base()).text.color);
+        around_look.text = Default::default();
         Self {
-            frame: look(base().rounded(u(12.)).bg(paint.dim(0.1)), &[FRAME, PICTURE]),
-            title: words(&TITLE),
-            detail: words(&SUBTITLE),
-            played: accented(look(mark.clone(), &[PLAYED])),
-            count: accented(look(mark, &[COUNT])),
-            bar: look(base().rounded(u(4.)).bg(rgba(0xffffff59)), &[BAR]),
-            fill: accented(look(fill, &[FILL])),
+            around: has_box.then(|| style(around_look)),
+            frame: style(frame),
+            empty: style(empty),
+            lines: [Some(title), Some(more)],
+            title: words(title, 1.),
+            detail: words(more, 0.7),
+            played: style(Part::Watched.at(place).on(mark.clone())),
+            count: style(Part::Count.at(place).on(mark)),
+            bar: style(Part::Progress.at(place).on(base().rounded(u(4.)).bg(rgba(0xffffff59)))),
+            fill: style(Part::ProgressFill.at(place).on(fill)),
+            blank: Some(Part::CardSign.at(place)),
+            sign: (!look::now().is_plain()).then_some(sign),
+            ring: edges.into_iter().flatten().find(seen).unwrap_or(paint.fill),
+            glow: selected
+                .on(base())
+                .box_shadow
+                .into_iter()
+                .flatten()
+                .filter(glow)
+                .collect(),
+            chosen: chosen.filter(|color| look::contrast(*color, below) >= READABLE),
         }
+    }
+
+    /// The lines below a card the way the theme writes them. It can leave out the name of a library that is on its picture
+    /// already.
+    fn words(&self, lines: [String; 2], has_picture: bool) -> [SharedString; 2] {
+        let [first, second] = self.lines;
+        let is_hidden = has_picture && first.is_some_and(look::Spot::is_hidden);
+        let words = |spot: Option<look::Spot>, line: String| match spot {
+            _ if is_hidden => SharedString::default(),
+            Some(spot) => spot.words(line),
+            None => line.into(),
+        };
+        let [name, detail] = lines;
+        [words(first, name), words(second, detail)]
     }
 }
 
@@ -625,6 +734,8 @@ struct Picture {
     icon: Option<IconName>,
     image: Option<Arc<Image>>,
     small: Option<Arc<RenderImage>>,
+    /// What the theme has on a card without a picture.
+    blank: Option<Arc<RenderImage>>,
     cards: Cards,
     /// Shows all of a picture with another shape instead of its middle.
     is_whole: bool,
@@ -648,7 +759,38 @@ impl Picture {
         let image = self.image.clone().and_then(|image| image.use_render_image(window, cx));
         let image = self.small.clone().or(image);
         let corners = self.finish.frame.corner_radii.to_pixels(rem);
-        self.finish.frame.paint(frame, window, cx, |window, cx| {
+        let corners = corners.clamp_radii_for_quad_size(frame.size);
+        let around = self.finish.around.as_ref().filter(|_| text > 0.).map(|style| {
+            let has_words = self.lines.iter().any(|line| !line.is_empty());
+            let below = if has_words {
+                p(14. + shift + text * 1.375 * 2.)
+            } else {
+                px(0.)
+            };
+            let all = Bounds::new(frame.origin, size(frame.size.width, frame.size.height + below));
+            (style, all.dilate(p(10.)))
+        });
+        // With a box around the card the ring is around the box.
+        let (outside, outer) = match &around {
+            Some((style, all)) => (
+                all.dilate(p(6.)),
+                style.corner_radii.to_pixels(rem).map(|corner| *corner + p(6.)),
+            ),
+            None => (frame.dilate(p(10.)), corners.map(|corner| *corner + p(10.))),
+        };
+        let outer = outer.clamp_radii_for_quad_size(outside.size);
+        if self.is_selected {
+            window.paint_drop_shadows(outside, outer, &self.finish.glow);
+        }
+        if let Some((style, all)) = &around {
+            style.paint(*all, window, cx, |_, _| {});
+        }
+        let ground = if self.icon.is_some() && image.is_none() {
+            &self.finish.empty
+        } else {
+            &self.finish.frame
+        };
+        ground.paint(frame, window, cx, |window, cx| {
             if let Some(image) = image {
                 let ratio = image.size(0).width.0 as f32 / image.size(0).height.0.max(1) as f32;
                 let is_other = !(0.95..1.05).contains(&(ratio * frame.size.height / frame.size.width));
@@ -660,9 +802,14 @@ impl Picture {
                 let whole = fit.get_bounds(frame, image.size(0));
                 let _ = window.paint_image(frame, whole, corners, image, 0, false);
             } else if let Some(icon) = self.icon {
+                if let Some(blank) = &self.blank {
+                    let whole = ObjectFit::Cover.get_bounds(frame, blank.size(0));
+                    let _ = window.paint_image(frame, whole, corners, blank.clone(), 0, false);
+                }
                 let side = p(72.);
                 let place = Bounds::centered_at(frame.center(), size(side, side));
-                self.paint_icon(icon, place, self.paint.dim(0.25), window, cx);
+                let color = self.finish.sign.unwrap_or(self.paint.dim(0.25));
+                self.paint_icon(icon, place, color, window, cx);
             }
             if let Some(progress) = self.progress {
                 let mut bar = frame;
@@ -690,13 +837,12 @@ impl Picture {
             }
         });
         if self.is_selected {
-            let corners = corners.map(|corner| *corner + p(10.));
             let ring = quad(
-                frame.dilate(p(10.)),
-                corners,
+                outside,
+                outer,
                 transparent_black(),
                 p(6.),
-                self.paint.fill,
+                self.finish.ring,
                 BorderStyle::Solid,
             );
             window.paint_quad(ring);
@@ -716,6 +862,7 @@ impl Picture {
             style.refine(look);
             if n == 0 && self.is_selected {
                 style.font_weight = FontWeight::SEMIBOLD;
+                style.color = self.finish.chosen.unwrap_or(style.color);
             }
             let high = p(height * 1.375);
             let shift = match self.download.filter(|_| n == 1) {
@@ -728,14 +875,14 @@ impl Picture {
                 None => px(0.),
             };
             let line = text_line(line, &style, p(height), Some(frame.size.width - shift), window);
-            let _ = line.paint(
-                point(frame.left() + shift, top),
-                high,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
+            let room = frame.size.width - shift - line.width();
+            let left = match look.text_align {
+                Some(TextAlign::Center) => room / 2.,
+                Some(TextAlign::Right) => room,
+                _ => px(0.),
+            };
+            let place = point(frame.left() + shift + left.max(px(0.)), top);
+            let _ = line.paint(place, high, TextAlign::Left, None, window, cx);
             top += high;
         }
     }
@@ -793,11 +940,29 @@ pub(super) fn text_line(
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, Second, Shape, caption, length, poster_of_season, progress};
+    use super::{Finishes, Item, Paint, Second, Shape, caption, length, look, poster_of_season, progress};
     use serde_json::json;
 
     fn item(value: serde_json::Value) -> Item {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_theme_can_leave_out_the_names_of_the_libraries() {
+        let theme = ".card[data-type=CollectionFolder] .cardText { display: none }
+                     .cardText-first { text-transform: uppercase }";
+        look::with(super::super::look_of(theme), || {
+            let finishes = Finishes::new(&Paint::of_theme());
+            let words = |kind, has_picture| {
+                let finish = finishes.of(look::Place::Home, Some(kind));
+                let lines = ["Films".to_owned(), "2024".to_owned()];
+                finish.words(lines, has_picture).map(String::from)
+            };
+            assert_eq!(words("CollectionFolder", true), ["", ""]);
+            // Without a picture nobody would know which one it is.
+            assert_eq!(words("CollectionFolder", false), ["FILMS", "2024"]);
+            assert_eq!(words("Movie", true), ["FILMS", "2024"]);
+        });
     }
 
     #[test]

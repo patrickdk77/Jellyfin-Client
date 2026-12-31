@@ -20,9 +20,6 @@ pub(super) struct Entry {
     pub(super) is_here: bool,
 }
 
-const OPTION: &str =
-    "mainDrawer drawer-open > mainDrawer-scrollContainer scrollContainer > <a navMenuOption lnkMediaFolder";
-const OPEN_OPTION: &str = "mainDrawer drawer-open > mainDrawer-scrollContainer scrollContainer > <a navMenuOption lnkMediaFolder navMenuOption-selected";
 /// The entries on top of each other, with the space between them. Many of them move closer together.
 const STEP: f32 = 80.;
 const CLOSE: f32 = 72.;
@@ -228,13 +225,19 @@ impl Desktop {
     }
 
     pub(super) fn tv_face(&self, name: &str, size: f32) -> AnyElement {
+        let is_plain = look::now().is_plain();
+        let ground = if is_plain {
+            look::accent(0x3c5a78)
+        } else {
+            self.tv.paint.accent
+        };
         let face = div()
             .size(u(size))
             .flex_none()
             .rounded_full()
             .overflow_hidden()
-            .bg(rgb(0x3c5a78))
-            .text_color(white())
+            .bg(ground)
+            .text_color(self.tv.paint.on_accent)
             .text_size(u(size * 0.4375))
             .font_weight(FontWeight::SEMIBOLD)
             .flex()
@@ -280,7 +283,6 @@ impl Desktop {
                 .rounded(u(3.))
                 .bg(paint.accent);
             let glyph = div().text_color(paint.dim(0.62)).child(self.tv_entry_icon(entry));
-            let glyph = self.styles.look(glyph, OPTION).border_0();
             div()
                 .relative()
                 .flex_none()
@@ -325,7 +327,7 @@ impl Desktop {
     }
 
     pub(super) fn tv_menu(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let paint = &self.tv.paint;
+        let paint = &self.tv.paint.on_panel(Part::Drawer);
         let entries = self.tv_entries();
         let playing = entries.iter().filter(|entry| entry.is_playing()).count();
         let height = self.tv.window - PLAYING * playing as f32;
@@ -337,7 +339,7 @@ impl Desktop {
             div()
                 .h(u(height))
                 .flex_none()
-                .rounded(u(height / 2.))
+                .rounded(u(if height < 80. { 36. } else { 44. }))
                 .flex()
                 .items_center()
                 .on_mouse_down(
@@ -350,7 +352,12 @@ impl Desktop {
         };
         let option = |n: usize, entry: &Entry| {
             let is_selected = selected == Some(n);
-            let look = if entry.is_here { OPEN_OPTION } else { OPTION };
+            let spot = if entry.is_here {
+                Part::DrawerLineOn
+            } else {
+                Part::DrawerLine
+            }
+            .at(self.place());
             let line = row(n, 72.)
                 .mb(u(step - 72.))
                 .px(u(28.))
@@ -358,8 +365,7 @@ impl Desktop {
                 .text_size(u(30.))
                 .line_height(u(42.))
                 .text_color(paint.dim(0.8));
-            let line = self.styles.look(line, look).rounded(u(36.));
-            let line = button(if entry.is_here { calm(line, paint) } else { line }, paint, is_selected);
+            let line = button(resting(spot, line, paint), paint, is_selected);
             line.child(self.tv_entry_icon(entry))
                 .child(div().flex_1().min_w_0().truncate().child(entry.name.clone()))
         };
@@ -376,10 +382,10 @@ impl Desktop {
                 .text_size(u(30.))
                 .line_height(u(36.))
                 .text_color(paint.dim(0.8));
-            let line = self.styles.look(line, OPTION).rounded(u(44.));
+            let line = resting(Part::DrawerLine.at(self.place()), line, paint);
             let about = div().truncate().text_size(u(22.)).line_height(u(28.));
             let about = about.font_weight(FontWeight::NORMAL).text_color(if is_selected {
-                paint.on_fill.opacity(0.78)
+                paint.soft(0.78)
             } else {
                 paint.dim(0.55)
             });
@@ -411,17 +417,10 @@ impl Desktop {
                     .truncate()
                     .text_size(u(24.))
                     .line_height(u(33.))
-                    .text_color(if is_account {
-                        paint.on_fill.opacity(0.7)
-                    } else {
-                        paint.dim(0.5)
-                    })
+                    .text_color(if is_account { paint.soft(0.7) } else { paint.dim(0.5) })
                     .child(server),
             );
-        let drawer = self
-            .styles
-            .look(div().size_full().px(u(32.)).flex().flex_col(), "mainDrawer drawer-open");
-        let drawer = over(drawer, paint);
+        let drawer = over(Part::Drawer, div().size_full().px(u(32.)).flex().flex_col());
         div()
             .absolute()
             .left_0()
@@ -429,7 +428,7 @@ impl Desktop {
             .w(u(470.))
             .h_full()
             .occlude()
-            .bg(paint.panel())
+            .bg(self.tv.paint.panel)
             .shadow(vec![BoxShadow {
                 offset: point(px(0.), px(0.)),
                 blur_radius: window.rem_size() * 2.,
