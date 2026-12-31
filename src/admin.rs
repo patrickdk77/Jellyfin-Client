@@ -678,8 +678,18 @@ impl Desktop {
                     .p_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .when(label == section, |d| d.bg(rgba(0xffffff22)))
-                    .hover(|s| s.bg(rgba(0xffffff18)))
+                    .map(|d| match label == section {
+                        true => Part::DrawerLineOn.on(d.bg(veil(0xffffff22))),
+                        false => Part::DrawerLine.on(d),
+                    })
+                    .hover(|s| {
+                        let part = if label == section {
+                            Part::DrawerLineOn
+                        } else {
+                            Part::DrawerLine
+                        };
+                        part.hover(s.bg(veil(0xffffff18)))
+                    })
                     .child(t(label))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.page = Page::Admin(label);
@@ -705,13 +715,13 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().text_2xl().child(t(section)))
+                    .child(headed(Part::FormHeading, div().text_2xl(), t(section)))
                     .when(section == "Libraries" && self.scanning, |d| {
                         d.child(
                             Progress::new("scan-progress")
                                 .accessibility_label(t!("Library scan"))
                                 .w(rems(12.))
-                                .color(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc)))
+                                .color(accent(0x00a4dc))
                                 .loading(self.scan_progress.is_none())
                                 .value(self.scan_progress.unwrap_or_default()),
                         )
@@ -959,9 +969,12 @@ impl Desktop {
                         cx,
                         |window, cx| TextareaState::new(window, cx).default_value(text),
                     );
-                    row = row
-                        .items_start()
-                        .child(div().w(rems(23.)).max_w_full().child(Textarea::new(&area).h(rems(5.))));
+                    row = row.items_start().child(
+                        div()
+                            .w(rems(23.))
+                            .max_w_full()
+                            .child(Part::Field.on(Textarea::new(&area)).h(rems(5.))),
+                    );
                     areas.push((key, value.clone(), area));
                 } else if key == "EnabledFolders" || key == "BlockUnratedItems" {
                     let unrated = unrated().map(|(id, name)| (id.to_owned(), name.to_owned())).to_vec();
@@ -1076,7 +1089,7 @@ impl Desktop {
                     row = row.child(
                         button(key, if current { t!("On") } else { t!("Off") })
                             .min_w_16()
-                            .when(current, |d| self.styles.accent(d))
+                            .when(current, chosen)
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 if current == flag {
                                     app.content.admin_edits.insert(key.to_owned(), Value::Bool(!flag));
@@ -1096,7 +1109,12 @@ impl Desktop {
                         cx,
                         |window, cx| InputState::new(window, cx).default_value(initial.clone()),
                     );
-                    row = row.child(div().w(rems(23.)).max_w_full().child(Input::new(&input)));
+                    row = row.child(
+                        div()
+                            .w(rems(23.))
+                            .max_w_full()
+                            .child(Part::Field.on(Input::new(&input))),
+                    );
                     inputs.push((key, initial, input, value.is_string()));
                 }
                 view = view.child(row);
@@ -1128,9 +1146,9 @@ impl Desktop {
             });
             view = view
                 .child(div().py_3().child(t!("Login disclaimer")))
-                .child(Textarea::new(&disclaimer).h(rems(6.)))
+                .child(Part::Field.on(Textarea::new(&disclaimer)).h(rems(6.)))
                 .child(div().py_3().child(t!("Server CSS")))
-                .child(Textarea::new(&css).h(rems(20.)))
+                .child(Part::Field.on(Textarea::new(&css)).h(rems(20.)))
                 .child(
                     button("save-branding", t!("Save to server"))
                         .mt_3()
@@ -1160,8 +1178,10 @@ impl Desktop {
                         .flex()
                         .gap_2()
                         .items_center()
-                        .child(div().flex_1().child(Input::new(&name)))
-                        .when(!keys, |d| d.child(div().flex_1().child(Input::new(&url))))
+                        .child(div().flex_1().child(Part::Field.on(Input::new(&name))))
+                        .when(!keys, |d| {
+                            d.child(div().flex_1().child(Part::Field.on(Input::new(&url))))
+                        })
                         .child(
                             button("admin-add", if keys { t!("Create key") } else { t!("Add repository") }).on_click(
                                 cx.listener(move |app, _, _, cx| {
@@ -1192,12 +1212,12 @@ impl Desktop {
                     .child(t!("Database"));
                 for key in [texts!("Metadata"), texts!("Subtitles"), texts!("Trickplay")] {
                     let enabled = self.content.admin_edits.get(key) == Some(&Value::Bool(true));
-                    actions = actions.child(button(key, t(key)).when(enabled, |d| self.styles.accent(d)).on_click(
-                        cx.listener(move |app, _, _, cx| {
+                    actions = actions.child(button(key, t(key)).when(enabled, chosen).on_click(cx.listener(
+                        move |app, _, _, cx| {
                             app.content.admin_edits.insert(key.to_owned(), Value::Bool(!enabled));
                             cx.notify();
-                        }),
-                    ));
+                        },
+                    )));
                 }
                 view = view.child(
                     actions.child(
@@ -1301,7 +1321,7 @@ impl Desktop {
                     } else {
                         s
                     };
-                    text = text.child(div().when(n > 0, |d| d.text_sm().opacity(0.75)).child(line));
+                    text = text.child(div().when(n > 0, |d| d.text_sm().opacity(faint(0.75))).child(line));
                 }
                 if section == "Users" {
                     text = text.child(if row["Policy"]["IsDisabled"] == true {
@@ -1326,7 +1346,7 @@ impl Desktop {
                     .p_4()
                     .mt_3()
                     .rounded_lg()
-                    .bg(rgba(0x80808018))
+                    .bg(veil(0x80808018))
                     .child(text);
                 let is_tuner = i < self.content.server_data["TunerHosts"].as_array().map_or(0, Vec::len);
                 let editor = editor_of(section, row, is_tuner);
@@ -1501,7 +1521,11 @@ impl Desktop {
                     .gap_4()
                     .items_center()
                     .child(button("back", t!("Back")).on_click(cx.listener(|app, _, _, cx| app.back(cx))))
-                    .child(div().text_xl().flex_1().truncate().child(name.to_owned())),
+                    .child(headed(
+                        Part::FormHeading,
+                        div().text_xl().flex_1().truncate(),
+                        name.to_owned(),
+                    )),
             )
             .child(div().h_4());
         let data = &self.content.server_data;
@@ -1589,7 +1613,7 @@ impl Desktop {
             if let Some(on) = control.as_bool() {
                 row = row.child(
                     button(("flag", index), if on { t!("On") } else { t!("Off") })
-                        .when(on, |d| self.styles.accent(d))
+                        .when(on, chosen)
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.content.admin_edits.insert(label.clone(), Value::Bool(!on));
                             cx.notify();
@@ -1603,7 +1627,11 @@ impl Desktop {
                     |window, cx| TextareaState::new(window, cx).default_value(initial.clone()),
                 );
                 let height = (initial.lines().count() as f32 * 1.5 + 2.).clamp(5., 18.);
-                row = row.child(div().flex_1().child(Textarea::new(&area).h(rems(height))));
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .child(Part::Field.on(Textarea::new(&area)).h(rems(height))),
+                );
                 areas.push((label, initial, area));
             } else {
                 let initial = if secret || value.is_null() {
@@ -1625,7 +1653,7 @@ impl Desktop {
                         }
                     },
                 );
-                row = row.child(div().flex_1().child(Input::new(&input)));
+                row = row.child(div().flex_1().child(Part::Field.on(Input::new(&input))));
                 inputs.push((label, initial, input));
             }
             view = view.child(row);

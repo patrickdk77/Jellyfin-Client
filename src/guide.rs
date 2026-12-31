@@ -13,7 +13,7 @@ impl Desktop {
         for (label, tab) in [(texts!("Schedule"), false), (texts!("Series recordings"), true)] {
             tools = tools.child(
                 button(label, t(label))
-                    .when(tab == series, |d| self.styles.accent(d))
+                    .when(tab == series, chosen)
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.page = Page::Timers(tab);
                         app.reload(cx);
@@ -48,7 +48,7 @@ impl Desktop {
             .flatten()
             .collect::<Vec<_>>()
             .join("   ");
-            info = info.child(div().text_sm().opacity(0.75).child(subtitle));
+            info = info.child(div().text_sm().opacity(faint(0.75)).child(subtitle));
             let mut row = div()
                 .flex()
                 .items_center()
@@ -56,7 +56,7 @@ impl Desktop {
                 .p_4()
                 .mt_3()
                 .rounded_md()
-                .bg(rgba(0x80808018))
+                .bg(veil(0x80808018))
                 .child(info);
             if self.policy.enable_live_tv_management
                 && !item.id.is_empty()
@@ -145,7 +145,7 @@ impl Desktop {
                     .h_8()
                     .text_sm()
                     .rounded_full()
-                    .when(on, |d| self.styles.accent(d.bg(rgb(0x007da5))))
+                    .when(on, |d| accented(d, 0x007da5))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.store.update(|s| {
                             let chosen = &mut s.ui.guide_categories;
@@ -219,7 +219,11 @@ impl Desktop {
                 let timer = p.raw["TimerId"].as_str().filter(|s| !s.is_empty());
                 let mut row = div()
                     .rounded_md()
-                    .bg(rgba(if live { 0x00a4dc30 } else { 0x80808016 }))
+                    .bg(if live {
+                        accent_veil(0x00a4dc30)
+                    } else {
+                        veil(0x80808016)
+                    })
                     .px_3()
                     .py_2();
                 let expanded = self.content.item.as_ref().is_some_and(|item| item.id == p.id);
@@ -229,8 +233,8 @@ impl Desktop {
                     .gap_3()
                     .items_center()
                     .cursor_pointer()
-                    .hover(|s| s.text_color(white()))
-                    .child(div().text_sm().opacity(0.8).child(format!(
+                    .hover(|s| s.text_color(ink(0xffffff)))
+                    .child(div().text_sm().opacity(faint(0.8)).child(format!(
                         "{} - {}",
                         local(start.as_second()).strftime(clock),
                         local(end.as_second()).strftime(clock)
@@ -291,7 +295,7 @@ impl Desktop {
                 } else {
                     t!("No listings")
                 };
-                list = list.child(div().opacity(0.65).child(text));
+                list = list.child(div().opacity(faint(0.65)).child(text));
             }
             view = view.child(
                 div()

@@ -1,7 +1,7 @@
 use super::*;
-use crate::ui::button;
+use crate::ui::{button, check_box};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use gpui_kit::component::{button::Button, checkbox::Checkbox};
+use gpui_kit::component::button::Button;
 use jfc_core::api::Error;
 use serde_json::{Value, json};
 
@@ -153,7 +153,11 @@ impl Desktop {
         let [find_id, upload_id] = [id.to_owned(), id.to_owned()];
         let find_language = language.clone();
         view = view
-            .child(div().mt_5().mb_2().text_lg().child(t!("Add subtitles")))
+            .child(headed(
+                Part::FormHeading,
+                div().mt_5().mb_2().text_lg(),
+                t!("Add subtitles"),
+            ))
             .child(
                 div()
                     .flex()
@@ -187,8 +191,7 @@ impl Desktop {
                             ("HearingImpaired", texts!("Hearing impaired")),
                         ]
                         .map(|(key, label)| {
-                            Checkbox::new(key)
-                                .label(t(label))
+                            check_box(key, t(label))
                                 .checked(edits.get(key) == Some(&Value::Bool(true)))
                                 .on_click(cx.listener(move |app, on: &bool, _, cx| {
                                     app.content.admin_edits.insert(key.into(), (*on).into());

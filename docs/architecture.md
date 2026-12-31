@@ -237,6 +237,7 @@ Jellyfin themes are loaded from their own CSS. The cascade is: `src/look/web.css
 - `src/look.rs` is what the pages draw with. A `Part` is something that Jellyfin Web has too, like `Part::Play` or `Part::CardText`. `Part::Play.on(el)` paints an element with what the theme sets for it and leaves everything else as the page has it.
 - The rules of a theme name the page and the elements around a part. `src/look/parts.rs` has the whole path of each part from `html` down, with ids, classes and attributes. A value counts if it differs from what `web.css` alone gives.
 - What only the app has takes a color of the palette: `ink`, `dim`, `accent`, `panel`, `line` and others. Each of these functions is told the color without a theme.
+- Drawing code has no fixed colors. `src/look/fixed.rs` lists the exceptions with their reasons, like the black behind a video. A test fails for any other `rgb(0x..)`.
 - `look::Computed` holds what a theme does to all parts. It is made once in the background, and again when the window or a color of the user changes. Until all style sheets of a new theme are there, the look from before stays.
 - gpui draws a gradient of two colors. Any other ground becomes an SVG, which is drawn into a picture once. A large one is drawn small first, because a page with pictures and soft edges takes a second.
 

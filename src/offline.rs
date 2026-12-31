@@ -513,7 +513,7 @@ impl Desktop {
         let is_here = self.page == Page::Home && !self.is_on_phone();
         let away = self.downloads.away.as_ref().filter(|_| is_here)?;
         let text = self.away_words();
-        let icon = Icon::new(IconName::CloudOff).size_5().text_color(rgb(0xffb86b));
+        let icon = Icon::new(IconName::CloudOff).size_5().text_color(signal(0xffb86b));
         let button = ui::button(
             "ask-server",
             if away.asking.is_some() {
@@ -536,7 +536,7 @@ impl Desktop {
                 .gap_3()
                 .px(margin(window.rem_size() * 2., TV_SIDE))
                 .py_1()
-                .bg(rgb(0x202124))
+                .bg(panel(0x202124))
                 .child(icon.flex_shrink_0())
                 .child(text)
                 .child(

@@ -242,12 +242,11 @@ impl Desktop {
     }
 
     pub(super) fn sync_picker(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut view = div()
-            .id("syncplay")
-            .size_full()
-            .overflow_y_scroll()
-            .p_8()
-            .child(div().text_2xl().mb_4().child("SyncPlay"));
+        let mut view = div().id("syncplay").size_full().overflow_y_scroll().p_8().child(headed(
+            Part::FormHeading,
+            div().text_2xl().mb_4(),
+            "SyncPlay",
+        ));
         if let Some(group) = &self.group {
             return view
                 .child(
@@ -276,18 +275,20 @@ impl Desktop {
             let input = window.use_keyed_state("group-name", cx, |window, cx| {
                 InputState::new(window, cx).placeholder(t!("Group name"))
             });
-            tools = tools.child(div().w(rems(18.)).child(Input::new(&input))).child(
-                button("new-group", t!("Create group")).on_click(cx.listener(move |app, _, _, cx| {
-                    let name = input.read(cx).value().trim().to_owned();
-                    if name.is_empty() {
-                        app.notice = t!("Enter a group name").into();
-                    } else {
-                        app.notice.clear();
-                        app.enter_group(name, None);
-                    }
-                    cx.notify();
-                })),
-            );
+            tools = tools
+                .child(div().w(rems(18.)).child(Part::Field.on(Input::new(&input))))
+                .child(
+                    button("new-group", t!("Create group")).on_click(cx.listener(move |app, _, _, cx| {
+                        let name = input.read(cx).value().trim().to_owned();
+                        if name.is_empty() {
+                            app.notice = t!("Enter a group name").into();
+                        } else {
+                            app.notice.clear();
+                            app.enter_group(name, None);
+                        }
+                        cx.notify();
+                    })),
+                );
         }
         view = view
             .child(tools.child(button("refresh", t!("Refresh")).on_click(cx.listener(|app, _, _, cx| app.reload(cx)))));
@@ -304,9 +305,9 @@ impl Desktop {
                         .flex()
                         .items_center()
                         .gap_4()
-                        .bg(rgba(0x80808018))
+                        .bg(veil(0x80808018))
                         .child(name.clone())
-                        .child(div().flex_1().opacity(0.7).child(participants))
+                        .child(div().flex_1().opacity(faint(0.7)).child(participants))
                         .child(
                             button(("join", i), t!("Join")).on_click(cx.listener(move |app, _, _, cx| {
                                 app.enter_group(name.clone(), Some(id.clone()));

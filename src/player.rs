@@ -1,5 +1,6 @@
 #[cfg(target_os = "android")]
 use super::android::{DIRECT, DRAWN, VideoLayer};
+use super::look::{self, Part, Place, accent, accent_ink, headed, ink, panel, panel_veil, veil};
 use super::media_keys::{self, MediaKeys};
 #[cfg(mobile)]
 pub(super) use super::mobile::{Awake, stay_awake};
@@ -3523,14 +3524,17 @@ impl Video {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .when(key == "Sleep" && self.sleep.is_some(), |d| d.text_color(rgb(0x00a4dc)))
+            .when(self.is_on_page(), |d| Part::BarButton.on(d).rounded_full())
+            .when(key == "Sleep" && self.sleep.is_some(), |d| {
+                d.text_color(self.accent_ink())
+            })
             .when(key == "favorite" && self.is_favorite_song() == Some(true), |d| {
-                d.text_color(rgb(0x00a4dc))
+                d.text_color(self.accent_ink())
             })
             .when(self.menu == Some(key) || (key == "i" && self.stats), |d| {
-                d.bg(rgba(0xffffff26))
+                d.bg(self.veil(0xffffff26))
             })
-            .hover(|s| s.bg(rgba(0xffffff30)))
+            .hover(|s| s.bg(self.veil(0xffffff30)))
             .child(match key {
                 "left" => jump_icon(icon, self.store.get().playback.seek_back, 2.).into_any_element(),
                 "right" => jump_icon(icon, self.store.get().playback.seek_forward, 2.).into_any_element(),
@@ -3546,6 +3550,25 @@ impl Video {
                 }
             }))
             .into_any_element()
+    }
+
+    /// Whether the controls are on a ground of the app: below a page, or on the page of a song. Over a video they are
+    /// white on a dark ground with every theme.
+    fn is_on_page(&self) -> bool {
+        self.minimized || self.track.is_some()
+    }
+
+    fn veil(&self, own: u32) -> Hsla {
+        if self.is_on_page() { veil(own) } else { rgba(own).into() }
+    }
+
+    /// The accent for a sign that is on.
+    fn accent_ink(&self) -> Hsla {
+        if self.is_on_page() {
+            accent_ink(0x00a4dc)
+        } else {
+            accent(0x00a4dc)
+        }
     }
 
     fn step_button(
@@ -3676,7 +3699,7 @@ impl Video {
                 // At the end of the list there is nothing more to choose.
                 return if n == 1 { piece } else { piece.invisible() };
             };
-            let piece = piece.cursor_pointer().hover(|s| s.bg(rgba(0xffffff20)));
+            let piece = piece.cursor_pointer().hover(|s| s.bg(veil(0xffffff20)));
             piece.on_click(cx.listener(move |app, _, _, cx| {
                 if let Some(video) = app.video.as_mut() {
                     set(video, step);
@@ -3711,7 +3734,7 @@ impl Video {
                 .px_3()
                 .py_2()
                 .cursor_pointer()
-                .hover(|s| s.bg(rgba(0xffffff20)))
+                .hover(|s| s.bg(veil(0xffffff20)))
                 .child(Icon::new(line.icon).size_5().flex_shrink_0())
                 .child(div().flex_none().child(line.name))
                 .child(
@@ -3782,6 +3805,11 @@ impl Video {
             Some((name, long.min(width)))
         };
         let is_free = self.track.is_none() && self.menu.is_none() && self.skip.is_none() && self.next.is_none();
+        let fill = if self.is_on_page() {
+            Part::SliderFill
+        } else {
+            Part::VideoFill
+        };
         let playing = chapter(position, window).filter(|_| is_free && self.seek_hover.is_none());
         let marks: Vec<_> = chapters
             .iter()
@@ -3792,7 +3820,11 @@ impl Video {
                     .left(width * (start / total) as f32 - gap * 0.5)
                     .w(gap)
                     .h_1()
-                    .bg(rgb(0x090b10))
+                    .bg(if self.is_on_page() {
+                        Part::Bar.at(Place::Home).ground(0x090b10)
+                    } else {
+                        rgb(0x090b10).into()
+                    })
             })
             .collect();
         let track = div()
@@ -3804,12 +3836,10 @@ impl Video {
             .items_center()
             .cursor_pointer()
             .child(
-                div().w_full().h_1().rounded_full().bg(rgba(0xffffff55)).child(
-                    div()
+                div().w_full().h_1().rounded_full().bg(self.veil(0xffffff55)).child(
+                    fill.on(div().rounded_full().bg(accent(0x00a4dc)))
                         .h_full()
-                        .rounded_full()
-                        .w(relative(fraction as f32))
-                        .bg(rgb(0x00a4dc)),
+                        .w(relative(fraction as f32)),
                 ),
             )
             .children(marks)
@@ -3823,7 +3853,8 @@ impl Video {
                         .w(label)
                         .py_1()
                         .rounded_md()
-                        .bg(rgba(0x090b10ee))
+                        .bg(panel_veil(0x090b10ee))
+                        .text_color(ink(0xffffff))
                         .child(name)
                         .child(self.bar_area(2)),
                 )
@@ -3835,7 +3866,7 @@ impl Video {
                         .size(dot)
                         .left((width * fraction as f32 - dot * 0.5).clamp(px(0.), (width - dot).max(px(0.))))
                         .rounded_full()
-                        .bg(rgb(0x00b4ed)),
+                        .bg(fill.at(Place::Home).ground(0x00b4ed)),
                 )
             })
             .when_some(self.seek_hover.filter(|_| total > 0.), |d, ratio| {
@@ -3846,7 +3877,7 @@ impl Video {
                 let has_time = !self.is_aiming;
                 let x = width * ratio;
                 let left = (x - bubble * 0.5).clamp(px(0.), (width - bubble).max(px(0.)));
-                let ground = rgba(0x090b10ee);
+                let ground = panel_veil(0x090b10ee);
                 let frame = frame.map(|frame| {
                     // A long name takes more room than the picture, which stays above the position.
                     let room = (bubble - rem * 16.).max(px(0.));
@@ -3855,6 +3886,7 @@ impl Video {
                 });
                 let words = div()
                     .bg(ground)
+                    .text_color(ink(0xffffff))
                     .text_center()
                     .children(hovered.map(|(name, _)| name.pt_1().when(!has_time, |d| d.pb_1())))
                     .when(has_time, |d| {
@@ -3867,7 +3899,9 @@ impl Video {
                         .left((x - dot * 0.5).clamp(px(0.), (width - dot).max(px(0.))))
                         .rounded_full()
                         // The position is where the key moves it.
-                        .when(has_time, |d| d.bg(white())),
+                        .when(has_time, |d| {
+                            d.bg(if self.is_on_page() { ink(0xffffff) } else { white() })
+                        }),
                 )
                 .child(
                     div()
@@ -3926,10 +3960,9 @@ impl Video {
         let track = self.track.as_ref();
         let now = self.session.as_ref().and_then(PlaybackSession::now_playing);
         let steps = self.osd_steps(now.as_deref(), &state).into_iter();
-        div()
+        Part::Bar
+            .dress(div().bg(panel(0x101319)).text_color(ink(0xffffff)))
             .flex_shrink_0()
-            .bg(rgb(0x101319))
-            .text_color(rgb(0xffffff))
             .text_sm()
             .child(self.seek_bar(&state, times_on_seek_bar, window, cx))
             .child(
@@ -4108,13 +4141,7 @@ impl Video {
     }
 
     /// On a TV and on a phone `slot` is everything that lies over the video.
-    pub fn view(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<super::Desktop>,
-        slot: AnyElement,
-        styles: &super::styles::Styles,
-    ) -> AnyElement {
+    pub fn view(&self, window: &mut Window, cx: &mut Context<super::Desktop>, slot: AnyElement) -> AnyElement {
         let state = self.player.state();
         let mut view = div()
             .relative()
@@ -4171,10 +4198,13 @@ impl Video {
         let is_song = self.track.is_some();
         if is_song {
             // An open list and a message have a row of their own below the song.
-            view = view.child(div().absolute().inset_0().bg(rgb(SONG_PAGE)));
+            let page = div().absolute().inset_0().bg(rgb(SONG_PAGE));
+            view = view
+                .child(look::now().page(Place::Title, page))
+                .text_color(ink(0xffffff));
         }
         // Over a song the bars are as dark as over black.
-        let bar_color = |color: u32, over_song: u32| if is_song { rgb(over_song) } else { rgba(color) };
+        let bar_color = |color: u32, over_song: u32| if is_song { panel(over_song) } else { rgba(color).into() };
         let mut areas = self.bars.get();
         areas[2] = Bounds::default();
         self.bars.set(areas);
@@ -4256,7 +4286,7 @@ impl Video {
                 .items_center()
                 .justify_center()
                 .gap_6()
-                .bg(rgb(SONG_PAGE))
+                .when(look::now().is_plain(), |d| d.bg(rgb(SONG_PAGE)))
                 .p_6()
                 .child(album);
             let lines = &self.track_info.lyrics.lyrics;
@@ -4311,25 +4341,27 @@ impl Video {
                         .rounded_lg()
                         .px_4()
                         .py_3()
-                        .bg(rgba(0x0c1017f5))
+                        .bg(panel_veil(0x0c1017f5))
+                        .text_color(ink(0xffffff))
                         .child(message.clone()),
                 ),
             );
         }
         if let Some(label) = self.skip_label() {
-            view =
-                view.child(div().flex().justify_end().p_4().child(
-                    div().rounded_lg().bg(rgb(0x007da9)).child(
-                        super::ui::button("skip", label).bg(rgb(0x007da9)).on_click(cx.listener(
-                            |app, _, window, cx| {
-                                if let Some(video) = app.video.as_mut() {
-                                    video.key("skip", window);
-                                    cx.notify();
-                                }
-                            },
-                        )),
-                    ),
-                ));
+            view = view.child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .p_4()
+                    .child(div().rounded_lg().bg(accent(0x007da9)).child(
+                        super::ui::main_button("skip", label, 0x007da9).on_click(cx.listener(|app, _, window, cx| {
+                            if let Some(video) = app.video.as_mut() {
+                                video.key("skip", window);
+                                cx.notify();
+                            }
+                        })),
+                    )),
+            );
         }
         if let Some(next) = &self.next {
             let left = (state.duration.unwrap_or_default() - state.position).max(0.);
@@ -4338,7 +4370,8 @@ impl Video {
                     div()
                         .max_w(rems(26.))
                         .rounded_lg()
-                        .bg(rgba(0x090b10eb))
+                        .bg(panel_veil(0x090b10eb))
+                        .text_color(ink(0xffffff))
                         .p_4()
                         .flex()
                         .flex_col()
@@ -4353,16 +4386,14 @@ impl Video {
                             div()
                                 .flex()
                                 .gap_2()
-                                .child(
-                                    super::ui::button("play-next", t!("Play now"))
-                                        .bg(rgb(0x007da9))
-                                        .on_click(cx.listener(|app, _, window, cx| {
-                                            if let Some(video) = app.video.as_mut() {
-                                                video.key("next", window);
-                                                cx.notify();
-                                            }
-                                        })),
-                                )
+                                .child(super::ui::main_button("play-next", t!("Play now"), 0x007da9).on_click(
+                                    cx.listener(|app, _, window, cx| {
+                                        if let Some(video) = app.video.as_mut() {
+                                            video.key("next", window);
+                                            cx.notify();
+                                        }
+                                    }),
+                                ))
                                 .child(super::ui::button("dismiss-next", t!("Hide")).on_click(cx.listener(
                                     |app, _, _, cx| {
                                         if let Some(video) = app.video.as_mut() {
@@ -4388,23 +4419,26 @@ impl Video {
                     .child(
                         div()
                             .rounded_lg()
-                            .bg(rgb(0x090b10))
+                            .bg(panel(0x090b10))
+                            .text_color(ink(0xffffff))
                             .p_6()
                             .flex()
                             .flex_col()
                             .items_center()
                             .gap_4()
-                            .child(div().text_xl().child(t!("Still watching?")))
+                            .child(headed(Part::DialogHeading, div().text_xl(), t!("Still watching?")))
                             .child(div().flex().gap_2().children(
                                 [("space", t!("Continue")), ("stop", t!("Stop"))].map(|(key, label)| {
-                                    super::ui::button(key, label)
-                                        .when(key == "space", |d| d.bg(rgb(0x007da9)))
-                                        .on_click(cx.listener(move |app, _, window, cx| {
-                                            if let Some(video) = app.video.as_mut() {
-                                                video.key(key, window);
-                                                cx.notify();
-                                            }
-                                        }))
+                                    let button = match key {
+                                        "space" => super::ui::main_button(key, label, 0x007da9),
+                                        _ => super::ui::button(key, label),
+                                    };
+                                    button.on_click(cx.listener(move |app, _, window, cx| {
+                                        if let Some(video) = app.video.as_mut() {
+                                            video.key(key, window);
+                                            cx.notify();
+                                        }
+                                    }))
                                 }),
                             )),
                     ),
@@ -4423,7 +4457,8 @@ impl Video {
                 .overflow_y_scroll()
                 .occlude()
                 .rounded_lg()
-                .bg(rgba(0x090b10eb))
+                .bg(panel_veil(0x090b10eb))
+                .text_color(ink(0xffffff))
                 .p_4()
                 .flex()
                 .flex_col()
@@ -4441,7 +4476,7 @@ impl Video {
                     panel = panel.child(
                         div()
                             .mt_1()
-                            .text_color(rgb(0x56c9ed))
+                            .text_color(accent_ink(0x56c9ed))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(label),
                     );
@@ -4476,7 +4511,9 @@ impl Video {
                 .max_w_full()
                 .p_2()
                 .rounded_lg()
-                .bg(rgba(0x0c1017f5))
+                .bg(panel_veil(0x0c1017f5))
+                .text_color(ink(0xffffff))
+                .map(|d| Part::Menu.dress(d))
                 .flex()
                 .flex_col();
             if kind == MORE {
@@ -4540,8 +4577,8 @@ impl Video {
                         .px_3()
                         .py_2()
                         .cursor_pointer()
-                        .when(is_on, |s| s.text_color(rgb(0x00a4dc)))
-                        .hover(|s| s.bg(rgba(0xffffff20)))
+                        .when(is_on, |s| s.text_color(accent_ink(0x00a4dc)))
+                        .hover(|s| s.bg(veil(0xffffff20)))
                         .child(div().flex_1().min_w_0().child(name))
                         .children(value)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -4587,16 +4624,14 @@ impl Video {
                 .child(div().flex_1())
                 .children(right)
         };
+        let below = div().bg(bar_color(0x090b10dd, 0x08090e));
+        let below = if is_song { below } else { Part::VideoBar.dress(below) };
         view.child(
-            styles.apply(
-                div()
-                    .bg(bar_color(0x090b10dd, 0x08090e))
-                    .child(self.bar_area(1))
-                    .child(slot)
-                    .child(self.seek_bar(&state, row.times_on_seek_bar, window, cx))
-                    .child(bar),
-                "videoOsdBottom",
-            ),
+            below
+                .child(self.bar_area(1))
+                .child(slot)
+                .child(self.seek_bar(&state, row.times_on_seek_bar, window, cx))
+                .child(bar),
         )
         .into_any_element()
     }

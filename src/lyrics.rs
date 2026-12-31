@@ -173,7 +173,7 @@ impl Desktop {
                                 div()
                                     .w(px(64.))
                                     .flex_none()
-                                    .opacity(0.7)
+                                    .opacity(faint(0.7))
                                     .child(timestamp(start as f64 / 1e7))
                             }))
                             .child(

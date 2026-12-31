@@ -791,7 +791,7 @@ impl Desktop {
                             .id("photo-notice")
                             .px_5()
                             .py_2()
-                            .bg(rgb(0x202124))
+                            .bg(panel(0x202124))
                             .child(self.notice.clone())
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.notice.clear();

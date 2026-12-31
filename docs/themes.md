@@ -27,13 +27,18 @@ You can also override the background, header, accent and text colors. Overrides 
 
 ## Supported CSS
 
-The client maps Jellyfin Web class names to native controls. It supports:
+The app asks the style sheet about every part that Jellyfin Web has too, such as the header, the tabs, cards, buttons, fields, menus and dialogs. It knows the page, the ids and the attributes around a part, so `#indexPage .itemsContainer > .card` matches the cards of Home and no others. A theme can set:
 
-- Colors, borders, shadows and two-stop linear gradients
-- Text alignment, spacing, dimensions and common flex layouts
-- Card hover and active states
+- Colors, borders, corners, shadows and opacity
+- Fonts, weight, italics, upper case and the place of a text
+- Grounds with any number of linear and radial gradients and pictures
+- The margin of cards, which replaces the space between them
+- What a part looks like with the pointer on it
+- `display: none` for some parts, for example the logo or the second line of a card
 - `backdrop-filter`, on Windows only and not over playing video
 
-Masks, image URLs, animations and selectors that need the full browser page have little or no effect.
+Everything that only the app has takes its colors from the page, the text, the main button and the dialogs of the theme. If a text cannot be read on its ground, the app makes it lighter or darker.
+
+A theme cannot move parts to another place. Animations, `clip-path`, counters and drawings in `::before` or `::after` have no effect.
 
 On a TV the root element has the class `layout-tv` instead of `layout-desktop`. On Home and in the libraries of a TV, a theme changes colors, fonts, corners, borders and shadows. Sizes and positions stay as they are.
