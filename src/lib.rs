@@ -1647,6 +1647,11 @@ impl Desktop {
             // The program whose details are open.
             content.item = self.content.item.clone();
         }
+        if matches!(self.page, Page::Timers(_)) {
+            // The recording that the desktop asks about.
+            let asked = self.content.item.clone();
+            content.item = asked.filter(|asked| content.programs.iter().any(|timer| timer.id == asked.id));
+        }
         self.live.keep_edited(&mut content, &self.content, from.1);
         if serial == Some(self.home_serial)
             && let Some(sections) = &content.sections

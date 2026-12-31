@@ -44,6 +44,19 @@ impl Day {
     }
 }
 
+impl super::Frame {
+    /// Whether a sheet about a channel or a program is open.
+    pub(crate) fn shows_program(&self) -> bool {
+        matches!(self.sheet, Some(Sheet::Channel | Sheet::Day | Sheet::Program { .. }))
+    }
+
+    /// The programs of the channel whose list is open.
+    pub(crate) fn shows_of_day(&mut self) -> impl Iterator<Item = &mut Arc<Show>> {
+        let day = self.live.day.iter_mut();
+        day.flat_map(|day| &mut day.programs).flatten()
+    }
+}
+
 /// Asks for the programs of a channel that are on in the day after this time.
 fn load(client: &Client, channel: &str, from: i64) -> jfc_core::api::Result<Vec<Arc<Show>>> {
     let until = from + browse::GUIDE_DAY;

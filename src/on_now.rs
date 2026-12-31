@@ -67,14 +67,22 @@ fn next_start(programs: &[Item], now: Timestamp) -> Timestamp {
 }
 
 /// Whether one of these recordings has ended between two runs. Each end is in one run only, so the app asks once for it.
-fn has_ended(recordings: &[Item], before: i64, now: i64) -> bool {
+fn has_ended<'a>(recordings: impl IntoIterator<Item = &'a Item>, before: i64, now: i64) -> bool {
     let run = before - SETTLED..now - SETTLED;
-    let planned = recordings.iter().filter(|item| {
+    let planned = recordings.into_iter().filter(|item| {
         let status = item.status.as_deref();
         status.is_some_and(|status| status != "Cancelled")
     });
     let mut ends = planned.filter_map(|item| time(&item.end_date));
     ends.any(|end| run.contains(&end.as_second()))
+}
+
+/// Whether the server goes on with one of these after its end. When it is done, it says that the file has changed.
+fn runs_over<'a>(recordings: impl IntoIterator<Item = &'a Item>, now: Timestamp) -> bool {
+    recordings.into_iter().any(|item| {
+        let is_recording = item.status.as_deref() == Some("InProgress");
+        is_recording && time(&item.end_date).is_some_and(|end| end <= now)
+    })
 }
 
 /// Where the guide starts now. It goes on with the time, but not if it was behind the time `before`, because then the
@@ -120,15 +128,26 @@ impl Desktop {
 
     /// Runs once a minute, like `follow_guide`. The server sends no message when a recording is over.
     pub(super) fn follow_recordings(&mut self, before: i64) {
-        let recordings = match self.page {
-            Page::Recordings => self.content.rows.first().map_or(&[][..], |(_, items)| items),
-            Page::Timers(_) => &self.content.programs,
-            _ => return,
-        };
         let now = Timestamp::now().as_second() / 60 * 60;
-        if has_ended(recordings, before, now) {
+        if has_ended(self.recordings(), before, now) {
             self.live_soon();
         }
+    }
+
+    pub(super) fn records_longer(&self) -> bool {
+        runs_over(self.recordings(), Timestamp::now())
+    }
+
+    /// The recordings on the open page, also the planned ones.
+    pub(super) fn recordings(&self) -> impl Iterator<Item = &Item> {
+        let (is_schedule, page) = (matches!(self.page, Page::Timers(_)), &self.page);
+        let rows = self.content.rows.iter().filter(move |(name, _)| match page {
+            Page::Home => name == "Active Recordings",
+            Page::Recordings => true,
+            _ => is_schedule,
+        });
+        let planned = self.content.programs.iter().filter(move |_| is_schedule);
+        rows.flat_map(|(_, items)| items).chain(planned)
     }
 
     /// Runs once a minute.
@@ -240,6 +259,7 @@ impl Desktop {
 mod tests {
     use super::{
         Item, LATER, NO_GUIDE, OnNow, TRIES, Timestamp, go_on, has_ended, is_old, is_on, last_over, next_start,
+        runs_over,
     };
     use serde_json::{Value, json};
 
@@ -294,7 +314,10 @@ mod tests {
         // The minute after the end, and the one after that if there is too little time.
         assert_eq!(runs.collect::<Vec<_>>(), [11, 14, 15]);
         // The computer was asleep.
-        assert!(has_ended(&recordings, start, start + 3600) && !has_ended(&[], start, start + 3600));
+        let over = |time: &str| runs_over(&recordings, at(time));
+        assert!(!over("2030-01-01T17:59:59Z") && over("2030-01-01T18:00:00Z"));
+        assert!(!runs_over(&recordings[1..], at("2030-01-01T19:00:00Z")));
+        assert!(has_ended(&recordings, start, start + 3600) && !has_ended([], start, start + 3600));
     }
 
     #[test]

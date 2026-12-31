@@ -6,6 +6,8 @@ use super::{
     *,
 };
 
+/// The messages about the parts of a series come one after the other.
+const SETTLED: Duration = Duration::from_millis(500);
 /// The line that opens the whole description of a program.
 pub(super) const ABOUT: &str = texts!("Description");
 
@@ -24,6 +26,15 @@ impl Order {
             Self::RecordSeries => t!("Record series"),
             Self::Cancel => t!("Cancel recording"),
         }
+    }
+}
+
+/// Takes the recording away from a program if it is not among the ones that the server still has.
+fn keep_planned(show: &mut Arc<Show>, timers: &[Item]) {
+    if !show.timer.is_empty() && !timers.iter().any(|timer| timer.id == show.timer) {
+        let show = Arc::make_mut(show);
+        show.timer.clear();
+        show.is_recording = false;
     }
 }
 
@@ -274,6 +285,48 @@ impl Desktop {
         Some(now.flatten().unwrap_or_else(|| show.clone()))
     }
 
+    /// Another device has canceled a recording. The message has an id that no program knows.
+    pub(crate) fn tv_note_canceled(&mut self) {
+        self.tv.guide.canceled = Some(Instant::now());
+    }
+
+    /// Asks what is still planned if the open list says that something is. The page behind it asks for its titles itself,
+    /// but the program of the list does not have to be one of them. A whole series comes with a message for each part.
+    pub(crate) fn tv_follow_timers(&mut self, cx: &mut Context<Self>) {
+        let canceled = &mut self.tv.guide.canceled;
+        if canceled.take_if(|at| at.elapsed() >= SETTLED).is_none() {
+            return;
+        }
+        let is_open = self.tv.list.is_some() || self.phone.shows_program();
+        let is_planned = self.tv_listed_shows().any(|show| !show.timer.is_empty());
+        let Some(client) = self.client.clone().filter(|_| is_open && is_planned) else {
+            return;
+        };
+        let profile = self.cache_dir.clone();
+        let task = cx.background_spawn(async move { client.recording_schedule(false) });
+        cx.spawn(async move |this, cx| {
+            let Ok(timers) = task.await else { return };
+            let _ = this.update(cx, |app, cx| {
+                if Arc::ptr_eq(&profile, &app.cache_dir) {
+                    app.tv_listed_shows().for_each(|show| keep_planned(show, &timers));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The program whose list is open, and the ones of its channel.
+    fn tv_listed_shows(&mut self) -> impl Iterator<Item = &mut Arc<Show>> {
+        let chosen = self
+            .tv
+            .guide
+            .chosen
+            .iter_mut()
+            .filter_map(|chosen| chosen.show.as_mut());
+        chosen.chain(self.phone.shows_of_day())
+    }
+
     pub(super) fn tv_program_name(&self) -> String {
         let channel = self.tv.guide.chosen.as_ref().map(|chosen| &chosen.channel);
         let show = self.tv_chosen_show();
@@ -456,7 +509,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, card, note};
+    use super::{Arc, Item, Order, Show, card, keep_planned, note};
     use serde_json::{Value, json};
 
     fn timer(more: Value) -> Item {
@@ -467,6 +520,22 @@ mod tests {
         let fields = more.as_object().unwrap().clone();
         timer.as_object_mut().unwrap().extend(fields);
         serde_json::from_value(timer).unwrap()
+    }
+
+    #[test]
+    fn a_program_is_not_recorded_any_more_when_its_timer_is_gone() {
+        let times = json!({"StartDate": "1970-01-01T01:00:00Z", "EndDate": "1970-01-01T02:00:00Z", "TimerId": "t1", "Status": "InProgress"});
+        let mut show = Arc::new(Show::new(serde_json::from_value(times).unwrap()).unwrap());
+        let kept = show.clone();
+        keep_planned(&mut show, &[timer(json!({})), timer(json!({"Id": "t2"}))]);
+        assert!(Arc::ptr_eq(&show, &kept));
+        assert_eq!(
+            (show.state(4000), show.orders(4000)),
+            (Some("Recording now"), vec![Order::Cancel])
+        );
+        // Words and buttons change together.
+        keep_planned(&mut show, &[timer(json!({"Id": "t2"}))]);
+        assert_eq!((show.state(4000), show.orders(4000)), (None, vec![Order::Record]));
     }
 
     #[test]

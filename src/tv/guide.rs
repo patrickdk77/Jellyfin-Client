@@ -62,6 +62,7 @@ fn seconds(date: &Option<String>) -> Option<i64> {
 }
 
 /// A program as the guide needs it. The rest of the answer of the server would fill the memory.
+#[derive(Clone)]
 pub(crate) struct Show {
     pub(crate) item: Item,
     name: SharedString,
@@ -357,6 +358,8 @@ pub(super) struct Guide {
     pub(super) chosen: Option<timers::Chosen>,
     /// The recording that the app asks about: its id, and what is said about it.
     pub(super) timer: Option<(String, String)>,
+    /// When a message came that something is not recorded any more.
+    pub(super) canceled: Option<Instant>,
     /// The last order to record something or to cancel it.
     pub(super) order: Option<Task<()>>,
 }
@@ -1393,13 +1396,14 @@ impl Desktop {
 }
 
 impl Show {
-    /// What the server does with it. Right after "Record" it still says that it will.
+    /// What the server does with it, until it is over. Right after "Record" it still says that it will.
     pub(crate) fn state(&self, now: i64) -> Option<&'static str> {
-        let is_on = (self.start..self.end).contains(&now);
-        match (self.timer.is_empty(), self.is_recording || is_on) {
-            (true, _) => None,
-            (_, true) => Some(t!("Recording now")),
-            _ => Some(t!("Will be recorded")),
+        if self.timer.is_empty() || self.end <= now {
+            None
+        } else if self.is_recording || self.start <= now {
+            Some(t!("Recording now"))
+        } else {
+            Some(t!("Will be recorded"))
         }
     }
 
@@ -1564,6 +1568,9 @@ mod tests {
             (state(0), state(HOUR)),
             (Some("Will be recorded"), Some("Recording now"))
         );
+        // The words go together with the button that cancels it.
+        assert_eq!(news.state(2 * HOUR - 1), Some("Recording now"));
+        assert!(news.state(2 * HOUR).is_none() && news.orders(2 * HOUR).is_empty());
         // The answer of 10.11.11 for a series that is recorded, when this one was canceled alone.
         let left_out = json!({"StartDate": "1970-01-01T01:00:00Z", "EndDate": "1970-01-01T02:00:00Z", "IsSeries": true, "SeriesTimerId": "s"});
         let left_out = show(left_out).unwrap();
