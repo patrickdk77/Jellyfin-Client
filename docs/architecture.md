@@ -232,9 +232,15 @@ A desktop, a phone and a TV search the same way. The code is in `src/tv/search.r
 
 ## Themes
 
-Elements carry the tag, id and class names jellyfin-web uses, such as `.skinHeader`, `.card`, `.cardBox` and `.cardImageContainer`. Jellyfin themes are loaded from their own CSS. gpui and its D3D11 renderer are patched in `vendor/` for effects stock gpui cannot draw. The wgpu renderer is patched there too, for video on Linux.
+Jellyfin themes are loaded from their own CSS. The cascade is: `src/look/web.css` with the rules of Jellyfin Web itself, enabled themes in order, plugin styles, QuickCSS.
 
-The cascade is: built-in base sheet, enabled themes in order, plugin styles, QuickCSS.
+- `src/look.rs` is what the pages draw with. A `Part` is something that Jellyfin Web has too, like `Part::Play` or `Part::CardText`. `Part::Play.on(el)` paints an element with what the theme sets for it and leaves everything else as the page has it.
+- The rules of a theme name the page and the elements around a part. `src/look/parts.rs` has the whole path of each part from `html` down, with ids, classes and attributes. A value counts if it differs from what `web.css` alone gives.
+- What only the app has takes a color of the palette: `ink`, `dim`, `accent`, `panel`, `line` and others. Each of these functions is told the color without a theme.
+- `look::Computed` holds what a theme does to all parts. It is made once in the background, and again when the window or a color of the user changes. Until all style sheets of a new theme are there, the look from before stays.
+- gpui draws a gradient of two colors. Any other ground becomes an SVG, which is drawn into a picture once. A large one is drawn small first, because a page with pictures and soft edges takes a second.
+
+gpui and its D3D11 renderer are patched in `vendor/` for effects stock gpui cannot draw. The wgpu renderer is patched there too, for video on Linux.
 
 The CSS engine is based on the one in Equicord-2 (GPL-3.0).
 

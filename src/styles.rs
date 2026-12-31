@@ -1,5 +1,6 @@
 use super::{
     Desktop, is_tv,
+    look::{self, Form, Look, Own},
     phone::{self, is_phone},
 };
 use gpui_kit::{
@@ -7,6 +8,7 @@ use gpui_kit::{
         color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect},
         input::{Textarea, TextareaState},
         switch::Switch,
+        theme::{Theme, ThemeColor},
     },
     prelude::*,
     *,
@@ -17,7 +19,15 @@ use jfc_core::{
 };
 use jfc_css as css;
 use jfc_text::{t, texts};
-use std::{cell::RefCell, sync::Arc, time::Duration};
+use std::{
+    borrow::Cow,
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 pub struct Styles {
     store: Store,
@@ -31,6 +41,22 @@ pub struct Styles {
     plugins: Vec<String>,
     dirty: bool,
     compiling: bool,
+    /// The style sheets with the ones of the web page before them, for the look of the parts.
+    whole: Option<Arc<css::Engine>>,
+    /// For which window and which colors of the user the look is.
+    looked: Option<Looked>,
+    /// What the look was made of: the style sheets of the themes and the ones of the plugins.
+    loaded: Option<(Arc<themes::Styles>, Vec<String>)>,
+    /// Works out the look for another window or other colors of the user.
+    looking: Option<Task<()>>,
+    /// The names by which a style sheet calls its fonts, with the ones that the files have.
+    fonts: HashMap<String, SharedString>,
+    font_files: HashSet<PathBuf>,
+    pictures: HashMap<Arc<str>, look::Picture>,
+    /// The grounds that are drawn at the moment.
+    drawing: HashSet<(usize, look::Backing)>,
+    /// The colors of the library without a theme.
+    stock: ThemeColor,
     error: Option<String>,
     local: Vec<themes::ThemeInfo>,
     selected: String,
@@ -45,10 +71,17 @@ pub struct Styles {
     pub revision: usize,
 }
 
+/// The window, the size of a pixel of the web page and the colors of the user.
+type Looked = (css::Env, f32, Own);
+
+/// The style sheets alone, the themes of the user, the variables for the plugins, and whether there is any style sheet.
+type Compiled = (css::Engine, Vec<themes::ThemeInfo>, BTreeMap<String, String>, bool);
+
 impl Styles {
     pub fn new(store: Store, window: &mut Window, cx: &mut Context<Desktop>) -> std::io::Result<Self> {
         let themes = ThemeStore::open(store.dir(), store.get().themes.clone())?;
         let editor = cx.new(|cx| TextareaState::new(window, cx).default_value(themes.quick_css()));
+        themes.tidy();
         let updates = themes.subscribe();
         cx.spawn(async move |this, cx| {
             while updates.recv_async().await.is_ok() {
@@ -90,6 +123,15 @@ impl Styles {
             plugins: vec![],
             dirty: true,
             compiling: false,
+            whole: None,
+            looked: None,
+            loaded: None,
+            looking: None,
+            fonts: installed_fonts(cx),
+            font_files: Default::default(),
+            pictures: Default::default(),
+            drawing: Default::default(),
+            stock: Theme::global(cx).colors,
             error: None,
             local: vec![],
         })
@@ -111,16 +153,18 @@ impl Styles {
         if previous != (self.env, self.scale) {
             self.native.get_mut().clear();
         }
+        look::set_density(window.scale_factor());
+        self.follow_window(cx);
         if !self.dirty || self.compiling {
             return;
         }
         let settings = self.store.get();
-        let active = settings
-            .themes
-            .enabled
-            .iter()
-            .find(|source| catalog::find(source).is_none_or(|(theme, v)| theme.variants.contains(v)))
-            .map_or("default", String::as_str);
+        let loaded = self.themes.styles();
+        // The look from before stays until all style sheets are there. Then this is called again.
+        if loaded.enabled != settings.themes.enabled || loaded.waiting {
+            return;
+        }
+        let active = main_theme(&settings.themes.enabled);
         if self.active != active {
             self.active = active.into();
             self.pickers.clear();
@@ -128,12 +172,73 @@ impl Styles {
         self.elegant = active == "catalog:elegantfin/ElegantFin";
         self.dirty = false;
         self.compiling = true;
-        let themes = self.themes.clone();
+        // Fonts and pictures come later than the style sheets and do not change them.
+        let before = self
+            .loaded
+            .as_ref()
+            .filter(|(old, plugins)| old.sheets == loaded.sheets && *plugins == self.plugins);
+        let wanted = (self.env, self.scale, self.own_colors(&self.active));
+        let is_done =
+            |(old, _): &(Arc<themes::Styles>, _)| old.fonts == loaded.fonts && old.pictures == loaded.pictures;
+        if before.is_some_and(is_done) && self.looked == Some(wanted) {
+            self.compiling = false;
+            return;
+        }
+        let before = before.map(|_| self.whole.clone());
+        let is_new = before.is_none();
+        self.loaded = Some((loaded.clone(), self.plugins.clone()));
+        let is_known = !is_new && self.looked == Some(wanted) && self.looking.is_none();
+        let known = is_known.then(look::now);
+        // What it works out has the style sheets from before, and it could be ready last.
+        self.looking = None;
+        let computed = known.map(|look| look.computed().cloned());
+        let (env, _, own) = wanted;
+        let form = form();
         let plugins = self.plugins.clone();
-        let elegant = self.elegant;
-        let env = self.env;
-        let task = cx.background_executor().spawn(async move {
-            let loaded = themes.styles();
+        let fonts = self.font_files.clone();
+        let sheets = loaded.clone();
+        let task = cx.background_spawn(async move {
+            let whole = before.unwrap_or_else(|| whole_engine(&loaded, &plugins).map(Arc::new));
+            let computed = computed.unwrap_or_else(|| compute(whole.as_deref(), &env, form, own));
+            (whole, computed, read_fonts(&loaded, &fonts), pictures(&loaded.pictures))
+        });
+        cx.spawn(async move |this, cx| {
+            let (whole, computed, fonts, pictures) = task.await;
+            let compiled = this.update(cx, |app, cx| {
+                let styles = &mut app.styles;
+                styles.take_fonts(fonts, cx);
+                styles.pictures = pictures;
+                styles.whole = whole;
+                styles.looked = Some(wanted);
+                styles.take_computed(computed, wanted, cx);
+                cx.notify();
+                is_new.then(|| styles.compile(sheets, cx))
+            });
+            let Ok(compiled) = compiled else { return };
+            let compiled = match compiled {
+                Some(task) => Some(task.await),
+                None => None,
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.styles.compiling = false;
+                if let Some((engine, local, tokens, styled)) = compiled {
+                    app.plugins.engine.post(jfc_plugins::Event::ThemeChanged { tokens });
+                    app.styles.native.get_mut().clear();
+                    app.styles.styled = styled;
+                    app.styles.revision += 1;
+                    app.styles.engine = engine;
+                    app.styles.local = local;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The style sheets alone, for the plugins and for what is not a part yet, and the themes in the folder of the user.
+    fn compile(&self, loaded: Arc<themes::Styles>, cx: &App) -> Task<Compiled> {
+        let (themes, plugins, elegant, env) = (self.themes.clone(), self.plugins.clone(), self.elegant, self.env);
+        cx.background_executor().spawn(async move {
             let mut sheets = vec![css::Sheet {
                 css: "html {color:white}",
                 origin: css::Origin::Base,
@@ -167,22 +272,156 @@ impl Styles {
             sheets.extend(quick);
             let engine = css::Engine::compile(&sheets);
             let tokens = engine.root_variables(&env);
-            (engine, themes.local_themes(), tokens,sheets.len()>1)
-        });
-        cx.spawn(async move |this, cx| {
-            let (engine, local, tokens, styled) = task.await;
+            (engine, themes.local_themes(), tokens, sheets.len() > 1)
+        })
+    }
+
+    /// The colors that the user chose for the theme that is on.
+    fn own_colors(&self, theme: &str) -> Own {
+        let colors = self.store.get().ui.theme_colors.get(theme).cloned().unwrap_or_default();
+        let color = |key| colors.get(key).copied().map(|color| look::from_gpui(rgba(color)));
+        Own {
+            accent: color("accent"),
+            text: color("text"),
+            background: color("background"),
+            header: color("header"),
+        }
+    }
+
+    /// Works out the look again if the theme, the window or a color of the user is another one now.
+    fn follow_window(&mut self, cx: &mut Context<Desktop>) {
+        let own = self.own_colors(&self.active);
+        let wanted = (self.env, self.scale, own);
+        if self.looking.is_some() || self.looked == Some(wanted) || (self.compiling && self.looked.is_some()) {
+            return;
+        }
+        self.looked = Some(wanted);
+        let engine = self.whole.clone();
+        let (env, _, own) = wanted;
+        if engine.is_none() && own == Own::default() {
+            return self.take_look(Look::default(), cx);
+        }
+        let form = form();
+        let task = cx.background_spawn(async move { compute(engine.as_deref(), &env, form, own) });
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            let computed = task.await;
             let _ = this.update(cx, |app, cx| {
-                app.plugins.engine.post(jfc_plugins::Event::ThemeChanged { tokens });
-                app.styles.native.get_mut().clear();
-                app.styles.styled = styled;
-                app.styles.revision += 1;
-                app.styles.engine = engine;
-                app.styles.local = local;
-                app.styles.compiling = false;
+                app.styles.looking = None;
+                app.styles.take_computed(computed, wanted, cx);
                 cx.notify();
             });
-        })
-        .detach();
+        }));
+    }
+
+    /// Everything is drawn with what a theme says from now on, or as without one.
+    fn take_computed(&mut self, computed: Option<look::Computed>, (env, scale, _): Looked, cx: &mut App) {
+        let fonts = self.font_names();
+        let look = computed.map(|computed| Look::of(computed, env, scale, &fonts, self.pictures.clone()));
+        let look = look.unwrap_or_default();
+        let links = look.links().iter().map(|link| link.to_string()).collect();
+        self.themes.show_pictures(links);
+        self.take_look(look, cx);
+    }
+
+    /// Everything is drawn with this look from now on.
+    fn take_look(&mut self, look: Look, cx: &mut App) {
+        let old = look::set(Rc::new(look));
+        if old.computed().is_none() && look::now().computed().is_none() {
+            return;
+        }
+        look::now().keep_images(&old);
+        for image in old.images() {
+            cx.drop_image(image, None);
+        }
+        self.revision += 1;
+        let mut colors = look::component_colors(self.stock);
+        Theme::update(cx, |theme| {
+            // The background belongs to the player, which clears it for its video.
+            colors.background = theme.colors.background;
+            theme.colors = colors;
+        });
+    }
+
+    /// Draws the grounds that the last frame asked for.
+    pub fn draw_grounds(&mut self, cx: &mut Context<Desktop>) {
+        if let Some(links) = look::now().new_links() {
+            self.themes
+                .show_pictures(links.iter().map(|link| link.to_string()).collect());
+        }
+        self.draw_grounds_of(&look::now(), cx);
+    }
+
+    fn draw_grounds_of(&mut self, look: &Rc<Look>, cx: &mut Context<Desktop>) {
+        let id = Rc::as_ptr(look) as usize;
+        for wanted in look.wanted(|backing| self.drawing.contains(&(id, backing))) {
+            self.drawing.insert((id, wanted.backing));
+            let renderer = cx.svg_renderer();
+            let (backing, size, is_new) = (wanted.backing, wanted.size, wanted.is_new);
+            let small = size.map(|side| DevicePixels((side.0 / 8).max(1)));
+            let is_large = size.width.0 * size.height.0 > 500_000;
+            // A large one with pictures and soft edges takes a second. Until then it stands there without its details.
+            let steps = [(is_new && is_large).then_some(small), Some(size)];
+            let look = Rc::downgrade(look);
+            let svg = cx.background_spawn(async move {
+                renderer
+                    .parse_svg(wanted.svg.as_bytes())
+                    .ok()
+                    .map(|svg| (renderer, svg))
+            });
+            cx.spawn(async move |this, cx| {
+                let drawing = svg.await.map(Arc::new);
+                for size in steps.into_iter().flatten() {
+                    // Another theme may have come in the meantime.
+                    let (Some(drawing), true) = (drawing.clone(), look.strong_count() > 0) else {
+                        break;
+                    };
+                    let task = cx.background_spawn(async move {
+                        let (renderer, svg) = &*drawing;
+                        renderer.render_parsed(svg, SvgSize::ExactSize(size)).ok()
+                    });
+                    let image = task.await;
+                    let Some(image) = image else { break };
+                    let _ = this.update(cx, |_, cx| {
+                        let old = look.upgrade().and_then(|look| look.done(backing, size, image));
+                        if let Some(old) = old {
+                            cx.drop_image(old, None);
+                        }
+                        cx.notify();
+                    });
+                }
+                let _ = this.update(cx, |app, _| {
+                    app.styles.drawing.remove(&(id, backing));
+                    if let Some(look) = look.upgrade()
+                        && !look.has(backing, wanted.size)
+                    {
+                        look.give_up(backing);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Gives gpui the fonts of the theme.
+    fn take_fonts(&mut self, fonts: Vec<(themes::Font, Vec<u8>)>, cx: &App) {
+        let mut files = Vec::new();
+        for (font, bytes) in fonts {
+            if self.font_files.insert(font.path) {
+                self.fonts.insert(font.family.to_lowercase(), font.file_family.into());
+                files.push(Cow::Owned(bytes));
+            }
+        }
+        if !files.is_empty()
+            && let Err(error) = cx.text_system().add_fonts(files)
+        {
+            self.error = Some(error.to_string());
+        }
+    }
+
+    /// Finds the font that gpui has for a name of a style sheet.
+    fn font_names(&self) -> impl Fn(&str) -> Option<SharedString> + use<> {
+        let fonts = self.fonts.clone();
+        move |name| fonts.get(&name.to_lowercase()).cloned()
     }
 
     pub fn set_color(&self, key: &str, color: Option<Rgba>) {
@@ -262,7 +501,7 @@ impl Styles {
             let root = walker.enter(
                 &css::ElementInfo {
                     tag: "html",
-                    classes: &[form(), "size-large"],
+                    classes: &[form_class(), "size-large"],
                     ..Default::default()
                 },
                 css::SiblingInfo::ONLY,
@@ -437,6 +676,7 @@ impl Styles {
             old.remove_asset(cx);
         }
         self.themes.refresh();
+        self.local = self.themes.local_themes();
         self.dirty = true;
     }
 
@@ -495,7 +735,7 @@ impl Styles {
     pub fn active_name(&self) -> &str {
         let local = || self.local.iter().find(|t| t.source == self.active);
         catalog::find(&self.active).map_or_else(
-            || local().map_or(t!("Default"), |t| t.name.as_str()),
+            || local().map_or("Kasafin", |t| t.name.as_str()),
             |(_, v)| v.name.as_str(),
         )
     }
@@ -837,12 +1077,116 @@ impl Styles {
             .into_any_element()
     }
 }
-/// The class by which a theme tells a TV, a phone and a desktop apart.
-fn form() -> &'static str {
+
+/// The style sheets of the themes, the plugins and the user on top of the ones of the web page. `None` without any.
+fn whole_engine(loaded: &themes::Styles, plugins: &[String]) -> Option<css::Engine> {
+    let (quick, theme): (Vec<_>, Vec<_>) = loaded
+        .sheets
+        .iter()
+        .partition(|sheet| sheet.origin == themes::Origin::QuickCss);
+    let own = |sheet: &'_ themes::Sheet| !sheet.css.trim().is_empty();
+    if !theme.iter().chain(&quick).any(|sheet| own(sheet)) && plugins.iter().all(|css| css.trim().is_empty()) {
+        return None;
+    }
+    let sheet = |sheet: &&'_ themes::Sheet| -> (String, Option<String>) { (sheet.css.clone(), sheet.base_url.clone()) };
+    let texts: Vec<_> = theme
+        .iter()
+        .map(sheet)
+        .chain(plugins.iter().map(|css| (css.clone(), None)))
+        .chain(quick.iter().map(sheet))
+        .collect();
+    let sheets: Vec<_> = std::iter::once(look::web_sheet())
+        .chain(texts.iter().map(|(css, base)| css::Sheet {
+            css,
+            base_url: base.as_deref(),
+            ..Default::default()
+        }))
+        .collect();
+    Some(css::Engine::compile(&sheets))
+}
+
+/// What the style sheets and the colors of the user do to the app. `None` without any.
+fn compute(whole: Option<&css::Engine>, env: &css::Env, form: Form, own: Own) -> Option<look::Computed> {
+    (whole.is_some() || own != Own::default())
+        .then(|| look::Computed::new(whole.unwrap_or(look::web()), env, form, own))
+}
+
+/// The theme among the ones that are on that is not only an addition to another one, or "default".
+fn main_theme(enabled: &[String]) -> &str {
+    let is_main = |source: &&String| catalog::find(source).is_none_or(|(theme, v)| theme.variants.contains(v));
+    enabled.iter().find(is_main).map_or("default", String::as_str)
+}
+
+/// Reads the fonts of a theme that gpui does not have yet.
+fn read_fonts(loaded: &themes::Styles, known: &HashSet<PathBuf>) -> Vec<(themes::Font, Vec<u8>)> {
+    let fonts = loaded
+        .fonts
+        .iter()
+        .filter(|font| font.is_latin() && !known.contains(&font.path));
+    fonts
+        .filter_map(|font| Some((font.clone(), std::fs::read(&font.path).ok()?)))
+        .collect()
+}
+
+/// A picture with more pixels is left out. It takes four bytes of memory for each of them, however small its file is.
+const MOST_PIXELS: f32 = 40e6;
+/// The same for a drawing: the bytes of its text, and how often it can use a piece of itself again, which can double it
+/// every time.
+const MOST_DRAWN: usize = 1 << 20;
+const MOST_REUSED: usize = 16;
+
+/// Reads the pictures of a theme with their own sizes.
+fn pictures(loaded: &[themes::Picture]) -> HashMap<Arc<str>, look::Picture> {
+    let read = loaded.iter().filter_map(|picture| {
+        let bytes = std::fs::read(&picture.path).ok()?;
+        let size = if picture.kind == "image/svg+xml" {
+            let reused = bytes.windows(4).filter(|text| text == b"<use").count();
+            if bytes.len() > MOST_DRAWN || reused > MOST_REUSED {
+                return None;
+            }
+            look::svg_size(&bytes)
+        } else {
+            let file = ::image::ImageReader::new(std::io::Cursor::new(&bytes));
+            let (width, height) = file.with_guessed_format().ok()?.into_dimensions().ok()?;
+            let size = (width as f32, height as f32);
+            if size.0 * size.1 > MOST_PIXELS {
+                return None;
+            }
+            size
+        };
+        let (kind, bytes) = (picture.kind, bytes.into());
+        Some((picture.url.as_str().into(), look::Picture { kind, bytes, size }))
+    });
+    read.collect()
+}
+
+/// The fonts of the system by their names in lower case.
+fn installed_fonts(cx: &App) -> HashMap<String, SharedString> {
+    let mut fonts: HashMap<_, SharedString> = HashMap::new();
+    for name in cx.text_system().all_font_names() {
+        fonts.insert(name.to_lowercase(), name.into());
+    }
+    let mono = Theme::global(cx).mono_font_family.clone();
+    for name in ["monospace", "ui-monospace"] {
+        fonts.insert(name.into(), mono.clone());
+    }
+    fonts
+}
+
+fn form() -> Form {
     match (is_tv(), is_phone()) {
-        (true, _) => "layout-tv",
-        (_, true) => "layout-mobile",
-        _ => "layout-desktop",
+        (true, _) => Form::Tv,
+        (_, true) => Form::Phone,
+        _ => Form::Desktop,
+    }
+}
+
+/// The class by which a theme tells a TV, a phone and a desktop apart.
+fn form_class() -> &'static str {
+    match form() {
+        Form::Tv => "layout-tv",
+        Form::Phone => "layout-mobile",
+        Form::Desktop => "layout-desktop",
     }
 }
 
@@ -1004,7 +1348,7 @@ fn color(c: css::Rgba) -> Hsla {
     .into()
 }
 
-fn backdrop(filters: &[css::FilterFunction], scale: f32) -> BackdropFilter {
+pub(super) fn backdrop(filters: &[css::FilterFunction], scale: f32) -> BackdropFilter {
     use css::FilterFunction::*;
     let mut result = BackdropFilter::blur(px(0.));
     let luma = [0.213, 0.715, 0.072];
