@@ -83,15 +83,16 @@ pub(crate) struct Kept {
 }
 
 impl Form {
-    /// `None` for a title that has no form for a phone yet.
+    /// `None` for a title that has another page or none at all.
     pub(super) fn of(item: &Item) -> Option<Self> {
         Some(match item.kind.as_str() {
             "Movie" | "Video" | "MusicVideo" | "Trailer" => Self::Film,
             "Episode" => Self::Episode,
             "Series" | "Season" => Self::Show,
             "Person" => Self::Person,
-            "BoxSet" | "Folder" => Self::List,
-            _ => return None,
+            "Playlist" | "MusicAlbum" | "MusicArtist" | "Audio" | "AudioBook" | "Book" => return None,
+            "Photo" | "PhotoAlbum" | "Program" | "TvChannel" => return None,
+            _ => Self::List,
         })
     }
 
@@ -1389,9 +1390,19 @@ mod tests {
             ("Person", Form::Person),
             ("BoxSet", Form::List),
             ("Folder", Form::List),
+            // Only a command with their id leads to these.
+            ("ManualPlaylistsFolder", Form::List),
+            ("UserRootFolder", Form::List),
+            ("Channel", Form::List),
+            ("ChannelFolderItem", Form::List),
+            ("Genre", Form::List),
+            ("MusicGenre", Form::List),
+            ("Studio", Form::List),
+            ("Year", Form::List),
         ] {
             assert_eq!(form(kind), Some(own), "{kind}");
         }
+        // The files of music, photos and playlists have these pages.
         for kind in [
             "Playlist",
             "MusicAlbum",
@@ -1400,10 +1411,13 @@ mod tests {
             "AudioBook",
             "Book",
             "Photo",
-            "Program",
-            "",
+            "PhotoAlbum",
         ] {
             assert_eq!(form(kind), None, "{kind}");
+            assert!(!crate::has_other_place(kind, false), "{kind}");
+        }
+        for kind in ["Program", "TvChannel", "CollectionFolder", "UserView"] {
+            assert!(crate::has_other_place(kind, false), "{kind}");
         }
     }
 

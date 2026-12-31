@@ -1596,6 +1596,8 @@ mod tests {
         }
         for kind in ["Photo", "Program", "TvChannel"] {
             assert!(!has(kind), "{kind}");
+            // So a command with their id opens something else.
+            assert!(crate::has_other_place(kind, true), "{kind}");
         }
     }
 }
