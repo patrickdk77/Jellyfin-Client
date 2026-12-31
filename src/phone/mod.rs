@@ -43,6 +43,7 @@ mod server;
 mod settings;
 mod sheet;
 mod sign_in;
+mod small;
 mod song;
 mod takes;
 mod themes;

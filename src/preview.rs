@@ -8,6 +8,9 @@ use styles::after_click;
 /// `Styles::is_kasafin` says whether it is on, `Styles::choose_none` turns it on.
 pub(super) const KASAFIN: &str = "kasafin";
 
+/// The width and the height of a small phone, in pixels of the web page.
+pub(super) const PHONE: (f32, f32) = (360., 640.);
+
 /// A title of the user's own Home.
 #[derive(Clone, Default)]
 pub(super) struct Shown {
@@ -49,7 +52,22 @@ fn is_upright(item: &Item) -> bool {
     matches!(item.kind.as_str(), "Movie" | "Series" | "Season" | "Episode" | "Book")
 }
 
+/// Whether two addresses are the same picture in two sizes.
+fn is_same_picture(one: &str, other: &str) -> bool {
+    one.split('?').next() == other.split('?').next()
+}
+
 impl Desktop {
+    /// A picture that Home has loaded. A phone loads it in the size of its cards, which stands behind the `?`.
+    fn sample_picture(&self, url: &str) -> Option<Arc<Image>> {
+        let own = self.images.get(url).cloned().flatten();
+        if own.is_some() || !phone::is_phone() {
+            return own;
+        }
+        let same = self.images.iter().filter(|(other, _)| is_same_picture(other, url));
+        same.filter_map(|(_, image)| image.clone()).next()
+    }
+
     /// Asks for the few pictures of the small pages that Home has not loaded, because nobody has seen them there. Call it in
     /// every frame that shows the small pages.
     pub(super) fn load_sample(&mut self) {
@@ -75,7 +93,7 @@ impl Desktop {
             Shown {
                 name: browse::card_name(item),
                 line: item.production_year.map(|year| year.to_string()).unwrap_or_default(),
-                picture: url.as_ref().and_then(|url| self.images.get(url)?.clone()),
+                picture: url.as_ref().and_then(|url| self.sample_picture(url)),
                 url,
                 progress: item.user_data.played_percentage.unwrap_or_default() as f32 / 100.,
             }
@@ -145,10 +163,18 @@ pub(super) fn shown_themes(enabled: &[String], theme: Option<&CatalogTheme>, poi
 
 #[cfg(test)]
 mod tests {
-    use super::{CatalogTheme, catalog, shown_themes};
+    use super::{CatalogTheme, catalog, is_same_picture, shown_themes};
 
     fn theme(id: &str) -> &'static CatalogTheme {
         catalog::themes().iter().find(|theme| theme.id == id).unwrap()
+    }
+
+    #[test]
+    fn a_picture_is_the_same_in_every_size() {
+        let picture =
+            |id: &str, width: u32| format!("http://example.com/Items/{id}/Images/Primary?maxWidth={width}&tag=a");
+        assert!(is_same_picture(&picture("1", 200), &picture("1", 640)));
+        assert!(!is_same_picture(&picture("1", 200), &picture("2", 200)));
     }
 
     #[test]

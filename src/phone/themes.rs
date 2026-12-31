@@ -7,7 +7,10 @@ use super::{
     parts::{Kind, Look, words},
     settings::Part,
 };
-use crate::{Desktop, apply_scale, percent};
+use crate::{
+    Desktop, apply_scale, look, percent,
+    preview::{KASAFIN, shown_themes},
+};
 use gpui_kit::{
     assets::IconName,
     component::{Icon, input::Textarea},
@@ -15,11 +18,17 @@ use gpui_kit::{
     *,
 };
 use jfc_core::themes::catalog::{self, CatalogTheme};
-use jfc_text::{t, texts};
-use std::rc::Rc;
+use jfc_text::t;
+use std::{rc::Rc, sync::atomic::Ordering};
 
-/// The line of a theme, in dp.
+/// The line of a theme and the one of a variant, in dp.
 const THEME: f32 = 60.;
+const VARIANT: f32 = 48.;
+/// How much of the height of an upright phone the small phones have, and how much of the width of a page beside the list.
+const MOST: f32 = 0.4;
+const BESIDE: f32 = 0.46;
+/// The widest that they get there, in dp.
+const WIDEST: f32 = 560.;
 /// The sizes that the list offers, in percent.
 const SCALES: [u16; 14] = [75, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200];
 
@@ -49,8 +58,10 @@ impl Desktop {
         let look = self.phone_look();
         match self.phone.opened.last().cloned() {
             Some(Part::Css) => self.phone_css(&look, screen, window, cx),
-            Some(Part::Theme(id)) if shown().any(|theme| theme.id == id) => self.phone_theme(&id, &look, screen, cx),
-            _ => self.phone_theme_list(&look, screen, cx),
+            Some(Part::Theme(id)) if shown().any(|theme| theme.id == id) => {
+                self.phone_theme(&id, &look, screen, window, cx)
+            }
+            _ => self.phone_theme_list(&look, screen, window, cx),
         }
     }
 
@@ -59,7 +70,7 @@ impl Desktop {
         self.phone_top_of(title, Some(load), |app, _, cx| app.styles.refresh(cx), screen, cx)
     }
 
-    /// What went wrong with the themes that are on, and whether they are on their way.
+    /// What went wrong with the themes that are on, and with the one that is shown.
     fn phone_theme_notes(&self, look: &Look, screen: &Screen) -> Vec<AnyElement> {
         let side = |side: f32| screen.dp(side);
         let note = |text: String, color: Hsla| {
@@ -69,14 +80,15 @@ impl Desktop {
                 .child(text)
                 .into_any_element()
         };
-        let loading = self
-            .styles
-            .is_loading()
-            .then(|| note(t!("Loading...").into(), look.low()));
-        let problems = self.styles.problems().into_iter();
-        loading
+        let mut problems = self.styles.problems();
+        for problem in self.styles.trial_problems() {
+            if !problems.contains(&problem) {
+                problems.push(problem);
+            }
+        }
+        problems
             .into_iter()
-            .chain(problems.map(|problem| note(problem, look.error())))
+            .map(|problem| note(problem, look.error()))
             .collect()
     }
 
@@ -103,11 +115,12 @@ impl Desktop {
         line.value(scale.map_or(t!("Auto").to_owned(), percent))
     }
 
-    /// The color of the theme for one of the three keys, as long as the user has not chosen another one.
+    /// The color of the theme for one of the keys, as long as the user has not chosen another one.
     fn phone_color_line(&self, key: &'static str, look: &Look) -> Line {
         let (name, own) = match key {
             "accent" => (t!("Accent"), look.accent),
             "background" => (t!("Background"), look.paper),
+            "header" => (t!("Header"), look.on(look::Part::Header, look::Part::HeaderTitle).paper),
             _ => (t!("Text"), look.ink),
         };
         let color = Color {
@@ -120,12 +133,17 @@ impl Desktop {
         Line::new(name, What::Color(Rc::new(color)))
     }
 
-    fn phone_theme_list(&mut self, look: &Look, screen: &Screen, cx: &mut Context<Self>) -> PhonePage {
+    fn phone_theme_list(
+        &mut self,
+        look: &Look,
+        screen: &Screen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PhonePage {
         let settings = self.store.get();
         let enabled = &settings.themes.enabled;
         let mut parts = self.phone_theme_notes(look, screen);
-        // The header has a color of its own, and a phone has none.
-        let colors = ["accent", "background", "text"].map(|key| self.phone_color_line(key, look));
+        let colors = ["accent", "background", "header", "text"].map(|key| self.phone_color_line(key, look));
         let css = Line::open("QuickCSS", |app, _, cx| app.phone_open_part(Part::Css, cx));
         let css = css.about(t!("Your own rules, on top of the theme."));
         let lines = colors.into_iter().chain([self.phone_scale_line(), css]).collect();
@@ -135,13 +153,14 @@ impl Desktop {
         );
         parts.extend(self.phone_draw_lines("look", lines, look, screen, cx));
         parts.push(self.phone_group_title(t!("Installed"), look, screen).into_any_element());
-        let none = self.phone_theme_line(
-            "default",
-            [t!("Default"), t!("By Kasafin")],
-            [enabled.is_empty(), false],
-            look,
-            screen,
-        );
+        let app = "Kasafin";
+        // They are in the group above.
+        let second = if self.styles.has_quick_css() {
+            t!("Your own rules are still on.")
+        } else {
+            t!("By Kasafin")
+        };
+        let none = self.phone_theme_line(KASAFIN, [app, second], [self.styles.is_kasafin(), false], look, screen);
         let none = none.on_click(cx.listener(|app, _, _, cx| {
             app.styles.choose_none();
             cx.notify();
@@ -184,7 +203,8 @@ impl Desktop {
             parts.push(line.into_any_element());
         }
         let line = self.phone_reload_line(t!("Themes"), screen, cx);
-        self.phone_list_page(line, parts, screen)
+        let shown = self.styles.enabled();
+        self.phone_page_with_theme(line, shown, parts, screen, window, cx)
     }
 
     /// A theme in the list. The one that is on has a check, and one with more to choose an arrow.
@@ -205,10 +225,14 @@ impl Desktop {
         div()
             .id(SharedString::from(id.to_owned()))
             .role(Role::Button)
-            .aria_label(format!("{name}, {second}"))
+            .aria_label(if second.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}, {second}")
+            })
             .aria_selected(is_on)
             .flex_none()
-            .min_h(side(THEME))
+            .min_h(side(if second.is_empty() { VARIANT } else { THEME }))
             .px(side(16.))
             .flex()
             .items_center()
@@ -224,27 +248,29 @@ impl Desktop {
                             .when(is_on, |d| d.text_color(look.bright()))
                             .child(name.to_owned()),
                     )
-                    .child(words(side(13.), 1.35).text_color(look.low()).child(second.to_owned())),
+                    .children((!second.is_empty()).then(|| {
+                        let second = second.to_owned();
+                        words(side(13.), 1.35).text_color(look.low()).child(second)
+                    })),
             )
             .children(end.map(|end| div().flex_none().child(end)))
     }
 
-    /// The page of a theme: its picture, its variants and what can be added to it.
-    fn phone_theme(&mut self, id: &str, look: &Look, screen: &Screen, cx: &mut Context<Self>) -> PhonePage {
+    /// The page of a theme: its variants and what can be added to it.
+    fn phone_theme(
+        &mut self,
+        id: &str,
+        look: &Look,
+        screen: &Screen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PhonePage {
         let side = |side: f32| screen.dp(side);
         let theme = shown()
             .find(|theme| theme.id == id)
             .expect("the page asks for a theme of the list");
-        let enabled = self.store.get().themes.enabled.clone();
+        let enabled = self.styles.enabled();
         let mut parts = Vec::new();
-        if !theme.previews.is_empty() {
-            let width = screen.page().size.width.min(side(560.)) - side(32.);
-            let frame = div().mx(side(16.)).my(side(8.)).w(width).h(width * 0.5625);
-            let frame = frame.rounded(side(10.)).overflow_hidden().bg(look.ink.opacity(0.08));
-            let picture = self.styles.preview(theme, cx);
-            let picture = picture.map(|picture| img(picture).size_full().object_fit(ObjectFit::Contain));
-            parts.push(frame.children(picture).into_any_element());
-        }
         let author = div()
             .px(side(16.))
             .py(side(4.))
@@ -253,30 +279,94 @@ impl Desktop {
         let author = author.child(t!("By %{author}", author = theme.author));
         parts.push(author.into_any_element());
         parts.extend(self.phone_theme_notes(look, screen));
-        let kinds = [
-            (texts!("Variants"), &theme.variants),
-            (texts!("Add-ons"), &theme.addons),
-        ];
-        for (title, choices) in kinds {
-            if choices.is_empty() {
-                continue;
-            }
-            parts.push(
-                self.phone_group_title(jfc_text::t(title), look, screen)
-                    .into_any_element(),
-            );
-            let lines = choices.iter().map(|choice| {
-                let source = theme.source(choice);
-                let is_on = enabled.contains(&source);
-                let choose = move |app: &mut Self, _: &mut Window, _: &mut Context<Self>| {
-                    app.styles.choose(&source);
-                };
-                Line::switch(choice.name.clone(), is_on, choose)
-            });
-            parts.extend(self.phone_draw_lines(title, lines.collect(), look, screen, cx));
+        if !theme.variants.is_empty() {
+            let title = self.phone_group_title(t!("Variants"), look, screen);
+            parts.push(title.into_any_element());
         }
+        parts.extend(theme.variants.iter().map(|variant| {
+            let source = theme.source(variant);
+            let is_on = enabled.contains(&source);
+            let line = self.phone_theme_line(&source, [&variant.name, ""], [is_on, false], look, screen);
+            let line = line.on_click(cx.listener(move |app, _, _, cx| {
+                app.styles.choose(&source);
+                cx.notify();
+            }));
+            line.into_any_element()
+        }));
+        if !theme.addons.is_empty() {
+            let title = self.phone_group_title(t!("Add-ons"), look, screen);
+            parts.push(title.into_any_element());
+        }
+        let lines = theme.addons.iter().map(|addon| {
+            let source = theme.source(addon);
+            let is_on = enabled.contains(&source);
+            let choose = move |app: &mut Self, _: &mut Window, _: &mut Context<Self>| app.styles.choose(&source);
+            Line::switch(addon.name.clone(), is_on, choose)
+        });
+        parts.extend(self.phone_draw_lines("addons", lines.collect(), look, screen, cx));
         let line = self.phone_reload_line(theme.name.clone(), screen, cx);
-        self.phone_list_page(line, parts, screen)
+        let shown = shown_themes(&enabled, Some(theme), None);
+        self.phone_page_with_theme(line, shown, parts, screen, window, cx)
+    }
+
+    /// A list with the small phones that show these themes. They stay where they are while the list moves: above it on an
+    /// upright phone, and beside it on a wide screen.
+    fn phone_page_with_theme(
+        &mut self,
+        line: Top,
+        themes: Vec<String>,
+        parts: Vec<AnyElement>,
+        screen: &Screen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PhonePage {
+        let side = |side: f32| screen.dp(side);
+        let look = &self.phone_look();
+        let page = screen.page();
+        let margin = side(screen.margin());
+        let is_beside = screen.has_rail();
+        let room = if is_beside {
+            let width = (page.size.width * BESIDE).min(side(WIDEST)) - margin * 1.5;
+            size(width, page.size.height - screen.room() - side(12.) - screen.end())
+        } else {
+            size(page.size.width - margin * 2., screen.size.height * MOST - side(16.))
+        };
+        let (small, area) = self.phone_small_pages(themes, room, look, screen, window, cx);
+        // They go up with the line at the top.
+        let top = screen.room() - self.phone_line_settled(screen);
+        let small = div().absolute().left_0().top(top).occlude().child(small.pt(side(4.)));
+        let list = div()
+            .id(("themes", self.generation.load(Ordering::Relaxed)))
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .pb(screen.end());
+        let (small, list) = if is_beside {
+            let beside = area.width + margin * 1.5;
+            (small.pl(margin), list.pl(beside).pt(screen.room() + side(4.)))
+        } else {
+            let ground = self.phone_ground(point(page.left(), top), screen);
+            let small = div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(top)
+                // The lines go away below it.
+                .occlude()
+                .child(ground)
+                .child(small.relative().top_0());
+            (small.pb(side(12.)), list.pt(screen.room() + area.height + side(16.)))
+        };
+        let parts = div().w_full().px(side(screen.margin() - 16.)).children(parts);
+        PhonePage {
+            line: Some(line),
+            content: div()
+                .relative()
+                .size_full()
+                .child(list.child(parts))
+                .child(small)
+                .into_any_element(),
+        }
     }
 
     /// The editor for own rules. Its button stays above the keyboard.
