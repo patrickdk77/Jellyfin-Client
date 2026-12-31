@@ -741,17 +741,17 @@ impl Desktop {
     }
 }
 
-/// What the other device does for a key while nothing plays here. The server has orders to rewind too, but none of them
-/// says how far.
-fn order_for(name: &str, playback: &jfc_core::store::Playback) -> Option<remote::Order> {
+/// What the other device does for an action or a key of the player while nothing plays here. The server has orders to
+/// rewind too, but none of them says how far.
+pub(super) fn order_for(name: &str, playback: &jfc_core::store::Playback) -> Option<remote::Order> {
     use remote::Order::*;
     match name {
-        "Play or pause" => Some(Press("Playing/PlayPause")),
-        "Stop" => Some(Press("Playing/Stop")),
-        "Rewind" => Some(Move(-playback.seek_back)),
-        "Fast forward" => Some(Move(playback.seek_forward)),
-        "Previous" => Some(Press("Playing/PreviousTrack")),
-        "Next" => Some(Press("Playing/NextTrack")),
+        "Play or pause" | "space" => Some(Press("Playing/PlayPause")),
+        "Stop" | "stop" => Some(Press("Playing/Stop")),
+        "Rewind" | "left" => Some(Move(-playback.seek_back)),
+        "Fast forward" | "right" => Some(Move(playback.seek_forward)),
+        "Previous" | "previous" => Some(Press("Playing/PreviousTrack")),
+        "Next" | "next" => Some(Press("Playing/NextTrack")),
         _ => None,
     }
 }

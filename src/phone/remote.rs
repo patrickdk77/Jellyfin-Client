@@ -8,6 +8,7 @@ use super::{
 use crate::{
     Desktop,
     player::{jump_icon, step_icon, timestamp},
+    remote,
     tv::{self, Shape},
 };
 use gpui_kit::{
@@ -148,7 +149,7 @@ impl Desktop {
             playback.seek_forward
         };
         if let Some(target) = &mut self.target {
-            target.seek(target.position + way);
+            target.run(remote::Order::Move(way));
             cx.notify();
         }
     }
