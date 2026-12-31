@@ -7,7 +7,7 @@
 use super::{
     card::{Cards, Row, Seat, Shape, length, text_line},
     home::{Fact, Space, Words, plot},
-    library::Chip,
+    library::{CHIP, Chip, OPEN_TAB, RING, TAB},
     *,
 };
 use jfc_core::api::Result;
@@ -470,6 +470,16 @@ impl Layout {
             is_small,
         }
     }
+}
+
+/// How much of its usual space a row of buttons has, so that it fits into `room`. The names take so much of it, with the
+/// button that has only an icon. One group stands apart.
+fn squeeze(names: f32, count: usize, room: f32) -> f32 {
+    /// The name and the spaces of a button end at whole dots, which can take this much more.
+    const ROUNDED: f32 = 3.;
+    let [pad, gap, apart] = CHIP;
+    let space = (count - 1) as f32 * (2. * pad + gap) + apart;
+    ((room - names - ROUNDED * count as f32) / space).clamp(0.4, 1.)
 }
 
 /// The first row on the screen, so that the selected one is there too.
@@ -1289,16 +1299,44 @@ impl Desktop {
         }
     }
 
+    /// How wide the row of filters can be, with the rings of the first and the last one.
+    fn tv_guide_room(&self, layout: &Layout) -> f32 {
+        let beside = if layout.is_small { 0. } else { RIGHT + PICTURE + RING };
+        self.tv.screen.0 - LEFT - beside
+    }
+
+    /// How much of its usual space the row of filters has. In some languages it would be too long.
+    pub(super) fn tv_guide_squeeze(&self, window: &Window) -> f32 {
+        if !matches!(self.page, Page::Guide(_)) {
+            return 1.;
+        }
+        let rem = window.rem_size();
+        let names: f32 = self.tv_live_chips().into_iter().fold(0., |sum, chip| {
+            let (icon, name, is_on) = self.tv_live_chip(chip);
+            if icon.is_some() {
+                return sum + 60.;
+            }
+            let look = self
+                .styles
+                .look(StyleRefinement::default(), if is_on { OPEN_TAB } else { TAB });
+            let mut style = window.text_style();
+            style.refine(&look.text);
+            style.font_weight = FontWeight::NORMAL;
+            let line = text_line(&name.into(), &style, u(26.).to_pixels(rem), None, window);
+            sum + line.width() / u(1.).to_pixels(rem)
+        });
+        let room = self.tv_guide_room(&Layout::new(self.tv.screen.1)) - 2. * RING;
+        squeeze(names, self.tv_live_chips().len(), room)
+    }
+
     fn tv_guide_chips(&self, layout: &Layout, cx: &mut Context<Self>) -> Div {
-        const RING: f32 = 16.;
         let chips = self.tv_live_chips();
         let faces: Vec<_> = chips.iter().map(|chip| self.tv_live_chip(*chip)).collect();
         let faces: Vec<_> = faces.iter().map(|(_, name, is_on)| (name, is_on)).collect();
         let key = key((faces, self.tv.place.chip, self.tv_selects(Spot::Chips)));
-        let beside = if layout.is_small { 0. } else { RIGHT + PICTURE + 16. };
-        let width = self.tv.screen.0 - LEFT - beside;
+        let width = self.tv_guide_room(layout);
         let chips = self.tv_part(("chips", 0), key, (width, 60. + 2. * RING), cx, || {
-            |app, _, cx| app.tv_draw_chips(cx)
+            |app, window, cx| app.tv_draw_chips(window, cx)
         });
         div()
             .absolute()
@@ -1552,6 +1590,22 @@ mod tests {
             program,
             is_known: true,
         }
+    }
+
+    #[test]
+    fn a_long_row_of_filters_gets_closer_together() {
+        let long = |names: f32, part: f32| {
+            let [pad, gap, apart] = super::CHIP.map(|space| space * part);
+            names + 8. * (2. * pad + gap) + apart
+        };
+        // English has the usual space.
+        assert_eq!(super::squeeze(840., 9, 1500.), 1.);
+        for names in [920., 950., 1000., 1100.] {
+            let part = super::squeeze(names, 9, 1500.);
+            assert!(part < 1. && part > 0.6 && long(names, 1.) > 1500., "{names}");
+            assert!((1470.0..1475.).contains(&long(names, part)), "{names}");
+        }
+        assert_eq!(super::squeeze(1900., 9, 1500.), 0.4);
     }
 
     #[test]
