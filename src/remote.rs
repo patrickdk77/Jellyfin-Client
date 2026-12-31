@@ -16,6 +16,14 @@ const MAX_SENT: usize = 200;
 
 type Command = (&'static str, Vec<(String, String)>, Option<Value>);
 
+/// What a key does on the other device.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Order {
+    Press(&'static str),
+    /// Moves so many seconds.
+    Move(f64),
+}
+
 pub(super) struct Target {
     pub id: String,
     pub name: String,
@@ -28,6 +36,8 @@ pub(super) struct Target {
     pub seek: Entity<SliderState>,
     pub volume: Entity<SliderState>,
     adjusting: bool,
+    /// The key that is down.
+    held: Option<player::Held>,
 }
 
 pub(super) fn devices(client: &Client) -> jfc_core::api::Result<Vec<Value>> {
@@ -95,6 +105,27 @@ impl Target {
             self.changed = Instant::now();
         }
         let _ = self.commands.send((command, vec![], None));
+    }
+
+    pub(super) fn run(&mut self, order: Order) {
+        match order {
+            Order::Press(command) => self.press(command),
+            Order::Move(way) if self.is_on("CanSeek") => {
+                let total = self.item.as_ref().and_then(|item| item.duration());
+                self.seek(player::moved(self.position, way, total.unwrap_or(f64::MAX)));
+            }
+            Order::Move(_) => {}
+        }
+    }
+
+    /// Whether a key was pressed, and does not only come again while it is down.
+    pub(super) fn is_new_press(&mut self, key: &str) -> bool {
+        player::Held::follow(&mut self.held, key, player::LET_GO)
+    }
+
+    /// A key was let go.
+    pub(super) fn release(&mut self) {
+        self.held = None;
     }
 
     pub(super) fn seek(&mut self, position: f64) {
@@ -254,6 +285,7 @@ impl Desktop {
             seek,
             volume,
             adjusting: false,
+            held: None,
         });
         cx.notify();
     }

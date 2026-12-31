@@ -559,6 +559,9 @@ impl Desktop {
         if let Some(video) = &mut self.video {
             video.release(key);
         }
+        if let Some(target) = &mut self.target {
+            target.release();
+        }
     }
 
     fn tv_scroll_lyrics(&self, key: &str, window: &Window) -> bool {
