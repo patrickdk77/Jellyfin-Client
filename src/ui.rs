@@ -1016,7 +1016,7 @@ impl Desktop {
             );
         }
         let mark = if count.is_some() { Part::Count } else { Part::Watched }.at(place);
-        if ((count.is_some() && self.page != Page::Home) || played) && !mark.is_hidden() {
+        if (count.is_some() || played) && !mark.is_hidden() {
             frame = frame.child(
                 div()
                     .absolute()
