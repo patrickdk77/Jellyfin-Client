@@ -36,10 +36,12 @@ mod photos;
 mod playback;
 mod player;
 mod plugins;
+mod preview;
 mod reader;
 mod remote;
 mod screensaver;
 mod settings;
+mod small_pages;
 #[cfg(any(mobile, test))]
 mod sound;
 mod styles;
@@ -47,6 +49,7 @@ mod subtitles;
 mod syncplay;
 #[cfg(windows)]
 mod taskbar;
+mod theme_page;
 #[cfg(not(mobile))]
 mod tray;
 mod tv;
@@ -292,6 +295,8 @@ struct Desktop {
     shelves: Vec<ScrollHandle>,
     cache_dir: Arc<std::path::PathBuf>,
     images: HashMap<String, Option<Arc<Image>>>,
+    /// Titles of Home for the small pages of a theme.
+    sample: preview::Sample,
     art: flume::Sender<Artwork>,
     queued_art: flume::Receiver<Artwork>,
     requests: std::rc::Rc<std::cell::RefCell<Requests>>,
@@ -706,6 +711,7 @@ impl Desktop {
             shelves: Vec::new(),
             cache_dir: Default::default(),
             images: HashMap::new(),
+            sample: Default::default(),
             art,
             queued_art: requests,
             requests: Default::default(),
@@ -1072,6 +1078,7 @@ impl Desktop {
                         app.remote = None;
                         app.live.sign_in();
                         app.news = Default::default();
+                        app.sample = Default::default();
                         app.phone.leave_playlist();
                         app.client = Some(client);
                         app.go(Page::Home, cx);
@@ -1215,6 +1222,7 @@ impl Desktop {
         if self.phone_goes_to_place(&page, cx) {
             return;
         }
+        self.keep_sample();
         self.phone_closes_user(cx);
         if page == Page::Home {
             self.history.clear()

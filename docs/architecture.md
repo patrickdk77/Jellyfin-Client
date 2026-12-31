@@ -240,6 +240,9 @@ Jellyfin themes are loaded from their own CSS. The cascade is: `src/look/web.css
 - Drawing code has no fixed colors. `src/look/fixed.rs` lists the exceptions with their reasons, like the black behind a video. A test fails for any other `rgb(0x..)`.
 - `look::Computed` holds what a theme does to all parts. It is made once in the background, and again when the window or a color of the user changes. Until all style sheets of a new theme are there, the look from before stays.
 - gpui draws a gradient of two colors. Any other ground becomes an SVG, which is drawn into a picture once. A large one is drawn small first, because a page with pictures and soft edges takes a second.
+- `Styles::trial` makes the look of a theme that is not on, and `look::with` draws something with it. The small pages on the page of a theme do that.
+- `after_click` in `src/styles.rs` says which themes are on after a click. The click and the small pages both ask it.
+- A theme can have light menus on a dark page. Hold the value of `look::in_menu(true)` while you draw a menu that only has lines, then it stays light. What has more in it than lines gets the colors of the page.
 
 gpui and its D3D11 renderer are patched in `vendor/` for effects stock gpui cannot draw. The wgpu renderer is patched there too, for video on Linux.
 

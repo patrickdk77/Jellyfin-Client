@@ -4500,6 +4500,8 @@ impl Video {
         if let Some(kind) = self.menu
             && let Some(now) = &now
         {
+            let steppers = self.steppers(kind, now, &state);
+            let _menu = look::in_menu(kind != MORE && steppers.is_empty());
             let mut list = div()
                 .id(SharedString::from(format!("player-{kind}")))
                 .min_h_0()
@@ -4525,7 +4527,7 @@ impl Video {
                 list = list.children(self.dots(&row.buttons, now, &state, cx));
             }
             // These are in the part that scrolls, because a gamepad only gets to the lines there.
-            for stepper in self.steppers(kind, now, &state) {
+            for stepper in steppers {
                 list = list.child(Self::stepper(stepper, cx));
             }
             if kind == "Queue" && !row.has_dots && stops_in_list(is_phone(), self.track.is_some()) {

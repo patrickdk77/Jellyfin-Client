@@ -1,24 +1,23 @@
 use super::{
     Desktop, is_tv,
     look::{self, Form, Look, Own},
-    phone::{self, is_phone},
+    phone::is_phone,
+    preview::KASAFIN,
 };
 use gpui_kit::{
     component::{
-        color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect},
-        input::{Textarea, TextareaState},
-        switch::Switch,
+        color_picker::ColorPickerState,
+        input::TextareaState,
         theme::{Theme, ThemeColor},
     },
     prelude::*,
     *,
 };
 use jfc_core::{
-    store::Store,
+    store::{Store, ThemeSettings},
     themes::{self, ThemeStore, catalog},
 };
 use jfc_css as css;
-use jfc_text::{t, texts};
 use std::{
     borrow::Cow,
     cell::RefCell,
@@ -55,11 +54,14 @@ pub struct Styles {
     pictures: HashMap<Arc<str>, look::Picture>,
     /// The grounds that are drawn at the moment.
     drawing: HashSet<(usize, look::Backing)>,
+    /// The theme that the page of a theme shows small.
+    trial: Option<Trial>,
     /// The colors of the library without a theme.
     stock: ThemeColor,
     error: Option<String>,
     local: Vec<themes::ThemeInfo>,
     selected: String,
+    pointed: Option<String>,
     /// How far the list of the themes is scrolled.
     list: ScrollHandle,
     preview: Option<(String, Option<Arc<Image>>)>,
@@ -76,6 +78,10 @@ type Looked = (css::Env, f32, Own);
 
 /// The style sheets alone, the themes of the user, the variables for the plugins, and whether there is any style sheet.
 type Compiled = (css::Engine, Vec<themes::ThemeInfo>, BTreeMap<String, String>, bool);
+
+mod trial;
+pub use trial::State;
+use trial::Trial;
 
 impl Styles {
     pub fn new(store: Store, window: &mut Window, cx: &mut Context<Desktop>) -> std::io::Result<Self> {
@@ -104,7 +110,8 @@ impl Styles {
                 .enabled
                 .iter()
                 .find_map(|s| catalog::find(s))
-                .map_or_else(|| "abyss".into(), |(t, _)| t.id.clone()),
+                .map_or_else(|| KASAFIN.into(), |(t, _)| t.id.clone()),
+            pointed: None,
             list: Default::default(),
             preview: None,
             active: String::new(),
@@ -131,6 +138,7 @@ impl Styles {
             font_files: Default::default(),
             pictures: Default::default(),
             drawing: Default::default(),
+            trial: None,
             stock: Theme::global(cx).colors,
             error: None,
             local: vec![],
@@ -155,6 +163,7 @@ impl Styles {
         }
         look::set_density(window.scale_factor());
         self.follow_window(cx);
+        self.end_trial(cx);
         if !self.dirty || self.compiling {
             return;
         }
@@ -348,7 +357,10 @@ impl Styles {
             self.themes
                 .show_pictures(links.iter().map(|link| link.to_string()).collect());
         }
-        self.draw_grounds_of(&look::now(), cx);
+        let trial = self.trial.as_ref().and_then(Trial::look);
+        for look in [Some(look::now()), trial].into_iter().flatten() {
+            self.draw_grounds_of(&look, cx);
+        }
     }
 
     fn draw_grounds_of(&mut self, look: &Rc<Look>, cx: &mut Context<Desktop>) {
@@ -400,6 +412,25 @@ impl Styles {
             })
             .detach();
         }
+    }
+
+    /// Whether the app has its own look, which is the theme "Kasafin" of the lists. `choose_none` turns it on.
+    pub fn is_kasafin(&self) -> bool {
+        self.store.get().themes.enabled.is_empty()
+    }
+
+    /// Whether the user has own rules, which also change the look without a theme.
+    pub fn has_quick_css(&self) -> bool {
+        let loaded = self.themes.styles();
+        loaded
+            .sheets
+            .iter()
+            .any(|sheet| sheet.origin == themes::Origin::QuickCss)
+    }
+
+    /// The themes that are on.
+    pub fn enabled(&self) -> Vec<String> {
+        self.store.get().themes.enabled.clone()
     }
 
     /// Gives gpui the fonts of the theme.
@@ -614,31 +645,18 @@ impl Styles {
         el
     }
 
-    /// Turns a theme, an addition to one or a file on or off. `variants` is the theme if only one of them can be on.
-    pub fn choose(&self, variants: Option<&themes::catalog::CatalogTheme>, source: &str) {
-        self.store.update(|settings| {
-            let list = &mut settings.themes.enabled;
-            let is_on = list.iter().any(|s| s == source);
-            if variants.is_some() {
-                list.retain(|s| {
-                    catalog::find(s).is_none_or(|(t, v)| !is_on && Some(t) == variants && t.addons.contains(v))
-                });
-                if !is_on {
-                    list.insert(0, source.to_owned());
-                }
-            } else if is_on {
-                list.retain(|s| s != source);
-            } else {
-                list.push(source.to_owned());
-            }
-        });
+    /// Does what a click on a variant or an addition of a theme or on a file of the user does.
+    pub fn choose(&mut self, source: &str) {
+        self.store
+            .update(|settings| settings.themes.enabled = after_click(&settings.themes.enabled, source));
         self.themes.configure(self.store.get().themes.clone());
+        // The small pages show what is on now, and not what another click would do.
+        self.pointed = None;
     }
 
     /// Turns every theme off, so that the app looks as it does without one.
-    pub fn choose_none(&self) {
-        self.store.update(|settings| settings.themes.enabled.clear());
-        self.themes.configure(self.store.get().themes.clone());
+    pub fn choose_none(&mut self) {
+        self.choose(KASAFIN);
     }
 
     /// Loads the themes from the Internet again.
@@ -647,6 +665,9 @@ impl Styles {
             old.remove_asset(cx);
         }
         self.themes.refresh();
+        if let Some(trial) = &self.trial {
+            trial.refresh();
+        }
         self.local = self.themes.local_themes();
         self.dirty = true;
     }
@@ -722,340 +743,49 @@ impl Styles {
         &self.editor
     }
 
+    /// The entry of the list of the themes that is open.
+    pub fn selected(&self) -> &str {
+        &self.selected
+    }
+
+    pub fn select(&mut self, id: &str) {
+        self.selected = id.to_owned();
+        self.pointed = None;
+    }
+
+    pub fn list(&self) -> &ScrollHandle {
+        &self.list
+    }
+
+    pub fn themes_dir(&self) -> PathBuf {
+        self.themes.themes_dir()
+    }
+
+    /// The choice that the pointer is on.
+    pub fn pointed(&self) -> Option<&str> {
+        self.pointed.as_deref()
+    }
+
+    /// The pointer came to a choice or left it. Says whether that changed something.
+    pub fn point(&mut self, source: Option<&str>, is_here: bool) -> bool {
+        let now = if is_here {
+            source.map(str::to_owned)
+        } else if self.pointed.as_deref() == source {
+            None
+        } else {
+            return false;
+        };
+        let changed = self.pointed != now;
+        self.pointed = now;
+        changed
+    }
+
     pub fn local(&self) -> &[themes::ThemeInfo] {
         &self.local
     }
 
     pub fn is_loading(&self) -> bool {
         self.themes.styles().loading
-    }
-
-    pub fn view(&mut self, scroll: &ScrollHandle, window: &mut Window, cx: &mut Context<Desktop>) -> AnyElement {
-        let loaded = self.themes.styles();
-        let settings = self.store.get();
-        let enabled = &settings.themes.enabled;
-        let width = phone::page_width(window) / px(self.scale);
-        let compact = width < 800.;
-        let stacked = width < 580.;
-        let mut menu = div()
-            .id("catalog")
-            .track_scroll(&self.list)
-            .h_full()
-            .when(!stacked, |m| m.overflow_y_scroll())
-            .w(px(if compact { 166. } else { 234. }) * self.scale)
-            .when(stacked, |m| {
-                m.w_full()
-                    .h(rems(3.5))
-                    .flex()
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
-                    .p_1()
-            })
-            .flex_shrink_0()
-            .p_3()
-            .bg(look::panel_veil(0x00000030));
-        let entries = [
-            ("appearance", t!("Appearance")),
-            ("css", "QuickCSS"),
-            ("local", t!("Local themes")),
-        ]
-        .into_iter()
-        .chain(
-            catalog::themes()
-                .iter()
-                .filter(|t| !t.variants.is_empty() || !t.addons.is_empty())
-                .map(|t| (t.id.as_str(), t.name.as_str())),
-        );
-        for (id, name) in entries {
-            let active = enabled.iter().any(|s| {
-                catalog::find(s).map_or_else(
-                    || id == "local" && self.local.iter().any(|t| t.source == *s),
-                    |(t, _)| t.id == id,
-                )
-            });
-            menu = menu.child(
-                div()
-                    .id(id)
-                    .flex()
-                    .items_center()
-                    .px_3()
-                    .py_2()
-                    .mb_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(stacked, |d| d.flex_shrink_0().whitespace_nowrap().mb_0().gap_1())
-                    .when(id == self.selected, |d| d.bg(look::veil(0xffffff22)))
-                    .hover(|d| d.bg(look::veil(0xffffff18)))
-                    .child(div().flex_1().text_sm().child(name))
-                    .when(active, |d| {
-                        d.child(div().size_2().rounded_full().bg(look::accent_ink(0x36c9ff)))
-                    })
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.styles.selected = id.into();
-                        app.scroll = Default::default();
-                        cx.notify();
-                    })),
-            );
-        }
-        let theme = catalog::themes().iter().find(|t| t.id == self.selected);
-        let mut pane = div()
-            .id(SharedString::from(format!("theme-{}", self.selected)))
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
-            .track_scroll(scroll)
-            .p_5();
-        let mut heading =
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .mb_4()
-                .flex_wrap()
-                .child(div().flex_1().text_2xl().child(theme.map_or_else(
-                    || {
-                        if self.selected == "appearance" {
-                            t!("Appearance")
-                        } else if self.selected == "css" {
-                            "QuickCSS"
-                        } else {
-                            t!("Local themes")
-                        }
-                    },
-                    |t| t.name.as_str(),
-                )));
-        let mut sections = Vec::new();
-        let mut preview = None;
-        if self.selected == "appearance" {
-            let scale = super::interface_scale(&settings.ui, window.viewport_size());
-            pane = pane.child(heading).child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .mb_5()
-                    .child(div().flex_1().min_w(rems(7.)).child(t!("Interface scale")))
-                    .child(
-                        Switch::new("auto-scale")
-                            .label(t!("Auto"))
-                            .checked(settings.ui.auto_scale)
-                            .on_click(cx.listener(|app, auto, window, cx| {
-                                app.store.update(|s| s.ui.auto_scale = *auto);
-                                super::apply_scale(&app.store.get().ui, window, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                super::ui::button("smaller", "-")
-                                    .on_click(cx.listener(|app, _, window, cx| app.change_scale(-10, window, cx))),
-                            )
-                            .child(div().w(rems(3.5)).text_center().child(super::percent(scale)))
-                            .child(
-                                super::ui::button("larger", "+")
-                                    .on_click(cx.listener(|app, _, window, cx| app.change_scale(10, window, cx))),
-                            )
-                            .child(
-                                super::ui::button("reset-scale", t!("Reset"))
-                                    .on_click(cx.listener(|app, _, window, cx| app.change_scale(0, window, cx))),
-                            ),
-                    ),
-            );
-            let name = self.active_name();
-            pane = pane.child(div().text_lg().mb_2().child(t!("%{theme} colors", theme = name)));
-            for (key, label) in [
-                ("background", texts!("Background")),
-                ("header", texts!("Header")),
-                ("accent", texts!("Accent")),
-                ("text", texts!("Text")),
-            ] {
-                let value = self.custom_color(key);
-                let state = self
-                    .pickers
-                    .entry(key)
-                    .or_insert_with(|| {
-                        let state = cx.new(|cx| {
-                            let picker = ColorPickerState::new(window, cx);
-                            if let Some(color) = value {
-                                picker.default_value(color)
-                            } else {
-                                picker
-                            }
-                        });
-                        cx.subscribe(&state, move |app, _, event: &ColorPickerEvent, cx| {
-                            let ColorPickerEvent::Change(color) = event;
-                            app.styles.set_color(key, color.map(Rgba::from));
-                            cx.notify();
-                        })
-                        .detach();
-                        state
-                    })
-                    .clone();
-                pane = pane.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .py_2()
-                        .items_center()
-                        .child(div().flex_1().min_w(rems(6.)).child(t(label)))
-                        .child(
-                            div()
-                                .w(rems(11.))
-                                .max_w_full()
-                                .child(ColorSelect::new(&state).placeholder(t!("Theme"))),
-                        )
-                        .child(
-                            super::ui::button(key, t!("Reset")).on_click(cx.listener(move |app, _, window, cx| {
-                                app.styles.set_color(key, None);
-                                state.update(cx, |s, cx| s.clear_value(window, cx));
-                                cx.notify();
-                            })),
-                        ),
-                );
-            }
-        } else if self.selected == "css" {
-            heading = heading.child(
-                super::ui::button("apply", t!("Apply"))
-                    .bg(look::accent(0x007fa9))
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.styles.apply_css(cx);
-                        cx.notify();
-                    })),
-            );
-            pane = pane.child(heading).child(
-                Textarea::new(&self.editor)
-                    .h((window.viewport_size().height - px(200.) * self.scale).max(px(160.) * self.scale)),
-            );
-        } else {
-            if theme.is_none() && !cfg!(mobile) {
-                heading = heading.child(
-                    super::ui::button("folder", t!("Open folder"))
-                        .on_click(cx.listener(|app, _, _, cx| cx.open_with_system(&app.styles.themes.themes_dir()))),
-                );
-            }
-            pane = pane.child(
-                heading.child(
-                    super::ui::button(
-                        "refresh",
-                        if loaded.loading {
-                            t!("Loading...")
-                        } else {
-                            t!("Refresh")
-                        },
-                    )
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.styles.refresh(cx);
-                        cx.notify();
-                    })),
-                ),
-            );
-            if let Some(t) = theme {
-                pane = pane.child(
-                    div()
-                        .text_sm()
-                        .opacity(0.75)
-                        .mb_4()
-                        .child(t!("By %{author}", author = t.author)),
-                );
-                if let Some(image) = self.preview(t, cx) {
-                    preview = Some(
-                        img(image.clone())
-                            .w_full()
-                            .h(px(if compact { 180. } else { 310. }) * self.scale)
-                            .mt_5()
-                            .rounded_lg()
-                            .object_fit(ObjectFit::Contain),
-                    );
-                }
-                for (title, choices) in [(texts!("Variants"), &t.variants), (texts!("Add-ons"), &t.addons)] {
-                    sections.push((
-                        title,
-                        choices
-                            .iter()
-                            .map(|v| (t.source(v), v.name.clone()))
-                            .collect::<Vec<_>>(),
-                    ));
-                }
-            } else {
-                if self.local.is_empty() {
-                    pane = pane.child(t!("No local themes"));
-                }
-                sections.push((
-                    texts!("Installed"),
-                    self.local.iter().map(|t| (t.source.clone(), t.name.clone())).collect(),
-                ));
-            }
-        }
-        for (title, choices) in sections {
-            if choices.is_empty() {
-                continue;
-            }
-            let base = title == "Variants";
-            pane = pane
-                .child(div().mt_5().mb_2().font_weight(FontWeight::SEMIBOLD).child(t(title)))
-                .child(
-                    div()
-                        .grid()
-                        .grid_cols(if compact || choices.len() == 1 { 1 } else { 2 })
-                        .gap_2()
-                        .children(choices.into_iter().map(|(source, label)| {
-                            let active = enabled.contains(&source);
-                            div()
-                                .id(SharedString::from(source.clone()))
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .cursor_pointer()
-                                .p_3()
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(if active {
-                                    look::accent(0x38bdec)
-                                } else {
-                                    look::veil(0xffffff18)
-                                })
-                                .bg(if active {
-                                    look::accent_veil(0x008ab532)
-                                } else {
-                                    look::veil(0xffffff09)
-                                })
-                                .hover(|d| d.bg(look::veil(0xffffff18)))
-                                .child(
-                                    div()
-                                        .size_4()
-                                        .flex_shrink_0()
-                                        .rounded_sm()
-                                        .when(base, |d| d.rounded_full())
-                                        .border_1()
-                                        .border_color(look::veil(0xffffff77))
-                                        .when(active, |d| d.bg(look::accent(0x20b5ee))),
-                                )
-                                .child(div().text_sm().child(label))
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.styles.choose(theme.filter(|_| base), &source);
-                                    cx.notify();
-                                }))
-                        })),
-                );
-        }
-        let problems = self.problems().into_iter();
-        pane = pane
-            .children(preview)
-            .children(problems.map(|e| div().mt_3().text_color(look::signal(0xffaaaa)).child(e)));
-        div()
-            .size_full()
-            .flex()
-            .when(stacked, |d| d.flex_col())
-            .child(menu)
-            .child(pane.min_h_0())
-            .into_any_element()
     }
 }
 
@@ -1084,6 +814,41 @@ fn whole_engine(loaded: &themes::Styles, plugins: &[String]) -> Option<css::Engi
         }))
         .collect();
     Some(css::Engine::compile(&sheets))
+}
+
+/// The themes that are on after a click on one of the choices, which the small pages show before it.
+pub(super) fn after_click(enabled: &[String], source: &str) -> Vec<String> {
+    if source == KASAFIN {
+        return Vec::new();
+    }
+    let mut list = enabled.to_vec();
+    let own = catalog::find(source);
+    let is_variant = own.is_some_and(|(theme, v)| theme.variants.contains(v));
+    if list.iter().any(|other| other == source) {
+        // A click on the variant that is on changes nothing.
+        list.retain(|other| is_variant || other != source);
+        return list;
+    }
+    if let Some((theme, _)) = own {
+        let first = theme.variants.first().map(|variant| theme.source(variant));
+        let has_variant = theme.variants.iter().any(|v| list.contains(&theme.source(v)));
+        // An addition needs the theme that it belongs to. Only one variant of all themes can be on.
+        let variant = if is_variant {
+            Some(source.to_owned())
+        } else {
+            first.filter(|_| !has_variant)
+        };
+        if let Some(variant) = variant {
+            list.retain(|other| {
+                catalog::find(other).is_none_or(|(other, v)| other == theme && theme.addons.contains(v))
+            });
+            list.insert(0, variant);
+        }
+    }
+    if !is_variant {
+        list.push(source.to_owned());
+    }
+    list
 }
 
 /// What the style sheets and the colors of the user do to the app. `None` without any.
@@ -1252,7 +1017,7 @@ pub(super) fn backdrop(filters: &[css::FilterFunction], scale: f32) -> BackdropF
 
 #[cfg(test)]
 mod tests {
-    use super::{backdrop, css, px};
+    use super::{KASAFIN, MOST_REUSED, after_click, backdrop, catalog, css, main_theme, pictures, px, themes};
 
     use css::FilterFunction::*;
 
@@ -1264,5 +1029,64 @@ mod tests {
         assert_eq!(result.color_matrix[4], 1.);
         assert_eq!(result.color_matrix[18], 0.6);
         assert_eq!(backdrop(&[Invert(1.), Brightness(0.5)], 1.).color_matrix[4], 0.5);
+    }
+
+    #[test]
+    fn a_picture_that_takes_too_much_memory_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let has = |name: &str, kind: &'static str, bytes: Vec<u8>| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let picture = themes::Picture {
+                url: name.into(),
+                kind,
+                path,
+                changed: None,
+            };
+            pictures(&[picture]).contains_key(name)
+        };
+        let png = |width: u32, height: u32| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            let image = ::image::GrayImage::new(width, height);
+            image.write_to(&mut bytes, ::image::ImageFormat::Png).unwrap();
+            bytes.into_inner()
+        };
+        assert!(has("a", "image/png", png(80, 50)));
+        assert!(!has("b", "image/png", png(8000, 5010)));
+        let svg = |uses: usize, text: usize| {
+            let (uses, text) = ("<use href='#a'/>".repeat(uses), " ".repeat(text));
+            format!("<svg width='8' height='8'>{uses}{text}</svg>").into_bytes()
+        };
+        assert!(has("c", "image/svg+xml", svg(MOST_REUSED, 0)));
+        assert!(!has("d", "image/svg+xml", svg(MOST_REUSED + 1, 0)));
+        assert!(!has("e", "image/svg+xml", svg(0, 1 << 20)));
+    }
+
+    #[test]
+    fn a_choice_turns_the_other_themes_off() {
+        let theme = |id: &str| catalog::themes().iter().find(|theme| theme.id == id).unwrap();
+        let (netflin, jelly) = (theme("netflin"), theme("jellythemes"));
+        let (main, addon) = (netflin.source(&netflin.variants[0]), netflin.source(&netflin.addons[0]));
+        let (obsidian, void) = ("catalog:jellythemes/Obsidian", "catalog:jellythemes/Void");
+        let mut enabled = vec!["own.css".to_owned()];
+        let mut click = |source: &str| {
+            enabled = after_click(&enabled, source);
+            enabled.clone()
+        };
+        click(&main);
+        assert_eq!(click(&addon), [&main, "own.css", &addon]);
+        // The variant that is on stays on.
+        let on = click(&main);
+        assert_eq!(on, [&main, "own.css", &addon]);
+        assert_eq!(main_theme(&on), main);
+        click(obsidian);
+        assert_eq!(click(void), [void, "own.css"]);
+        // An addition brings its theme, and goes alone.
+        assert_eq!(click(&addon), [&main, "own.css", &addon]);
+        assert_eq!(click(&addon), [&main, "own.css"]);
+        click(void);
+        assert_eq!(click("own.css"), [void]);
+        assert_eq!(click(KASAFIN), [""; 0]);
+        assert!(jelly.variants.iter().any(|variant| jelly.source(variant) == void));
     }
 }
