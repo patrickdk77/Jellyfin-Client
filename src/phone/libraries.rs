@@ -8,6 +8,7 @@ use super::{
 use crate::{
     Desktop, browse,
     browse::Page,
+    look::Part,
     tv::{self, Shape},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
@@ -126,7 +127,7 @@ impl Desktop {
         let picture = PICTURE.map(side);
         let image = self.phone_art(item, Shape::Wide, picture[0], 0., window);
         let sign = tv::library_icon(item.collection_type.as_deref().unwrap_or_default());
-        let picture = self.phone_frame_of(image, sign, Shape::Wide, picture, look, screen);
+        let picture = self.phone_frame_of(image, sign, picture, look, screen);
         let page = page_of(&(
             item.id.clone(),
             item.name.clone(),
@@ -150,7 +151,12 @@ impl Desktop {
             .gap(side(14.))
             .cursor_pointer()
             .child(picture)
-            .child(name.flex_1().min_w_0().child(item.name.clone()))
+            .child(
+                self.phone_card_words(name, Part::LibraryText, look)
+                    .flex_1()
+                    .min_w_0()
+                    .child(item.name.clone()),
+            )
             .children(arrow)
             .on_click(cx.listener(move |app, _, _, cx| app.go(page.clone(), cx)))
             .into_any_element()

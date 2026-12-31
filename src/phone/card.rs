@@ -2,14 +2,15 @@
 
 use super::{
     Screen,
-    parts::{Look, words},
+    parts::{Look, skin_at, words},
     player::filled,
     sheet::shown,
 };
 use crate::{
     Desktop,
     browse::Page,
-    tv::{self, COUNT, PICTURE, PLAYED, SUBTITLE, Shape, TITLE},
+    look::{self, Part, Place, Spot},
+    tv::{self, Shape},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_core::api::Item;
@@ -31,6 +32,8 @@ const TARGET: f32 = 48.;
 /// Rows that are farther away than this have no cards, in screens.
 const FAR: f32 = 0.6;
 const HEART: u32 = 0xff6b81;
+/// The words of a card keep this away from the sides of a box that a theme draws around it, in dp.
+const INSIDE: f32 = 5.;
 /// How many pictures of cards and lines stay decoded.
 const MOST: usize = 150;
 
@@ -208,94 +211,42 @@ impl Desktop {
         &self,
         image: Option<Arc<Image>>,
         sign: IconName,
-        shape: Shape,
         [width, height]: [Pixels; 2],
         look: &Look,
         screen: &Screen,
     ) -> Div {
-        let frame = div().rounded(screen.dp(8.)).bg(look.ink.opacity(0.08));
-        let mut frame = self.styles.look(frame, PICTURE[shape as usize]);
-        frame.style().box_shadow = None;
-        let corners = frame.style().corner_radii.clone();
-        let frame = frame.relative().flex_none().w(width).h(height).overflow_hidden();
-        match image {
-            Some(image) => {
-                let mut image = img(image).size_full().object_fit(ObjectFit::Cover);
-                image.style().corner_radii = corners;
-                frame.bg(transparent_black()).child(image)
-            }
-            None => {
-                let sign = Icon::new(sign).size(screen.dp(28.)).text_color(look.ink.opacity(0.25));
-                frame.flex().items_center().justify_center().child(sign)
-            }
-        }
-    }
-
-    /// Takes the font and the color of a theme for words on the page. A theme can count on a card behind them, and the
-    /// page has none.
-    pub(super) fn phone_themed(&self, mut words: Div, part: &'static str, look: &Look) -> Div {
-        let mut text = self.styles.look(StyleRefinement::default(), part).text;
-        text.color = text.color.filter(|color| (color.l - look.paper.l).abs() > 0.3);
-        words.style().text.refine(&text);
-        words
+        let place = self.place();
+        let part = if self.page == Page::Libraries {
+            Part::LibraryImage
+        } else {
+            Part::CardImage
+        };
+        frame_of(part.at(place), image, sign, [width, height], look, screen)
     }
 
     /// What lies on the picture of a card: the marks, the part that is watched, the play sign and the selection.
     pub(super) fn phone_marks(&self, item: &Item, shelf: &Shelf, look: &Look, screen: &Screen) -> Vec<AnyElement> {
         let side = |side: f32| screen.dp(side);
-        let shape = shelf.shape as usize;
+        let place = self.place();
         let mut marks = Vec::new();
         if let Some(part) = tv::progress(item) {
-            let accent = look.accent;
-            let [high, corners] = [side(4.), side(8.)];
-            let bar = canvas(
-                |_, _, _| (),
-                move |bounds: Bounds<Pixels>, _, window, _| {
-                    // The picture has round corners, and so has the bar at its lower end.
-                    let bar = |width: f32, window: &mut Window, color: Hsla| {
-                        let mut strip = bounds;
-                        strip.origin.y = bounds.bottom() - high;
-                        strip.size = size(bounds.size.width * width, high);
-                        window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
-                            window.paint_quad(fill(bounds, color).corner_radii(corners));
-                        });
-                    };
-                    bar(1., window, black().opacity(0.55));
-                    bar(part, window, accent);
-                },
-            );
-            marks.push(bar.absolute().inset_0().into_any_element());
+            marks.push(progress_of(place, part, screen).into_any_element());
         }
         if shelf.starts(item) && !self.phone_is_choosing() {
-            let sign = filled(IconName::Play, "stroke-width=\"2\"").size(side(16.));
-            let sign = div()
-                .absolute()
-                .right(side(6.))
-                .bottom(side(9.))
-                .size(side(32.))
-                .rounded_full()
-                .bg(black().opacity(0.62))
-                .text_color(white())
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(sign);
-            marks.push(sign.into_any_element());
+            marks.push(play_sign(place, screen).into_any_element());
         }
         let count = item.user_data.unplayed_item_count.filter(|count| *count > 0);
         if tv::is_watchable(item) && (count.is_some() || tv::is_played(item)) && !self.phone_is_choosing() {
-            let mark = div().bg(look.accent).text_color(white());
-            let mark = self
-                .styles
-                .look(mark, if count.is_some() { COUNT[shape] } else { PLAYED[shape] });
-            let mark = mark
-                .when_some(self.styles.custom_color("accent"), |d, color| d.bg(color))
+            let part = if count.is_some() { Part::Count } else { Part::Watched };
+            let mark = div().rounded(side(10.)).bg(look.accent).text_color(white());
+            let mark = part
+                .at(place)
+                .on(mark)
                 .absolute()
                 .right(side(5.))
                 .top(side(5.))
                 .min_w(side(20.))
                 .h(side(20.))
-                .rounded(side(10.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -322,7 +273,8 @@ impl Desktop {
                 let area = area.border_color(look.accent).bg(look.accent.opacity(0.28));
                 marks.push(area.into_any_element());
                 let check = Icon::new(IconName::Check).size(side(16.));
-                marks.push(ring.bg(look.accent).child(check).into_any_element());
+                let ring = ring.bg(look.accent).text_color(look.on_accent);
+                marks.push(ring.child(check).into_any_element());
             } else {
                 let ring = ring.border(side(2.)).border_color(white()).bg(black().opacity(0.35));
                 marks.push(ring.into_any_element());
@@ -392,7 +344,7 @@ impl Desktop {
         let shape = shelf.shape;
         let [width, height] = [side(shelf.width), side(shape.height(shelf.width))];
         let image = self.phone_art(item, shape, width, away, window);
-        let picture = self.phone_frame_of(image, tv::icon(item), shape, [width, height], look, screen);
+        let picture = self.phone_frame_of(image, tv::icon(item), [width, height], look, screen);
         let picture = picture.children(self.phone_marks(item, shelf, look, screen));
         let [name, second] = lines;
         let label = if second.is_empty() {
@@ -400,17 +352,15 @@ impl Desktop {
         } else {
             format!("{name}, {second}")
         };
-        let title = words(side(if shape == Shape::Wide { 14. } else { 13. }), 1.25);
-        let title = title.h(side(NAME)).font_weight(FontWeight::MEDIUM).child(name);
-        let title = self.phone_themed(title, TITLE[shape as usize], look);
+        let place = self.place();
+        let title = name_of(place, name, shape, screen);
         // Without the server everything on the page is here.
         let mark = self.mark_of(&item.id).filter(|_| !self.is_away());
         let second = shelf.has_second.then(|| {
-            let text = words(side(12.), 1.35).text_color(look.low()).child(second);
-            let text = self.phone_themed(text, SUBTITLE[shape as usize], look);
+            let text = second_of(place, second, look, screen);
             let heart = item.user_data.is_favorite.then(|| {
                 let heart = filled(IconName::Heart, "stroke-width=\"2\"").size(side(11.));
-                div().flex_none().text_color(rgb(HEART)).child(heart)
+                div().flex_none().text_color(look::signal(HEART)).child(heart)
             });
             let line = div().h(side(SECOND)).flex().items_center().gap(side(5.));
             let has_year = item.kind != "Episode" && item.current_program.is_none();
@@ -423,13 +373,14 @@ impl Desktop {
                 .child(text.min_w_0())
                 .children(heart)
         });
-        let words = div().w(width).child(title).children(second);
+        let words = inside(place, look, screen).w(width).child(title).children(second);
         let card = div()
             .id(("card", n))
             .relative()
             .flex_none()
             .w(width)
-            .h(side(shelf.height()));
+            .h(side(shelf.height()))
+            .children(skin_at(Part::CardBox.at(place)));
         let card = if Self::has_card_menu(item) {
             self.phone_card_menu(card, at, cx)
         } else if item.kind == "TvChannel" {
@@ -494,13 +445,7 @@ impl Desktop {
     ) -> AnyElement {
         let side = |side: f32| screen.dp(side);
         let [height, top] = head(is_first, shelf.goal.is_some(), above);
-        let name = div().truncate().child(shelf.name.clone());
-        let name = self
-            .styles
-            .look(name.font_weight(FontWeight::SEMIBOLD), "sectionTitle")
-            .border_0()
-            .text_size(side(17.))
-            .line_height(side(23.));
+        let name = heading_of(self.place(), shelf.name.clone(), screen);
         let line = div()
             .id(("heading", shelf.index))
             .flex_none()
@@ -576,6 +521,115 @@ impl Desktop {
         cards.push(div().flex_none().w(after.max(px(0.))).into_any_element());
         row.children(cards).into_any_element()
     }
+}
+
+/// A picture in the form that the theme gives it, with a sign if there is none.
+pub(super) fn frame_of(
+    part: Spot,
+    image: Option<Arc<Image>>,
+    sign: IconName,
+    [width, height]: [Pixels; 2],
+    look: &Look,
+    screen: &Screen,
+) -> Div {
+    let frame = div().rounded(screen.dp(8.)).bg(look.ink.opacity(0.08));
+    let frame = frame.relative().flex_none().w(width).h(height).overflow_hidden();
+    match image {
+        Some(image) => {
+            let mut frame = part.on(frame);
+            let mut image = img(image).size_full().object_fit(ObjectFit::Cover);
+            image.style().corner_radii = frame.style().corner_radii.clone();
+            frame.bg(transparent_black()).child(image)
+        }
+        None => {
+            let empty = part.of(Part::CardSign);
+            let frame = part.round(empty.dress(part.round(frame)));
+            let ink = if look::now().is_plain() {
+                look.ink
+            } else {
+                empty.ink(0xf6f6f6)
+            };
+            let sign = Icon::new(sign).size(screen.dp(28.)).text_color(ink.opacity(0.25));
+            frame.flex().items_center().justify_center().child(sign)
+        }
+    }
+}
+
+/// How much of a title is watched, at the lower end of its picture.
+pub(super) fn progress_of(place: Place, part: f32, screen: &Screen) -> impl IntoElement + use<> {
+    let groove = Part::Progress.at(place).over(black().opacity(0.55));
+    let accent = Part::ProgressFill.at(place).ground(0x00a4dc);
+    let high = screen.dp(4.);
+    let mut frame = Part::CardImage.at(place).round(div().rounded(screen.dp(8.)));
+    let corners = Corners::default().refined(frame.style().corner_radii.clone());
+    let bar = canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, _, window, _| {
+            // The picture has round corners, and so has the bar at its lower end.
+            let corners = corners
+                .to_pixels(window.rem_size())
+                .clamp_radii_for_quad_size(bounds.size);
+            let bar = |width: f32, window: &mut Window, color: Hsla| {
+                let mut strip = bounds;
+                strip.origin.y = bounds.bottom() - high;
+                strip.size = size(bounds.size.width * width, high);
+                window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
+                    window.paint_quad(fill(bounds, color).corner_radii(corners));
+                });
+            };
+            bar(1., window, groove);
+            bar(part, window, accent);
+        },
+    );
+    bar.absolute().inset_0()
+}
+
+/// The sign on a picture that plays the title.
+pub(super) fn play_sign(place: Place, screen: &Screen) -> Div {
+    let side = |side: f32| screen.dp(side);
+    let sign = filled(IconName::Play, "stroke-width=\"2\"").size(side(16.));
+    div()
+        .absolute()
+        .right(side(6.))
+        .bottom(side(9.))
+        .size(side(32.))
+        .rounded_full()
+        .bg(black().opacity(0.62))
+        .text_color(white())
+        .map(|d| Part::CardPlay.at(place).on(d))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(sign)
+}
+
+/// The two lines below a picture stand in it. A theme can draw a box around the whole card.
+pub(super) fn inside(place: Place, look: &Look, screen: &Screen) -> Div {
+    let is_boxed = Part::CardBox.at(place).is_seen(look.paper);
+    div().when(is_boxed, |d| d.px(screen.dp(INSIDE)))
+}
+
+pub(super) fn name_of(place: Place, name: impl Into<SharedString>, shape: Shape, screen: &Screen) -> Div {
+    let part = Part::CardText.at(place);
+    let name = part.words(name);
+    let line = words(screen.dp(if shape == Shape::Wide { 14. } else { 13. }), 1.25);
+    let line = line.h(screen.dp(NAME)).font_weight(FontWeight::MEDIUM);
+    // The box of the card is around it, and nothing else.
+    part.on(line).border_0().child(name)
+}
+
+pub(super) fn second_of(place: Place, text: impl Into<SharedString>, look: &Look, screen: &Screen) -> Div {
+    let part = Part::CardMore.at(place);
+    let line = words(screen.dp(12.), 1.35).text_color(look.low());
+    part.on(line).child(part.words(text))
+}
+
+/// The name of a row.
+pub(super) fn heading_of(place: Place, name: impl Into<SharedString>, screen: &Screen) -> Div {
+    let part = Part::Heading.at(place);
+    let line = part.on(div().truncate().font_weight(FontWeight::SEMIBOLD));
+    let line = line.child(part.words(name)).border_0();
+    line.text_size(screen.dp(17.)).line_height(screen.dp(23.))
 }
 
 #[cfg(test)]

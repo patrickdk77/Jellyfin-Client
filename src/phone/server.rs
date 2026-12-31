@@ -1316,7 +1316,7 @@ impl Desktop {
         let text = lines_of(text, lines, start..end);
         let side = |side: f32| screen.dp(side);
         let words = div().px(side(16.)).text_size(side(12.)).line_height(side(17.));
-        let words = words.text_color(look.ink.opacity(0.85)).child(text);
+        let words = words.text_color(look.soft(0.85)).child(text);
         self.phone_lines_page(line, vec![words.into_any_element()], look, screen)
     }
 }

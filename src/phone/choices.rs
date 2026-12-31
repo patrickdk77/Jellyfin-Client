@@ -4,11 +4,12 @@ use super::{
     Screen,
     dialog::Parts,
     frame::Sheet,
-    parts::{Kind, Look, Run, words},
+    parts::{Kind, Look, Run, Under, words},
     sheet::{phone_handle, phone_head},
 };
 use crate::{
     Desktop, InputEvent, InputState,
+    look::{self, Part},
     settings::{Choice, Setting},
     tv::{COLORS, CUSTOM, color_name},
 };
@@ -238,8 +239,11 @@ pub(super) fn typed_color(text: &str) -> Option<Rgba> {
 }
 
 impl Desktop {
-    /// The colors of a sheet, which is dark on every page.
+    /// The colors of a sheet, which is dark on every page without a theme.
     pub(super) fn phone_sheet_look(&self) -> Look {
+        if !look::now().is_plain() {
+            return self.phone_look_of(Under::Sheet);
+        }
         Look {
             ink: white(),
             paper: black(),
@@ -251,11 +255,17 @@ impl Desktop {
         let side = |side: f32| screen.dp(side);
         // Some themes have a white accent.
         let is_bright = is_on && look.accent.l > 0.75;
+        let [on, dot] = match (is_on, look::now().is_plain()) {
+            (true, false) => look.switched(),
+            (false, false) => [look.ink.opacity(0.24), look.ink],
+            (true, true) if is_bright => [look.accent, black().opacity(0.8)],
+            (true, true) => [look.accent, white()],
+            (false, true) => [look.ink.opacity(0.24), white()],
+        };
         let knob = div().size(side(20.)).rounded_full();
-        let knob = knob.bg(if is_bright { black().opacity(0.8) } else { white() });
-        let ground = if is_on { look.accent } else { look.ink.opacity(0.24) };
+        let knob = knob.bg(dot);
         let switch = div().flex_none().w(side(44.)).h(side(26.)).p(side(3.));
-        let switch = switch.rounded_full().bg(ground).flex();
+        let switch = switch.rounded_full().bg(on).flex();
         switch.when(is_on, |d| d.justify_end()).child(knob)
     }
 
@@ -300,7 +310,13 @@ impl Desktop {
         let words = div()
             .flex_1()
             .min_w_0()
-            .child(div().text_size(side(16.)).line_height(side(20.8)).child(name))
+            .child(
+                Part::Setting
+                    .font(div())
+                    .text_size(side(16.))
+                    .line_height(side(20.8))
+                    .child(name),
+            )
             .children((!about.is_empty()).then(|| {
                 let about = div().mt(side(2.)).text_size(side(13.)).child(about);
                 about.line_height(side(17.55)).text_color(look.low())
@@ -399,7 +415,8 @@ impl Desktop {
             .pb(side(6.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(look.low())
-            .child(title.into())
+            .map(|d| self.phone_card_words(d, Part::FormHeading, look))
+            .child(Part::FormHeading.words(title))
     }
 
     /// The field of a sheet with this text. The keyboard opens at once.
@@ -490,7 +507,8 @@ impl Desktop {
         let head = phone_head(screen, choices.name.clone(), None, Vec::new());
         let head = head.when(!choices.about.is_empty(), |d| {
             let about = div().px(side(16.)).pb(side(6.)).text_size(side(13.));
-            d.child(about.line_height(side(17.55)).opacity(0.6).child(choices.about.clone()))
+            let about = about.line_height(side(17.55)).child(choices.about.clone());
+            d.child(look.weaken(about, 0.6))
         });
         let lines = (choices.picks)(self).into_iter().enumerate().map(|(n, pick)| {
             let Pick { name, is_on, kind, run } = pick;
@@ -626,7 +644,7 @@ impl Desktop {
             let value = rgb(*value);
             let is_on = current == Some(value);
             let ring = div().size(side(COLOR + 10.)).rounded_full().border(side(2.));
-            let ring = ring.border_color(if is_on { white() } else { transparent_black() });
+            let ring = ring.border_color(if is_on { look.ink } else { transparent_black() });
             let ring = ring.flex().items_center().justify_center();
             let color = color.clone();
             div()

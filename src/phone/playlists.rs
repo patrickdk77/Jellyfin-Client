@@ -9,7 +9,7 @@ use super::{
     player::filled,
     sheet::shown,
 };
-use crate::{Desktop, browse::Page, tv};
+use crate::{Desktop, browse::Page, look, tv};
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_core::api::Item;
 use jfc_text::{grouped, plural, t, texts};
@@ -407,7 +407,7 @@ impl Desktop {
         let remove = remove
             .role(Role::Button)
             .aria_label(t!("Remove %{title} from the playlist", title = item.name))
-            .text_color(rgb(REMOVE))
+            .text_color(look::signal(REMOVE))
             .ml(side(screen.margin() - 24.))
             .mr(side(-10.))
             .on_click(cx.listener(move |app, _, _, cx| {

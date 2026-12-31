@@ -13,7 +13,7 @@ use crate::{
     Desktop, Item,
     admin::{editor_of, fields_of, row_actions},
     browse::Page,
-    downloads, language,
+    downloads, language, look,
     tv::{
         self, Question,
         admin::{device, id_of, last_run, plays, rows_of, text_of, way, when},
@@ -267,7 +267,9 @@ impl Desktop {
             return vec![self.phone_form_note(t!("Loading..."), look, screen)];
         }
         let again = self.phone_wide_button(screen, "again", t!("Try again"), None, Kind::Plain);
-        let again = again.text_color(look.ink).bg(look.ink.opacity(0.12));
+        let again = again.when(look::now().is_plain(), |d| {
+            d.text_color(look.ink).bg(look.ink.opacity(0.12))
+        });
         let again = again.on_click(cx.listener(|app, _, _, cx| app.refresh(cx)));
         let again = div().flex_none().px(screen.dp(16.)).flex().child(again);
         vec![

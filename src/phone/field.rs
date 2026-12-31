@@ -2,9 +2,12 @@
 
 use super::{
     Screen,
-    parts::{Look, words},
+    parts::{Look, field_colors, words},
 };
-use crate::{Desktop, InputState};
+use crate::{
+    Desktop, InputState,
+    look::{Part, Place},
+};
 use gpui_kit::{
     assets::IconName,
     component::{Icon, input::Input},
@@ -47,7 +50,8 @@ impl Desktop {
     ) -> Div {
         let field = self.phone_bare_field((name, input), end, look, screen, window, cx);
         let name = words(screen.dp(13.), 1.35)
-            .text_color(look.ink.opacity(0.72))
+            .text_color(look.soft(0.72))
+            .map(|d| self.phone_card_words(d, Part::FieldName, look))
             .child(name.clone());
         // A sentence can need more than one line.
         let name = name.when(!screen.is_low(), |d| d.whitespace_normal().line_clamp(3));
@@ -72,10 +76,11 @@ impl Desktop {
         } else {
             (1., look.ink.opacity(0.28))
         };
+        let (ground, ink) = field_colors(Part::Field, 0.05, look);
         let focus = input.clone();
         let text = Input::new(input)
             .appearance(false)
-            .text_color(look.ink)
+            .text_color(ink)
             .aria_label(name.clone());
         div()
             .id(name.clone())
@@ -86,9 +91,11 @@ impl Desktop {
             .flex()
             .items_center()
             .rounded(side(10.))
+            .map(|d| Part::Field.at(Place::Home).round(d))
             .border(side(line))
             .border_color(color)
-            .bg(look.ink.opacity(0.05))
+            .bg(ground)
+            .text_color(ink)
             .text_size(side(16.))
             .child(div().flex_1().min_w_0().child(text))
             .children(end)

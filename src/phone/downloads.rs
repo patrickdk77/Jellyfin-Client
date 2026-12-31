@@ -11,6 +11,7 @@ use crate::{
     Desktop, Item, Visited,
     browse::Page,
     downloads::{self, Act, Mark, Overview, Shown},
+    look::{self, Part},
     offline::Moves,
     tv::{self, Shape},
 };
@@ -138,7 +139,10 @@ impl Desktop {
     /// Something that the page has to say, with a button.
     fn phone_word(&self, icon: IconName, text: Div, button: Option<Stateful<Div>>, screen: &Screen) -> Div {
         let side = |side: f32| screen.dp(side);
-        let icon = Icon::new(icon).size(side(20.)).text_color(rgb(AMBER)).flex_none();
+        let icon = Icon::new(icon)
+            .size(side(20.))
+            .text_color(look::signal(AMBER))
+            .flex_none();
         div()
             .flex_none()
             .px(side(16.))
@@ -180,6 +184,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let side = |side: f32| screen.dp(side);
+        let on = &look.on(Part::Bar, Part::BarText);
         let progress = self.downloads.overview.progress.as_ref()?;
         let title = self.downloads.store.as_ref()?.title(&progress.id)?;
         let (name, second) = (downloads::short_name(&title.item), far(progress));
@@ -192,7 +197,7 @@ impl Desktop {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name.clone()),
             )
-            .child(words(side(12.), 1.25).text_color(look.low()).child(second.clone()));
+            .child(words(side(12.), 1.25).text_color(on.low()).child(second.clone()));
         let arrow = Icon::new(IconName::ChevronRight).size(side(18.));
         let bar = self.phone_small_bar(look, part.clamp(0., 1.), screen).h(side(BAR));
         let line = div()
@@ -475,7 +480,7 @@ impl Desktop {
         let (shape, area) = picture(&line.item.kind, place);
         let area = area.map(side);
         let image = self.phone_art(&line.item, shape, area[0], 0., window);
-        let image = self.phone_frame_of(image, tv::icon(&line.item), shape, area, look, screen);
+        let image = self.phone_frame_of(image, tv::icon(&line.item), area, look, screen);
         let image = div().flex_none().w(side(place)).flex().justify_center().child(image);
         let (name, facts) = if is_wide {
             (line.name.clone(), line.facts.clone())
@@ -487,7 +492,7 @@ impl Desktop {
         let of_title = |button: &str| format!("{button}, {name}");
         let warning = matches!(line.mark, Mark::Failed(_)).then(|| {
             let icon = Icon::new(IconName::TriangleAlert).size(side(14.));
-            icon.flex_none().text_color(rgb(WARNING))
+            icon.flex_none().text_color(look::signal(WARNING))
         });
         let bar = line.percent().map(|percent| {
             let fill = div().h_full().rounded_full().bg(look.accent);

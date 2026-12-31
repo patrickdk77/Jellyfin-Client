@@ -4,7 +4,10 @@ use super::{
     Screen, is_phone,
     parts::{End, Entry, Kind, Look, words},
 };
-use crate::{Desktop, PIN_TAKEN, has_browser};
+use crate::{
+    Desktop, PIN_TAKEN, has_browser,
+    look::{self, Part, Place},
+};
 use gpui_kit::{
     assets::IconName,
     component::{Icon, Sizable, spinner::Spinner},
@@ -233,17 +236,22 @@ impl Desktop {
             };
             foot.flex().flex_col().gap(side(10.))
         });
+        let content = div().flex_1().min_h_0().flex().flex_col();
+        let content = content.children(line).child(page).children(foot);
+        let form = div().size_full().flex().flex_col();
+        let frame = Part::SignIn.at(Place::Home);
+        // With a picture behind everything the words lie on a panel.
+        let is_framed = frame.is_boxed();
         div()
             .size_full()
             .pt(screen.safe.top)
             .pl(screen.safe.left)
             .pr(screen.safe.right)
             .pb(screen.keyboard.max(screen.safe.bottom))
-            .flex()
-            .flex_col()
-            .children(line)
-            .child(page)
-            .children(foot)
+            .child(match is_framed {
+                true => form.child(frame.dress(content.p(side(4.))).m(side(8.))),
+                false => form.child(content),
+            })
             .into_any_element()
     }
 
@@ -251,7 +259,7 @@ impl Desktop {
     fn phone_answer(&self, look: &Look, screen: &Screen) -> Option<AnyElement> {
         let side = |side: f32| screen.dp(side);
         let is_good = self.notice == jfc_text::t(PIN_TAKEN);
-        let color = if is_good { look.ink.opacity(0.72) } else { look.error() };
+        let color = if is_good { look.soft(0.72) } else { look.error() };
         let answer = div()
             .id("notice")
             .role(Role::Status)
@@ -323,9 +331,11 @@ impl Desktop {
     ) -> AnyElement {
         let side = |side: f32| screen.dp(side);
         let stop = self.phone_wide_button(screen, "stop-sign-in", t!("Cancel"), None, Kind::Plain);
-        let stop = stop.bg(look.ink.opacity(0.12)).on_click(cx.listener(|app, _, _, cx| {
-            app.stop_sign_in(cx);
-        }));
+        let stop = stop
+            .when(look::now().is_plain(), |d| d.bg(look.ink.opacity(0.12)))
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.stop_sign_in(cx);
+            }));
         div()
             .size_full()
             .flex()
@@ -447,7 +457,7 @@ impl Desktop {
         let logo = self.phone_sign_logo(if has_saved { 48. } else { 64. }, screen, window, cx);
         let open = self.phone_wide_button(screen, "enter-address", t!("Enter an address"), None, Kind::Plain);
         let open = open
-            .bg(look.ink.opacity(0.12))
+            .when(look::now().is_plain(), |d| d.bg(look.ink.opacity(0.12)))
             .on_click(cx.listener(|app, _, window, cx| {
                 app.tv_stop_sign_in(cx);
                 app.notice.clear();
@@ -652,7 +662,7 @@ impl Desktop {
             .pt(side(if has_halves { 0. } else { 26. }))
             .text_size(side(15.))
             .line_height(side(21.75))
-            .text_color(look.ink.opacity(0.72))
+            .text_color(look.soft(0.72))
             .when(!has_halves, |d| d.text_center())
             .child(text);
         let state = if code.is_empty() {
@@ -677,7 +687,7 @@ impl Desktop {
             .children(digits);
         let cancel = self.phone_wide_button(screen, "cancel-quick", t!("Cancel"), None, Kind::Plain);
         let cancel = cancel
-            .bg(look.ink.opacity(0.12))
+            .when(look::now().is_plain(), |d| d.bg(look.ink.opacity(0.12)))
             .on_click(cx.listener(|app, _, window, cx| {
                 app.phone_leaves_sign_in(window, cx);
             }));
@@ -742,7 +752,7 @@ impl Desktop {
         let who = self.phone_who(look, screen);
         let words = div()
             .px(side(16.))
-            .child(text(look.ink.opacity(0.72)).child(t!("Enter the PIN from this file on the server:")))
+            .child(text(look.soft(0.72)).child(t!("Enter the PIN from this file on the server:")))
             .child(text(look.ink).pb(side(16.)).child(file));
         let field = div().px(side(16.)).child(field);
         let answer = self.phone_answer(look, screen).into_iter();

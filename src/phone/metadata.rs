@@ -7,7 +7,7 @@ use super::{
     form::{Act, FormLine, Listed, Part, Row, Save, Start, Typed, act},
     frame::Line,
     names::EACH,
-    parts::{Entry, Kind, Look},
+    parts::{Entry, Kind, Look, sheet_ink},
     sheet::{End, phone_head},
 };
 use crate::{
@@ -437,7 +437,7 @@ impl Desktop {
             lines.push(line.role(Role::RadioButton).aria_selected(is_on).into_any_element());
         }
         if refresh.mode != "scan" {
-            lines.push(self.phone_rule(screen, white().opacity(0.1)).into_any_element());
+            lines.push(self.phone_rule(screen, sheet_ink().opacity(0.1)).into_any_element());
             let turn: Change = |refresh, _| refresh.images = !refresh.images;
             let images = line(
                 "images",

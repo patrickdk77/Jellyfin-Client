@@ -4,11 +4,12 @@ use super::{
     PhonePage, Screen,
     card::{Shelf, head},
     home::away,
-    parts::{Look, words},
+    parts::{Look, field_colors, words},
 };
 use crate::{
     Desktop,
     browse::{self, Page},
+    look::{Part, Place},
     tv::{self, Shape, WIDE},
 };
 use gpui_kit::{
@@ -170,10 +171,11 @@ impl Desktop {
         } else {
             (1., look.ink.opacity(0.2))
         };
+        let (ground, ink) = field_colors(Part::Search, 0.08, look);
         let cross = self.phone_empty_button(screen, &self.search, cx);
         let text = Input::new(&self.search)
             .appearance(false)
-            .text_color(look.ink)
+            .text_color(ink)
             .px_0()
             .aria_label(t!("Search"));
         let field = div()
@@ -185,9 +187,11 @@ impl Desktop {
             .items_center()
             .gap(side(10.))
             .rounded(side(24.))
+            .map(|d| Part::Search.at(Place::Home).round(d))
             .border(side(line))
             .border_color(color)
-            .bg(look.ink.opacity(0.08))
+            .bg(ground)
+            .text_color(ink)
             .text_size(side(16.))
             .child(div().flex_none().child(Icon::new(IconName::Search).size(side(20.))))
             .child(div().flex_1().min_w_0().child(text))
@@ -247,7 +251,7 @@ impl Desktop {
                     .text_size(side(15.))
                     .line_height(side(21.))
                     .max_w(side(420.))
-                    .text_color(look.ink.opacity(0.72))
+                    .text_color(look.soft(0.72))
                     .child(text),
             );
         Some(nothing)

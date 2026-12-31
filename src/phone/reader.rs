@@ -3,12 +3,12 @@
 use super::{
     Screen,
     dialog::Parts,
-    parts::words,
+    parts::{with_font, words},
     player::phone_shades,
     sheet::{phone_head, shown},
 };
 use crate::{
-    Desktop,
+    Desktop, look,
     reader::{Lines, PageBook, Reader, State, page_label, shows_end, whole_lines},
 };
 use gpui_kit::{assets::IconName, base::text::TextViewStyle, component::Icon, prelude::*, *};
@@ -167,8 +167,8 @@ impl Desktop {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgb(0x101010))
-                .text_color(white())
+                .bg(look::page(0x101010))
+                .text_color(look::ink(0xffffff))
                 .child(words.child(message))
         } else if let Some(stage) = self.page_stage(window, cx) {
             stage
@@ -199,14 +199,7 @@ impl Desktop {
                 .into_any_element()
         });
         parts.extend(message);
-        let page = self.styles.look(StyleRefinement::default(), "backgroundContainer");
-        let view = div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .flex_col()
-            .when_some(page.text.font_family, |d, font| d.font_family(font));
+        let view = with_font(div()).absolute().inset_0().occlude().flex().flex_col();
         Some(view.child(stage).children(parts).into_any_element())
     }
 
@@ -526,7 +519,7 @@ impl Desktop {
         let side = |side: f32| screen.dp(side);
         let look = &reader.look;
         let count = book.count();
-        let bright = self.phone_bright();
+        let bright = self.phone_bright_over();
         let is_beside = screen.has_rail();
         let switches = (count > 1).then(|| {
             let switches = [

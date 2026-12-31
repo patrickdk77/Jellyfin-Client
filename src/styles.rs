@@ -478,14 +478,6 @@ impl Styles {
             .map(rgba)
     }
 
-    pub fn accent<T: Styled>(&self, el: T) -> T {
-        let Some(accent) = self.custom_color("accent") else {
-            return el;
-        };
-        let light = 0.299 * accent.r + 0.587 * accent.g + 0.114 * accent.b > 0.58;
-        el.bg(accent).text_color(if light { black() } else { white() })
-    }
-
     /// Takes the colors, fonts, corners, borders and shadows of a theme, but nothing that moves the element or changes
     /// its size.
     pub fn look<T: Styled>(&self, el: T, classes: &'static str) -> T {
@@ -495,13 +487,6 @@ impl Styles {
     /// The color of the text and the one behind everything.
     pub fn page_colors(&self) -> (Hsla, Hsla) {
         (look::ink(0xf6f6f6), look::page(0x101010))
-    }
-
-    /// Whether the page has the same color everywhere.
-    pub fn has_plain_page(&self) -> bool {
-        let page = self.look(StyleRefinement::default(), "backgroundContainer");
-        let fill = page.background.as_ref().and_then(|fill| fill.color());
-        self.custom_color("background").is_some() || fill.is_none_or(|fill| fill.as_solid().is_some())
     }
 
     fn refine<T: Styled>(&self, mut el: T, classes: &'static str) -> T {

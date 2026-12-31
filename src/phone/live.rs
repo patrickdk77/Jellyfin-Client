@@ -5,7 +5,7 @@ use super::{
     PhonePage, Screen,
     card::Shelf,
     frame::{Lead, Line, Sheet},
-    parts::{End, Entry, Look, words},
+    parts::{End, Entry, Look, sheet_ink, words},
     player::filled,
     program::Day,
     sheet::phone_head,
@@ -15,6 +15,7 @@ use crate::{
     browse::{self, Page},
     clock_format,
     grid::Shown,
+    look,
     tv::{self, Rows, Shape},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
@@ -220,9 +221,8 @@ impl Desktop {
             .text_size(side(13.))
             .line_height(side(18.))
             .font_weight(FontWeight::MEDIUM)
-            .whitespace_nowrap()
-            .child(name.clone())
-            .children(icon);
+            .whitespace_nowrap();
+        let pill = super::parts::pill(pill, is_on, look).child(name.clone()).children(icon);
         div()
             .id(id)
             .role(Role::Button)
@@ -507,7 +507,7 @@ impl Desktop {
 
     pub(super) fn phone_heart(&self, screen: &Screen) -> Div {
         let heart = filled(IconName::Heart, "stroke-width=\"2\"").size(screen.dp(12.));
-        div().flex_none().text_color(rgb(HEART)).child(heart)
+        div().flex_none().text_color(look::signal(HEART)).child(heart)
     }
 
     /// How much of a program is over.
@@ -519,7 +519,11 @@ impl Desktop {
 
     /// The red point of a program that is recorded or will be.
     pub(super) fn phone_red_dot(&self, screen: &Screen) -> Div {
-        div().flex_none().size(screen.dp(8.)).rounded_full().bg(rgb(RED))
+        div()
+            .flex_none()
+            .size(screen.dp(8.))
+            .rounded_full()
+            .bg(look::signal(RED))
     }
 
     pub(super) fn phone_channels(&mut self, screen: &Screen, window: &Window, cx: &mut Context<Self>) -> PhonePage {
@@ -569,7 +573,7 @@ impl Desktop {
             )
             .children(channel.user_data.is_favorite.then(|| self.phone_heart(screen)));
         let second = program.map(|program| {
-            let second = words(side(13.), 1.3).text_color(look.ink.opacity(0.72));
+            let second = words(side(13.), 1.3).text_color(look.soft(0.72));
             second.child(program.name.clone())
         });
         let bar = time.zip(until).map(|((start, end), until)| {
@@ -663,7 +667,7 @@ impl Desktop {
         } else {
             tv::icon(item)
         };
-        let picture = self.phone_frame_of(image, sign, Shape::Wide, area, look, screen);
+        let picture = self.phone_frame_of(image, sign, area, look, screen);
         let picture = picture.children(self.phone_marks(item, &shelf, look, screen));
         let id = item.id.clone();
         let picture = div()
@@ -682,8 +686,8 @@ impl Desktop {
                 }
             }));
         let color = match (is_active, look.is_light()) {
-            (true, true) => rgb(0xb3303c).into(),
-            (true, false) => rgb(0xff8a8a).into(),
+            (true, true) => look::legible(look::signal(0xb3303c), look.paper),
+            (true, false) => look::legible(look::signal(0xff8a8a), look.paper),
             (false, _) => look.low(),
         };
         let more = self.phone_button(screen, "recording-more", Icon::new(IconName::EllipsisVertical), 20.);
@@ -752,7 +756,7 @@ impl Desktop {
             return (head, lines);
         }
         let ui = &self.settings.ui;
-        lines.push(self.phone_rule(screen, white().opacity(0.1)).into_any_element());
+        lines.push(self.phone_rule(screen, sheet_ink().opacity(0.1)).into_any_element());
         let (name, is_on) = (t!("Favorite channels first"), ui.favorite_channels_first);
         lines.push(
             self.phone_switch_line("favorites-first", name, is_on, screen)
@@ -762,7 +766,10 @@ impl Desktop {
                 }))
                 .into_any_element(),
         );
-        let title = words(screen.dp(13.), 1.4).opacity(0.6).child(t!("Order of channels"));
+        let title = self
+            .phone_look()
+            .weaken(words(screen.dp(13.), 1.4), 0.6)
+            .child(t!("Order of channels"));
         let title = title
             .flex_none()
             .px(screen.dp(16.))

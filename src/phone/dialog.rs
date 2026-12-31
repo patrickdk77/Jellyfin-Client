@@ -4,11 +4,12 @@ use super::{
     Screen,
     bars::Pulled,
     frame::{Cover, Sheet},
-    parts::{End, Entry, Kind, Look, WORDS, words},
+    parts::{End, Entry, Kind, Look, Under, WORDS, with_font, words},
     sheet::phone_head,
 };
 use crate::{
     Desktop, InputEvent, InputState, Item, language,
+    look::{self, Part},
     media::{Dialog, media_fields},
     remote,
     syncplay::Group,
@@ -26,8 +27,6 @@ const TALL: f32 = 64.;
 const SIDE: f32 = 16.;
 const GAP: f32 = 10.;
 const PAD: f32 = 8.;
-/// How light a dark page is behind a sheet.
-const SHADE: f32 = 0.05;
 /// How often the app asks for the groups while their list is open.
 const ASK_AGAIN: Duration = Duration::from_secs(5);
 
@@ -48,15 +47,6 @@ fn explained(question: Question) -> Option<&'static str> {
 fn are_beside(sheet: f32, words: [f32; 2]) -> bool {
     let room = (sheet - 2. * SIDE - GAP) / 2. - 2. * PAD;
     words.into_iter().all(|words| words <= room)
-}
-
-/// What is left of a color that lets a dark page through when nothing is behind it.
-fn solid_ground(color: Hsla) -> Hsla {
-    Hsla {
-        l: color.l * color.a + SHADE * (1. - color.a),
-        a: 1.,
-        ..color
-    }
 }
 
 /// A sign for another device, by what it says about itself.
@@ -251,7 +241,10 @@ impl Desktop {
             .py(side(14.))
             .text_size(side(15.))
             .line_height(side(21.));
-        note.opacity(0.72).child(text.into()).into_any_element()
+        self.phone_look()
+            .weaken(note, 0.72)
+            .child(text.into())
+            .into_any_element()
     }
 
     /// What a page says that has nothing else, with a button below it.
@@ -330,7 +323,10 @@ impl Desktop {
             .flex_1()
             .min_w_0()
             .child(words(side(15.), 1.35).font_weight(FontWeight::MEDIUM).child(name))
-            .children((!people.is_empty()).then(|| words(side(13.), 1.35).opacity(0.6).child(people)));
+            .children((!people.is_empty()).then(|| {
+                let people = words(side(13.), 1.35).child(people);
+                self.phone_look().weaken(people, 0.6)
+            }));
         div()
             .flex_none()
             .min_h(side(TALL))
@@ -425,7 +421,7 @@ impl Desktop {
         }
         let head = phone_head(screen, title.into(), Some(back), Vec::new());
         let field = field.map(|field| {
-            let label = words(side(13.), 1.35).opacity(0.72).child(t!("Name"));
+            let label = self.phone_look().weaken(words(side(13.), 1.35), 0.72).child(t!("Name"));
             div()
                 .flex()
                 .flex_col()
@@ -464,11 +460,11 @@ impl Desktop {
         }
         let lines = lists.iter().enumerate().map(|(n, list)| {
             let image = self.phone_art(list, Shape::Square, side(48.), 0., window);
-            let picture = self.phone_frame_of(image, tv::icon(list), Shape::Square, [side(48.); 2], look, screen);
+            let picture = self.phone_frame_of(image, tv::icon(list), [side(48.); 2], look, screen);
             let name = words(side(15.), 1.35)
                 .font_weight(FontWeight::MEDIUM)
                 .child(list.name.clone());
-            let count = length(list).map(|count| words(side(12.), 1.35).opacity(0.6).child(count));
+            let count = length(list).map(|count| look.weaken(words(side(12.), 1.35), 0.6).child(count));
             let id = list.id.clone();
             div()
                 .id(("list", n))
@@ -491,13 +487,17 @@ impl Desktop {
 
     /// How wide the words of a button are, in the font of the theme.
     fn phone_button_words(&self, words: &str, screen: &Screen, window: &Window) -> f32 {
+        let words = Part::Submit.words(words.to_owned());
         let mut style = window.text_style();
-        let page = self.styles.look(StyleRefinement::default(), "backgroundContainer");
-        style.refine(&page.text);
+        let mut button = Part::Submit.font(StyleRefinement::default());
+        if button.text.font_family.is_none() {
+            button = with_font(button);
+        }
+        style.refine(&button.text);
         style.font_weight = FontWeight::SEMIBOLD;
         let run = style.to_run(words.len());
         let system = window.text_system();
-        let line = system.shape_line(words.to_owned().into(), screen.dp(WORDS), &[run], None);
+        let line = system.shape_line(words, screen.dp(WORDS), &[run], None);
         line.width / screen.dp(1.)
     }
 
@@ -540,7 +540,7 @@ impl Desktop {
                 .text_size(side(15.))
                 .line_height(side(21.))
                 .child(text);
-            text.opacity(0.72)
+            self.phone_look().weaken(text, 0.72)
         });
         let answers = div().mt(side(20.)).flex().gap(side(GAP));
         let answers = answers.when(!is_beside, |d| d.flex_col());
@@ -582,7 +582,12 @@ impl Desktop {
                 let line = line.pt(side(10.)).pb(side(2.)).font_weight(FontWeight::SEMIBOLD);
                 return line.text_color(bright).child(label).into_any_element();
             }
-            let label = div().flex_none().w(side(132.)).opacity(0.6).child(label);
+            let label = self
+                .phone_look()
+                .weaken(div(), 0.6)
+                .flex_none()
+                .w(side(132.))
+                .child(label);
             let value = div().flex_1().min_w_0().child(value);
             line.py(side(4.)).flex().child(label).child(value).into_any_element()
         });
@@ -717,7 +722,7 @@ impl Desktop {
     }
 
     /// The sheet that is open. A video that another device starts is over it until the next tick.
-    fn phone_own_sheet(&self) -> Option<&Sheet> {
+    pub(super) fn phone_own_sheet(&self) -> Option<&Sheet> {
         self.phone.sheet.as_ref().filter(|_| self.phone_cover() != Cover::Video)
     }
 
@@ -802,22 +807,17 @@ impl Desktop {
         }
         let has_remote = self.phone.has_remote && !self.is_covered();
         let mut message = self.phone_message(screen, cx);
-        let parts = self.phone_sheet_parts(screen, window, cx);
+        let menu = look::in_menu(self.phone_has_menu());
+        let parts = self.phone_draw_on(Under::Sheet, || self.phone_sheet_parts(screen, window, cx));
         let sheet = parts.map(|(head, lines)| {
             let head = head.children(message.take());
             let most = screen.size.height - screen.safe.top - screen.keyboard - screen.dp(24.);
             let panel = self.phone_panel(screen, &self.phone.drawer, &self.phone.list, most, head, lines);
-            let panel = panel.children(self.phone_sheet_foot(screen, cx));
-            let panel = panel.children(self.phone_filter_foot(screen, cx));
-            // A theme can count on a blur behind it.
-            let mut panel = panel;
-            let ground = panel
-                .style()
-                .background
-                .as_ref()
-                .and_then(|fill| fill.color()?.as_solid());
-            let panel = panel.when_some(ground, |d, ground| d.bg(solid_ground(ground)));
-            let panel = panel.id("sheet").role(Role::Dialog).occlude().text_color(white());
+            let feet = self.phone_draw_on(Under::Sheet, || {
+                [self.phone_sheet_foot(screen, cx), self.phone_filter_foot(screen, cx)]
+            });
+            let panel = panel.children(feet.into_iter().flatten());
+            let panel = panel.id("sheet").role(Role::Dialog).occlude();
             let panel = panel.child(self.phone_pull(Pulled::Sheet, cx));
             let beside = div()
                 .id("beside")
@@ -828,17 +828,14 @@ impl Desktop {
             let beside = beside.on_click(cx.listener(|app, _, window, cx| app.phone_dismiss(window, cx)));
             div().absolute().inset_0().child(beside).child(panel)
         });
+        drop(menu);
         let remote = has_remote
             .then(|| self.phone_remote(message, screen, window, cx))
             .flatten();
         if remote.is_none() && sheet.is_none() {
             return None;
         }
-        let page = self.styles.look(StyleRefinement::default(), "backgroundContainer");
-        let place = div()
-            .absolute()
-            .inset_0()
-            .when_some(page.text.font_family, |d, font| d.font_family(font));
+        let place = with_font(div()).absolute().inset_0();
         Some(place.children(remote).children(sheet).into_any_element())
     }
 

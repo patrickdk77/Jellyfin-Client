@@ -530,6 +530,7 @@ impl Desktop {
             return (head, lines);
         }
         let side = |side: f32| screen.dp(side);
+        let look = &self.phone_look();
         for (n, entry) in found.iter().enumerate() {
             let entry = match self.page {
                 Page::Subtitles(_) => found_subtitles(entry),
@@ -543,10 +544,8 @@ impl Desktop {
                 .line_clamp(2)
                 .text_ellipsis()
                 .child(entry.name);
-            let about = div()
-                .text_size(side(13.))
-                .line_height(side(17.6))
-                .opacity(0.6)
+            let about = look
+                .weaken(div().text_size(side(13.)).line_height(side(17.6)), 0.6)
                 .child(about);
             let line = div()
                 .id(("found", n))
@@ -598,10 +597,7 @@ impl Desktop {
 
     fn phone_found_images(&self, screen: &Screen, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let side = |side: f32| screen.dp(side);
-        let look = &Look {
-            ink: white(),
-            ..self.phone_look()
-        };
+        let look = &self.phone_sheet_look();
         let found = self.tv_found();
         let (count, [width, height], near) = self.phone_found_view(screen);
         let shape = edit::shape(KINDS[self.tv_image_kind()].0, self.tv_edit_kind());
@@ -632,7 +628,7 @@ impl Desktop {
                     .cursor_pointer()
                     .child(self.phone_picture_ground(shape, width, look, screen).children(picture))
                     .child(words(side(13.), 1.35).mt(side(5.)).child(size))
-                    .child(words(side(12.), 1.35).opacity(0.6).child(about))
+                    .child(look.weaken(words(side(12.), 1.35), 0.6).child(about))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.phone_take_found(at, cx);
                         cx.notify();

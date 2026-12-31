@@ -3,7 +3,7 @@
 use super::{
     Screen,
     card::Shelf,
-    parts::{Look, words},
+    parts::{Look, pill, pill_colors, words},
     player::filled,
     sheet::shown,
     title::{CAST, Form},
@@ -11,6 +11,7 @@ use super::{
 use crate::{
     Desktop,
     browse::{self, Content, Page},
+    look::{self, Part},
     offline,
     tv::{self, Shape, length},
 };
@@ -253,8 +254,14 @@ impl Desktop {
                         .line_height(side(18.))
                         .child(count.to_string());
                     let badge = div().min_w(side(18.)).h(side(18.)).px(side(5.)).rounded(side(9.));
-                    let number = if look.accent.l > 0.65 { black() } else { white() };
-                    let badge = badge.bg(look.accent).text_color(number).flex().justify_center();
+                    let [ground, number] = match (look::now().is_plain(), pill_colors(is_open, look)) {
+                        (true, _) if look.accent.l > 0.65 => [look.accent, black()],
+                        (true, _) => [look.accent, white()],
+                        // On the accent it would not be seen.
+                        (false, ([ground, words], _)) if is_open => [words, ground.alpha(1.)],
+                        (false, _) => [look.accent, look.on_accent],
+                    };
+                    let badge = badge.bg(ground).text_color(number).flex().justify_center();
                     Some(badge.child(count).into_any_element())
                 }
                 None => tv::is_played(season).then(|| Icon::new(IconName::Check).size(side(15.)).into_any_element()),
@@ -265,6 +272,7 @@ impl Desktop {
                 .rounded(side(18.))
                 .bg(ground)
                 .text_color(ink)
+                .map(|d| pill(d, is_open, look))
                 .flex()
                 .items_center()
                 .gap(side(6.))
@@ -350,12 +358,13 @@ impl Desktop {
                 .items_center()
                 .justify_center()
                 .text_color(white())
+                .map(|d| Part::CardPlay.at(self.place()).on(d))
                 .child(sign);
             let middle = div().absolute().inset_0().flex().items_center().justify_center();
             middle.child(round)
         });
         let picture = self
-            .phone_frame_of(image, tv::icon(item), Shape::Wide, area, look, screen)
+            .phone_frame_of(image, tv::icon(item), area, look, screen)
             .children(self.phone_marks(item, &shelf, look, screen))
             .children(sign);
         let open = cx.listener(move |app, _, window, cx| app.open_card(at.0, at.1, window, cx));
@@ -388,7 +397,8 @@ impl Desktop {
             .gap(side(5.))
             .children(mark.map(crate::downloads::small))
             .child(second.min_w_0());
-        let title = words(side(15.), 1.35).font_weight(FontWeight::SEMIBOLD).child(name);
+        let title = words(side(15.), 1.35).font_weight(FontWeight::SEMIBOLD);
+        let title = Part::Item.font(title).text_color(look.ink).child(name);
         let text = div()
             .id("words")
             .role(Role::Button)

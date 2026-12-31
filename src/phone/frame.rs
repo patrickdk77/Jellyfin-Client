@@ -15,7 +15,7 @@ use super::{
     library,
     menu::Subject,
     music::Music,
-    parts::{Look, words},
+    parts::{Look, Under, skin, with_font, words},
     playlists::Editing,
     plugins::Slides,
     rows::Grip,
@@ -29,6 +29,7 @@ use super::{
 use crate::{
     Desktop, Item, Visited,
     browse::{self, Page},
+    look::{self, Part},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_text::{t, texts};
@@ -181,6 +182,31 @@ pub(super) enum Sheet {
 }
 
 impl Sheet {
+    /// Whether it is a menu, without fields, texts and switches.
+    pub(super) fn has_only_lines(&self) -> bool {
+        matches!(
+            self,
+            Self::Menu(_)
+                | Self::Edit(_)
+                | Self::Devices
+                | Self::Groups
+                | Self::Chosen
+                | Self::Download(_)
+                | Self::Downloads
+                | Self::Keep(_)
+                | Self::Wanted(_)
+                | Self::Tracks(..)
+                | Self::Facet(_)
+                | Self::Library
+                | Self::Contents
+                | Self::List(_)
+                | Self::Live
+                | Self::Days
+                | Self::Kinds
+                | Self::Channel
+        )
+    }
+
     /// The sheet that Back leads to, like the arrow at the top of this one.
     fn before(self) -> Option<Self> {
         match self {
@@ -315,6 +341,8 @@ pub(crate) struct Frame {
     left: [Option<Left>; 5],
     hidden: Hidden,
     pub(super) sheet: Option<Sheet>,
+    /// What is drawn now lies on this.
+    pub(super) under: Cell<Under>,
     /// The sheet that is drawn, by a number for its kind.
     pub(super) drawn: usize,
     pub(super) drawer: Drawer,
@@ -778,7 +806,9 @@ impl Desktop {
     /// Whether what is below the bars of the system is light.
     fn phone_is_light(&self) -> bool {
         match self.phone_cover() {
-            Cover::Nothing => self.phone_look().is_light(),
+            Cover::Nothing if floats() => self.phone_look().is_light(),
+            Cover::Nothing => self.phone_look().on(Part::Header, Part::HeaderTitle).is_light(),
+            Cover::Song => self.phone_look_of(Under::Song).is_light(),
             Cover::Book => self.phone_book_is_light(),
             _ => false,
         }
@@ -987,8 +1017,15 @@ impl Desktop {
         let ground = line.as_ref().map_or(1., |line| line.ground);
         let veil = div().absolute().left(area.left()).right_0().top_0().h(screen.safe.top);
         let veil = veil.opacity(ground).child(self.phone_ground(area.origin, screen));
+        // The ground of the line goes on behind the status bar.
+        let skin = skin(Part::Header).filter(|_| !floats() && line.is_some());
+        let veil = veil.children(skin.map(|skin| {
+            let skin = skin.bottom_auto().h(screen.room());
+            div().absolute().inset_0().overflow_hidden().child(skin)
+        }));
         let line = line.map(|line| self.phone_top_line(line, way, &look, screen, window, cx));
-        let mut frame = div().relative().flex_1().min_h_0().overflow_hidden().child(page);
+        let frame = div().relative().flex_1().min_h_0().overflow_hidden();
+        let mut frame = with_font(frame).child(page);
         frame = frame.children(line).child(veil);
         if screen.has_rail() {
             frame = frame.child(self.phone_rail(&look, screen, cx));
@@ -1023,6 +1060,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let side = |side: f32| screen.dp(side);
+        let look = &look.on(Part::Header, Part::HeaderTitle);
         let area = screen.page();
         let is_tablet = screen.is_tablet();
         let Line {
@@ -1084,12 +1122,17 @@ impl Desktop {
                     .into_any_element()
             }
         };
+        let first = match lead {
+            Lead::Back | Lead::Close => boxed_button(first, ground, screen),
+            _ => first,
+        };
         let size = match (lead, is_tablet) {
             (Lead::Logo, false) => 18.,
             (Lead::Logo, true) | (_, false) => 20.,
             (_, true) => 22.,
         };
         let title = words(side(size), 1.35).font_weight(FontWeight::SEMIBOLD).child(title);
+        let title = Part::HeaderTitle.font(title);
         let count = (!count.is_empty()).then(|| {
             let count = words(side(size * 0.7), 1.35).text_color(look.low()).child(count);
             // On one line with the name.
@@ -1121,25 +1164,35 @@ impl Desktop {
             .items_center()
             .when(ground > 0., |d| {
                 let behind = self.phone_ground(point(area.left(), screen.safe.top - way), screen);
-                d.occlude().child(behind.opacity(ground))
+                let skin = line_skin(screen.safe.top, screen);
+                d.occlude()
+                    .child(behind.opacity(ground))
+                    .children(skin.map(|skin| skin.opacity(ground)))
+            })
+            // Over a picture the signs keep the color that they have there.
+            .when(ground >= 0.5, |d| {
+                let ink = look::legible(Part::HeaderButton.at(look::Place::Home).ink(0xf6f6f6), look.paper);
+                let d = Part::HeaderButton.font(d);
+                d.when(!look::now().is_plain(), |d| d.text_color(ink))
             })
             .child(div().relative().flex_none().child(first))
             .child(names)
             .children(middle.map(|middle| div().flex_1().min_w_0().child(middle)))
-            .children(buttons)
+            .children(boxed_buttons(buttons, ground, screen))
             .into_any_element()
     }
 
     /// The five places next to each other at the bottom.
     fn phone_bar(&self, look: &Look, screen: &Screen, cx: &mut Context<Self>) -> Div {
         let places = self.phone_places_shown().into_iter();
-        let places = places.map(|place| self.phone_place(place, look, 11., screen, cx).flex_1());
+        let on = &look.on(Part::Header, Part::HeaderTitle);
+        let places = places.map(|place| self.phone_place(place, on, 11., screen, cx).flex_1());
         let top = screen.size.height - screen.bar();
         div()
             .relative()
             .min_h(screen.bar())
             .pb(screen.safe.bottom)
-            .child(self.phone_floor(point(px(0.), top), look, screen))
+            .child(self.phone_floor(point(px(0.), top), Part::Header, look, screen))
             .border_t(px(1.))
             .border_color(look.ink.opacity(0.07))
             .flex()
@@ -1152,10 +1205,11 @@ impl Desktop {
         let is_tablet = screen.is_tablet();
         let size = if is_tablet { 12. } else { 11. };
         let places = self.phone_places_shown().into_iter();
-        let places = places.map(|place| self.phone_place(place, look, size, screen, cx).flex_none().w_full());
+        let on = &look.on(Part::Drawer, Part::DrawerLine);
+        let places = places.map(|place| self.phone_place(place, on, size, screen, cx).flex_none().w_full());
         let rail = div().absolute().left_0().top_0().bottom_0().w(screen.rail());
         let rail = rail.occlude().flex().flex_col();
-        let rail = rail.child(self.phone_floor(Point::default(), look, screen));
+        let rail = rail.child(self.phone_floor(Point::default(), Part::Drawer, look, screen));
         let rail = if is_tablet {
             let left = (screen.safe.left).max(side(4.));
             rail.pl(left)
@@ -1176,47 +1230,15 @@ impl Desktop {
         screen: &Screen,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let side = |side: f32| screen.dp(side);
         let is_on = place == self.phone.place;
         let (name, icon) = place.face_now(self.is_away());
-        let color = if is_on { look.sign() } else { look.ink.opacity(0.7) };
-        let sign = match place {
-            Place::Account => {
-                let ring = div().p(side(2.)).rounded_full().border(side(2.));
-                let ring = ring.border_color(if is_on { look.sign() } else { transparent_black() });
-                ring.m(side(-4.)).child(self.phone_face(side(23.)))
-            }
-            _ => div().text_color(color).child(Icon::new(icon).size(side(23.))),
-        };
-        let weight = if is_on {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        };
-        let ink = if is_on { look.ink } else { look.ink.opacity(0.72) };
-        div()
+        let face = (place == Place::Account).then(|| self.phone_face(screen.dp(23.)));
+        place_face(name, icon, face, is_on, size, look, screen)
             .id(name)
             .role(Role::Tab)
             .aria_label(t(name))
             .aria_selected(is_on)
-            .relative()
-            .min_w_0()
-            .h(side(BAR))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(side(3.))
             .cursor_pointer()
-            .child(sign)
-            .child(
-                // A long word like the French one for "Libraries" is a little wider than its place.
-                words(side(size), 1.35)
-                    .mx(side(-4.))
-                    .font_weight(weight)
-                    .text_color(ink)
-                    .child(t(name)),
-            )
             .on_click(cx.listener(move |app, _, window, cx| app.phone_tap(place, window, cx)))
     }
 
@@ -1284,6 +1306,138 @@ impl Desktop {
             self.click(window, cx);
         }
     }
+}
+
+/// A place of the bar at the bottom or of the rail: its sign, or the picture of the user, and its name.
+pub(super) fn place_face(
+    name: &'static str,
+    icon: IconName,
+    face: Option<Div>,
+    is_on: bool,
+    size: f32,
+    look: &Look,
+    screen: &Screen,
+) -> Div {
+    let side = |side: f32| screen.dp(side);
+    let pill = Part::TabOn.at(look::Place::Home);
+    let has_pill = is_on && face.is_none() && !look::now().is_plain() && pill.is_boxed();
+    let color = match is_on {
+        true if has_pill => look::legible(pill.ink(0xffffff), pill.over(look.paper)),
+        true => look.sign(),
+        false => look.soft(0.7),
+    };
+    let sign = match face {
+        Some(face) => {
+            let ring = div().p(side(2.)).rounded_full().border(side(2.));
+            let ring = ring.border_color(if is_on { look.sign() } else { transparent_black() });
+            ring.m(side(-4.)).child(face)
+        }
+        None => {
+            let sign = div().text_color(color);
+            let icon = Icon::new(icon).size(side(23.));
+            if has_pill {
+                // It lies behind the sign and takes no room of its own.
+                let pill = div()
+                    .absolute()
+                    .top(side(-4.))
+                    .left(side(-16.))
+                    .w(side(55.))
+                    .h(side(31.));
+                let icon = div().relative().child(icon);
+                sign.relative().child(Part::TabOn.dress(pill)).child(icon)
+            } else {
+                sign.child(icon)
+            }
+        }
+    };
+    let weight = if is_on {
+        FontWeight::SEMIBOLD
+    } else {
+        FontWeight::MEDIUM
+    };
+    let ink = if is_on { look.ink } else { look.soft(0.72) };
+    div()
+        .relative()
+        .min_w_0()
+        .h(side(BAR))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(side(3.))
+        .child(sign)
+        .child(
+            // A long word like the French one for "Libraries" is a little wider than its place.
+            words(side(size), 1.35)
+                .mx(side(-4.))
+                .font_weight(weight)
+                .text_color(ink)
+                .child(t(name)),
+        )
+}
+
+/// What a theme paints behind the line at the top. `above` is how far the line is from the upper edge of the screen.
+pub(super) fn line_skin(above: Pixels, screen: &Screen) -> Option<Div> {
+    skin(Part::Header).map(|skin| match look::now().header_gap() {
+        (0., _) => skin.top(-above),
+        // What stands in the line keeps its place, and all of it is in the box.
+        (gap, _) => {
+            let gap = screen.dp(gap.min(screen.margin() - 8.));
+            skin.left(gap).right(gap)
+        }
+    })
+}
+
+/// Whether a theme keeps the line at the top away from the sides of the screen.
+fn floats() -> bool {
+    look::now().header_gap().0 > 0.
+}
+
+pub(super) fn boxed_button(button: AnyElement, ground: f32, screen: &Screen) -> AnyElement {
+    if ground < 0.5 || !Part::HeaderButton.at(look::Place::Home).is_boxed() {
+        return button;
+    }
+    let ground = Part::HeaderButton.dress(div().absolute().inset(screen.dp(5.)).rounded_full());
+    let button = Part::HeaderButton.font(div()).relative().child(button);
+    div()
+        .relative()
+        .flex_none()
+        .child(ground)
+        .child(button)
+        .into_any_element()
+}
+
+/// The buttons of the line at the top on the grounds that a theme paints behind them, if no picture is there.
+pub(super) fn boxed_buttons(buttons: Vec<AnyElement>, ground: f32, screen: &Screen) -> Vec<AnyElement> {
+    let buttons: Vec<_> = buttons
+        .into_iter()
+        .map(|button| boxed_button(button, ground, screen))
+        .collect();
+    if buttons.is_empty() || ground < 0.5 || !Part::HeaderButtons.at(look::Place::Home).is_boxed() {
+        return buttons;
+    }
+    let ground = Part::HeaderButtons.dress(
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(screen.dp(5.))
+            .bottom(screen.dp(5.)),
+    );
+    let buttons = Part::HeaderButton
+        .font(div())
+        .relative()
+        .flex()
+        .items_center()
+        .children(buttons);
+    vec![
+        div()
+            .relative()
+            .flex_none()
+            .child(ground)
+            .child(buttons)
+            .into_any_element(),
+    ]
 }
 
 #[cfg(test)]

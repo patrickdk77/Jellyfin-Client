@@ -4,7 +4,7 @@
 use super::{
     Screen,
     frame::{BAR, Lead, Line, Sheet},
-    parts::{Entry, Look, words},
+    parts::{Entry, Look, flat_skin, skin_as, words},
     player::filled,
     sheet::Drawer,
     touch::Finger,
@@ -12,6 +12,7 @@ use super::{
 use crate::{
     Desktop,
     browse::Page,
+    look::{self, Part, Place},
     player::{Video, step_icon},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
@@ -85,6 +86,10 @@ impl Desktop {
     /// The message of the app, or how far the download is.
     fn phone_toast(&self, text: String, is_download: bool, screen: &Screen, cx: &mut Context<Self>) -> AnyElement {
         let side = |side: f32| screen.dp(side);
+        let link = match look::now().is_plain() {
+            true => rgb(TOAST_BUTTON).into(),
+            false => self.phone_look().on(Part::Message, Part::Message).bright(),
+        };
         let cancel = is_download.then(|| {
             let cancel = div()
                 .id("stop-download")
@@ -97,7 +102,7 @@ impl Desktop {
                 .items_center();
             cancel
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(TOAST_BUTTON))
+                .text_color(link)
                 .cursor_pointer()
                 .child(t!("Cancel"))
                 .on_click(cx.listener(|app, _, _, _| {
@@ -118,6 +123,7 @@ impl Desktop {
             .occlude()
             .bg(rgb(TOAST_GROUND))
             .text_color(rgb(TOAST_INK))
+            .map(toast)
             .pl(side(16.))
             .pr(side(if cancel.is_some() { 6. } else { 16. }))
             .flex()
@@ -138,6 +144,8 @@ impl Desktop {
 
     fn phone_group_bar(&self, screen: &Screen, cx: &mut Context<Self>) -> Option<AnyElement> {
         let side = |side: f32| screen.dp(side);
+        let ground = look::raise(GROUP_GROUND);
+        let low = look::legible(look::accent_ink(GROUP_INK), ground);
         let group = self.group.as_ref()?;
         let people = group.people(self.settings.active().map_or("", |server| server.user_name.as_str()));
         let second = match (group.joined, people.is_empty()) {
@@ -156,7 +164,7 @@ impl Desktop {
             .items_center()
             .text_size(side(14.))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(GROUP_INK))
+            .text_color(low)
             .cursor_pointer()
             .child(t!("Leave"))
             .on_click(cx.listener(|app, _, _, cx| {
@@ -172,7 +180,7 @@ impl Desktop {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(group.name.clone()),
             )
-            .child(words(side(12.), 1.35).text_color(rgb(GROUP_INK)).child(second));
+            .child(words(side(12.), 1.35).text_color(low).child(second));
         let bar = div()
             .id("group")
             .role(Role::Button)
@@ -184,10 +192,10 @@ impl Desktop {
             .items_center()
             .gap(side(12.))
             .occlude()
-            .bg(rgb(GROUP_GROUND))
+            .bg(ground)
             .border_t(px(1.))
-            .border_color(white().opacity(0.08))
-            .text_color(white())
+            .border_color(look::ink(0xffffff).opacity(0.08))
+            .text_color(look::legible(look::ink(0xffffff), ground))
             .cursor_pointer()
             .child(Icon::new(IconName::Users).size(side(21.)))
             .child(names)
@@ -204,15 +212,28 @@ impl Desktop {
             l: (look.paper.l + step).clamp(0., 1.),
             ..look.paper
         };
-        let fill = div().h_full().w(relative(part)).bg(look.accent);
-        let line = div().h(side(2.)).w_full().bg(look.ink.opacity(0.35)).child(fill);
-        let bar = div().relative().h(side(SONG)).occlude().bg(ground).text_color(look.ink);
-        bar.child(line)
+        let has_theme = !look::now().is_plain();
+        let (ground, ink) = if has_theme {
+            (look.paper, look.on(Part::Bar, Part::BarText).ink)
+        } else {
+            (ground, look.ink)
+        };
+        let accent = if has_theme {
+            Part::SliderFill.at(Place::Home).ground(0x00a4dc)
+        } else {
+            look.accent
+        };
+        let fill = div().h_full().w(relative(part)).bg(accent);
+        let line = div().relative().h(side(2.)).w_full().bg(ink.opacity(0.35)).child(fill);
+        let bar = div().relative().h(side(SONG)).occlude().bg(ground).text_color(ink);
+        // It lies on a page that can shine through the ground of a theme.
+        Part::BarText.font(bar).children(flat_skin(Part::Bar)).child(line)
     }
 
     /// The song that plays. A tap opens its page, and a finger that moves it down stops it.
     fn phone_song_bar(&self, look: &Look, screen: &Screen, cx: &mut Context<Self>) -> Option<AnyElement> {
         let side = |side: f32| screen.dp(side);
+        let on = &look.on(Part::Bar, Part::BarText);
         let video = self.video.as_ref().filter(|video| video.minimized)?;
         let state = video.player.state();
         let now = video.now();
@@ -220,7 +241,7 @@ impl Desktop {
         let steps = video.osd_steps(now.as_deref(), &state);
         let [title, artist] = video.small_words();
         let cover = div().flex_none().size(side(40.)).rounded(side(5.)).overflow_hidden();
-        let cover = cover.bg(look.ink.opacity(0.1));
+        let cover = cover.bg(on.ink.opacity(0.1));
         let cover = match video.small_cover() {
             Some(picture) => {
                 let picture = img(picture).size_full().rounded(side(5.));
@@ -262,7 +283,7 @@ impl Desktop {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.clone()),
             )
-            .child(words(side(12.), 1.35).text_color(look.low()).child(artist));
+            .child(words(side(12.), 1.35).text_color(on.low()).child(artist));
         let line = div()
             .id("expand")
             .role(Role::Button)
@@ -384,10 +405,29 @@ impl Desktop {
             .when(!screen.has_rail(), |d| d.pb(screen.safe.bottom))
             .relative()
             .occlude()
-            .child(self.phone_floor(point(left, top), look, screen))
+            .child(self.phone_floor(point(left, top), Part::Header, look, screen))
+            .text_color(look.on(Part::Header, Part::HeaderTitle).ink)
             .flex()
             .children(choices)
     }
+}
+
+/// The look of a message with a theme, on the page that can shine through it.
+fn toast(el: Stateful<Div>) -> Stateful<Div> {
+    if look::now().is_plain() {
+        return el;
+    }
+    let spot = Part::Message.at(Place::Home);
+    // Some themes give it the color of the page.
+    let page = look::page(0x101010);
+    let ink = look::legible(spot.ink(0xf6f6f6), spot.over(page));
+    let el = el.relative().bg(page).shadow_lg();
+    let mut el = spot.font(spot.round(el)).text_color(ink);
+    let corners = el.style().corner_radii.clone();
+    el.children(skin_as(spot, |mut skin| {
+        skin.style().corner_radii = corners;
+        skin
+    }))
 }
 
 /// Whether the bar at the bottom has room for it.
@@ -566,7 +606,40 @@ impl Video {
 
 #[cfg(test)]
 mod tests {
-    use super::is_in_choice_bar;
+    use super::{TOAST_GROUND, TOAST_INK, is_in_choice_bar, toast};
+    use crate::{look, phone::parts::with_theme};
+    use gpui_kit::{Hsla, InteractiveElement, Styled, div, rgb};
+
+    #[test]
+    fn a_message_can_be_read_whatever_a_theme_says() {
+        let colors = || {
+            let message = div().id("notice").bg(rgb(TOAST_GROUND)).text_color(rgb(TOAST_INK));
+            let mut message = toast(message);
+            let style = message.style();
+            let ground = style
+                .background
+                .as_ref()
+                .unwrap()
+                .color()
+                .and_then(|color| color.as_solid());
+            (style.text.color.unwrap(), ground.unwrap())
+        };
+        let own: (Hsla, Hsla) = (rgb(TOAST_INK).into(), rgb(TOAST_GROUND).into());
+        assert_eq!(colors(), own);
+        for css in [
+            // Nothing about the page or about messages.
+            ".sectionTitle { color: #ff0000 }",
+            ".toast { background: #ffffff }",
+            ".toast { color: #101010 }",
+            "html, body { background: #eff1f5; color: #4c4f69 }",
+        ] {
+            with_theme(css, || {
+                let (ink, page) = colors();
+                let ground = look::Part::Message.at(look::Place::Home).over(page);
+                assert!(look::contrast(ink, ground) >= 4.49, "{css}: {ink:?} on {ground:?}");
+            });
+        }
+    }
 
     #[test]
     fn the_bar_of_a_selection_has_five_buttons() {

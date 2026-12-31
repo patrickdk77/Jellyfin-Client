@@ -4,7 +4,7 @@ use super::{
     Screen,
     dialog::Parts,
     frame::Sheet,
-    parts::{Look, words},
+    parts::{Look, with_font, words},
     player::filled,
     sheet::{End, phone_head},
 };
@@ -12,6 +12,7 @@ use crate::{
     Desktop,
     browse::{self, LibraryOptions, Page},
     clock_format, has_browser,
+    look::{self, Part, Place},
     tv::{self, length},
 };
 use gpui_kit::{assets::IconName, prelude::*, *};
@@ -217,15 +218,26 @@ impl Desktop {
     /// The line with the facts. It goes on in the next one where the screen ends.
     pub(super) fn phone_facts(&self, facts: Vec<Fact>, size: f32, look: &Look, screen: &Screen) -> Div {
         let side = |side: f32| screen.dp(side);
+        let [spot, rating] = [Part::Facts, Part::Rating].map(|part| part.at(Place::Title));
+        let ink = if look::now().is_plain() {
+            look.soft(0.72)
+        } else {
+            look::legible(spot.ink(0xe0e5eb), look.paper)
+        };
+        // The one of a theme has a ground or a border, or neither of them.
+        let tag = |tag: Div| {
+            if look::now().is_plain() || !rating.is_boxed() {
+                return tag;
+            }
+            let own = look::legible(rating.ink(0xe0e5eb), rating.over(look.paper));
+            Part::Rating.dress(tag.border_0()).text_color(own)
+        };
         let facts = facts.into_iter().map(|fact| {
             let line = div().flex_none().max_w_full().truncate();
             match fact {
                 Fact::Text(text) => line.child(text),
-                Fact::Tag(text) => line
+                Fact::Tag(text) => tag(line.rounded(side(4.)).border_1().border_color(look.ink.opacity(0.45)))
                     .px(side(5.))
-                    .rounded(side(4.))
-                    .border_1()
-                    .border_color(look.ink.opacity(0.45))
                     .text_size(side(size - 2.))
                     .line_height(side(size + 4.))
                     .child(text),
@@ -243,7 +255,8 @@ impl Desktop {
             .gap_y(side(2.))
             .text_size(side(size))
             .line_height(side(size * 1.35))
-            .text_color(look.ink.opacity(0.72))
+            .map(|d| Part::Facts.font(d))
+            .text_color(ink)
             .children(facts)
     }
 
@@ -257,8 +270,8 @@ impl Desktop {
         window: &Window,
     ) -> Option<String> {
         let mut style = window.text_style();
-        let page = self.styles.look(StyleRefinement::default(), "backgroundContainer");
-        style.refine(&page.text);
+        style.refine(&with_font(StyleRefinement::default()).text);
+        style.refine(&Part::Plot.on(StyleRefinement::default()).text);
         let runs = [style.to_run(text.len())];
         let system = window.text_system();
         let shaped = system.shape_text(text.clone(), size, &runs, Some(width), None).ok()?;
@@ -308,8 +321,13 @@ impl Desktop {
             .max_w_full()
             .text_size(side(size))
             .line_height(side(size * 1.45));
-        let block = self.phone_themed(block, "#itemDetailPage > detailPageContent > overview", look);
-        let block = block.text_color(look.ink.opacity(0.86));
+        let block = Part::Plot.on(block);
+        let ink = if look::now().is_plain() {
+            look.ink.opacity(0.86)
+        } else {
+            look::legible(Part::Plot.at(Place::Title).ink(0xf6f6f6), look.paper)
+        };
+        let block = block.text_color(ink);
         // Letters of other languages can be twice as wide.
         let room = side(size * 0.62 * jfc_text::letters(more) as f32 + 14.);
         let cut = self.phone_cut(&text, side(size), [side(width), room], lines, window);
@@ -426,6 +444,14 @@ impl Desktop {
             .flat_map(|line| &line.values)
             .any(|(_, goal)| goal.is_some());
         let height = if has_goals { TARGET } else { LINE };
+        let look = &look.on(Part::Groups, Part::Group);
+        let fact = |el: Div, part: Part| {
+            if look::now().is_plain() {
+                return el;
+            }
+            let ink = part.at(Place::Title).ink(0xa9a9a9);
+            part.font(el).text_color(look::legible(ink, look.paper))
+        };
         let lines = lines.into_iter().map(|line| {
             let Line { topic, values } = line;
             let name = t(topic.name(values.len() == 1));
@@ -438,9 +464,14 @@ impl Desktop {
                 .w(side(NAME))
                 .pt(above)
                 .text_color(look.low())
+                .map(|d| fact(d, Part::GroupName))
                 .child(name);
             let row = row.child(label);
-            let color = if topic == Topic::Tags { look.ink } else { look.link() };
+            let color = match topic {
+                Topic::Tags => look.ink,
+                _ if look::now().is_plain() => look.link(),
+                _ => look::legible(Part::Link.at(Place::Title).ink(0xf6f6f6), look.paper),
+            };
             if !opens || values.len() > BESIDE || topic == Topic::Tags && values.len() > 1 {
                 let names: Vec<_> = values.iter().map(|(name, _)| name.as_str()).collect();
                 let names = names.join(", ");
@@ -488,7 +519,11 @@ impl Desktop {
             let values = div().flex_1().min_w_0().flex().flex_wrap().children(values);
             row.child(values).into_any_element()
         });
-        Some(div().text_size(side(14.)).children(lines))
+        let is_boxed = Part::Groups.at(Place::Title).is_boxed();
+        let list = Part::Groups
+            .dress(div())
+            .when(is_boxed, |d| d.px(side(12.)).py(side(4.)));
+        Some(list.text_size(side(14.)).children(lines))
     }
 
     /// All values of a line of the list, each on its own.

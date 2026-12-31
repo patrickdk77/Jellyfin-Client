@@ -6,13 +6,14 @@ use super::{
     episodes::{EPISODES, SEASONS, has_file},
     facts::{Known, facts},
     frame::{Lead, Line},
-    parts::{Kind, Look, words},
+    parts::{Kind, Look, page_words, press, words},
     player::filled,
     sheet::shown,
 };
 use crate::{
     Desktop, UserData,
     browse::{self, Page},
+    look::{self, Part, Place},
     tv::{self, Shape, length},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
@@ -31,9 +32,9 @@ const ITEMS: &str = "Items";
 const GRIDS: [&str; 2] = ["Appears in", ITEMS];
 
 /// How high the picture of a film and the one of a show are, and how far the words reach into it, in dp.
-const FILM: f32 = 236.;
+pub(super) const FILM: f32 = 236.;
 const SHOW: f32 = 210.;
-const OVER: f32 = 52.;
+pub(super) const OVER: f32 = 52.;
 /// How high the logo is that stands in the place of the name, and how far it reaches above the place of the name.
 const LOGO: [f32; 2] = [64., 34.];
 /// The line with the name of the show, and how far it reaches above the place of the name.
@@ -330,6 +331,8 @@ impl Desktop {
         });
         let across = |x: [f32; 2], alpha: [f32; 2]| {
             let place = Bounds::new(point(page * x[0], 0.), size(page * (x[1] - x[0]), height));
+            // Dark words need more of a light page behind them than light words of a dark one.
+            let alpha = if look.is_light() { alpha.map(f32::sqrt) } else { alpha };
             self.phone_fade(place, true, alpha, look, screen)
         };
         let down = |top: f32, high: f32, alpha: [f32; 2]| {
@@ -373,9 +376,14 @@ impl Desktop {
     /// `alpha` says how much of the page is there at both ends.
     fn phone_fade(&self, place: Bounds<f32>, is_across: bool, alpha: [f32; 2], look: &Look, screen: &Screen) -> Div {
         let side = |side: f32| screen.dp(side);
-        let strip = div().absolute().left(side(place.origin.x)).top(side(place.origin.y));
+        let is_even = look::now().is_even(self.place());
+        let [x, y] = match is_even {
+            true => [place.origin.x, place.origin.y].map(side),
+            false => [place.origin.x, place.origin.y].map(|at| look::on_pixel(side(at))),
+        };
+        let strip = div().absolute().left(x).top(y);
         let strip = strip.w(side(place.size.width)).h(side(place.size.height));
-        if self.styles.has_plain_page() {
+        if is_even {
             let stop = |alpha: f32, at: f32| linear_color_stop(look.paper.opacity(alpha), at);
             let angle = if is_across { 90. } else { 180. };
             return strip.bg(linear_gradient(angle, stop(alpha[0], 0.), stop(alpha[1], 1.)));
@@ -384,17 +392,17 @@ impl Desktop {
         let length = if is_across { place.size.width } else { place.size.height };
         let count = (length / FADE_STEP).ceil();
         let corner = point(screen.page().left(), self.scroll.offset().y);
-        let corner = corner + point(side(place.origin.x), side(place.origin.y));
+        let corner = corner + point(x, y);
         let pieces = (0..count as usize).map(|n| {
-            let [from, to] = [n, n + 1].map(|n| length * n as f32 / count);
-            let part = (from + to) / 2. / length;
+            let [from, to] = [n, n + 1].map(|n| look::on_pixel(side(length * n as f32 / count)));
+            let part = (n as f32 + 0.5) / count;
             let piece = div().absolute().opacity(alpha[0] + (alpha[1] - alpha[0]) * part);
             let (piece, at) = if is_across {
-                let piece = piece.left(side(from)).top_0().w(side(to - from)).h_full();
-                (piece, corner + point(side(from), px(0.)))
+                let piece = piece.left(from).top_0().w(to - from).h_full();
+                (piece, corner + point(from, px(0.)))
             } else {
-                let piece = piece.top(side(from)).left_0().h(side(to - from)).w_full();
-                (piece, corner + point(px(0.), side(from)))
+                let piece = piece.top(from).left_0().h(to - from).w_full();
+                (piece, corner + point(px(0.), from))
             };
             piece.child(self.phone_ground(at, screen))
         });
@@ -414,7 +422,7 @@ impl Desktop {
         };
         let area = [width, shape.height(width)].map(side);
         let image = self.phone_art(item, shape, area[0], 0., window);
-        self.phone_frame_of(image, tv::icon(item), shape, area, look, screen)
+        self.phone_frame_of(image, tv::icon(item), area, look, screen)
     }
 
     /// The picture that stands in the place of the name. Most of them are white, and nobody could read them on a light
@@ -480,20 +488,12 @@ impl Desktop {
                 let logo = logo.h_full().max_w(side(280.)).object_fit(ObjectFit::Contain);
                 div().h(side(LOGO[0])).flex().child(logo)
             }
-            None => {
-                let name = div()
-                    .text_size(side(size))
-                    .line_height(side(size * 1.15))
-                    .font_weight(FontWeight::BOLD)
-                    .child(item.name.clone());
-                self.phone_themed(name, "#itemDetailPage > detailPagePrimaryContainer > itemName", look)
-                    .text_size(side(size))
-            }
+            None => name_face(item.name.clone(), size, look, screen),
         };
         let original = self.original_title(item).filter(|name| has_logo || *name != item.name);
         let original = original.map(|name| {
             let line = div().mt(side(2.)).text_size(side(14.)).line_height(side(19.));
-            line.text_color(look.ink.opacity(0.72)).child(name)
+            line.text_color(look.soft(0.72)).child(name)
         });
         (
             div().flex().flex_col().children(link).child(name).children(original),
@@ -619,7 +619,7 @@ impl Desktop {
         let tagline = tagline.map(|line| {
             let line = div().w(side(size[0])).max_w_full().mb(side(4.)).child(line.clone());
             let line = line.text_size(side(size[1])).line_height(side(size[1] * 1.45));
-            line.italic().text_color(look.ink.opacity(0.72))
+            Part::Tagline.font(line.italic()).text_color(look.soft(0.72))
         });
         let plot = self.phone_plot(item, size, form.lines(screen), screen, window, cx);
         let is_there = tagline.is_some() || plot.is_some();
@@ -627,7 +627,7 @@ impl Desktop {
     }
 
     /// Stands in the place of a text that is on its way.
-    fn phone_gray_text(&self, look: &Look, screen: &Screen) -> AnyElement {
+    pub(super) fn phone_gray_text(&self, look: &Look, screen: &Screen) -> AnyElement {
         let side = |side: f32| screen.dp(side);
         let line = |width: f32| {
             let line = div()
@@ -694,60 +694,18 @@ impl Desktop {
             Some(left) => format!("{name}, {left}"),
             None => name.clone(),
         };
-        let bright = Hsla {
-            l: 0.73,
-            a: 1.,
-            ..look.accent
-        };
-        let corners = side(24.);
-        let bar = part.map(|part| {
-            let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
-                // The button has round ends, and so has the bar at its lower edge.
-                let mut strip = bounds;
-                strip.origin.y = bounds.bottom() - corners / 6.;
-                strip.size = size(bounds.size.width * part, corners / 6.);
-                window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
-                    window.paint_quad(fill(bounds, bright).corner_radii(corners));
-                });
-            };
-            canvas(|_, _, _| (), paint).absolute().inset_0()
-        });
-        let icon = filled(IconName::Play, "stroke-width=\"2\"").size(side(19.));
-        let left = left.map(|text| {
-            let left = div().flex_none().font_weight(FontWeight::NORMAL).opacity(0.9);
-            left.child(text)
-        });
-        let button = div()
+        let button = play_face(name, left, part, look, screen)
             .id("play-title")
             .role(Role::Button)
             .aria_label(label)
-            .relative()
-            .h(side(48.))
-            .px(side(12.))
-            .rounded(corners)
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(side(10.))
-            .text_size(side(15.))
-            .line_height(side(20.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .bg(rgb(0x007da9))
-            .text_color(white())
             .cursor_pointer();
-        let button = self.styles.accent(button);
         // It has room for the longest episode, so nothing moves when the server says which one it is.
         let button = match (screen.has_rail(), item.is_folder && !is_list) {
             (false, _) => button.w_full(),
             (true, true) => button.flex_none().w(side(if screen.is_tablet() { 300. } else { 280. })),
             (true, false) => button.flex_none().w(side(if screen.is_tablet() { 250. } else { 230. })),
         };
-        let button = button
-            .child(icon)
-            .child(div().min_w_0().truncate().child(name))
-            .children(left)
-            .children(bar)
-            .on_click(cx.listener(move |app, _, window, cx| app.phone_play_title(window, cx)));
+        let button = button.on_click(cx.listener(move |app, _, window, cx| app.phone_play_title(window, cx)));
         Some(button.into_any_element())
     }
 
@@ -776,10 +734,19 @@ impl Desktop {
                 Act::More => (t!("More"), IconName::Ellipsis, None),
             };
             let is_lit = is_on == Some(true);
-            let color = if is_lit { look.bright() } else { look.ink };
+            let part = match act {
+                Act::Favorite => Part::Heart,
+                Act::More => Part::More,
+                _ => Part::Button,
+            };
+            let color = match is_lit {
+                true => look.bright(),
+                false if look::now().is_plain() => look.ink,
+                false => self.phone_ink_of(part, look),
+            };
             let text = has_words.then(|| {
                 let text = words(side(12.), 1.35).max_w(relative(1.16)).child(name);
-                text.when(!is_lit, |d| d.opacity(0.72))
+                text.when(!is_lit, |d| look.weaken(d, 0.72))
             });
             let place = div()
                 .flex()
@@ -852,6 +819,69 @@ impl Desktop {
     }
 }
 
+/// The name of a title on its page.
+pub(super) fn name_face(name: String, size: f32, look: &Look, screen: &Screen) -> Div {
+    let part = Part::Name.at(Place::Title);
+    let line = div().text_size(screen.dp(size)).line_height(screen.dp(size * 1.15));
+    let line = part.on(line.font_weight(FontWeight::BOLD));
+    page_words(line, part, look).child(part.words(name))
+}
+
+/// The large button of a title: what it plays, how much is left and how much is watched.
+pub(super) fn play_face(name: String, left: Option<String>, part: Option<f32>, look: &Look, screen: &Screen) -> Div {
+    let side = |side: f32| screen.dp(side);
+    let bright = match look::now().is_plain() {
+        true => Hsla {
+            l: 0.73,
+            a: 1.,
+            ..look.accent
+        },
+        false => Part::Play.at(Place::Title).ink(0xffffff).opacity(0.7),
+    };
+    let mut round = Part::Play.at(Place::Title).round(div().rounded(side(24.)));
+    let corners = Corners::default().refined(round.style().corner_radii.clone());
+    let high = side(4.);
+    let bar = part.map(|part| {
+        let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            // The button has round ends, and so has the bar at its lower edge.
+            let mut strip = bounds;
+            strip.origin.y = bounds.bottom() - high;
+            strip.size = size(bounds.size.width * part, high);
+            let corners = corners
+                .to_pixels(window.rem_size())
+                .clamp_radii_for_quad_size(bounds.size);
+            window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
+                window.paint_quad(fill(bounds, bright).corner_radii(corners));
+            });
+        };
+        canvas(|_, _, _| (), paint).absolute().inset_0()
+    });
+    let icon = filled(IconName::Play, "stroke-width=\"2\"").size(side(19.));
+    let left = left.map(|text| {
+        let left = div().flex_none().font_weight(FontWeight::NORMAL).opacity(0.9);
+        left.child(text)
+    });
+    let button = div()
+        .relative()
+        .h(side(48.))
+        .px(side(12.))
+        .rounded(side(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(side(10.))
+        .text_size(side(15.))
+        .line_height(side(20.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(look::accent(0x007da9))
+        .text_color(look::on_accent(0xffffff));
+    press(Part::Play, button, look.paper)
+        .child(icon)
+        .child(div().min_w_0().truncate().child(Part::Play.words(name)))
+        .children(left)
+        .children(bar)
+}
+
 /// The rest of the page: the episodes, the people, and rows or a list of other titles.
 impl Desktop {
     /// The picture of a person or a collection with the name beside it, and the text below.
@@ -884,7 +914,7 @@ impl Desktop {
         let lines = lines.into_iter().filter(|line| !line.is_empty()).map(|line| {
             let size = if is_tablet { 16. } else { 14. };
             let line = div().text_size(side(size)).line_height(side(size * 1.35)).child(line);
-            line.text_color(look.ink.opacity(0.72))
+            line.text_color(look.soft(0.72))
         });
         let facts = (!is_person)
             .then(|| self.phone_facts_of(item, false))
@@ -964,6 +994,7 @@ impl Desktop {
         match self.phone_art(item, Shape::Square, width, away, window) {
             Some(image) => {
                 let image = img(image).absolute().inset_0().size_full().rounded_full();
+                let face = Part::PersonImage.on(face).bg(transparent_black()).rounded_full();
                 face.child(image.object_fit(ObjectFit::Cover))
             }
             None => {
@@ -1119,12 +1150,13 @@ impl Desktop {
                 .pb(side(2.))
                 .text_size(side(17.))
                 .line_height(side(36.));
-            let name = self.styles.look(name.font_weight(FontWeight::SEMIBOLD), "sectionTitle");
+            let heading = Part::Heading.at(self.place());
+            let name = heading.on(name.font_weight(FontWeight::SEMIBOLD));
             let name = name
                 .border_0()
                 .text_size(side(17.))
                 .line_height(side(36.))
-                .child(t!("Details"));
+                .child(heading.words(t!("Details")));
             view = view.child(div().px(side(screen.margin())).child(name).child(about));
             drawn.push(None);
         }
@@ -1193,6 +1225,7 @@ impl Desktop {
             };
             let size = if screen.is_tablet() { 14. } else { 13. };
             let name = words(side(size), 1.35).font_weight(FontWeight::MEDIUM).child(name);
+            let name = self.phone_card_words(name, Part::PersonText, look);
             let role = words(side(12.), 1.35).text_color(look.low()).child(role);
             let person = div()
                 .id(("person", n))

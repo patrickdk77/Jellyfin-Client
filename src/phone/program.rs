@@ -5,12 +5,12 @@ use super::{
     dialog::Parts,
     frame::Sheet,
     live::{clock, seconds},
-    parts::{End, Entry, Kind, Look, words},
+    parts::{End, Entry, Kind, Look, sheet_ink, words},
     player::filled,
     sheet::{phone_handle, shown},
 };
 use crate::{
-    Desktop, Item, browse, has_24_hours,
+    Desktop, Item, browse, has_24_hours, look,
     tv::{self, Order, Show},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
@@ -163,10 +163,13 @@ impl Desktop {
         window: &Window,
     ) -> Div {
         let side = |side: f32| screen.dp(side);
-        // The sheet is dark, also on a light page.
-        let look = &Look { ink: white(), ..*look };
+        // The sheet has its own colors, also on a light page.
+        let look = &Look {
+            ink: sheet_ink(),
+            ..*look
+        };
         let logo = self.phone_channel_logo(channel, LOGO, look, screen, window);
-        let second = second.map(|second| words(side(13.), 1.35).opacity(0.6).child(second));
+        let second = second.map(|second| look.weaken(words(side(13.), 1.35), 0.6).child(second));
         let name = words(side(17.), 1.35).font_weight(FontWeight::SEMIBOLD);
         let names = div().flex_1().min_w_0().child(name.child(channel.name.clone()));
         let line = div()
@@ -259,7 +262,7 @@ impl Desktop {
         let (channel, _) = self.tv_chosen_channel()?;
         let (name, is_favorite) = self.phone_favorite(channel);
         let heart = if is_favorite {
-            filled(IconName::Heart, "stroke-width=\"2\"").text_color(rgb(0xff6b81))
+            filled(IconName::Heart, "stroke-width=\"2\"").text_color(look::signal(0xff6b81))
         } else {
             Icon::new(IconName::Heart)
         };
@@ -335,7 +338,7 @@ impl Desktop {
             .flex_none()
             .w(side(if has_24_hours() { 44. } else { 64. }))
             .text_size(side(14.))
-            .when(!is_on, |d| d.opacity(0.72))
+            .when(!is_on, |d| self.phone_look().weaken(d, 0.72))
             .child(clock(show.start));
         let names = div()
             .flex_1()
@@ -345,7 +348,7 @@ impl Desktop {
                     .font_weight(FontWeight::MEDIUM)
                     .child(show.item.name.clone()),
             )
-            .child(words(side(12.), 1.35).opacity(0.6).child(second));
+            .child(self.phone_look().weaken(words(side(12.), 1.35), 0.6).child(second));
         let dot = (!show.timer.is_empty()).then(|| self.phone_red_dot(screen));
         let chosen = (channel.clone(), show.clone());
         div()
@@ -394,7 +397,7 @@ impl Desktop {
         };
         let small = |text: String| {
             let text = div().text_size(side(14.)).line_height(side(19.)).child(text);
-            text.opacity(0.72)
+            self.phone_look().weaken(text, 0.72)
         };
         let about = self.tv_program_about();
         let about = (!about.is_empty()).then(|| {
@@ -421,7 +424,7 @@ impl Desktop {
                 let icon = match order {
                     Order::Record => {
                         let dot = filled(IconName::Circle, "stroke-width=\"0\"").size(side(15.));
-                        Some(dot.text_color(rgb(RED)))
+                        Some(dot.text_color(look::signal(RED)))
                     }
                     Order::RecordSeries => None,
                     Order::Cancel => Some(Icon::new(IconName::Close).size(side(18.))),
