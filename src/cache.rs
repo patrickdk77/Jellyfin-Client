@@ -68,12 +68,23 @@ pub fn page(dir: &Path, page: &Page, offset: usize) -> Option<Content> {
         content.rows = serde_json::from_str(&data.0).ok()?;
         content.news = news(dir).unwrap_or_default();
     } else {
-        (content.rows, content.total, content.more) = serde_json::from_str(&data.0).ok()?;
+        // An older version of the app has not written the last two.
+        let old = |_| serde_json::from_str(&data.0).map(|(rows, total, more)| (rows, total, more, None, false));
+        let (rows, total, more, albums, has_photos) = serde_json::from_str(&data.0).or_else(old).ok()?;
+        content = Content {
+            rows,
+            total,
+            more,
+            albums,
+            has_photos,
+            ..content
+        };
     }
     let (_, items) = content.rows.first()?;
     if let Page::Library(_, _, options) = page
         && options.may_have_photos()
         && is_tv()
+        && content.albums.is_none()
     {
         content.albums = photos::albums_in(items);
     }
@@ -93,7 +104,8 @@ pub fn save_page(dir: &Path, page: &Page, offset: usize, content: &Content) {
     let data = if *page == Page::Home {
         serde_json::to_string(&content.rows)
     } else {
-        serde_json::to_string(&(&content.rows, content.total, content.more))
+        let page = &*content;
+        serde_json::to_string(&(&page.rows, page.total, page.more, page.albums, page.has_photos))
     };
     if let Ok(data) = data
         && let Ok(bytes) = serde_json::to_vec(&Secret(data))
@@ -267,6 +279,35 @@ mod tests {
         assert!(page(tmp.path(), &library(1), 100).is_none());
         save_page(tmp.path(), &Page::Search("a".into()), 0, &content);
         assert!(page(tmp.path(), &Page::Search("a".into()), 0).is_none());
+    }
+
+    #[test]
+    fn a_library_keeps_on_the_disk_that_it_has_photos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let options = crate::browse::LibraryOptions {
+            kind: "homevideos".into(),
+            ..Default::default()
+        };
+        let library = Page::Library("home".into(), "Home".into(), options);
+        let video = serde_json::from_str(r#"{"Id":"test","Name":"Video","Type":"Video"}"#).unwrap();
+        let content = Content {
+            rows: vec![("Home".into(), vec![video])],
+            total: 250,
+            more: true,
+            albums: Some(3),
+            has_photos: true,
+            ..Default::default()
+        };
+        save_page(tmp.path(), &library, 0, &content);
+        let read = || {
+            let shown = page(tmp.path(), &library, 0).unwrap();
+            (shown.total, shown.more, shown.albums, shown.has_photos)
+        };
+        assert_eq!(read(), (250, true, Some(3), true));
+        // What a version without these two has written.
+        let old = Secret(serde_json::to_string(&(&content.rows, content.total, content.more)).unwrap());
+        write(&page_path(tmp.path(), &library, 0), &serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(read(), (250, true, None, false));
     }
 
     #[test]

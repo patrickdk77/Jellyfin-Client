@@ -126,10 +126,10 @@ fn picture_width(item: &Item, tile: f32) -> f32 {
     tile * ratio.clamp(1., 3.)
 }
 
-/// Whether a library has squares. The first photo can come in a later part of it, and then a part without photos does
-/// not take the squares away again.
-fn has_squares(kind: &str, items: &[Item], is_waiting: bool, had_squares: bool) -> bool {
-    kind == "photos" || had_squares || albums_in(items).is_some() || (items.is_empty() && is_waiting)
+/// Whether a library has squares. `is_known` is for one with photos that are not in this part, because they come later or
+/// because the user is far down in it.
+fn has_squares(kind: &str, items: &[Item], is_waiting: bool, is_known: bool) -> bool {
+    kind == "photos" || is_known || albums_in(items).is_some() || (items.is_empty() && is_waiting)
 }
 
 /// How many photos are in an album, as far as the server says it.
@@ -146,7 +146,8 @@ impl Desktop {
         match &self.page {
             Page::Library(id, _, options) if !options.list && options.may_have_photos() => {
                 let had_squares = self.phone.music.squares.as_ref() == Some(id);
-                has_squares(&options.kind, items, self.loading, had_squares)
+                let is_known = had_squares || self.content.has_photos;
+                has_squares(&options.kind, items, self.loading, is_known)
             }
             Page::Details(_) => self.tv_opened().is_some_and(|item| match item.kind.as_str() {
                 "PhotoAlbum" => true,
@@ -181,7 +182,7 @@ impl Desktop {
         let list = div().id("photos").flex().flex_wrap().gap(side(gap));
         let is_library = self.is_grid();
         if let Page::Library(id, ..) = &self.page
-            && albums_in(items).is_some()
+            && (self.content.has_photos || albums_in(items).is_some())
             && self.phone.music.squares.as_ref() != Some(id)
         {
             self.phone.music.squares = Some(id.clone());
@@ -255,9 +256,10 @@ impl Desktop {
                 (name.unwrap_or_default(), contents(items))
             }
         };
-        let has_photos = items
-            .iter()
-            .any(|item| item.kind == "Photo" || (is_library && item.is_folder));
+        let has_photos = |item: &Item| item.kind == "Photo" || (is_library && item.is_folder);
+        // They can come in a later part of a library.
+        let is_known = matches!(&self.page, Page::Library(id, ..) if self.phone.music.squares.as_ref() == Some(id));
+        let has_photos = is_known || items.iter().any(has_photos);
         let play = has_photos.then(|| {
             let button = self.phone_button(screen, "play", Icon::new(IconName::Play), 21.);
             button
