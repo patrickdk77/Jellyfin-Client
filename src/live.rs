@@ -20,6 +20,11 @@ const ASLEEP: Duration = Duration::from_secs(30);
 /// How long the message about a video that was played here can take. The page waits for the server as long.
 const OWN: Duration = REPORT_WAIT;
 
+/// A row that nobody has moved for so long stands still.
+const STILL: Duration = Duration::from_millis(200);
+/// How long new rows wait for a finger that rests on the screen.
+const HELD: Duration = Duration::from_secs(5);
+
 #[derive(Default)]
 pub(super) struct Live {
     /// When the page is asked for again.
@@ -46,6 +51,8 @@ pub(super) struct Live {
     pub(super) drawn: Vec<Option<(String, usize)>>,
     /// The row that stays where it is in the next frame, and the lower end of its heading.
     pub(super) anchor: Option<((String, usize), Pixels)>,
+    /// When something was scrolled the last time, and whether a finger is still on it.
+    scrolled: Option<(Instant, bool)>,
 }
 
 impl Live {
@@ -55,6 +62,23 @@ impl Live {
             is_away: self.is_away,
             ..Default::default()
         };
+    }
+
+    /// Notes a scroll. After a finger has left the screen the row goes on for a while, and a wheel has no finger.
+    fn scroll(&mut self, phase: TouchPhase, now: Instant) {
+        let was_down = self.scrolled.is_some_and(|(_, is_down)| is_down);
+        let is_down = match phase {
+            TouchPhase::Started => true,
+            TouchPhase::Moved => was_down,
+            TouchPhase::Ended | TouchPhase::Cancelled => false,
+        };
+        self.scrolled = Some((now, is_down));
+    }
+
+    /// Whether the user moves the page or a row. A finger that rests holds it, but not forever.
+    fn is_moving(&self, now: Instant) -> bool {
+        self.scrolled
+            .is_some_and(|(at, is_down)| now - at < if is_down { HELD } else { STILL })
     }
 
     /// The page is loaded anyway.
@@ -404,9 +428,17 @@ impl Desktop {
         let size = has_pages.then(|| self.part_size());
         let (rest, seen, at) = (self.tv_rest(), self.seen(), self.tv_at());
         let (generation, epoch) = (self.generation.clone(), self.generation.load(Ordering::Relaxed));
+        let (tx, parts) = flume::unbounded();
         let task = cx.background_spawn(async move {
             let is_open = || generation.load(Ordering::Relaxed) == epoch;
-            let (mut content, mut start) = load(&page, &client, start, size, &settings.ui, is_open).ok()?;
+            let publish = |content: &Content| {
+                if content.ready.is_some() {
+                    let _ = tx.send(content.clone());
+                }
+                is_open()
+            };
+            let (mut content, mut start) = load(&page, &client, start, size, &settings.ui, publish).ok()?;
+            drop(tx);
             if !is_open() {
                 return None;
             }
@@ -424,6 +456,16 @@ impl Desktop {
             Some((content, start))
         });
         self.request = Some(cx.spawn_in(window, async move |this, cx| {
+            // Every row of Home takes the place of its old one when it is here.
+            while let Ok(content) = parts.recv_async().await {
+                rests(&this, cx).await;
+                let _ = this.update_in(cx, |app, window, cx| {
+                    if !has_menu(window) {
+                        app.take_quietly(content, serial, (start, asked), false, window, cx);
+                        cx.notify();
+                    }
+                });
+            }
             let answer = task.await;
             let _ = this.update_in(cx, |app, window, cx| {
                 let Some((content, start)) = answer else {
@@ -442,7 +484,7 @@ impl Desktop {
                 if has_pages {
                     app.offset = start;
                 }
-                app.take_quietly(content, serial, (start, asked), window, cx);
+                app.take_quietly(content, serial, (start, asked), true, window, cx);
                 // The profile had other limits than this computer.
                 if app.page == Page::Home && browse::next_up_limits(&app.store.get().ui) != limits {
                     app.live.due = Some(Instant::now());
@@ -457,10 +499,15 @@ impl Desktop {
         mut content: Content,
         serial: Option<usize>,
         from: (usize, Instant),
+        is_complete: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.keep_lost(&mut content, false);
+        if is_complete {
+            self.keep_lost(&mut content, false);
+        } else {
+            content.keep_lost(&self.content);
+        }
         self.phone_fill_title(&mut content);
         if self.tv.has_failed {
             // The message about the page that did not load.
@@ -472,7 +519,7 @@ impl Desktop {
         self.keep_shelves(&content);
         let selected = self.tv_selected_id();
         self.tv.refresh();
-        self.take(content, serial, from, true, cx);
+        self.take(content, serial, from, is_complete, cx);
         let is_same = |(row, titles): (_, Vec<String>)| self.titles_of(&row) == titles;
         if self.tv_selected_id() != selected || !pointed.is_none_or(is_same) {
             self.tv_note_move();
@@ -547,19 +594,41 @@ impl Desktop {
     }
 }
 
+/// Waits until no finger moves the page or one of its rows. Other titles would come under it.
+pub(super) async fn rests(app: &WeakEntity<Desktop>, cx: &mut AsyncApp) {
+    let is_moving = |app: &mut Desktop, _: &mut Context<Desktop>| app.live.is_moving(Instant::now());
+    while app.update(cx, is_moving).unwrap_or(false) {
+        cx.background_executor().timer(STILL).await;
+    }
+}
+
+/// Has to come before the rows of the window, which keep the scrolls for themselves.
+pub(super) fn follow_scrolls(cx: &Context<Desktop>) -> impl IntoElement {
+    let app = cx.weak_entity();
+    let follow = move |window: &mut Window| {
+        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+            if phase.capture() {
+                let _ = app.update(cx, |app, _| app.live.scroll(event.touch_phase, Instant::now()));
+            }
+        });
+    };
+    canvas(|_, _, _| (), move |_, _, window, _| follow(window)).absolute()
+}
+
 /// Loads the page again. When titles are gone, the page of a list can be behind its end. Then the one before comes.
+/// `publish` gets what is here already and says whether to go on.
 fn load(
     page: &Page,
     client: &Client,
     mut start: usize,
     size: Option<usize>,
     ui: &Ui,
-    is_open: impl Fn() -> bool,
+    publish: impl Fn(&Content) -> bool,
 ) -> Result<(Content, usize)> {
     loop {
-        let content = page.load(client, start, ui, |_| is_open())?;
+        let content = page.load(client, start, ui, &publish)?;
         let is_empty = content.rows.iter().all(|(_, items)| items.is_empty());
-        match size.filter(|_| is_empty && start > 0 && is_open()) {
+        match size.filter(|_| is_empty && start > 0 && publish(&content)) {
             Some(size) => start = start.saturating_sub(size),
             None => return Ok((content, start)),
         }
@@ -575,8 +644,9 @@ fn has_menu(window: &Window) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        AGAIN, APART, Content, Duration, Instant, Item, LATE, LibraryChange, Live, Page, REPORT_WAIT, SystemTime, Ui,
-        UserData, View, Visited, WAIT, browse, follow, kept_titles, lists_by_marks, lists_titles, load, shows_titles,
+        AGAIN, APART, Content, Duration, Instant, Item, LATE, LibraryChange, Live, Page, REPORT_WAIT, SystemTime,
+        TouchPhase, Ui, UserData, View, Visited, WAIT, browse, follow, kept_titles, lists_by_marks, lists_titles, load,
+        shows_titles,
     };
     use browse::LibraryOptions;
     use serde_json::json;
@@ -802,7 +872,7 @@ mod tests {
                     .collect();
                 ("200 OK", json!({"Items": items, "TotalRecordCount": total}).to_string())
             });
-            let (content, start) = load(&library(|_| {}), &client, start, size, &Ui::default(), || true).unwrap();
+            let (content, start) = load(&library(|_| {}), &client, start, size, &Ui::default(), |_| true).unwrap();
             (start, content.rows[0].1.len())
         };
         assert_eq!(open(301, 300, Some(100)), (300, 1));
@@ -895,6 +965,26 @@ mod tests {
         // A page without titles takes the ones that come.
         assert_eq!(taken(&mut live, &Content::default(), now), old);
         assert!(live.due.is_some());
+    }
+
+    #[test]
+    fn new_rows_wait_for_the_finger() {
+        let start = Instant::now();
+        let after = |ms: u64| start + Duration::from_millis(ms);
+        let mut live = Live::default();
+        assert!(!live.is_moving(start));
+        // It rests on the row, and then the row goes on without it.
+        live.scroll(TouchPhase::Started, start);
+        live.scroll(TouchPhase::Moved, after(20));
+        assert!(live.is_moving(after(2000)));
+        live.scroll(TouchPhase::Ended, after(2100));
+        live.scroll(TouchPhase::Moved, after(2200));
+        assert!(live.is_moving(after(2300)) && !live.is_moving(after(2400)));
+        // A wheel does not say when it ends, and the end of a finger can get lost.
+        live.scroll(TouchPhase::Moved, after(3000));
+        assert!(live.is_moving(after(3100)) && !live.is_moving(after(3200)));
+        live.scroll(TouchPhase::Started, after(4000));
+        assert!(!live.is_moving(after(9000)));
     }
 
     #[test]

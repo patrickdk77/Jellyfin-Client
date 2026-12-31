@@ -1568,10 +1568,13 @@ impl Desktop {
                 return;
             }
             let mut result = page.load(&client, offset, &settings.ui, |content| {
-                if cached {
-                    !tx.is_disconnected()
-                } else {
+                if !cached {
+                    tx.send((Ok(content.without_gaps()), false, false)).is_ok()
+                } else if content.ready.is_some() {
+                    // Every row of Home takes the place of its old one when it is here.
                     tx.send((Ok(content.clone()), false, false)).is_ok()
+                } else {
+                    !tx.is_disconnected()
                 }
             });
             if tx.is_disconnected() {
@@ -1593,6 +1596,9 @@ impl Desktop {
         });
         self.request = Some(cx.spawn(async move |this, cx| {
             while let Ok((result, done, is_lost)) = rx.recv_async().await {
+                if result.as_ref().is_ok_and(|content| content.ready.is_some()) {
+                    live::rests(&this, cx).await;
+                }
                 if this
                     .update(cx, |app, cx| {
                         app.loading = !done && !cache::keeps(&app.page) && !is_shown;
@@ -1601,7 +1607,9 @@ impl Desktop {
                         }
                         match result {
                             Ok(mut content) => {
-                                if done && !app.tv_has_old_results() {
+                                if content.ready.is_some() {
+                                    content.keep_lost(&app.content);
+                                } else if done && !app.tv_has_old_results() {
                                     app.keep_lost(&mut content, true);
                                 }
                                 app.phone_fill_title(&mut content);
