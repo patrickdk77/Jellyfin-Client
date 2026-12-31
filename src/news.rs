@@ -8,23 +8,23 @@ use crate::{
     live::AGAIN,
     tv,
 };
-use gpui_kit::{AppContext, Context, Task, Window};
+use gpui_kit::{AppContext, Context, Task};
 use jfc_core::api::{Client, Error, Item, ItemsQuery, LibraryChange, Result, UserData};
 use jfc_core::news::{New, Newest, Words};
 use jfc_text::{plural, t};
 use std::{
     collections::{HashMap, HashSet},
-    sync::atomic::Ordering,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 /// From a message of the server to the question. More of them can follow.
 const WAIT: Duration = Duration::from_secs(1);
-/// How many of the newest episodes and of the next episodes the server sends for a library.
-const NEWEST: usize = 200;
-const BEGUN: usize = 50;
-/// The app asks for this many shows of a library one by one, and for the library if there are more.
-const FEW: usize = 2;
+/// The app asks for this many shows at the same time.
+const AT_ONCE: usize = 4;
 /// If more titles than this have changed, the app asks for all shows again.
 const CHANGED: usize = 100;
 
@@ -33,34 +33,38 @@ pub(crate) struct News {
     shows: HashMap<String, Words>,
     /// The shows whose words are not older than the last message of the server about them.
     fresh: HashSet<String>,
+    /// The shows whose next episode stands in another row of Home.
+    read: HashSet<String>,
     /// Titles that have changed. Nobody has looked up yet which show they belong to.
     changed: HashSet<String>,
     /// When the app looks for shows without words.
     due: Option<Instant>,
-    /// How many answers in a row had an error.
+    /// Whether something had an error since the app has asked, and how many times in a row that was so.
+    has_lost: bool,
     failed: usize,
     task: Option<Task<()>>,
 }
 
-/// The shows of one row, and whether the app needs words for them.
-#[derive(Debug, PartialEq)]
-struct Row {
-    library: Option<String>,
-    shows: Vec<(String, bool)>,
+/// A show on Home.
+#[derive(Clone, Debug, PartialEq)]
+struct Show {
+    id: String,
+    /// Whether the app needs words for it.
+    lacks: bool,
+    /// Whether the user has not watched any of it.
+    is_new: bool,
 }
 
-/// The shows of a row that need words, and their library.
-type Lacking<'a> = (Option<&'a str>, Vec<&'a str>);
-
-/// What the server has said about the shows.
-#[derive(Default)]
-struct Answer {
-    shows: HashMap<String, Words>,
-    /// The shows without an answer.
-    missing: Vec<String>,
+/// What the server has said.
+#[derive(Debug)]
+enum Answer {
+    Show(String, Box<Words>),
+    /// A show with an error in place of an answer.
+    Lost(String),
+    /// Nobody has asked for this one, because the page is gone.
+    Left(String),
     /// The titles that it could not look up.
-    changed: HashSet<String>,
-    has_failed: bool,
+    Changed(HashSet<String>),
 }
 
 /// "S1 E11 · A Letter"
@@ -146,31 +150,71 @@ impl News {
         }
     }
 
-    /// The rows with shows, and what the app does not know about them.
-    fn rows(&self, content: &Content) -> Vec<Row> {
-        let libraries = content.rows.first().map_or(&[][..], |(_, views)| views);
-        let rows = content.names().into_iter().zip(&content.rows);
-        let rows = rows.filter_map(|((name, nth), (_, items))| {
-            let name = name.strip_prefix("Latest ")?;
-            let shows = items.iter().filter(|item| item.kind == "Series");
-            let shows: Vec<_> = shows
-                .map(|show| (show.id.clone(), !self.fresh.contains(&show.id)))
-                .collect();
-            let library = libraries.iter().filter(|view| view.name == name).nth(nth);
-            (!shows.is_empty()).then(|| Row {
-                library: library.map(|view| view.id.clone()),
-                shows,
-            })
-        });
-        rows.collect()
+    /// Takes the next episodes of the shows that stand in the rows of Home, so that nobody has to ask for them.
+    fn read(&mut self, content: &Content) {
+        let mut here = HashMap::new();
+        for name in ["Continue Watching", "Next Up"] {
+            let rows = content.rows.iter().filter(|(row, _)| row == name);
+            for item in rows.flat_map(|(_, items)| items) {
+                if item.kind == "Episode"
+                    && !item.user_data.played
+                    && let Some(show) = &item.series_id
+                {
+                    here.entry(show.clone()).or_insert_with(|| item.clone());
+                }
+            }
+        }
+        // What stood there and is gone was watched meanwhile.
+        for show in std::mem::take(&mut self.read) {
+            if !here.contains_key(&show) {
+                self.fresh.remove(&show);
+            }
+        }
+        for (show, next) in here {
+            self.read.insert(show.clone());
+            self.fresh.insert(show.clone());
+            let next = Some(next);
+            self.shows.insert(show, Words { new: None, next });
+        }
     }
 
-    /// Takes an answer. An error leaves the words as they were, and the app asks again later.
-    fn take(&mut self, answer: Answer, now: Instant) {
-        self.shows.extend(answer.shows);
-        self.fresh.retain(|show| !answer.missing.contains(show));
-        self.changed.extend(answer.changed);
-        if answer.has_failed {
+    /// The shows in the rows with new titles. The ones on the screen come first.
+    fn shows(&self, content: &Content, is_seen: impl Fn(&str) -> bool) -> Vec<Show> {
+        let rows = content.rows.iter().filter(|(name, _)| name.starts_with("Latest "));
+        let mut seen = HashSet::new();
+        let shows = rows
+            .flat_map(|(_, items)| items)
+            .filter(|item| item.kind == "Series" && seen.insert(&item.id));
+        let mut shows: Vec<_> = shows
+            .map(|show| Show {
+                id: show.id.clone(),
+                lacks: !self.fresh.contains(&show.id),
+                is_new: show.user_data.played_percentage.is_none_or(|part| part <= 0.) && !show.user_data.played,
+            })
+            .collect();
+        shows.sort_by_key(|show| !is_seen(&show.id));
+        shows
+    }
+
+    /// Takes an answer. An error leaves the words as they were.
+    fn take(&mut self, answer: Answer) {
+        match answer {
+            Answer::Show(show, words) => _ = self.shows.insert(show, *words),
+            Answer::Left(show) => _ = self.fresh.remove(&show),
+            Answer::Lost(show) => {
+                self.fresh.remove(&show);
+                self.has_lost = true;
+            }
+            Answer::Changed(titles) => {
+                self.changed.extend(titles);
+                self.has_lost = true;
+            }
+        }
+    }
+
+    /// After the last answer. The app asks again later for what had an error.
+    fn finish(&mut self, now: Instant) {
+        if std::mem::take(&mut self.has_lost) {
             let again = AGAIN.get(self.failed).map(|wait| now + *wait);
             // A message that came meanwhile has set its own time.
             self.due = self.due.or(again);
@@ -190,9 +234,14 @@ fn show_of(item: &Item) -> Option<String> {
     }
 }
 
-/// Asks for everything that the rows lack, with one request at a time. `is_open` says whether the page is still there.
-fn ask(client: &Client, mut rows: Vec<Row>, changed: HashSet<String>, is_open: impl Fn() -> bool) -> Answer {
-    let mut answer = Answer::default();
+/// Asks for the shows that lack words, and tells each answer when it comes. `is_open` says whether the page is still there.
+fn ask(
+    client: &Client,
+    mut shows: Vec<Show>,
+    changed: HashSet<String>,
+    is_open: impl Fn() -> bool + Sync,
+    tell: impl Fn(Answer) + Sync,
+) {
     if !changed.is_empty() {
         let query = ItemsQuery {
             ids: changed.iter().cloned().collect(),
@@ -201,112 +250,65 @@ fn ask(client: &Client, mut rows: Vec<Row>, changed: HashSet<String>, is_open: i
         match client.items(&query) {
             Ok(page) => {
                 let changed: HashSet<_> = page.items.iter().filter_map(show_of).collect();
-                for (show, lacks) in rows.iter_mut().flat_map(|row| &mut row.shows) {
-                    *lacks |= changed.contains(show);
+                for show in &mut shows {
+                    show.lacks |= changed.contains(&show.id);
                 }
             }
-            Err(_) => (answer.changed, answer.has_failed) = (changed, true),
+            Err(_) => tell(Answer::Changed(changed)),
         }
     }
-    let lacking = rows.iter().map(|row| {
-        let shows = row.shows.iter().filter(|(_, lacks)| *lacks);
-        (row.library.as_deref(), shows.map(|(id, _)| id.as_str()).collect())
+    shows.retain(|show| show.lacks);
+    ask_each(shows, |show| words_of(client, show), is_open, tell);
+}
+
+/// Several shows at the same time, so that a slow answer does not hold up the others.
+fn ask_each(
+    shows: Vec<Show>,
+    words: impl Fn(&Show) -> Result<Words> + Sync,
+    is_open: impl Fn() -> bool + Sync,
+    tell: impl Fn(Answer) + Sync,
+) {
+    let threads = shows.len().min(AT_ONCE);
+    let (jobs, is_away) = (Mutex::new(shows.into_iter()), AtomicBool::new(false));
+    let next = || jobs.lock().unwrap().next();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(show) = next() {
+                    if !is_open() {
+                        tell(Answer::Left(show.id));
+                    } else if is_away.load(Ordering::Relaxed) {
+                        // Without a server the other questions make no sense.
+                        tell(Answer::Lost(show.id));
+                    } else {
+                        tell(match words(&show) {
+                            Ok(words) => Answer::Show(show.id, words.into()),
+                            Err(error) => {
+                                is_away.fetch_or(matches!(error, Error::Unreachable { .. }), Ordering::Relaxed);
+                                Answer::Lost(show.id)
+                            }
+                        });
+                    }
+                }
+            });
+        }
     });
-    let mut lacking: Vec<Lacking> = lacking.collect();
-    let mut next = HashMap::new();
-    let is_whole = ask_next(client, &lacking, &mut next, &is_open).and_then(|is_whole| {
-        // Only a show without a next episode says what is new.
-        let mut watched = lacking.clone();
-        for (_, shows) in &mut watched {
-            shows.retain(|show| matches!(next.get(*show), Some(None)));
-        }
-        Ok(ask_new(client, &watched, &mut answer.shows, &is_open)? && is_whole)
-    });
-    answer.has_failed |= !is_whole.unwrap_or(false);
-    let next = next.into_iter().filter(|(_, next)| next.is_some());
-    answer
-        .shows
-        .extend(next.map(|(show, next)| (show, Words { new: None, next })));
-    for (_, shows) in &mut lacking {
-        shows.retain(|show| !answer.shows.contains_key(*show));
-    }
-    let missing = lacking.iter().flat_map(|(_, shows)| shows);
-    answer.missing = missing.map(|show| (*show).to_owned()).collect();
-    answer
 }
 
-/// An answer with an error is `None`, and the app goes on with the next question. Without a server that makes no sense.
-fn heard<T>(answer: Result<T>, has_failed: &mut bool) -> Result<Option<T>> {
-    match answer {
-        Err(error @ Error::Unreachable { .. }) => Err(error),
-        answer => {
-            *has_failed |= answer.is_err();
-            Ok(answer.ok())
-        }
+/// Which episode comes next in a show, and what is new in one without a next episode.
+fn words_of(client: &Client, show: &Show) -> Result<Words> {
+    let mut next = client.next_up(Some(&show.id), 1, &[])?.into_iter().next();
+    // A show that nobody has begun starts with its first episode. The server can name a special before it.
+    let is_special = |next: &Item| next.parent_index_number == Some(0) && next.user_data.playback_position_ticks == 0;
+    if show.is_new && next.as_ref().is_some_and(is_special) {
+        next = client.first_episode(&show.id)?.or(next);
     }
-}
-
-/// Says whether everything is here.
-fn ask_new(
-    client: &Client,
-    rows: &[Lacking],
-    known: &mut HashMap<String, Words>,
-    is_open: impl Fn() -> bool,
-) -> Result<bool> {
-    let mut has_failed = false;
-    for (library, shows) in rows {
-        let library = library.filter(|_| shows.len() > FEW && is_open());
-        let newest = library.map(|library| client.newest_episodes(library, Some(NEWEST)));
-        // Without them the shows get a question of their own.
-        let newest = newest.map(|answer| heard(answer, &mut false)).transpose()?.flatten();
-        let newest = newest.map(|episodes| Newest {
-            is_all: episodes.len() < NEWEST,
-            episodes,
-        });
-        for show in shows {
-            let mut new = newest.as_ref().and_then(|newest| newest.of(show));
-            if new.is_none() {
-                if !is_open() {
-                    return Ok(!has_failed);
-                }
-                let Some(episodes) = heard(client.newest_episodes(show, None), &mut has_failed)? else {
-                    continue;
-                };
-                new = Newest { episodes, is_all: true }.of(show);
-            }
-            known.insert((*show).to_owned(), Words { new, next: None });
-        }
+    if next.is_some() {
+        return Ok(Words { new: None, next });
     }
-    Ok(!has_failed)
-}
-
-fn ask_next(
-    client: &Client,
-    rows: &[Lacking],
-    known: &mut HashMap<String, Option<Item>>,
-    is_open: impl Fn() -> bool,
-) -> Result<bool> {
-    let mut has_failed = false;
-    for (library, shows) in rows {
-        let library = library.filter(|_| shows.len() > FEW && is_open());
-        let begun = library.map(|library| client.next_up(None, BEGUN, &[("parentId".into(), library.into())]));
-        let begun = begun.map(|answer| heard(answer, &mut false)).transpose()?.flatten();
-        for show in shows {
-            let mut begun = begun.iter().flatten();
-            let mut next = begun.find(|next| next.series_id.as_deref() == Some(show)).cloned();
-            if next.is_none() {
-                if !is_open() {
-                    return Ok(!has_failed);
-                }
-                let Some(first) = heard(client.next_up(Some(show), 1, &[]), &mut has_failed)? else {
-                    continue;
-                };
-                next = first.into_iter().next();
-            }
-            known.insert((*show).to_owned(), next);
-        }
-    }
-    Ok(!has_failed)
+    let episodes = client.newest_episodes(&show.id, None)?;
+    let new = Newest { episodes, is_all: true }.of(&show.id);
+    Ok(Words { new, next: None })
 }
 
 impl Desktop {
@@ -326,7 +328,8 @@ impl Desktop {
         if self.news.shows.is_empty() {
             self.news.shows = known;
         }
-        if self.page == Page::Home && self.tv.is_complete {
+        if self.page == Page::Home {
+            self.news.read(&self.content);
             self.news.due = Some(Instant::now());
         }
     }
@@ -353,39 +356,53 @@ impl Desktop {
         self.news.change(ids, &titles, Instant::now());
     }
 
-    /// Asks for the words that are missing on Home. The rows and the pictures on the screen come first.
-    pub(crate) fn news_tick(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// Asks for the words that are missing on Home. A slow server can need a minute for its last row, so this does not
+    /// wait for the others.
+    pub(crate) fn news_tick(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         if self.page != Page::Home || self.news.task.is_some() || self.news.due.is_none_or(|due| due > now) {
             return;
         }
-        let is_shown = |url: &String| self.images.contains_key(url);
-        let has_pictures = self.requests.borrow().visible.iter().all(is_shown);
-        if !self.tv.is_complete || !has_pictures || self.live_is_busy(window) || self.store.get().ui.hide_updated {
+        if self.is_covered() || self.live.is_away || self.store.get().ui.hide_updated {
             return;
         }
         self.news.due = None;
-        let rows = self.news.rows(&self.content);
-        let mut shows = rows.iter().flat_map(|row| &row.shows);
-        let is_known = self.news.changed.is_empty() && !shows.any(|(_, lacks)| *lacks);
-        let Some(client) = self.client.clone().filter(|_| !is_known && !rows.is_empty()) else {
+        let shows = {
+            let requests = self.requests.borrow();
+            let is_seen = |show: &str| requests.visible.iter().any(|url| url.contains(show));
+            self.news.shows(&self.content, is_seen)
+        };
+        let is_known = self.news.changed.is_empty() && !shows.iter().any(|show| show.lacks);
+        let Some(client) = self.client.clone().filter(|_| !is_known && !shows.is_empty()) else {
             return;
         };
         // A message that comes from now on is newer than the answer.
-        let shows = rows.iter().flat_map(|row| &row.shows);
-        self.news.fresh.extend(shows.map(|(show, _)| show.clone()));
+        self.news.fresh.extend(shows.iter().map(|show| show.id.clone()));
         let changed = std::mem::take(&mut self.news.changed);
         let (generation, epoch) = (self.generation.clone(), self.generation.load(Ordering::Relaxed));
         let is_open = move || generation.load(Ordering::Relaxed) == epoch;
-        let task = cx.background_spawn(async move { ask(&client, rows, changed, is_open) });
+        let (tell, answers) = flume::unbounded();
+        std::thread::spawn(move || {
+            ask(&client, shows, changed, is_open, |answer| _ = tell.send(answer));
+        });
         self.news.task = Some(cx.spawn(async move |this, cx| {
-            let answer = task.await;
+            while let Ok(answer) = answers.recv_async().await {
+                let took = this.update(cx, |app, cx| {
+                    for answer in std::iter::once(answer).chain(answers.try_iter()) {
+                        app.news.take(answer);
+                    }
+                    cx.notify();
+                });
+                if took.is_err() {
+                    return;
+                }
+            }
             let _ = this.update(cx, |app, cx| {
                 app.news.task = None;
-                app.news.take(answer, Instant::now());
+                app.news.finish(Instant::now());
                 if app.page == Page::Home {
-                    let rows = app.news.rows(&app.content);
-                    let shown: HashSet<_> = rows.into_iter().flat_map(|row| row.shows).map(|(id, _)| id).collect();
+                    let shows = app.news.shows(&app.content, |_| false);
+                    let shown: HashSet<_> = shows.into_iter().map(|show| show.id).collect();
                     app.news.shows.retain(|show, _| shown.contains(show));
                 }
                 let (dir, shows) = (app.cache_dir.clone(), app.news.shows.clone());
@@ -399,7 +416,10 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{AGAIN, Answer, CHANGED, Client, HashSet, Instant, Item, New, News, Row, WAIT, Words, ask, line};
+    use super::{
+        AGAIN, AT_ONCE, Answer, CHANGED, Client, HashSet, Instant, Item, New, News, Show, WAIT, Words, ask, ask_each,
+        line,
+    };
     use crate::browse::{Content, tests::serve};
     use jfc_core::api::UserData;
     use serde_json::json;
@@ -448,9 +468,8 @@ mod tests {
         assert_eq!(words(Some(New::Episode(daily().into())), None), "New: March 4");
     }
 
-    /// A library with the shows a, b, c, d and e. "a" is begun, "c" is not, and the others were watched. The newest
-    /// episodes of "d" are not among the ones of the library. The server fails with everything that has `lost` in its
-    /// address.
+    /// The shows a, b, c, d and e. "a" is begun, "c" and "s" are not, and the others were watched. The server names a
+    /// special of "s" first. It fails with everything that has `lost` in its address.
     fn server(lost: &'static str) -> (Client, Arc<Mutex<Vec<String>>>) {
         let log = Arc::<Mutex<Vec<String>>>::default();
         let seen = log.clone();
@@ -477,17 +496,17 @@ mod tests {
                 episode
             };
             let items = match (part, of.as_str()) {
-                ("/Shows/NextUp", "library") => vec![json!(episode("a", 6, 27))],
+                ("/Shows/NextUp", "a") => vec![json!(episode("a", 6, 27))],
                 ("/Shows/NextUp", "b" | "d" | "e") => vec![],
-                ("/Shows/NextUp", show) => vec![json!(episode(show, 1, 0))],
-                (_, "library") => {
-                    // As many as were asked for, so there can be more.
-                    let old = (0..197).map(|n| came("e", 200 - n, 1));
-                    let new = [came("a", 11, 9), came("b", 3, 8), came("b", 2, 8)];
-                    new.into_iter().chain(old).collect()
+                ("/Shows/NextUp", "s") => {
+                    let mut special = json!(episode("s", 1, 0));
+                    special["ParentIndexNumber"] = 0.into();
+                    vec![special]
                 }
+                ("/Shows/NextUp", show) => vec![json!(episode(show, 1, 0))],
                 (_, "b") => vec![came("b", 3, 8), came("b", 2, 8)],
                 (_, "d") => vec![came("d", 4, 1)],
+                ("/Shows/s/Episodes", _) if has("season=1") && has("limit=1") => vec![json!(episode("s", 1, 0))],
                 (_, "e") => (1..4).map(|n| came("e", n, 1)).collect(),
                 _ if has("ids=x") => vec![json!(episode("b", 9, 0)), json!({"Id": "x", "Type": "Movie"})],
                 _ => vec![],
@@ -497,60 +516,91 @@ mod tests {
         (client, log)
     }
 
-    fn row(shows: &[(&str, bool)]) -> Vec<Row> {
-        let shows = shows.iter().map(|(id, lacks)| ((*id).to_owned(), *lacks));
-        vec![Row {
-            library: Some("library".into()),
-            shows: shows.collect(),
-        }]
+    fn shows(ids: &[&str], lacks: bool) -> Vec<Show> {
+        let show = |id: &&str| Show {
+            id: (*id).to_owned(),
+            lacks,
+            is_new: ["c", "s"].contains(id),
+        };
+        ids.iter().map(show).collect()
     }
 
-    fn said(answer: &Answer) -> Vec<String> {
-        let shows = answer.shows.iter();
-        let mut lines: Vec<_> = shows.map(|(show, words)| format!("{show}: {}", line(words))).collect();
+    /// The answers, with the lines of the shows, sorted.
+    fn said(client: &Client, shows: Vec<Show>, changed: &[&str], is_open: bool) -> Vec<String> {
+        let (changed, lines) = (
+            changed.iter().map(|id| (*id).to_owned()).collect(),
+            Mutex::new(Vec::new()),
+        );
+        ask(
+            client,
+            shows,
+            changed,
+            || is_open,
+            |answer| {
+                lines.lock().unwrap().push(match answer {
+                    Answer::Show(show, words) => format!("{show}: {}", line(&words)),
+                    other => format!("{other:?}"),
+                });
+            },
+        );
+        let mut lines = lines.into_inner().unwrap();
         lines.sort();
         lines
     }
 
     #[test]
-    fn one_question_for_a_library_and_one_for_every_show_that_is_missing() {
+    fn every_show_that_is_missing_gets_its_own_question() {
         let (client, log) = server("");
-        let rows = row(&["a", "b", "c", "d", "e"].map(|show| (show, true)));
-        let answer = ask(&client, rows, HashSet::new(), || true);
-        assert_eq!(
-            said(&answer),
-            [
-                "a: S1 E6 \u{b7} 3 min left",
-                "b: New: S1 E2 to E3",
-                "c: Next: S1 E1",
-                "d: New: S1 E4 \u{b7} A Letter",
-                "e: New: Season 1",
-            ]
-        );
-        assert!(!answer.has_failed && answer.missing.is_empty());
+        let lines = said(&client, shows(&["a", "b", "c", "d", "e", "s"], true), &[], true);
         let right = [
-            "/Shows/NextUp library",
-            "/Shows/NextUp b",
-            "/Shows/NextUp c",
-            "/Shows/NextUp d",
-            "/Shows/NextUp e",
-            "/Items library",
-            "/Items d",
-            "/Items e",
+            "a: S1 E6 \u{b7} 3 min left",
+            "b: New: S1 E2 to E3",
+            "c: Next: S1 E1",
+            "d: New: S1 E4 \u{b7} A Letter",
+            "e: New: Season 1",
+            // Not the special.
+            "s: Next: S1 E1",
         ];
-        assert_eq!(*log.lock().unwrap(), right);
+        assert_eq!(lines, right);
+        // Only the ones without a next episode cost a second one.
+        assert_eq!(log.lock().unwrap().len(), 6 + 3 + 1);
+    }
+
+    #[test]
+    fn a_slow_answer_does_not_hold_up_the_others() {
+        let names: Vec<_> = (0..3 * AT_ONCE).map(|n| format!("show{n}")).collect();
+        let mut ids = vec!["slow"];
+        ids.extend(names.iter().map(String::as_str));
+        let (go, wait) = flume::bounded(1);
+        let words = |show: &Show| {
+            if show.id == "slow" {
+                wait.recv().unwrap();
+            }
+            Ok(Words::default())
+        };
+        let order = Mutex::new(Vec::new());
+        let tell = |answer| {
+            let Answer::Show(show, _) = answer else {
+                panic!("{answer:?}")
+            };
+            let mut order = order.lock().unwrap();
+            order.push(show);
+            if order.len() == names.len() {
+                go.send(()).unwrap();
+            }
+        };
+        ask_each(shows(&ids, true), words, || true, tell);
+        assert_eq!(order.into_inner().unwrap().last().unwrap(), "slow");
     }
 
     #[test]
     fn a_changed_title_costs_the_questions_about_its_show() {
         let (client, log) = server("");
-        let known = row(&["a", "b", "c", "d"].map(|show| (show, false)));
-        let answer = ask(&client, known, ["x".into()].into(), || true);
-        assert_eq!(said(&answer), ["b: New: S1 E2 to E3"]);
+        let known = || shows(&["a", "b", "c", "d"], false);
+        assert_eq!(said(&client, known(), &["x"], true), ["b: New: S1 E2 to E3"]);
         assert_eq!(*log.lock().unwrap(), ["/Items x", "/Shows/NextUp b", "/Items b"]);
         // Nobody is on the page any more.
-        let answer = ask(&client, row(&[("a", true)]), HashSet::new(), || false);
-        assert_eq!((answer.missing, answer.has_failed), (vec!["a".to_owned()], false));
+        assert_eq!(said(&client, shows(&["a"], true), &[], false), ["Left(\"a\")"]);
         assert_eq!(log.lock().unwrap().len(), 3);
     }
 
@@ -565,22 +615,59 @@ mod tests {
             };
             news.shows.insert("b".into(), old);
             let now = Instant::now();
+            let run = |news: &mut News, lost, ids: &[&str], changed: &[&str]| {
+                let (client, _) = server(lost);
+                let changed = changed.iter().map(|id| (*id).to_owned()).collect();
+                let news = Mutex::new(news);
+                ask(
+                    &client,
+                    shows(ids, true),
+                    changed,
+                    || true,
+                    |answer| news.lock().unwrap().take(answer),
+                );
+                news.into_inner().unwrap().finish(now);
+            };
             for wait in AGAIN {
                 news.fresh = ["a", "b", "c"].map(str::to_owned).into();
-                let (client, _) = server(lost);
-                let rows = row(&["a", "b", "c"].map(|show| (show, true)));
-                news.take(ask(&client, rows, HashSet::new(), || true), now);
+                run(&mut news, lost, &["a", "b", "c"], &[]);
                 assert_eq!(news.due.take(), Some(now + wait));
                 // The others have their words.
                 assert_eq!(line(&news.shows["c"]), "Next: S1 E1");
                 assert_eq!(line(&news.shows["b"]), "Next: S1 E2");
                 assert!(!news.fresh.contains("b") && news.fresh.contains("c"));
             }
-            let (client, _) = server("ids=x");
-            news.take(ask(&client, Vec::new(), ["x".into()].into(), || true), now);
+            run(&mut news, "ids=x", &[], &["x"]);
             // It waits for the next message now, and has not forgotten what it did not find out.
             assert_eq!((news.due, news.changed.contains("x")), (None, true));
         }
+    }
+
+    #[test]
+    fn the_other_rows_of_home_say_what_comes_next() {
+        let page = |rows: Vec<(&str, Vec<Item>)>| Content {
+            rows: rows.into_iter().map(|(name, items)| (name.to_owned(), items)).collect(),
+            ..Default::default()
+        };
+        let latest = || ("Latest Shows", vec![show("a"), show("b"), show("c")]);
+        let mut news = News::default();
+        let mut home = page(vec![
+            ("Next Up", vec![episode("a", 7, 0), episode("b", 2, 0)]),
+            ("Continue Watching", vec![episode("a", 6, 27)]),
+            latest(),
+        ]);
+        news.read(&home);
+        assert_eq!(line(&news.shows["a"]), "S1 E6 \u{b7} 3 min left");
+        assert_eq!(line(&news.shows["b"]), "Next: S1 E2");
+        let lacking = |news: &News, home: &Content| {
+            let shows = news.shows(home, |id| id == "c").into_iter();
+            shows.filter(|show| show.lacks).map(|show| show.id).collect::<Vec<_>>()
+        };
+        assert_eq!(lacking(&news, &home), ["c"]);
+        // "b" was watched to its end, so nobody knows any more what is right there. What is on the screen comes first.
+        home = page(vec![("Continue Watching", vec![episode("a", 6, 27)]), latest()]);
+        news.read(&home);
+        assert_eq!(lacking(&news, &home), ["c", "b"]);
     }
 
     #[test]
@@ -624,27 +711,27 @@ mod tests {
     }
 
     #[test]
-    fn every_row_with_shows_knows_its_library() {
-        let views = [("x", "Shows"), ("y", "Films"), ("z", "Shows")];
-        let views = views.map(|(id, name)| item(json!({"Id": id, "Name": name})));
+    fn only_the_shows_in_the_rows_with_new_titles_get_words() {
         let film = || item(json!({"Id": "film", "Type": "Movie"}));
-        let row = |name: &str, items: Vec<Item>| (format!("Latest {name}"), items);
+        let begun = item(json!({"Id": "b", "Type": "Series", "UserData": {"PlayedPercentage": 40.0}}));
         let content = Content {
             rows: vec![
-                ("My Media".into(), views.into()),
-                ("Next Up".into(), vec![episode("a", 1, 0)]),
-                row("Shows", vec![show("a"), film()]),
-                row("Films", vec![film()]),
-                row("Shows", vec![show("b")]),
+                ("My Media".into(), vec![show("view")]),
+                ("Next Up".into(), vec![episode("x", 1, 0)]),
+                ("Latest Shows".into(), vec![show("a"), film(), begun]),
+                ("Latest Films".into(), vec![film()]),
+                // One can be in two libraries.
+                ("Latest More".into(), vec![show("a"), show("c")]),
             ],
             ..Default::default()
         };
         let mut news = News::default();
-        news.fresh.insert("b".into());
-        let of = |library: &str, show: &str, lacks| Row {
-            library: Some(library.into()),
-            shows: vec![(show.into(), lacks)],
-        };
-        assert_eq!(news.rows(&content), [of("x", "a", true), of("z", "b", false)]);
+        news.fresh.insert("c".into());
+        let shows = news.shows(&content, |_| true);
+        let told: Vec<_> = shows
+            .iter()
+            .map(|show| (show.id.as_str(), show.lacks, show.is_new))
+            .collect();
+        assert_eq!(told, [("a", true, true), ("b", true, false), ("c", false, true)]);
     }
 }

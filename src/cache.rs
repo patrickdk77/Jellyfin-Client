@@ -61,8 +61,7 @@ pub fn page(dir: &Path, page: &Page, offset: usize) -> Option<Content> {
     if !keeps(page) {
         return None;
     }
-    let age = if *page == Page::Home { DAY } else { DAY * 30 };
-    let data: Secret = serde_json::from_slice(&read(&page_path(dir, page, offset), age)?).ok()?;
+    let data: Secret = serde_json::from_slice(&read(&page_path(dir, page, offset), DAY * 30)?).ok()?;
     let mut content = Content::default();
     if *page == Page::Home {
         content.rows = serde_json::from_str(&data.0).ok()?;
@@ -118,7 +117,7 @@ pub fn save_page(dir: &Path, page: &Page, offset: usize, content: &Content) {
 
 /// The words below the shows of Home.
 fn news(dir: &Path) -> Option<HashMap<String, Words>> {
-    let data: Secret = serde_json::from_slice(&read(&dir.join("home-news"), DAY)?).ok()?;
+    let data: Secret = serde_json::from_slice(&read(&dir.join("home-news"), DAY * 30)?).ok()?;
     serde_json::from_str(&data.0).ok()
 }
 
