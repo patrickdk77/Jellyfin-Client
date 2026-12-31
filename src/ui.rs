@@ -994,14 +994,14 @@ impl Desktop {
                     ),
             );
         }
-        if !played && let Some(progress) = item.user_data.played_percentage {
+        if let Some(progress) = tv::progress(item) {
             frame = frame.child(
                 div()
                     .absolute()
                     .bottom_0()
                     .left_0()
                     .h_1()
-                    .w(relative((progress as f32 / 100.).clamp(0., 1.)))
+                    .w(relative(progress))
                     .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc))),
             );
         }

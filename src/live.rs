@@ -30,6 +30,8 @@ pub(super) struct Live {
     loaded: Option<Instant>,
     /// How many answers in a row had an error.
     failed: usize,
+    /// The message about rows that the server did not send.
+    missing: Option<String>,
     /// Marks with their time. An answer that was on its way can have older ones.
     marks: HashMap<String, (Instant, UserData)>,
     /// When the titles of the open playlist were changed here, or when the server has taken that.
@@ -452,12 +454,7 @@ impl Desktop {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if content.lost.is_empty() {
-            self.live.failed = 0;
-        } else {
-            self.live.fail(Instant::now());
-        }
-        content.keep_lost(&self.content);
+        self.keep_lost(&mut content, false);
         self.phone_fill_title(&mut content);
         if self.tv.has_failed {
             // The message about the page that did not load.
@@ -476,6 +473,27 @@ impl Desktop {
         }
         if self.is_grid() {
             self.tv_fill(cx);
+        }
+    }
+
+    /// Keeps the rows that the server did not send, and asks for them again later. When Home opens, a message names the
+    /// ones that were not there before, until they come.
+    pub(super) fn keep_lost(&mut self, content: &mut Content, is_opening: bool) {
+        if content.lost.is_empty() {
+            self.live.failed = 0;
+        } else {
+            self.live.fail(Instant::now());
+        }
+        let missing = content.keep_lost(&self.content);
+        let is_named = self.live.missing.take().is_some_and(|text| text == self.notice);
+        if is_named {
+            self.notice.clear();
+        }
+        let is_named = is_named || (is_opening && self.notice.is_empty());
+        if self.page == Page::Home && is_named && !missing.is_empty() {
+            let rows: Vec<_> = missing.iter().map(|name| browse::row_title(name)).collect();
+            self.notice = t!("The server did not send these rows: %{rows}", rows = rows.join(", "));
+            self.live.missing = Some(self.notice.clone());
         }
     }
 

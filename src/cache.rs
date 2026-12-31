@@ -2,6 +2,7 @@ use crate::{Client, Content, Image, Page, Secret, art_image, is_tv, photos};
 use jfc_core::news::Words;
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fs,
     io::Write,
@@ -82,6 +83,12 @@ pub fn page(dir: &Path, page: &Page, offset: usize) -> Option<Content> {
 pub fn save_page(dir: &Path, page: &Page, offset: usize, content: &Content) {
     if !keeps(page) {
         return;
+    }
+    let mut content = Cow::Borrowed(content);
+    if !content.lost.is_empty()
+        && let Some(old) = self::page(dir, page, offset)
+    {
+        content.to_mut().keep_lost(&old);
     }
     let data = if *page == Page::Home {
         serde_json::to_string(&content.rows)
@@ -205,6 +212,32 @@ mod tests {
         assert!(page(&directory(tmp.path(), "other", "user", "url"), &Page::Home, 0).is_none());
         write(&dir.join("home-v2"), b"broken").unwrap();
         assert!(page(&dir, &Page::Home, 0).is_none());
+    }
+
+    #[test]
+    fn a_row_that_the_server_did_not_send_stays_on_the_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let row = |name: &str, id: &str| {
+            let item = serde_json::from_value(serde_json::json!({"Id": id})).unwrap();
+            (name.to_owned(), vec![item])
+        };
+        let mut content = Content {
+            rows: vec![row("My Media", "a"), row("Next Up", "b"), row("Latest", "c")],
+            ..Default::default()
+        };
+        save_page(tmp.path(), &Page::Home, 0, &content);
+        content.rows = vec![row("My Media", "a2"), row("Latest", "c2")];
+        content.lose("Next Up", false);
+        save_page(tmp.path(), &Page::Home, 0, &content);
+        let ids = || {
+            let rows = page(tmp.path(), &Page::Home, 0).unwrap().rows;
+            rows.iter().map(|(_, items)| items[0].id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(), ["a2", "b", "c2"]);
+        // It is empty now.
+        content.lost.clear();
+        save_page(tmp.path(), &Page::Home, 0, &content);
+        assert_eq!(ids(), ["a2", "c2"]);
     }
 
     #[test]

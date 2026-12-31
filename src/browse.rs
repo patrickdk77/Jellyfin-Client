@@ -624,12 +624,14 @@ impl Content {
         names.collect()
     }
 
-    /// Takes the rows that are lost from the page that was here before.
-    pub fn keep_lost(&mut self, old: &Self) {
+    /// Takes the rows that are lost from the page that was here before. Returns the ones that it did not have either.
+    pub fn keep_lost(&mut self, old: &Self) -> Vec<String> {
         let known = old.names();
+        let mut missing = Vec::new();
         for lost in std::mem::take(&mut self.lost) {
             let row = (lost.name, lost.nth);
             let Some(at) = known.iter().position(|name| *name == row) else {
+                missing.extend((!lost.is_part).then_some(row.0));
                 continue;
             };
             let names = self.names();
@@ -643,6 +645,7 @@ impl Content {
                 }
             }
         }
+        missing
     }
 
     pub fn titles(&mut self) -> impl Iterator<Item = &mut Item> {
@@ -2928,7 +2931,7 @@ pub(crate) mod tests {
             new.add(films, first);
             new.add(films, second);
             new.add(shows, error());
-            new.keep_lost(&old);
+            assert!(new.keep_lost(&old).is_empty());
             assert_eq!(ids(&new), right);
             assert!(new.lost.is_empty());
         }
@@ -2943,7 +2946,7 @@ pub(crate) mod tests {
         new.add_latest(films, titles("b2").map(|titles| (titles, false)));
         new.add("Continue Watching", error());
         new.add(shows, Err(Error::Forbidden));
-        new.keep_lost(&old);
+        assert_eq!(new.keep_lost(&old), ["Continue Watching"]);
         assert_eq!(ids(&new), ["v2", "a2", "b"]);
     }
 
