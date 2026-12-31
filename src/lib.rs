@@ -1334,6 +1334,16 @@ impl Desktop {
         self.go(Page::Details(id), cx)
     }
 
+    /// Opens what another device shows. It takes the place of the title before if that one has not come yet.
+    fn open_shown(&mut self, id: String, cx: &mut Context<Self>) {
+        let is_empty = matches!(self.page, Page::Details(_)) && self.content.item.is_none();
+        let before = self.history.len();
+        self.open(id, cx);
+        if is_empty && self.history.len() > before {
+            self.history.pop();
+        }
+    }
+
     /// Sends an order to the server, also while the page still loads or another order is on its way.
     fn server_action(
         &mut self,
@@ -1653,6 +1663,23 @@ impl Desktop {
             content.item = asked.filter(|asked| content.programs.iter().any(|timer| timer.id == asked.id));
         }
         self.live.keep_edited(&mut content, &self.content, from.1);
+        // A TV has the viewer in place of a page. What leads here is a command with nothing but the id.
+        if is_tv()
+            && matches!(self.page, Page::Details(_))
+            && let Some(photo) = content.item.take_if(|item| item.kind == "Photo")
+        {
+            self.back(cx);
+            let (app, id) = (cx.entity(), cx.entity_id());
+            cx.defer(move |cx| {
+                cx.with_window(id, |window, cx| {
+                    app.update(cx, |app, cx| {
+                        let id = photo.id.clone();
+                        app.open_photos(vec![photo], &id, true, window, cx);
+                    });
+                });
+            });
+            return;
+        }
         if serial == Some(self.home_serial)
             && let Some(sections) = &content.sections
         {
