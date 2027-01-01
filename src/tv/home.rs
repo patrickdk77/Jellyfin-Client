@@ -699,21 +699,7 @@ impl Desktop {
             } else {
                 browse::row_title(title)
             };
-            let title = div()
-                .absolute()
-                .left(u(x))
-                .top(u(y))
-                .w(u(width))
-                .truncate()
-                .text_size(u(32.))
-                .line_height(u(44.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(name);
-            marked(self.styles.look(
-
-                title,
-                "homeSectionsContainer > verticalSection > sectionTitleContainer sectionTitleContainer-cards > <h2 sectionTitle sectionTitle-cards",
-            ))
+            self.tv_heading(self.place(), name.into(), (x, y, width))
         };
         if shelves.is_empty() && self.tv_form() == Some(Form::Rows) {
             if self.tv_is_empty() {
@@ -804,6 +790,22 @@ impl Desktop {
         parts
     }
 
+    /// The title of a row at this place, with this width.
+    fn tv_heading(&self, place: look::Place, name: SharedString, (x, y, width): (f32, f32, f32)) -> Div {
+        let heading = Part::Heading.at(place);
+        let title = div()
+            .absolute()
+            .left(u(x))
+            .top(u(y))
+            .w(u(width))
+            .truncate()
+            .text_size(u(32.))
+            .line_height(u(44.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(heading.words(name));
+        marked(heading.on(title))
+    }
+
     /// A click of a mouse on a card.
     pub(super) fn tv_press_card(&mut self, seat: Seat, column: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(seat, Seat::Still) {
@@ -868,7 +870,9 @@ impl Desktop {
             self.tv_words(self.tv_facts(item), space, screen - LEFT - RIGHT, cx)
         });
         let away = self.is_away().then(|| {
-            let icon = Icon::new(IconName::CloudOff).size(u(32.)).text_color(rgb(0xffb86b));
+            let icon = Icon::new(IconName::CloudOff)
+                .size(u(32.))
+                .text_color(look::signal(0xffb86b));
             div()
                 .absolute()
                 .left(u(LEFT))
@@ -876,8 +880,8 @@ impl Desktop {
                 .h(u(70.))
                 .px(u(28.))
                 .rounded(u(16.))
-                .bg(rgba(0x202124eb))
-                .text_color(rgb(0xf6f6f6))
+                .bg(look::panel_veil(0x202124eb))
+                .text_color(self.tv.paint.panel_ink)
                 .flex()
                 .items_center()
                 .gap(u(18.))
@@ -946,7 +950,6 @@ impl Desktop {
     }
 
     fn tv_draw_words(&self, words: &Words, space: Space) -> Div {
-        const INFO: &str = "#itemDetailPage page libraryPage itemDetailPage > detailPageWrapperContainer > detailPagePrimaryContainer padded-left padded-right > infoWrapper";
         /// Room for letters like g, which the line height would cut off.
         const TAIL: f32 = 14.;
         /// From the plot to the outside of the frame around it.
@@ -966,7 +969,10 @@ impl Desktop {
                 let logo = img(logo.clone()).mt(u(-above)).w(u(width)).h(u(height));
                 name.pb(u(TAIL + size * DESCENT)).child(logo)
             }
-            None => name.line_clamp(lines).text_ellipsis().child(words.name.clone()),
+            None => name
+                .line_clamp(lines)
+                .text_ellipsis()
+                .child(Part::Name.words(words.name.clone())),
         };
         let above = (!words.above.is_empty()).then(|| {
             div()
@@ -989,8 +995,22 @@ impl Desktop {
                 .font_weight(FontWeight::MEDIUM)
                 .child(words.second.clone())
         });
+        // The theme writes these over the ground that it has there, and here the page is behind them. They stay at the
+        // left side, where every line starts.
+        let look = |part: Part, line: Div| {
+            let mut line = part.on(line);
+            let below = solid(line.style()).map_or(paint.paper, |ground| paint.paper.blend(ground));
+            on_page(line.text_style(), &Paint { paper: below, ..*paint });
+            line.text_style().text_align = None;
+            line.style().backdrop_filter = None;
+            line
+        };
         let facts = words.facts.iter().map(|fact| match fact {
-            Fact::Text(text) => div().flex_none().child(text.clone()),
+            Fact::Text(text) => {
+                let has_box = Part::Facts.at(look::Place::Title).is_boxed();
+                let text = div().flex_none().when(has_box, |d| d.px(u(10.))).child(text.clone());
+                look(Part::Facts, text)
+            }
             Fact::Long(text) => div().min_w_0().truncate().child(text.clone()),
             Fact::Tag(text) => {
                 let tag = div()
@@ -1002,10 +1022,7 @@ impl Desktop {
                     .text_size(u(24.))
                     .line_height(u(36.))
                     .child(text.clone());
-                self.styles.look(
-                    tag,
-                    "infoWrapper > itemMiscInfo itemMiscInfo-primary > mediaInfoItem mediaInfoText mediaInfoOfficialRating",
-                )
+                look(Part::Rating, tag)
             }
             Fact::Rating(text) => div()
                 .flex_none()
@@ -1054,29 +1071,12 @@ impl Desktop {
             .text_ellipsis()
             .child(words.plot.clone());
         let info = div().size_full().overflow_hidden().pt(u(space.top)).pl(u(space.inset));
-        self.styles
-            .look(info, INFO)
-            .bg(transparent_black())
-            .border_0()
-            .shadow(vec![])
-            .children(above)
-            .child(self.styles.look(
-                name,
-                "infoWrapper > nameContainer > <h1 itemName infoText parentNameLast",
-            ))
-            .children(second.map(|second| {
-                self.styles
-                    .look(second, "infoWrapper > nameContainer > <h3 itemName infoText subtitle")
-            }))
-            .child(
-                self.styles
-                    .look(facts, "infoWrapper > itemMiscInfo itemMiscInfo-primary"),
-            )
+        info.children(above)
+            .child(look(Part::Name, name))
+            .children(second)
+            .child(Part::Facts.font(facts))
             .children((lines > 0).then(|| {
-                let plot = self.styles.look(
-                    plot,
-                    "detailPageContent > detailPagePrimaryContent > <p overview detail-clamp-text",
-                );
+                let plot = look(Part::Plot, plot);
                 let place = div().relative().w(u(space.width)).mt(u(space.gaps[1]));
                 place.children(frame(true)).child(plot)
             }))

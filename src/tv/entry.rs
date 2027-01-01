@@ -203,7 +203,16 @@ const NOTE_LINE: f32 = 38.;
 /// The part of the screen above the keyboard of a TV.
 const ABOVE_KEYBOARD: f32 = 0.52;
 
-pub(super) const LINE_LOOK: &str = "page libraryPage userPreferencesPage > readOnlyContent > verticalSection > listItem listItem-border > <button listItem-button emby-button";
+/// What the theme makes of a line that is not selected. The lines have no lines between them here.
+pub(super) fn plain_line(line: Div, paint: &Paint) -> Div {
+    resting(Part::SettingLine.at(look::Place::Library), line.rounded(u(16.)), paint).border_0()
+}
+
+/// The space around a line, so that two lines with a ground of the theme do not touch each other.
+pub(super) fn line_gap() -> f32 {
+    let has_ground = Part::SettingLine.at(look::Place::Library).told().is_some();
+    if has_ground { 4. } else { 0. }
+}
 
 /// What stands in a field, or the example for an empty one.
 fn typed_text(
@@ -386,9 +395,11 @@ impl Desktop {
         let mut plain = Vec::new();
         for (slot, n) in shown.enumerate() {
             let (line, height) = (&lines[n], heights[n]);
+            let gap = if line.can_select() { line_gap() } else { 0. };
+            let (start, height) = (y + gap, height - 2. * gap);
+            y += heights[n];
             if let Some(line) = self.tv_plain(line, selected == Some(n), window, cx) {
-                plain.push((n, (y - top, height, line)));
-                y += height;
+                plain.push((n, (start - top, height, line)));
                 continue;
             }
             let part = match &line.what {
@@ -433,13 +444,12 @@ impl Desktop {
                 div()
                     .absolute()
                     .left(u(left))
-                    .top(u(y))
+                    .top(u(start))
                     .w(u(width))
                     .h(u(height))
                     .child(part)
                     .into_any_element(),
             );
-            y += height;
         }
         parts.extend(is_more.then(|| self.tv_draw_more((left, width), end).into_any_element()));
         parts.push(self.tv_draw_plain(plain, ((left, width), (top, y)), cx));
@@ -479,11 +489,7 @@ impl Desktop {
             let lines: Rc<[_]> = lines.into_iter().map(|(_, line)| line).collect();
             move |app, _, cx| {
                 let mut frame = Style::default();
-                frame.refine(
-                    &calm(app.styles.look(div(), LINE_LOOK).rounded(u(16.)), &app.tv.paint)
-                        .style()
-                        .clone(),
-                );
+                frame.refine(plain_line(div(), &app.tv.paint).style());
                 let places = places.clone();
                 let press = cx.listener(move |app, event: &MouseDownEvent, window, cx| {
                     let y = (event.position.y - app.tv.bounds.get().top()) / window.rem_size() * 32. - top;
@@ -569,15 +575,13 @@ impl Desktop {
     }
 
     fn tv_draw_title(&self, line: &Drawn, _: Option<&Entity<InputState>>) -> Div {
-        const LOOK: &str =
-            "page libraryPage userPreferencesPage > readOnlyContent > verticalSection > <h2 sectionTitle";
         let title = div()
             .truncate()
             .text_size(u(32.))
             .line_height(u(44.))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(line.name.clone());
-        let title = marked(self.styles.look(title, LOOK));
+            .child(Part::FormHeading.words(line.name.clone()));
+        let title = marked(Part::FormHeading.on(title));
         let place = div().px(u(INSET)).pb(u(10.)).flex().flex_col().justify_end();
         place.child(title)
     }
@@ -609,7 +613,7 @@ impl Desktop {
         let (paint, is_selected) = (&self.tv.paint, line.is_selected);
         let soft = |selected: f32, other: f32| {
             if is_selected {
-                paint.on_fill.opacity(selected)
+                paint.soft(selected)
             } else {
                 paint.dim(other)
             }
@@ -622,7 +626,7 @@ impl Desktop {
             .items_center()
             .text_size(u(30.))
             .line_height(u(41.));
-        let row = calm(self.styles.look(row, LINE_LOOK).rounded(u(16.)), paint);
+        let row = plain_line(row, paint);
         let about = (is_selected && !line.about.is_empty()).then(|| {
             div()
                 .mt(u(4.))

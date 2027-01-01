@@ -969,10 +969,8 @@ impl Desktop {
                 .truncate()
                 .text_size(u(48.))
                 .line_height(u(66.))
-                .font_weight(FontWeight::BOLD)
-                .child(text);
-            self.styles
-                .look(title, "skinHeader > headerTop > headerLeft > <h3 pageTitle")
+                .font_weight(FontWeight::BOLD);
+            self.tv_headline(title, text)
         };
         let name = match &place.opened {
             Opened::Nothing => side.groups[side.at].0.to_owned(),
@@ -1049,11 +1047,11 @@ impl Desktop {
     }
 
     fn tv_draw_group(&self, n: usize, is_open: bool, is_selected: bool, cx: &mut Context<Self>) -> AnyElement {
-        const LOOK: &str = "#myPreferencesMenuPage page libraryPage userPreferencesPage > readOnlyContent > verticalSection > <a listItem-border emby-button > listItem";
         let paint = &self.tv.paint;
         let (name, icon) = self.tv_side().groups.swap_remove(n);
         let line = div()
             .size_full()
+            .rounded(u(16.))
             .px(u(INSET))
             .gap(u(26.))
             .flex()
@@ -1061,18 +1059,19 @@ impl Desktop {
             .text_size(u(30.))
             .line_height(u(41.))
             .text_color(paint.dim(if is_open { 1. } else { 0.75 }));
-        let line = calm(self.styles.look(line, LOOK).rounded(u(16.)), paint);
+        let line = resting(Part::SettingLine.at(self.place()), line, paint).border_0();
         let press = cx.listener(move |app, _, _, cx| {
             app.tv_select_group(n, cx);
             app.tv.place.spot = Spot::Groups;
             cx.notify();
         });
-        button(line.when(is_open, |d| d.bg(paint.dim(0.12))), paint, is_selected)
+        let line = button(line.when(is_open, |d| d.bg(paint.dim(0.12))), paint, is_selected)
             .font_weight(FontWeight::NORMAL)
             .on_mouse_down(MouseButton::Left, press)
             .child(Icon::new(icon).size(u(34.)))
-            .child(name)
-            .into_any_element()
+            .child(name);
+        let place = div().size_full().py(u(entry::line_gap()));
+        place.child(line).into_any_element()
     }
 
     /// A click of a mouse on a line.

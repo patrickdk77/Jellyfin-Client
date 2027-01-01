@@ -1,7 +1,7 @@
 //! The administration of the server on a TV. Four of its sections are groups, like those of the settings. The others
 //! need a keyboard and stay on a computer or a phone.
 use super::{
-    entry::{Entry, INSET, LINE_LOOK, Own, What},
+    entry::{Entry, INSET, Own, What, plain_line},
     guide::{day_name, now},
     list::{Action, Line},
     settings::Side,
@@ -159,7 +159,7 @@ impl Row {
         let paint = &app.tv.paint;
         let soft = |selected: f32, other: f32| {
             if is_selected {
-                paint.on_fill.opacity(selected)
+                paint.soft(selected)
             } else {
                 paint.dim(other)
             }
@@ -183,10 +183,7 @@ impl Row {
             below.child(self.below.clone())
         });
         let bar = self.percent.map(|percent| {
-            // Some themes have a white accent, and the selected line is white.
-            let is_visible = !is_selected || (paint.accent.l - paint.fill.l).abs() > 0.3;
-            let color = if is_visible { paint.accent } else { paint.on_fill };
-            let full = div().h_full().w(relative(percent / 100.)).bg(color);
+            let full = div().h_full().w(relative(percent / 100.)).bg(paint.mark(is_selected));
             let bar = div().mt(u(if self.picture.is_some() { 10. } else { 14. })).h(u(7.));
             let bar = bar.w(u(620.)).max_w_full().rounded_full().overflow_hidden();
             bar.bg(soft(0.22, 0.22)).child(full)
@@ -202,7 +199,7 @@ impl Row {
             .flex()
             .items_center()
             .text_size(u(30.));
-        let row = calm(app.styles.look(row, LINE_LOOK).rounded(u(16.)), paint);
+        let row = plain_line(row, paint);
         button(row, paint, is_selected)
             .children(picture)
             .child(words)

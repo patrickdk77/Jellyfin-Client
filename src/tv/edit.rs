@@ -5,7 +5,7 @@ use super::{
     card::{Cards, Plain, Seat, Shape},
     dialogs::{Track, joined},
     home::slide,
-    library::{OPEN_TAB, RING, Step, TAB, step},
+    library::{RING, Step, step},
     list::Line,
     *,
 };
@@ -1280,15 +1280,12 @@ impl Desktop {
     /// The name of the page, and what it is about.
     fn tv_edit_head(&self, name: &'static str, about: String) -> Div {
         let paint = &self.tv.paint;
-        let name = div()
+        let line = div()
             .flex_none()
             .text_size(u(48.))
             .line_height(u(66.))
-            .font_weight(FontWeight::BOLD)
-            .child(name);
-        let name = self
-            .styles
-            .look(name, "skinHeader > headerTop > headerLeft > <h3 pageTitle");
+            .font_weight(FontWeight::BOLD);
+        let name = self.tv_headline(line, name);
         let about = div()
             .min_w_0()
             .truncate()
@@ -1305,10 +1302,10 @@ impl Desktop {
     fn tv_draw_edit_buttons(&self, buttons: &[Label], selected: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
         let has_kinds = matches!(self.page, Page::Images(_));
         let row = buttons.iter().enumerate().map(|(n, label)| {
-            let look = if label.is_on { OPEN_TAB } else { TAB };
+            let spot = self.tv_tab(label.is_on);
             let press = label.press;
             let is_first_tool = has_kinds && press == Press::Language;
-            self.tv_chip(label.icon, &label.name, look, label.is_on, selected == Some(n))
+            self.tv_chip(label.icon, &label.name, spot, label.is_on, selected == Some(n))
                 .when(is_first_tool, |d| d.ml(u(34.)))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1369,7 +1366,6 @@ impl Desktop {
     }
 
     fn tv_edit_title(&self, title: String, top: f32) -> Div {
-        const LOOK: &str = "homeSectionsContainer > verticalSection > sectionTitleContainer sectionTitleContainer-cards > <h2 sectionTitle sectionTitle-cards";
         let title = div()
             .absolute()
             .left(u(RIGHT))
@@ -1379,8 +1375,8 @@ impl Desktop {
             .text_size(u(32.))
             .line_height(u(44.))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(title);
-        marked(self.styles.look(title, LOOK))
+            .child(Part::Heading.words(title));
+        marked(Part::Heading.on(title))
     }
 
     fn tv_edit_note(&self, text: &'static str, top: f32) -> Div {
@@ -1417,11 +1413,7 @@ impl Desktop {
         self.tv_part((name, slot), key, (width, HEIGHT), cx, || {
             move |app, _, cx| {
                 let paint = &app.tv.paint;
-                let soft = if is_selected {
-                    paint.on_fill.opacity(0.75)
-                } else {
-                    paint.dim(0.6)
-                };
+                let soft = if is_selected { paint.soft(0.75) } else { paint.dim(0.6) };
                 let small = |size: f32| {
                     let text = div().text_size(u(size)).line_height(u(34.)).text_color(soft);
                     text.font_weight(FontWeight::NORMAL)

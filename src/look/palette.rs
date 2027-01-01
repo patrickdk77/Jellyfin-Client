@@ -58,6 +58,8 @@ pub struct Computed {
     /// How far the header is from the sides and the top of the window.
     pub header_gap: (f32, f32),
     pub palette: Palette,
+    /// What is selected with a remote, and the words on it.
+    pub selection: Option<(Rgba, Rgba)>,
     /// The same for what lies on a menu that does not go with the page, like paper on a dark one.
     pub paper: Option<Box<Computed>>,
     /// There is no style sheet, only an accent that the user chose. Everything that has no accent stays as it is.
@@ -159,6 +161,7 @@ impl Computed {
                 .retain(|(_, part, _), _| part.has_accent() && *part != Part::DrawerLineOn);
         } else {
             self.make_readable(env, own);
+            self.selection = Some(self.selection(own));
         }
     }
 
@@ -331,6 +334,7 @@ impl Computed {
         };
         paper.follow_palette(own);
         paper.make_readable(env, own);
+        paper.selection = Some(paper.selection(own));
         Some(paper)
     }
 

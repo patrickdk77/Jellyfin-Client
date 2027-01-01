@@ -43,6 +43,26 @@ const FIXED: &[(&str, &[&str])] = &[
     ("screensaver.rs", &["rgb(0x101319)", "rgba(0x00000099)"]),
     // The shade below words on a picture.
     ("screensaver.rs", &["rgba(0x00000000)", "rgba(0x000000b3)"]),
+    // The groove and the dot on the picture of a title.
+    ("tv/card.rs", &["rgba(0xffffff59)", "rgba(0x000000a0)"]),
+    // What is below the words on a video or a photo.
+    ("tv/mod.rs", &["rgb(0x101010)"]),
+    // Darkens the page behind a menu or a list.
+    ("tv/mod.rs", &["rgba(0x00000073)"]),
+    // Words and buttons on a photo.
+    ("tv/photos.rs", &["rgba(0x181818eb)", "rgba(0x3c3c3ccc)"]),
+    // Darkens the photo behind a list.
+    ("tv/photos.rs", &["rgba(0x00000080)"]),
+    // The marks and the names of chapters on a video.
+    ("tv/player.rs", &["rgb(0x101010)", "rgba(0x090b10ee)"]),
+    // Darkens the video behind a question.
+    ("tv/player.rs", &["rgba(0x000000a6)"]),
+    // Words and buttons on the page of a comic.
+    ("tv/reader.rs", &["rgba(0x181818eb)", "rgba(0x3c3c3ccc)"]),
+    // Darkens the book behind a list.
+    ("tv/reader.rs", &["rgba(0x00000080)"]),
+    // The groove of the progress on the paper of a book.
+    ("tv/reader.rs", &["rgba(0x80808066)"]),
     // Deletes something.
     ("ui.rs", &["rgb(0x8f2d2d)", "rgb(0xa83a3a)"]),
     // The star of a favorite.
@@ -51,8 +71,8 @@ const FIXED: &[(&str, &[&str])] = &[
     ("ui.rs", &["rgba(0x0c1017aa)", "rgba(0x101010dc)", "rgba(0x101010df)"]),
 ];
 
-/// The pages of a TV do not follow a theme everywhere yet.
-const OPEN: [&str; 1] = ["tv/"];
+/// Files or folders whose colors are not checked.
+const OPEN: [&str; 0] = [];
 
 /// This file, which names them.
 const HERE: &str = "look/fixed.rs";

@@ -186,7 +186,8 @@ impl Styles {
             .loaded
             .as_ref()
             .filter(|(old, plugins)| old.sheets == loaded.sheets && *plugins == self.plugins);
-        let wanted = (self.env, self.scale, self.own_colors(&self.active));
+        let (env, scale) = self.web_window();
+        let wanted = (env, scale, self.own_colors(&self.active));
         let is_done =
             |(old, _): &(Arc<themes::Styles>, _)| old.fonts == loaded.fonts && old.pictures == loaded.pictures;
         if before.is_some_and(is_done) && self.looked == Some(wanted) {
@@ -297,10 +298,23 @@ impl Styles {
         }
     }
 
+    /// The window in pixels of the web page, and how many of our own one of these has. The pages of a TV are made for a
+    /// screen that is 1920 wide, and so is the web page there.
+    pub fn web_window(&self) -> (css::Env, f32) {
+        let share = if is_tv() { 2. } else { 1. };
+        let env = css::Env {
+            width: self.env.width * share,
+            height: self.env.height * share,
+            ..self.env
+        };
+        (env, self.scale / share)
+    }
+
     /// Works out the look again if the theme, the window or a color of the user is another one now.
     fn follow_window(&mut self, cx: &mut Context<Desktop>) {
         let own = self.own_colors(&self.active);
-        let wanted = (self.env, self.scale, own);
+        let (env, scale) = self.web_window();
+        let wanted = (env, scale, own);
         if self.looking.is_some() || self.looked == Some(wanted) || (self.compiling && self.looked.is_some()) {
             return;
         }

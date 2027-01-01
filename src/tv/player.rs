@@ -252,15 +252,6 @@ fn is_timed(lines: &[LyricLine]) -> bool {
     lines.iter().any(|line| line.start.is_some())
 }
 
-/// Changes a color of the theme that could not be read on what is behind the text.
-fn readable(mut text: Div, paint: &Paint) -> Div {
-    let color = text.style().text.color;
-    if color.is_some_and(|color| color.a < 0.5 || (color.l - paint.paper.l).abs() < 0.3) {
-        text = text.text_color(paint.ink);
-    }
-    text
-}
-
 impl Video {
     fn osd_now(&self) -> Option<Arc<NowPlaying>> {
         self.session.as_ref()?.now_playing()
@@ -937,23 +928,13 @@ impl Desktop {
 
     /// The colors of the player. Over a video they are always bright on dark, also with a bright theme.
     pub(super) fn tv_player_paint(&self) -> Paint {
-        let paint = self.tv_paint();
+        let paint = Paint::of_theme();
         // A photo can be open while a song plays small.
         let is_song = self
             .video
             .as_ref()
             .is_some_and(|video| video.track.is_some() && !video.minimized);
-        if is_song || (paint.paper.l < 0.3 && paint.ink.l > 0.6) {
-            return paint;
-        }
-        let (bright, dark) = (white(), rgb(0x101010).into());
-        Paint {
-            ink: bright,
-            paper: dark,
-            fill: bright,
-            on_fill: dark,
-            ..paint
-        }
+        if is_song { paint } else { paint.on_dark() }
     }
 
     /// Everything that lies over the video, and the whole page of a song.
@@ -1034,12 +1015,10 @@ impl Desktop {
         if video.asking {
             parts.push(self.tv_question(video, cx));
         }
-        let page = self.styles.look(StyleRefinement::default(), "backgroundContainer");
         div()
             .absolute()
             .inset_0()
             .text_color(paint.ink)
-            .when_some(page.text.font_family, |d, font| d.font_family(font))
             .children(parts)
             .into_any_element()
     }
@@ -1052,15 +1031,12 @@ impl Desktop {
         let key = key((&words, &time, &end));
         self.tv_part(("player-top", 0), key, (width, 160.), cx, move || {
             move |app, _, _| {
-                const TITLE: &str = "skinHeader osdHeader > headerTop > headerLeft > <h3 pageTitle";
-                const CLOCK: &str = "skinHeader osdHeader > headerTop > headerRight > headerClock";
                 let paint = &app.tv.paint;
                 let line = |size: f32, height: f32| div().text_size(u(size)).line_height(u(height)).truncate();
                 let [title, detail] = &words;
-                let title = line(40., 54.).font_weight(FontWeight::SEMIBOLD).child(title.clone());
-                let title = readable(app.styles.look(title, TITLE), paint);
+                let title = app.tv_headline(line(40., 54.).font_weight(FontWeight::SEMIBOLD), title.clone());
                 let clock = line(32., 44.).font_weight(FontWeight::MEDIUM).child(time.clone());
-                let clock = readable(app.styles.look(clock, CLOCK), paint);
+                let clock = app.tv_clock(clock);
                 let small = |text: &String| line(26., 36.).text_color(paint.dim(0.72)).child(text.clone());
                 div()
                     .size_full()
@@ -1132,7 +1108,10 @@ impl Desktop {
                     .absolute()
                     .left(u(at(position) - side / 2.))
                     .bottom(u(58. - side / 2.));
-                let knob = knob.size(u(side)).rounded(u(side / 2.)).bg(white());
+                // The page of a song can be light.
+                let is_seen = look::contrast(white(), paint.paper) >= SEEN;
+                let dot = if is_seen { white() } else { paint.ink };
+                let knob = knob.size(u(side)).rounded(u(side / 2.)).bg(dot);
                 let knob = knob.when(is_selected, |d| d.border(u(8.)).border_color(paint.accent));
                 let picture = height.map(|height| {
                     let picture = app.video.as_ref();
@@ -1289,7 +1268,6 @@ impl Desktop {
         let size = (width - 2. * (RIGHT - SHADOW), BUTTON + 2. * SHADOW);
         let row = self.tv_part(("player-buttons", 0), key, size, cx, move || {
             move |app, window, cx| {
-                const LOOK: &str = "#videoOsdPage page libraryPage > videoOsdBottom videoOsdBottom-maincontrols > osdControls > buttons focuscontainer-x > <button paper-icon-button-light autoSize";
                 let mut style = window.text_style();
                 style.font_weight = FontWeight::MEDIUM;
                 let rem = window.rem_size();
@@ -1310,9 +1288,8 @@ impl Desktop {
                     if !matches!(press, Press::Step(_)) && row.len() == n {
                         row.push(div().flex_1());
                     }
-                    let mut line = app.tv_button(piece, selected == Some(n), BUTTON, LOOK);
-                    // Nothing behind the bar may be read back, the video would lose its HDR.
-                    line.style().backdrop_filter = None;
+                    // No blur of a theme: what is behind the bar would be read back, and the video would lose its HDR.
+                    let line = app.tv_button(&app.tv.paint, piece, selected == Some(n), BUTTON, Part::VideoButton);
                     row.push(line.on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |app, _, window, cx| {
@@ -1352,7 +1329,12 @@ impl Desktop {
                     .flex()
                     .gap(u(gap))
                     .children(row);
-                div().relative().size_full().child(buttons).children(title).into_any_element()
+                div()
+                    .relative()
+                    .size_full()
+                    .child(buttons)
+                    .children(title)
+                    .into_any_element()
             }
         });
         let place = div().absolute().left(u(RIGHT - SHADOW)).bottom(u(36. - SHADOW));
@@ -1361,30 +1343,26 @@ impl Desktop {
 
     /// The button that skips, and the next episode.
     fn tv_offers(&self, video: &Video, state: &State, cx: &mut Context<Self>) -> Option<AnyElement> {
-        const SKIP: &str = "skip-button-container > <button skip-button emby-button";
-        const CARD: &str = "upNextContainer";
-        const PLAY: &str =
-            "upNextContainer > upNextDialog-buttons > <button btnStartNow raised raised-mini emby-button";
-        const HIDE: &str = "upNextContainer > upNextDialog-buttons > <button btnHide raised raised-mini emby-button";
         if video.asking || video.offers().is_empty() {
             return None;
         }
-        let paint = &self.tv.paint;
+        let paint = &self.tv.paint.on_panel(Part::Dialog);
         let selected = video.osd_offer().filter(|_| self.tv.list.is_none());
-        let button = |offer: Offer, name: String, look: &'static str| {
+        let button = |paint: &Paint, offer: Offer, name: String| {
             let piece = Piece::new(None, name);
-            let mut line = self.tv_button(&piece, selected == Some(offer), BUTTON, look);
-            line.style().backdrop_filter = None;
+            let line = self.tv_button(paint, &piece, selected == Some(offer), BUTTON, Part::Raised);
             line.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |app, _, window, _| app.tv_take_offer(offer, window)),
             )
         };
-        let skip = video.skip_label().map(|label| button(Offer::Skip, label, SKIP));
+        // This one stands on the video, the others on the card.
+        let skip = video
+            .skip_label()
+            .map(|label| button(&self.tv.paint, Offer::Skip, label));
         let next = video.next.as_ref().map(|next| {
             let left = (state.duration.unwrap_or_default() - state.position).max(0.).ceil();
             let card = div().w(u(640.)).p(u(32.)).rounded(u(16.)).flex().flex_col();
-            let card = self.styles.look(card.bg(paint.panel()), CARD);
             let small = div().text_size(u(26.)).line_height(u(36.)).text_color(paint.dim(0.72));
             let title = div()
                 .text_size(u(34.))
@@ -1392,11 +1370,13 @@ impl Desktop {
                 .font_weight(FontWeight::SEMIBOLD);
             let buttons = div().mt(u(24.)).flex().gap(u(16.));
             let buttons = buttons
-                .child(button(Offer::PlayNext, t!("Play now").into(), PLAY))
-                .child(button(Offer::Hide, t!("Hide").into(), HIDE));
-            over(card, paint)
-                .rounded(u(16.))
-                .bg(paint.panel().opacity(0.96))
+                .child(button(paint, Offer::PlayNext, t!("Play now").into()))
+                .child(button(paint, Offer::Hide, t!("Hide").into()));
+            Part::Dialog
+                .at(self.place())
+                .round(card)
+                .bg(paint.panel.opacity(0.96))
+                .text_color(paint.ink)
                 .child(small.child(t!("Next episode in %{seconds} s", seconds = left)))
                 .child(title.mt(u(4.)).truncate().child(episode_title(next)))
                 .child(buttons)
@@ -1417,12 +1397,10 @@ impl Desktop {
     }
 
     fn tv_question(&self, video: &Video, cx: &mut Context<Self>) -> AnyElement {
-        const LOOK: &str = "dialogContainer > focuscontainer dialog > formDialogFooter > <button raised formDialogFooterItem emby-button";
-        let paint = &self.tv.paint;
+        let paint = &self.tv.paint.on_panel(Part::Dialog);
         let button = |key: &'static str, icon: IconName, name: &str, is_selected: bool| {
             let piece = Piece::new(Some((icon, 32.)), name.into());
-            let mut line = self.tv_button(&piece, is_selected, 76., LOOK);
-            line.style().backdrop_filter = None;
+            let line = self.tv_button(paint, &piece, is_selected, 76., Part::Raised);
             line.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |app, _, window, _| {
@@ -1433,10 +1411,6 @@ impl Desktop {
             )
         };
         let panel = div().w(u(760.)).p(u(56.)).flex().flex_col().items_center();
-        let panel = over(
-            self.styles.look(panel, "dialogContainer > focuscontainer dialog"),
-            paint,
-        );
         let title = div()
             .text_size(u(48.))
             .line_height(u(64.))
@@ -1470,9 +1444,11 @@ impl Desktop {
             .justify_center()
             .bg(rgba(0x000000a6))
             .child(
-                panel
-                    .rounded(u(16.))
-                    .bg(paint.panel())
+                Part::Dialog
+                    .at(self.place())
+                    .round(panel.rounded(u(16.)))
+                    .bg(paint.panel)
+                    .text_color(paint.ink)
                     .child(title.child(t!("Still watching?")))
                     .child(name)
                     .child(buttons),
@@ -1481,7 +1457,7 @@ impl Desktop {
     }
 
     fn tv_stats(&self, video: &Video, state: &State, height: f32) -> AnyElement {
-        let paint = &self.tv.paint;
+        let paint = &self.tv.paint.on_panel(Part::Dialog);
         let lines = video.stats_lines(state);
         // A remote cannot scroll here, so the lines are as high as the space allows.
         let space = height - COVERED[0] - TIMES - 120.;
@@ -1508,7 +1484,8 @@ impl Desktop {
             .w(u(line * 40.))
             .p(u(line * 0.8))
             .rounded(u(16.))
-            .bg(paint.panel().opacity(0.9))
+            .bg(paint.panel.opacity(0.9))
+            .text_color(paint.ink)
             .text_size(u(line * 0.7))
             .line_height(u(line))
             .children(lines)
@@ -1522,8 +1499,7 @@ impl Desktop {
         let Some(track) = &video.track else {
             return div().into_any_element();
         };
-        let page = div().absolute().inset_0().bg(paint.paper);
-        let page = self.styles.look(page, "backgroundContainer");
+        let page = look::now().page(self.place(), div().absolute().inset_0().bg(paint.paper));
         let (top, bottom) = (COVERED[0], COVERED[1] + 60.);
         let area = (height - top - bottom).max(160.);
         let size = area.min(720.).min(width * 0.36);

@@ -82,6 +82,35 @@ impl Kind {
         )
     }
 
+    /// Whether it is a menu without texts, fields and sliders, see `look::in_menu`.
+    fn has_only_lines(self) -> bool {
+        matches!(
+            self,
+            Self::Account
+                | Self::Sort
+                | Self::Filter
+                | Self::Facet(_)
+                | Self::Version
+                | Self::Audio
+                | Self::Subtitles
+                | Self::More
+                | Self::Card
+                | Self::Edit
+                | Self::AddTo(_)
+                | Self::Selection
+                | Self::Groups
+                | Self::Player(_)
+                | Self::Choice
+                | Self::Devices
+                | Self::Program
+                | Self::Day
+                | Self::Live
+                | Self::Mark
+                | Self::Keep
+                | Self::Contents
+        )
+    }
+
     /// Whether it asks for something that has to be typed.
     pub(super) fn has_field(self) -> bool {
         matches!(self, Self::Name(_) | Self::Page(edit::Ask::Field(_)))
@@ -841,7 +870,9 @@ impl Desktop {
             Kind::Page(ask) => self.tv_ask_title(ask),
             Kind::Contents => t!("Contents").into(),
         };
-        let paint = self.tv.paint;
+        let is_menu_of_lines = list.kind.has_only_lines();
+        let _menu = look::in_menu(is_menu_of_lines);
+        let paint = Paint::of_theme().on_panel(Part::Menu);
         let is_text = list.kind.is_text();
         let are_facts = list.kind == Kind::Photo(photos::Menu::Facts);
         let is_player = matches!(list.kind, Kind::Player(_));
@@ -940,6 +971,7 @@ impl Desktop {
             "tv-lines",
             lines.len(),
             cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
+                let _menu = look::in_menu(is_menu_of_lines);
                 let at = app.tv.list.as_ref().map_or(0, |list| list.at);
                 let shown = lines.iter().enumerate().skip(range.start).take(range.len());
                 shown
@@ -952,11 +984,7 @@ impl Desktop {
         .flex_none()
         .track_scroll(&list.scroll);
         let panel = div().size_full().px(u(48.)).pt(u(54.)).pb(u(BELOW)).flex().flex_col();
-        let panel = self
-            .styles
-            .look(panel, "dialogContainer > focuscontainer dialog actionSheet");
-        let mut panel = over(panel, &paint);
-        on_page(panel.text_style(), &paint);
+        let panel = over(Part::Menu, panel);
         // The name of a list is whole in every language. The name of a title can be cut.
         let is_menu = is_player && list.kind != Kind::Player(player::Menu::More);
         let size = match letters(&title) {
@@ -974,12 +1002,8 @@ impl Desktop {
             .line_height(u(54.))
             .font_weight(FontWeight::BOLD)
             .when(!is_text, |d| d.truncate())
-            .child(title);
-        let mut title = self.styles.look(
-            title,
-            "dialogContainer > focuscontainer dialog actionSheet > actionSheetContent > <h1 actionSheetTitle",
-        );
-        on_page(title.text_style(), &paint);
+            .child(Part::MenuHeading.words(title));
+        let title = Part::MenuHeading.on(title);
         div()
             .absolute()
             .right_0()
@@ -987,7 +1011,7 @@ impl Desktop {
             .w(u(if list.kind == Kind::About { 960. } else { 680. }))
             .h_full()
             .occlude()
-            .bg(paint.panel().opacity(if is_player { 0.96 } else { 1. }))
+            .bg(self.tv.paint.panel.opacity(if is_player { 0.96 } else { 1. }))
             .shadow(vec![BoxShadow {
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(32.),
@@ -1026,11 +1050,7 @@ impl Desktop {
             .items_center()
             .text_size(u(30.))
             .line_height(u(41.));
-        let mut row = self.styles.look(
-            row,
-            "dialogContainer > focuscontainer dialog actionSheet > actionSheetContent > actionSheetScroller > <button listItem listItem-button actionSheetMenuItem emby-button",
-        );
-        on_page(row.text_style(), paint);
+        let row = resting(Part::MenuLine.at(self.place()), row, paint);
         let value = div()
             .max_w(relative(0.55))
             .flex_none()
@@ -1038,11 +1058,7 @@ impl Desktop {
             .text_ellipsis()
             .text_right()
             .text_size(u(28.))
-            .text_color(if is_selected {
-                paint.on_fill.opacity(0.8)
-            } else {
-                paint.dim(0.62)
-            })
+            .text_color(if is_selected { paint.soft(0.8) } else { paint.dim(0.62) })
             .child(line.value.clone());
         div()
             .relative()
@@ -1087,11 +1103,7 @@ impl Desktop {
                         let about = (!line.about.is_empty()).then(|| {
                             let about = div().truncate().text_size(u(24.)).line_height(u(32.));
                             let about = about.font_weight(FontWeight::NORMAL).child(line.about.clone());
-                            about.text_color(if is_selected {
-                                paint.on_fill.opacity(0.7)
-                            } else {
-                                paint.dim(0.6)
-                            })
+                            about.text_color(if is_selected { paint.soft(0.7) } else { paint.dim(0.6) })
                         });
                         let name = match about {
                             Some(about) => div().flex_1().min_w_0().child(name).child(about),
@@ -1100,7 +1112,13 @@ impl Desktop {
                         d.child(name).when(!line.value.is_empty(), |d| d.child(value))
                     })
                     .children(line.switch.map(|is_on| {
-                        let knob = div().size(u(28.)).rounded_full().bg(white());
+                        let knob = div().size(u(28.)).rounded_full();
+                        let mark = paint.mark(is_selected);
+                        let knob = knob.bg(match is_on {
+                            true if mark == paint.on_fill => paint.fill,
+                            true => paint.on_accent,
+                            false => white(),
+                        });
                         div()
                             .flex_none()
                             .w(u(64.))
@@ -1109,7 +1127,7 @@ impl Desktop {
                             .rounded(u(18.))
                             .flex()
                             .when(is_on, |d| d.justify_end())
-                            .bg(if is_on { paint.accent } else { rgba(0x80808073).into() })
+                            .bg(if is_on { mark } else { look::veil(0x80808073) })
                             .child(knob)
                     }))
                     .when(line.is_checked, |d| d.child(Icon::new(IconName::Check).size(u(34.)))),

@@ -117,7 +117,7 @@ impl Styles {
             .detach();
             self.trial = Some(Trial::new(themes, enabled.clone()));
         }
-        let env = small_env(form, self.env);
+        let env = small_env(form, self.web_window().0);
         let wanted = (enabled, own, form, env);
         let needs_look = |trial: &Trial| trial.look.as_ref().is_none_or(|look| look.scale() != scale);
         let fonts = self.trial.as_ref().is_some_and(needs_look).then(|| self.font_names());
