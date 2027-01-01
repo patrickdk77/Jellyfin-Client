@@ -1233,6 +1233,7 @@ impl Desktop {
                     } else {
                         let (left, right) = (SharedString::from(label.clone()), SharedString::from(note.clone()));
                         let line = move |_: &mut Window, _: &mut App| {
+                            let _menu = look::in_menu(true);
                             let name = div().flex_1().min_w_0().truncate().child(left.clone());
                             let note = div().flex_none().max_w(relative(0.5)).truncate();
                             let note = note.opacity(faint(0.72)).child(right.clone());
@@ -3807,7 +3808,7 @@ impl Render for Desktop {
                 // Those pages keep 24 or more to the edge themselves, a library keeps the whole margin.
                 let mut rest = margin(window.rem_size() * 1.5, TV_SIDE) - window.rem_size() * 1.5;
                 let view = match (&self.page, self.section) {
-                    (Page::Themes, _) | (Page::Settings, Themes) => self.styles.view(&self.scroll, window, cx),
+                    (Page::Themes, _) | (Page::Settings, Themes) => self.themes_page(window, cx),
                     (Page::Plugins, _) | (Page::Settings, Plugins) => div()
                         .id("plugins-page")
                         .size_full()

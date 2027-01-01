@@ -165,7 +165,7 @@ impl Desktop {
             );
             let line = line.on_click(cx.listener(move |app, _, _, cx| {
                 match &only {
-                    Some(source) => app.styles.choose(Some(theme), source),
+                    Some(source) => app.styles.choose(source),
                     None => app.phone_open_part(Part::Theme(theme.id.clone()), cx),
                 }
                 cx.notify();
@@ -178,7 +178,7 @@ impl Desktop {
             let names = [theme.name.as_str(), t!("Local theme")];
             let line = self.phone_theme_line(&source, names, [is_on, false], look, screen);
             let line = line.on_click(cx.listener(move |app, _, _, cx| {
-                app.styles.choose(None, &source);
+                app.styles.choose(&source);
                 cx.notify();
             }));
             parts.push(line.into_any_element());
@@ -254,10 +254,10 @@ impl Desktop {
         parts.push(author.into_any_element());
         parts.extend(self.phone_theme_notes(look, screen));
         let kinds = [
-            (texts!("Variants"), &theme.variants, true),
-            (texts!("Add-ons"), &theme.addons, false),
+            (texts!("Variants"), &theme.variants),
+            (texts!("Add-ons"), &theme.addons),
         ];
-        for (title, choices, is_variant) in kinds {
+        for (title, choices) in kinds {
             if choices.is_empty() {
                 continue;
             }
@@ -269,7 +269,7 @@ impl Desktop {
                 let source = theme.source(choice);
                 let is_on = enabled.contains(&source);
                 let choose = move |app: &mut Self, _: &mut Window, _: &mut Context<Self>| {
-                    app.styles.choose(is_variant.then_some(theme), &source);
+                    app.styles.choose(&source);
                 };
                 Line::switch(choice.name.clone(), is_on, choose)
             });

@@ -148,6 +148,7 @@ fn option(id: (&'static str, usize), is_on: bool, name: impl IntoElement, right:
 fn note(text: String) -> PopupMenuItem {
     let text = SharedString::from(text);
     PopupMenuItem::element(move |_: &mut Window, _: &mut App| {
+        let _menu = look::in_menu(true);
         div()
             .max_w(rems(22.))
             .whitespace_normal()

@@ -1,8 +1,12 @@
 # Themes
 
-Open Themes and choose a variant to turn it on. Choose it again to turn it off.
+Open Themes, select a theme in the list and choose one of its variants. Every page changes at once, also the ones that are already open. To go back to the look without a theme, choose **Kasafin**, the first one in the list.
 
-To add your own, use **Local themes > Open folder**, add a CSS file and select Refresh. For small changes, paste rules into QuickCSS and select Apply.
+Above the variants the app draws a small Home and a small page of a movie with that theme. Point at a variant, an add-on or a local theme to see there what a click would do. Your own colors and QuickCSS are in these small pages too.
+
+An add-on needs its theme. If you choose one of a theme that is off, the first variant of that theme turns on with it. Another click takes only the add-on away.
+
+To add your own, use **Local themes > Open folder**, add a CSS file and select Refresh. For small changes, paste rules into QuickCSS and select Apply. These rules also stay on with Kasafin. Its page tells you then and has a button that opens them.
 
 ```css
 .backgroundContainer { background-color: #181926; }
@@ -37,7 +41,15 @@ The app asks the style sheet about every part that Jellyfin Web has too, such as
 - `display: none` for some parts, for example the logo or the second line of a card
 - `backdrop-filter`, on Windows only and not over playing video
 
-Everything that only the app has takes its colors from the page, the text, the main button and the dialogs of the theme. If a text cannot be read on its ground, the app makes it lighter or darker.
+Everything that only the app has takes its colors from the page, the text, the main button and the dialogs of the theme. If a text cannot be read on its ground, the app makes it lighter or darker. If a theme has light menus on a dark page, menus stay light, and dialogs get the colors of the page.
+
+Some things are left out because they would take too much memory or time:
+
+- Pictures with more than 40 million pixels, and SVG files that are larger than 1 MB or repeat more than 16 pieces with `<use>`
+- Everything after the 32nd picture and the 64th font
+- The gradients and pictures of a part with more than 16 layers or more than 64 colors in one gradient. It keeps its plain color.
+
+The app keeps what it has downloaded for a theme. At its start it deletes files that are older than 30 days and belong to no theme that is on.
 
 A theme cannot move parts to another place. Animations, `clip-path`, counters and drawings in `::before` or `::after` have no effect.
 

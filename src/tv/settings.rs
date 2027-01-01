@@ -576,8 +576,7 @@ impl Desktop {
             lines.push(Entry::title(t!("Local themes")));
             lines.extend(self.styles.local().iter().map(|theme| {
                 let source = theme.source.clone();
-                let choose =
-                    move |app: &mut Self, _: &mut Window, _: &mut Context<Self>| app.styles.choose(None, &source);
+                let choose = move |app: &mut Self, _: &mut Window, _: &mut Context<Self>| app.styles.choose(&source);
                 Entry::switch(&theme.name, enabled.contains(&theme.source), choose)
             }));
         }
@@ -608,13 +607,12 @@ impl Desktop {
                 continue;
             }
             lines.push(Entry::title(t(title)));
-            let is_variant = title == "Variants";
             lines.extend(choices.iter().map(|choice| {
                 let source = theme.source(choice);
                 let is_on = enabled.contains(&source);
                 let id = source.clone();
                 let choose = move |app: &mut Self, _: &mut Window, _: &mut Context<Self>| {
-                    app.styles.choose(is_variant.then_some(theme), &source);
+                    app.styles.choose(&source);
                 };
                 Entry {
                     id,

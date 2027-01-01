@@ -121,6 +121,32 @@ pub fn set(look: Rc<Look>) -> Rc<Look> {
     NOW.replace(look)
 }
 
+/// Draws something with another look, like the small pages on the page of a theme.
+pub fn with<T>(look: Rc<Look>, draw: impl FnOnce() -> T) -> T {
+    let before = set(look);
+    let drawn = draw();
+    set(before);
+    drawn
+}
+
+/// While it lives, a menu is drawn that only has lines, see [`in_menu`].
+#[must_use]
+pub struct InMenu(Option<Rc<Look>>);
+
+/// Draws a menu or a sheet until the answer is dropped. One with nothing but lines keeps the ground and the words of the
+/// theme, also where they do not go with the page. One with more in it, like fields and sliders, has the colors of the page.
+pub fn in_menu(has_only_lines: bool) -> InMenu {
+    InMenu(now().paper.clone().filter(|_| has_only_lines).map(set))
+}
+
+impl Drop for InMenu {
+    fn drop(&mut self) {
+        if let Some(before) = self.0.take() {
+            set(before);
+        }
+    }
+}
+
 fn hsla(color: css::Rgba) -> Hsla {
     Rgba {
         r: color.r,
@@ -542,7 +568,17 @@ impl Look {
         self.computed.as_ref()
     }
 
-    /// Whether this is the app without a theme.
+    /// How many pixels a pixel of the web page has.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// The same for a page of another size. What the theme says has to be made for it already.
+    pub fn at_scale(self, scale: f32) -> Self {
+        Self { scale, ..self }
+    }
+
+    /// Whether this is the app without a theme. The user can have an accent then.
     pub fn is_plain(&self) -> bool {
         self.computed.as_ref().is_none_or(|computed| computed.is_plain)
     }
