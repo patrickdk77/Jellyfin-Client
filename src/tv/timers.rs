@@ -245,10 +245,11 @@ impl Desktop {
         self.tv_open_list(Kind::Program, cx);
     }
 
-    /// The list for a channel or a program that is not on a page of Live TV.
-    pub(super) fn tv_open_found(&mut self, item: Item, cx: &mut Context<Self>) {
+    /// The list for a channel or a program that was not selected on a page of Live TV.
+    pub(crate) fn tv_open_found(&mut self, item: Item, cx: &mut Context<Self>) {
         if item.kind == "TvChannel" {
-            return self.tv_open_channel(item, cx);
+            self.tv_choose(item, true, None);
+            return self.tv_open_list(Kind::Program, cx);
         }
         if self.tv_choose_found(item) {
             self.tv_open_list(Kind::Program, cx);

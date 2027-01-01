@@ -107,7 +107,7 @@ impl Desktop {
     }
 
     /// The programs of a channel from the time of the guide on, or from now on.
-    pub(super) fn phone_open_day(&mut self, channel: Item, cx: &mut Context<Self>) {
+    pub(crate) fn phone_open_day(&mut self, channel: Item, cx: &mut Context<Self>) {
         let is_guide = matches!(self.page, browse::Page::Guide(_));
         let now = tv::now();
         let from = if is_guide { self.phone_guide_time(now) } else { now };

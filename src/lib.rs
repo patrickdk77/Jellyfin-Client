@@ -1673,21 +1673,16 @@ impl Desktop {
             content.item = asked.filter(|asked| content.programs.iter().any(|timer| timer.id == asked.id));
         }
         self.live.keep_edited(&mut content, &self.content, from.1);
-        // A TV has the viewer in place of a page. What leads here is a command with nothing but the id.
-        if is_tv()
+        // What leads here is a command with nothing but the id.
+        if (is_tv() || self.is_on_phone())
             && matches!(self.page, Page::Details(_))
-            && let Some(photo) = content.item.take_if(|item| item.kind == "Photo")
+            && let Some(item) = content.item.take_if(|item| has_other_place(&item.kind, is_tv()))
         {
             self.back(cx);
-            let (app, id) = (cx.entity(), cx.entity_id());
-            cx.defer(move |cx| {
-                cx.with_window(id, |window, cx| {
-                    app.update(cx, |app, cx| {
-                        let id = photo.id.clone();
-                        app.open_photos(vec![photo], &id, true, window, cx);
-                    });
-                });
-            });
+            // A film can have started since the command came.
+            if !self.watching() {
+                self.open_in_place(item, cx);
+            }
             return;
         }
         if serial == Some(self.home_serial)
@@ -1745,6 +1740,34 @@ impl Desktop {
         }
         if (is_tv() || phone::is_phone()) && self.page == Page::Admin("Overview") {
             self.library_scan(false, cx);
+        }
+    }
+
+    /// Opens a title that has no page of its own over the page from before, in the viewer, a list or a sheet. A library
+    /// opens as one.
+    fn open_in_place(&mut self, item: Item, cx: &mut Context<Self>) {
+        match item.kind.as_str() {
+            "Photo" => {
+                let (app, id) = (cx.entity(), cx.entity_id());
+                cx.defer(move |cx| {
+                    cx.with_window(id, |window, cx| {
+                        app.update(cx, |app, cx| {
+                            let id = item.id.clone();
+                            app.open_photos(vec![item], &id, true, window, cx);
+                        });
+                    });
+                });
+            }
+            "Program" | "TvChannel" if is_tv() => self.tv_open_found(item, cx),
+            "Program" => self.phone_open_program(item, cx),
+            "TvChannel" => self.phone_open_day(item, cx),
+            _ => {
+                let options = browse::LibraryOptions {
+                    kind: item.collection_type.clone().unwrap_or_default(),
+                    ..Default::default()
+                };
+                self.go(Page::Library(item.id.clone(), item.name.clone(), options), cx);
+            }
         }
     }
 
@@ -2322,6 +2345,15 @@ fn has_24_hours() -> bool {
 #[cfg(any(target_os = "macos", test))]
 fn pattern_counts_to_24(pattern: &str) -> bool {
     pattern.split('\'').step_by(2).any(|part| part.contains(['H', 'k']))
+}
+
+/// Whether a TV or a phone shows a title of this kind somewhere else than on a page of its own.
+fn has_other_place(kind: &str, is_tv: bool) -> bool {
+    match kind {
+        "Photo" => is_tv,
+        "Program" | "TvChannel" | "CollectionFolder" | "UserView" => true,
+        _ => false,
+    }
 }
 
 /// Where "Live TV" leads.
