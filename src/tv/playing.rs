@@ -320,7 +320,7 @@ impl Desktop {
                 icon: Some(icon),
                 ..Line::new(&step_label(key, false, playback), move |app, _, _| {
                     if let Some(target) = &mut app.target {
-                        target.seek(target.position() + by);
+                        target.run(remote::Order::Move(by));
                     }
                 })
             }));

@@ -1,5 +1,6 @@
 #[cfg(target_os = "android")]
 use super::android::{DIRECT, DRAWN, VideoLayer};
+use super::media_keys::{self, MediaKeys};
 #[cfg(mobile)]
 pub(super) use super::mobile::{Awake, stay_awake};
 use super::phone::{Screen, is_phone};
@@ -30,9 +31,7 @@ use jfc_text::{decimal, number, percent, plural, t, texts};
 #[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
-use souvlaki::{
-    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection,
-};
+use souvlaki::{MediaControlEvent, MediaPosition, SeekDirection};
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
@@ -467,9 +466,7 @@ pub struct Video {
     /// What Android shows about a song while the app is not on the screen.
     #[cfg(target_os = "android")]
     system: super::playback::Notice,
-    controls: Option<MediaControls>,
-    control_events: flume::Receiver<MediaControlEvent>,
-    reported: Option<(Instant, bool)>,
+    media_keys: MediaKeys,
 }
 
 impl Video {
@@ -595,24 +592,6 @@ impl Video {
             }
         };
         let player = Arc::new(player);
-        let (tx, control_events) = flume::unbounded();
-        #[cfg(target_os = "android")]
-        super::mobile::listen_to_media_keys(tx.clone());
-        let controls = MediaControls::new(PlatformConfig {
-            display_name: "Kasafin",
-            dbus_name: "jellyfin-client",
-            #[cfg(windows)]
-            hwnd: Some(surface.top.cast()),
-            #[cfg(not(windows))]
-            hwnd: None,
-        })
-        .and_then(|mut controls| {
-            controls.attach(move |event| {
-                let _ = tx.send(event);
-            })?;
-            Ok(controls)
-        })
-        .ok();
         let volume = cx.new(|_| {
             SliderState::new()
                 .min(0.)
@@ -722,9 +701,7 @@ impl Video {
             sound: Default::default(),
             #[cfg(target_os = "android")]
             system: Default::default(),
-            controls,
-            control_events,
-            reported: None,
+            media_keys: MediaKeys::new(window),
         })
     }
 
@@ -950,6 +927,8 @@ impl Video {
                         self.item = Some(item.clone());
                         self.track_request = None;
                         self.track_info.replace(Default::default(), cx);
+                        // Its picture can take a while.
+                        self.media_keys.show_title(&item, &media_keys::icon(cache));
                         self.track = (item.media_type == "Audio").then(|| item.clone());
                         if let Some((track, mark)) = self.track.as_mut().zip(self.marks.get(&item.id)) {
                             track.user_data = mark.clone();
@@ -996,15 +975,7 @@ impl Video {
                                 } else {
                                     super::browse::artwork(&client, &item, false, still)
                                 };
-                                let cover = url.as_ref().and_then(|url| super::cache::artwork(&cache, &client, url));
-                                let art = match url {
-                                    Some(url) if cover.is_some() => super::cache::artwork_path(&cache, &url),
-                                    _ => {
-                                        let path = cache.join("kasafin.png");
-                                        let _ = super::cache::write(&path, include_bytes!("../assets/kasafin.png"));
-                                        path
-                                    }
-                                };
+                                let (cover, art) = media_keys::picture(&cache, &client, url);
                                 let known = here.map(|title| title.lyrics.clone());
                                 let known = known.filter(|lyrics| !lyrics.lyrics.is_empty());
                                 let lyrics = if let Some(known) = known {
@@ -1099,7 +1070,7 @@ impl Video {
             self.asking = true;
             self.pause();
         }
-        for event in self.control_events.try_iter().collect::<Vec<_>>() {
+        for event in self.media_keys.events.try_iter().collect::<Vec<_>>() {
             let state = self.player.state();
             #[cfg(mobile)]
             if self.sync.is_none() && self.sound.pauses_next(event == MediaControlEvent::Pause, state.ended) {
@@ -1123,20 +1094,9 @@ impl Video {
                     continue;
                 }
                 event => {
-                    self.key(
-                        match event {
-                            MediaControlEvent::Play if state.paused => "space",
-                            MediaControlEvent::Pause if !state.paused => "space",
-                            MediaControlEvent::Toggle => "space",
-                            MediaControlEvent::Next => "next",
-                            MediaControlEvent::Previous => "previous",
-                            MediaControlEvent::Stop => "stop",
-                            MediaControlEvent::Seek(SeekDirection::Forward) => "right",
-                            MediaControlEvent::Seek(SeekDirection::Backward) => "left",
-                            _ => continue,
-                        },
-                        window,
-                    );
+                    if let Some(key) = media_keys::key_of(&event, state.paused) {
+                        self.key(key, window);
+                    }
                     continue;
                 }
             };
@@ -1190,21 +1150,9 @@ impl Video {
             self.unattended = 0;
         }
         let state = self.player.state();
-        if state.loaded
-            && self
-                .reported
-                .is_none_or(|(at, paused)| paused != state.paused || at.elapsed() >= Duration::from_secs(1))
-            && let Some(controls) = &mut self.controls
-        {
-            self.reported = Some((Instant::now(), state.paused));
-            let progress = Some(MediaPosition(Duration::from_secs_f64(state.position.max(0.))));
-            let _ = controls.set_playback(if state.paused {
-                MediaPlayback::Paused { progress }
-            } else {
-                MediaPlayback::Playing { progress }
-            });
-            #[cfg(target_os = "linux")]
-            let _ = controls.set_volume(state.volume / 100.);
+        if state.loaded {
+            self.media_keys
+                .show_position(state.position, state.paused, state.volume);
         }
         #[cfg(target_os = "android")]
         self.show_to_system(&state);
@@ -1262,24 +1210,8 @@ impl Video {
             && let Ok(info) = rx.try_recv()
         {
             self.track_info.replace(info, cx);
-            if let (Some(controls), Some(item), Some(art)) =
-                (&mut self.controls, &self.track_info.item, &self.track_info.art)
-            {
-                let art = if cfg!(windows) {
-                    Some(format!("file://{}", art.display()))
-                } else {
-                    url::Url::from_file_path(art).ok().map(String::from)
-                };
-                let _ = controls.set_metadata(MediaMetadata {
-                    title: Some(&item.name),
-                    album: Some(item.album.as_deref().unwrap_or_default()),
-                    artist: Some(&match &item.series_name {
-                        Some(series) => series.clone(),
-                        None => item.artists.join(", "),
-                    }),
-                    cover_url: art.as_deref(),
-                    duration: item.run_time_ticks.map(|t| Duration::from_micros(t.max(0) as u64 / 10)),
-                });
+            if let (Some(item), Some(art)) = (&self.track_info.item, &self.track_info.art) {
+                self.media_keys.show_title(item, art);
             }
             cx.notify();
             self.track_request = None;

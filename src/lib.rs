@@ -23,6 +23,7 @@ mod live;
 mod lyrics;
 mod manage;
 mod media;
+mod media_keys;
 mod metadata;
 mod news;
 mod offline;
@@ -491,6 +492,7 @@ impl Desktop {
                         app.offline_tick(window, cx);
                         app.remote_events(window, cx);
                         app.target_events(window, cx);
+                        app.target_media_keys(window, cx);
                         let current = jiff::Timestamp::now().as_second() / 60;
                         if current != minute {
                             app.follow_guide(minute * 60, window);
@@ -2073,6 +2075,10 @@ impl Desktop {
         self.close_photos(cx);
         self.close_reader(cx);
         if self.video.is_none() {
+            if let Some(target) = &mut self.target {
+                // The player gets its own.
+                target.media_keys = None;
+            }
             match Video::new(window, self.store.clone(), cx) {
                 Ok(video) => {
                     self.video = Some(video);

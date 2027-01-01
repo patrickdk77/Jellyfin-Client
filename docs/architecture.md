@@ -44,6 +44,7 @@ Every user who is signed in has one WebSocket to the server. The server announce
 - The server sends a message to only one connection of a device. During SyncPlay that is the one of the group, so the app closes its own, and the group hands the messages on.
 - "Allow remote playback control" decides whether the server offers this device to others. When it is off, commands do nothing, and the app takes back what it has told the server about the device before.
 - After "Play on" the media keys are for the other device if nothing plays here. `order_for` in `src/keys.rs` says what each one does. The server has orders to rewind and to go forward, but they carry no length, so the app sends the new position. A device that cannot seek gets nothing.
+- On a desktop the system sends the media keys to a program with media controls, on Linux over MPRIS. `src/media_keys.rs` makes them for the player, and `target_media_keys` for what the other device plays while nothing plays here. The system knows the app by one name, so `play_from` takes the ones of the other device away before the player gets its own.
 - `server_action` sends an order such as "Remove from collection" or "Restart server", also while the page still loads. `Orders` sends the next one when the one before it is done. Then the app asks for the page again if it is still the open one, and it shows an error on any page.
 
 ## What is on now

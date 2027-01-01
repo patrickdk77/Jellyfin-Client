@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    media_keys::{self, MediaKeys},
+    *,
+};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -8,8 +11,9 @@ use gpui_kit::{
     },
 };
 use jfc_core::api::{ItemsQuery, Socket, SocketEvent, TICKS_PER_SECOND};
-use jfc_core::queue::Repeat;
+use jfc_core::{queue::Repeat, store::Playback};
 use serde_json::{Value, json};
+use souvlaki::{MediaControlEvent, MediaPosition, SeekDirection};
 use std::time::Instant;
 
 const MAX_SENT: usize = 200;
@@ -22,6 +26,17 @@ pub(super) enum Order {
     Press(&'static str),
     /// Moves so many seconds.
     Move(f64),
+}
+
+impl Order {
+    fn of(event: &MediaControlEvent, is_paused: bool, position: f64, playback: &Playback) -> Option<Self> {
+        match event {
+            MediaControlEvent::SetPosition(MediaPosition(to)) => Some(Self::Move(to.as_secs_f64() - position)),
+            MediaControlEvent::SeekBy(SeekDirection::Forward, by) => Some(Self::Move(by.as_secs_f64())),
+            MediaControlEvent::SeekBy(SeekDirection::Backward, by) => Some(Self::Move(-by.as_secs_f64())),
+            event => keys::order_for(media_keys::key_of(event, is_paused)?, playback),
+        }
+    }
 }
 
 pub(super) struct Target {
@@ -38,6 +53,8 @@ pub(super) struct Target {
     adjusting: bool,
     /// The key that is down.
     held: Option<player::Held>,
+    /// The controls of the system for it, with the id of the title that they show.
+    pub media_keys: Option<(MediaKeys, String)>,
 }
 
 pub(super) fn devices(client: &Client) -> jfc_core::api::Result<Vec<Value>> {
@@ -313,6 +330,7 @@ impl Desktop {
             volume,
             adjusting: false,
             held: None,
+            media_keys: None,
         });
         cx.notify();
     }
@@ -363,6 +381,64 @@ impl Desktop {
                 .update(cx, |slider, cx| slider.set_value(volume as f32, window, cx));
         }
         cx.notify();
+    }
+
+    /// Shows the system what the other device plays, and hands on its media keys. The player here comes first.
+    pub(super) fn target_media_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = &mut self.target else { return };
+        let is_free = self.video.is_none() && !cfg!(mobile);
+        let Some(item) = target.item.as_ref().filter(|_| is_free) else {
+            target.media_keys = None;
+            return;
+        };
+        let (keys, shown) = target
+            .media_keys
+            .get_or_insert_with(|| (MediaKeys::new(window), String::new()));
+        if *shown != item.id
+            && let Some(client) = self.client.clone()
+        {
+            shown.clone_from(&item.id);
+            // Its picture can take a while.
+            keys.show_title(item, &media_keys::icon(&self.cache_dir));
+            let (item, cache) = (item.clone(), self.cache_dir.clone());
+            let task = cx.background_spawn(async move {
+                let url = browse::artwork(&client, &item, false, jfc_core::store::EpisodeArtwork::Still);
+                let (_, picture) = media_keys::picture(&cache, &client, url);
+                (item, picture)
+            });
+            cx.spawn(async move |this, cx| {
+                let (item, picture) = task.await;
+                let _ = this.update(cx, |app, _| {
+                    let target = app.target.as_mut();
+                    if let Some((keys, shown)) = target.and_then(|target| target.media_keys.as_mut())
+                        && *shown == item.id
+                    {
+                        keys.show_title(&item, &picture);
+                    }
+                });
+            })
+            .detach();
+        }
+        let volume = target.state["VolumeLevel"].as_f64().unwrap_or(100.);
+        keys.show_position(target.position, target.state["IsPaused"] == true, volume);
+        for event in keys.events.try_iter().collect::<Vec<_>>() {
+            let is_paused = target.is_on("IsPaused");
+            match event {
+                MediaControlEvent::SetVolume(volume) => target.set_volume((volume * 100.).clamp(0., 100.)),
+                MediaControlEvent::Raise => {
+                    #[cfg(not(mobile))]
+                    cx.defer_in(window, |app, window, cx| app.show_from_tray(window, cx));
+                }
+                MediaControlEvent::Quit => window.remove_window(),
+                event => {
+                    let playback = &self.settings.playback;
+                    if let Some(order) = Order::of(&event, is_paused, target.position, playback) {
+                        target.run(order);
+                    }
+                }
+            }
+            cx.notify();
+        }
     }
 
     pub(super) fn target_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
@@ -671,8 +747,38 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, Sent};
+    use super::{Item, Order, Playback, Sent};
     use serde_json::json;
+    use souvlaki::{MediaControlEvent as Event, MediaPosition, SeekDirection::*};
+    use std::time::Duration;
+
+    #[test]
+    fn the_media_keys_of_a_desktop_reach_the_other_device() {
+        let playback = Playback {
+            seek_back: 10.,
+            seek_forward: 45.,
+            ..Default::default()
+        };
+        let paused = |event, is_paused| Order::of(&event, is_paused, 60., &playback);
+        let order = |event| paused(event, false);
+        let pause = Some(Order::Press("Playing/PlayPause"));
+        assert_eq!([order(Event::Toggle), order(Event::Pause)], [pause, pause]);
+        assert_eq!(paused(Event::Play, true), pause);
+        // One order goes out for both, so here it would do the opposite.
+        assert_eq!([order(Event::Play), paused(Event::Pause, true)], [None, None]);
+        assert_eq!(order(Event::Next), Some(Order::Press("Playing/NextTrack")));
+        assert_eq!(order(Event::Previous), Some(Order::Press("Playing/PreviousTrack")));
+        assert_eq!(order(Event::Stop), Some(Order::Press("Playing/Stop")));
+        assert_eq!(order(Event::Seek(Forward)), Some(Order::Move(45.)));
+        assert_eq!(order(Event::Seek(Backward)), Some(Order::Move(-10.)));
+        let time = Duration::from_secs;
+        assert_eq!(order(Event::SeekBy(Backward, time(5))), Some(Order::Move(-5.)));
+        assert_eq!(
+            order(Event::SetPosition(MediaPosition(time(90)))),
+            Some(Order::Move(30.))
+        );
+        assert_eq!(order(Event::OpenUri("https://example.com".into())), None);
+    }
 
     #[test]
     fn photos_and_books_from_another_device_are_not_played() {
