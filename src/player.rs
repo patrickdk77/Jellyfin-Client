@@ -45,13 +45,14 @@ use std::{
 #[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
-    Graphics::Gdi::MapWindowPoints,
+    Graphics::Gdi::{BLACK_BRUSH, GetStockObject, MapWindowPoints},
     UI::WindowsAndMessaging::*,
 };
 
 #[cfg(windows)]
 struct Surface {
     host: HWND,
+    backdrop: HWND,
     top: HWND,
     background: component::theme::ThemeToken,
     refresh: (Option<f64>, flume::Sender<Option<f64>>),
@@ -62,6 +63,7 @@ impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
             DestroyWindow(self.host);
+            DestroyWindow(self.backdrop);
         }
     }
 }
@@ -497,8 +499,39 @@ impl Video {
             if host.is_null() {
                 return Err(std::io::Error::last_os_error().to_string());
             }
+            let class: Vec<u16> = "KasafinBackdrop\0".encode_utf16().collect();
+            // The app window has no bitmap, so the desktop shows until mpv draws. Only a layered child can be black there.
+            let backdrop = unsafe {
+                RegisterClassW(&WNDCLASSW {
+                    lpfnWndProc: Some(DefWindowProcW),
+                    hbrBackground: GetStockObject(BLACK_BRUSH),
+                    lpszClassName: class.as_ptr(),
+                    ..Default::default()
+                });
+                let backdrop = CreateWindowExW(
+                    WS_EX_LAYERED,
+                    class.as_ptr(),
+                    std::ptr::null(),
+                    WS_CHILD | WS_DISABLED,
+                    0,
+                    0,
+                    0,
+                    0,
+                    top,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                );
+                SetLayeredWindowAttributes(backdrop, 0, 255, LWA_ALPHA);
+                let mut r = RECT::default();
+                GetClientRect(top, &mut r);
+                let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                SetWindowPos(backdrop, HWND_BOTTOM, 0, 0, r.right, r.bottom, flags);
+                backdrop
+            };
             let surface = Surface {
                 host,
+                backdrop,
                 top,
                 background: component::Theme::global(cx).tokens.background,
                 refresh: (None, super::display::matcher(h.hwnd.get())),
@@ -1361,12 +1394,20 @@ impl Video {
         }
         #[cfg(windows)]
         unsafe {
-            let Surface { host, top, .. } = self.surface;
+            let Surface {
+                host, backdrop, top, ..
+            } = self.surface;
             if self.track.is_some() || IsIconic(top) != 0 || IsWindowVisible(top) == 0 {
                 ShowWindow(host, SW_HIDE);
             } else if self.output.is_none() || before.is_some() {
                 let mut r = RECT::default();
                 GetClientRect(top, &mut r);
+                let mut covered = RECT::default();
+                GetClientRect(backdrop, &mut covered);
+                if covered.right != r.right || covered.bottom != r.bottom {
+                    let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE;
+                    SetWindowPos(backdrop, std::ptr::null_mut(), 0, 0, r.right, r.bottom, flags);
+                }
                 let x = (r.right - output.width) / 2;
                 let y = (r.bottom - output.height) / 2;
                 let mut old = RECT::default();
