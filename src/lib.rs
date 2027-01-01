@@ -1569,6 +1569,9 @@ impl Desktop {
                         }
                         match result {
                             Ok(mut content) => {
+                                if done && !app.tv_has_old_results() {
+                                    app.keep_lost(&mut content, true);
+                                }
                                 app.phone_fill_title(&mut content);
                                 if !app.tv_has_old_results() {
                                     app.keep_shelves(&content);

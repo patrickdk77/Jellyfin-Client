@@ -529,7 +529,9 @@ pub(crate) fn is_played(item: &Item) -> bool {
 
 pub(crate) fn progress(item: &Item) -> Option<f32> {
     let part = item.user_data.played_percentage? as f32 / 100.;
-    (part > 0. && !is_played(item)).then_some(part.min(1.))
+    // One that was watched can be in the middle again.
+    let is_begun = item.user_data.playback_position_ticks > 0 && part < 1.;
+    (part > 0. && (is_begun || !is_played(item))).then_some(part.min(1.))
 }
 
 /// Stands for a picture that the server does not have.
@@ -791,7 +793,7 @@ pub(super) fn text_line(
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, Second, Shape, caption, length, poster_of_season};
+    use super::{Item, Second, Shape, caption, length, poster_of_season, progress};
     use serde_json::json;
 
     fn item(value: serde_json::Value) -> Item {
@@ -804,6 +806,21 @@ mod tests {
         assert_eq!(length(7200.), "2 h");
         assert_eq!(length(2880.), "48 min");
         assert_eq!(length(3.), "1 min");
+    }
+
+    #[test]
+    fn a_title_that_was_watched_can_be_in_the_middle_again() {
+        let part = |data: serde_json::Value| progress(&item(json!({"UserData": data})));
+        assert_eq!(
+            part(json!({"PlayedPercentage": 25, "PlaybackPositionTicks": 5})),
+            Some(0.25)
+        );
+        let again = json!({"Played": true, "PlayedPercentage": 25, "PlaybackPositionTicks": 5});
+        assert_eq!(part(again), Some(0.25));
+        // A show with some episodes watched, and one with all of them.
+        assert_eq!(part(json!({"PlayedPercentage": 25})), Some(0.25));
+        assert_eq!(part(json!({"Played": true, "PlayedPercentage": 100})), None);
+        assert_eq!(part(json!({"Played": true})), None);
     }
 
     #[test]

@@ -1627,6 +1627,7 @@
     "The server converts these videos. Turn it on if they do not play well here.": "The server converts these videos. Turn it on if they do not play well here.",
     "The server could not find this item.": "The server could not find this item.",
     "The server deletes the file %{name}.": "The server deletes the file %{name}.",
+    "The server did not send these rows: %{rows}": "The server did not send these rows: %{rows}",
     "The server does not answer, so it does not know yet what you have watched since %{day}. If you delete the downloads, that is lost.": "The server does not answer, so it does not know yet what you have watched since %{day}. If you delete the downloads, that is lost.",
     "The server does not answer, so it does not know yet what you have watched since yesterday. If you delete the downloads, that is lost.": "The server does not answer, so it does not know yet what you have watched since yesterday. If you delete the downloads, that is lost.",
     "The server does not answer, so it does not know yet what you have watched today. If you delete the downloads, that is lost.": "The server does not answer, so it does not know yet what you have watched today. If you delete the downloads, that is lost.",
