@@ -505,6 +505,19 @@ impl Client {
             .items)
     }
 
+    /// The first episode of the first season, without the specials.
+    pub fn first_episode(&self, series_id: &str) -> Result<Option<Item>> {
+        let query = [
+            ("userId", self.user_id()?),
+            ("season", "1".to_owned()),
+            ("limit", "1".to_owned()),
+            ("fields", FIELDS.to_owned()),
+        ];
+        let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
+        let page: ItemsPage = self.get(&format!("Shows/{series_id}/Episodes"), &query)?;
+        Ok(page.items.into_iter().next())
+    }
+
     /// The people of a film are a long list, so only books come with them. These say who has written them.
     pub fn similar(&self, id: &str, limit: usize, with_people: bool) -> Result<Vec<Item>> {
         let people = if with_people { ",People" } else { "" };

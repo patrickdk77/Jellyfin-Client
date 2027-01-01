@@ -95,10 +95,12 @@ Server tokens, plugins and their settings stay in `settings.json` and the plugin
 
 The rows "Latest ..." of Home have one line below the name of a show. It says which episode the user is in or which one comes next. Only a show without a next episode, because the user has watched it, says what is new. `Items/Latest` knows neither. So `src/news.rs` asks, and `crates/core/src/news.rs` finds out what is new.
 
-- The questions start when the rows and the pictures on the screen are here, one at a time. First comes what is next, with one question for a library and one for every show that is not in the answer. The shows without a next episode get the second question, about their newest episodes.
+- `News::read` takes the episodes in the rows "Continue Watching" and "Next Up" of the same page. Nobody asks for these shows.
+- The others get a question of their own, `AT_ONCE` of them at the same time, and each line shows when its answer comes. The ones on the screen come first. This starts with the first rows, also with the ones from the disk, because a slow server can need a minute for its last row.
+- A show without a next episode gets a second question, about its episodes. A show that nobody has begun starts with season 1, also when the server names a special before it.
 - New is what came to the server in the 24 hours before the newest episode of the show, and that episode. If the first episodes of a season are new, the app asks for all episodes of the show, because only these say whether the season is whole.
 - `News::fresh` has the shows whose words are right. A message of the live connection takes out the shows of its titles, and only these get a new question. Without a live connection every visit to Home asks again.
-- The rows have the height of the line from the start. `home-news` next to the stored rows of Home keeps the words for the next start.
+- The rows have the height of the line from the start. `home-news` next to the stored rows of Home keeps the words for the next start, for 30 days like the rows.
 - On a TV the words at the top of Home have the same line, where the years of a show were.
 
 ## Loading ahead

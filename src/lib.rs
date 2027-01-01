@@ -497,7 +497,7 @@ impl Desktop {
                             .is_some_and(|v| !v.tick(app.client.as_ref(), &app.cache_dir, window, cx));
                         Plugins::tick(app, window, cx);
                         app.live_tick(window, cx);
-                        app.news_tick(window, cx);
+                        app.news_tick(cx);
                         app.follow_watched(cx);
                         app.offline_tick(window, cx);
                         app.remote_events(window, cx);
