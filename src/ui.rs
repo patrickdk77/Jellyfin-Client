@@ -715,7 +715,7 @@ impl Desktop {
         menu = Self::manage_menu(menu, app.clone(), &item.id, Some(at), &manage);
         let playlist = this.content.item.as_ref();
         let playlist = playlist.filter(|open| open.kind == "Playlist" && !this.is_away());
-        let Some((playlist, entry)) = playlist.zip(item.playlist_item_id.as_ref()) else {
+        let Some(entry) = playlist.and(item.playlist_item_id.as_ref()) else {
             return menu;
         };
         menu = menu.separator();
@@ -727,62 +727,12 @@ impl Desktop {
             if at.1 == 0 && direction < 0 {
                 continue;
             }
-            let (app, playlist, entry) = (app.clone(), playlist.id.clone(), entry.clone());
+            let (app, entry) = (app.clone(), entry.clone());
             menu = menu.item(PopupMenuItem::new(t(label)).on_click(move |_, _, cx| {
-                let _ = app.update(cx, |app, cx| app.change_playlist(&playlist, &entry, at, direction, cx));
+                let _ = app.update(cx, |app, cx| app.phone_step_entry(&entry, direction, cx));
             }));
         }
         menu
-    }
-
-    /// Moves an entry of the open playlist up or down, or removes it with 0.
-    pub(super) fn change_playlist(
-        &mut self,
-        playlist: &str,
-        entry: &str,
-        (row, column): (usize, usize),
-        direction: isize,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(client) = self.client.clone()
-            && let Some((_, items)) = self.content.rows.get(row)
-            && let Some(column) =
-                media::find_again(items, column, |item| item.playlist_item_id.as_deref() == Some(entry))
-        {
-            let index = column.saturating_add_signed(direction);
-            if index >= items.len() {
-                return;
-            }
-            let (playlist, entry) = (playlist.to_owned(), entry.to_owned());
-            let moved = entry.clone();
-            let page = self.page.clone();
-            let profile = self.cache_dir.clone();
-            let task = cx.background_spawn(async move {
-                if direction == 0 {
-                    client.remove_from_playlist(&playlist, &[entry])
-                } else {
-                    client.move_playlist_entry(&playlist, &entry, index)
-                }
-            });
-            cx.spawn(async move |this, cx| {
-                let result = task.await;
-                let _ = this.update(cx, |app, cx| {
-                    if app.page == page && Arc::ptr_eq(&profile, &app.cache_dir) {
-                        match result {
-                            Ok(()) => {
-                                let to = (direction != 0).then_some(index);
-                                app.change_rows(|content| content.move_entry(row, &moved, to));
-                                app.live.edit(Instant::now());
-                                app.live.message(Instant::now());
-                            }
-                            Err(e) => app.notice = e.to_string(),
-                        }
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
     }
 
     /// Plays a title of the page at once, from where the user has stopped if the settings say so.

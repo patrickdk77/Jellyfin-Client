@@ -201,24 +201,21 @@ impl Desktop {
     pub(super) fn tv_entry_lines(&self, (row, n): (usize, usize), item: &Item) -> Vec<Line> {
         let playlist = self.content.item.as_ref();
         let playlist = playlist.filter(|open| open.kind == "Playlist" && !self.is_away());
-        let Some((playlist, entry)) = playlist.zip(item.playlist_item_id.as_ref()) else {
+        let Some(entry) = playlist.and(item.playlist_item_id.as_ref()) else {
             return Vec::new();
         };
         let last = self.content.rows[row].1.len() - 1;
         let line = |name: &str, direction: isize, icon| {
-            let (playlist, entry) = (playlist.id.clone(), entry.clone());
+            let entry = entry.clone();
             Line {
                 icon: Some(icon),
                 ..Line::new(name, move |app, _, cx| {
-                    let at = app.tv_chosen();
+                    // After a move the menu stays open for the next one.
                     if direction == 0 {
                         app.tv.list = None;
                         app.tv_note_move();
                     }
-                    // After a move the menu stays open for the next one.
-                    if let Some(at) = at {
-                        app.change_playlist(&playlist, &entry, at, direction, cx);
-                    }
+                    app.phone_step_entry(&entry, direction, cx);
                 })
             }
         };
