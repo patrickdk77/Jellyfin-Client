@@ -528,8 +528,10 @@ pub struct Content {
     pub albums: Option<usize>,
     /// The library has photos, also if all of them come behind this part.
     pub has_photos: bool,
-    /// The rows that an error has kept away.
+    /// The rows that an error has kept away. While Home loads, also the ones that are still on their way.
     pub lost: Vec<Lost>,
+    /// While Home loads: how many rows from the first one on are there, with nothing that comes between them later.
+    pub ready: Option<usize>,
     /// The open season of a show on a TV, and its episodes. Only a refresh brings them.
     pub season: Option<(String, Vec<Item>)>,
     /// The rows of Home are from the downloads. They stay until the server has sent others.
@@ -547,7 +549,55 @@ pub struct Lost {
     is_part: bool,
 }
 
+/// A row of Home that the server was asked for.
+struct Row {
+    /// The section or the library.
+    id: String,
+    name: String,
+    answer: Option<Result<(Vec<Item>, bool)>>,
+}
+
+impl Row {
+    fn new(id: &str, name: String) -> Self {
+        Self {
+            id: id.into(),
+            name,
+            answer: None,
+        }
+    }
+}
+
 impl Content {
+    /// Puts the rows of Home below the libraries, in the order of the profile. One that is still on its way is empty.
+    fn take_rows(&mut self, rows: &[Row]) {
+        self.rows.truncate(1);
+        self.lost.clear();
+        self.ready = None;
+        for row in rows {
+            match &row.answer {
+                Some(Ok((items, is_whole))) => drop(self.add_latest(&row.name, Ok((items.clone(), *is_whole)))),
+                Some(Err(Error::Forbidden)) => {}
+                Some(Err(_)) => self.lose(&row.name, false),
+                None => {
+                    self.ready.get_or_insert(self.rows.len());
+                    self.lose(&row.name, true);
+                    self.rows.push((row.name.clone(), Vec::new()));
+                }
+            }
+        }
+        self.ready.get_or_insert(self.rows.len());
+    }
+
+    /// The rows that nothing moves any more, for a page that has none yet.
+    pub fn without_gaps(&self) -> Self {
+        let mut content = self.clone();
+        if let Some(ready) = content.ready.take() {
+            content.rows.truncate(ready);
+            content.lost.clear();
+        }
+        content
+    }
+
     /// Whether there is still a card in the place of every card when `next` is shown instead.
     pub fn keeps_places(&self, next: &Content) -> bool {
         let mut rows = self.rows.iter().zip(&next.rows);
@@ -634,14 +684,16 @@ impl Content {
         let mut missing = Vec::new();
         for lost in std::mem::take(&mut self.lost) {
             let row = (lost.name, lost.nth);
-            let Some(at) = known.iter().position(|name| *name == row) else {
-                missing.extend((!lost.is_part).then_some(row.0));
-                continue;
-            };
             let names = self.names();
             let place = |row: &(String, usize)| names.iter().position(|name| name == row);
+            let here = place(&row).filter(|_| lost.is_part);
+            let Some(at) = known.iter().position(|name| *name == row) else {
+                let is_empty = here.is_none_or(|part| self.rows[part].1.is_empty());
+                missing.extend(is_empty.then_some(row.0));
+                continue;
+            };
             let kept = old.rows[at].clone();
-            match place(&row).filter(|_| lost.is_part) {
+            match here {
                 Some(part) => self.rows[part] = kept,
                 None => {
                     let before = known[..at].iter().rev().find_map(place);
@@ -649,6 +701,8 @@ impl Content {
                 }
             }
         }
+        self.rows
+            .retain(|(name, items)| !items.is_empty() || !missing.contains(name));
         missing
     }
 
@@ -1220,40 +1274,42 @@ impl Page {
             Self::Settings | Self::Libraries => content.rows.push((texts!("My Media").into(), client.views()?)),
             Self::Home => {
                 std::thread::scope(|scope| -> Result<()> {
+                    let (tell, answers) = flume::unbounded();
+                    // Says whether the section is a row that the server is asked for.
                     let fetch = |section: &str| {
-                        let on_now = || {
-                            let mut channels = channels_now(client, ui, 0, 16)?.items;
-                            channels.retain(|channel| channel.current_program.is_some());
-                            Ok(channels)
+                        let ask: Box<dyn FnOnce() -> Result<Vec<Item>> + Send> = match section {
+                            "resume" => Box::new(|| client.resume("Video", 16)),
+                            "resume_audio" => Box::new(|| client.resume("Audio", 16)),
+                            "resume_book" => Box::new(|| client.resume("Book", 16)),
+                            "live_tv" => Box::new(|| {
+                                let mut channels = channels_now(client, ui, 0, 16)?.items;
+                                channels.retain(|channel| channel.current_program.is_some());
+                                Ok(channels)
+                            }),
+                            "next_up" => Box::new(|| client.next_up(None, 16, &next_up_limits(ui))),
+                            "active_recordings" => Box::new(|| client.active_recordings(16)),
+                            _ => return false,
                         };
-                        let items: fn(&Client) -> Result<Vec<Item>> = match section {
-                            "resume" => |client| client.resume("Video", 16),
-                            "resume_audio" => |client| client.resume("Audio", 16),
-                            "resume_book" => |client| client.resume("Book", 16),
-                            "live_tv" => return Some(scope.spawn(on_now)),
-                            "next_up" => return Some(scope.spawn(|| client.next_up(None, 16, &next_up_limits(ui)))),
-                            "active_recordings" => |client| client.active_recordings(16),
-                            _ => return None,
-                        };
-                        Some(scope.spawn(move || items(client)))
+                        let (tell, id) = (tell.clone(), section.to_owned());
+                        scope.spawn(move || tell.send((id, ask().map(|items| (items, true)))));
+                        true
                     };
                     let preferences = scope.spawn(|| client.display_preferences("usersettings", "emby"));
                     let user = scope.spawn(|| client.me());
                     let app = scope.spawn(|| client.display_preferences("usersettings", PREFERENCES));
-                    let mut tasks: HashMap<_, _> = ui.home_sections.iter().map(|s| (s.clone(), fetch(s))).collect();
+                    let mut asked: HashMap<_, _> = ui.home_sections.iter().map(|s| (s.clone(), fetch(s))).collect();
                     let views = client.views()?;
                     let preferences = preferences.join().ok().and_then(Result::ok);
                     content.sections = preferences.as_ref().map(home_sections);
                     let sections = content.sections.clone().unwrap_or_else(|| ui.home_sections.clone());
                     for section in &sections {
-                        tasks.entry(section.clone()).or_insert_with(|| fetch(section));
+                        asked.entry(section.clone()).or_insert_with(|| fetch(section));
                     }
                     content.rows.push((texts!("My Media").into(), views));
                     if !publish(&content) {
                         return Ok(());
                     }
                     let (work, jobs) = flume::unbounded();
-                    let mut shelves = Vec::new();
                     let user = user.join().ok().and_then(Result::ok);
                     let app = app.join().ok().and_then(Result::ok).map(|app| app.custom_prefs);
                     if let Some((user, preferences)) = user.as_ref().zip(preferences.as_ref()) {
@@ -1264,46 +1320,50 @@ impl Page {
                         content.app_preferences = Some(app);
                     }
                     let user = user.unwrap_or_default();
-                    let show_latest = sections.iter().any(|s| s == "latest");
-                    for view in content.rows[0].1.iter().filter(|view| {
-                        show_latest && has_latest(view) && !user.configuration.latest_items_excludes.contains(&view.id)
-                    }) {
-                        let (tx, rx) = flume::bounded(1);
-                        work.send((view.id.clone(), tx)).unwrap();
-                        shelves.push((format!("Latest {}", view.name), rx));
+                    let mut rows = Vec::new();
+                    for section in &sections {
+                        if section == "latest" {
+                            let views = content.rows[0].1.iter().filter(|view| {
+                                has_latest(view) && !user.configuration.latest_items_excludes.contains(&view.id)
+                            });
+                            for view in views {
+                                work.send(view.id.clone()).unwrap();
+                                rows.push(Row::new(&view.id, format!("Latest {}", view.name)));
+                            }
+                        } else if asked[section]
+                            && let Some((_, name)) = HOME_SECTIONS.iter().find(|(key, _)| key == section)
+                        {
+                            rows.push(Row::new(section, (*name).into()));
+                        }
                     }
                     drop(work);
-                    for _ in 0..shelves.len().min(4) {
-                        let jobs = jobs.clone();
+                    for _ in 0..jobs.len().min(4) {
+                        let (jobs, tell) = (jobs.clone(), tell.clone());
                         scope.spawn(move || {
-                            for (id, tx) in jobs {
-                                if tx.is_disconnected() {
+                            for id in jobs {
+                                if tell.is_disconnected() {
                                     break;
                                 }
-                                let _ = tx.send(latest(client, &id));
+                                let answer = latest(client, &id);
+                                let _ = tell.send((id, answer));
                             }
                         });
                     }
-                    for section in &sections {
-                        if let Some(task) = tasks.remove(section).flatten()
-                            && let Some((_, name)) = HOME_SECTIONS.iter().find(|(key, _)| key == section)
-                            && let Ok(answer) = task.join()
-                            && content.add(name, answer)
-                            && !publish(&content)
-                        {
-                            return Ok(());
-                        }
-                        if section == "latest" {
-                            for (name, rx) in shelves.drain(..) {
-                                if let Ok(answer) = rx.recv()
-                                    && content.add_latest(&name, answer)
-                                    && !publish(&content)
-                                {
-                                    return Ok(());
-                                }
+                    drop(tell);
+                    while rows.iter().any(|row| row.answer.is_none())
+                        && let Ok(first) = answers.recv()
+                    {
+                        for (id, answer) in std::iter::once(first).chain(answers.try_iter()) {
+                            if let Some(row) = rows.iter_mut().find(|row| row.id == id && row.answer.is_none()) {
+                                row.answer = Some(answer);
                             }
                         }
+                        content.take_rows(&rows);
+                        if !publish(&content) {
+                            return Ok(());
+                        }
                     }
+                    content.ready = None;
                     Ok(())
                 })?;
             }
@@ -2832,17 +2892,20 @@ pub(crate) mod tests {
                 };
                 ("200 OK", body.into())
             });
-            let mut shown = 0;
+            let mut shown = Vec::new();
             let ui = Ui {
                 home_sections: ["latest", "next_up"].map(str::to_owned).into(),
                 ..Default::default()
             };
             let content = Page::Home.load(&client, 0, &ui, |content| {
-                shown += 1;
-                assert_eq!(content.rows.len(), shown);
+                shown.push(content.without_gaps().names());
                 true
             });
             let content = content.unwrap();
+            // A page that has no rows yet gets them one below the other.
+            assert_eq!(shown[0].len(), 1);
+            assert!(shown.iter().all(|rows| content.names().starts_with(rows)));
+            assert!(shown.last() == Some(&content.names()) && content.ready.is_none());
             assert_eq!(content.settings.is_empty(), preferences.is_none());
             assert!(content.app_preferences.is_some());
             let rows = content.rows.into_iter().map(|row| row.0).collect::<Vec<_>>();
@@ -2961,6 +3024,66 @@ pub(crate) mod tests {
         new.add(shows, Err(Error::Forbidden));
         assert_eq!(new.keep_lost(&old), ["Continue Watching"]);
         assert_eq!(ids(&new), ["v2", "a2", "b"]);
+    }
+
+    #[test]
+    fn a_row_of_home_does_not_wait_for_the_others() {
+        let rows = |ids: &[(&str, &str)]| -> Vec<(String, Vec<Item>)> {
+            let row = |(name, id): &(&str, &str)| {
+                let item = serde_json::from_value(json!({"Id": id})).unwrap();
+                ((*name).to_owned(), vec![item])
+            };
+            ids.iter().map(row).collect()
+        };
+        let page = |ids: &[(&str, &str)]| Content {
+            rows: rows(ids),
+            ..Default::default()
+        };
+        let ids = |content: &Content| -> Vec<String> {
+            let ids = content
+                .rows
+                .iter()
+                .map(|(_, titles)| titles.iter().map(|title| title.id.clone()).collect());
+            ids.collect()
+        };
+        let (views, films, watching, next) = ("My Media", "Latest Films", "Continue Watching", "Next Up");
+        // Two libraries have the same name, and "Next Up" was not there before.
+        let old = page(&[
+            (views, "v"),
+            (watching, "w"),
+            (films, "a"),
+            (films, "b"),
+            ("Latest Gone", "g"),
+        ]);
+        let mut asked = [watching, next, films, films].map(|name| Row::new(name, name.into()));
+        let mut content = page(&[(views, "v2")]);
+        // The answers come from the last one to the first one, and every row has its place at once.
+        for (n, id, shown) in [
+            (3, "b2", ["v2", "w", "", "a", "b2"]),
+            (1, "n2", ["v2", "w", "n2", "a", "b2"]),
+            (2, "a2", ["v2", "w", "n2", "a2", "b2"]),
+        ] {
+            asked[n].answer = Some(Ok((rows(&[("", id)]).remove(0).1, true)));
+            content.take_rows(&asked);
+            assert_eq!(ids(&content.without_gaps()), ["v2"]);
+            let mut page = content.clone();
+            page.keep_lost(&old);
+            let shown: Vec<_> = shown.into_iter().filter(|id| !id.is_empty()).collect();
+            assert_eq!(ids(&page), shown);
+        }
+        // A row without titles goes, and one with an error stays.
+        for (answer, first) in [
+            (Ok((Vec::new(), true)), None),
+            (Err(Error::Unreadable(String::new())), Some("w")),
+        ] {
+            asked[0].answer = Some(answer);
+            content.take_rows(&asked);
+            assert_eq!(content.ready, Some(content.rows.len()));
+            let mut page = content.clone();
+            page.keep_lost(&old);
+            let shown: Vec<_> = ["v2"].into_iter().chain(first).chain(["n2", "a2", "b2"]).collect();
+            assert_eq!(ids(&page), shown);
+        }
     }
 
     #[test]

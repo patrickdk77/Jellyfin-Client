@@ -213,7 +213,7 @@ impl Desktop {
             .rows
             .retain(|(name, items)| name != "On Now" || !items.is_empty());
         // Another part of the list can have come since the request.
-        self.take_quietly(content, None, (self.offset, asked), window, cx);
+        self.take_quietly(content, None, (self.offset, asked), true, window, cx);
         cx.notify();
     }
 

@@ -3047,7 +3047,8 @@ impl Render for Desktop {
             .on_key_up(cx.listener(|app, event: &KeyUpEvent, window, cx| {
                 app.tv_release(&event.keystroke.key, window, cx);
             }))
-            .child(screensaver::mouse(cx));
+            .child(screensaver::mouse(cx))
+            .child(live::follow_scrolls(cx));
         let controls = (is_tv() && self.watching()).then(|| self.tv_player(window, cx));
         let controls = controls.or_else(|| self.phone_player(window, cx));
         if let Some(video) = self.video.as_ref().filter(|v| !v.minimized) {
