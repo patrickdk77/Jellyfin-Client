@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::button;
+use crate::ui::{button, delete_button};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -830,7 +830,7 @@ impl Desktop {
             .flex_wrap()
             .items_center()
             .gap_2()
-            .bg(rgb(0x202124));
+            .bg(panel(0x202124));
         if let Some(job) = &self.download {
             let cancel = job.cancel.clone();
             bar = bar
@@ -973,7 +973,8 @@ impl Desktop {
         if self.is_on_phone() {
             return self.phone_overlay(window, cx);
         }
-        let panel = div()
+        let panel = Part::Dialog
+            .dress(div().rounded_lg().bg(panel(0x222326)))
             .id("media-dialog")
             .w(rems(32.))
             .max_w_full()
@@ -982,8 +983,6 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_3()
-            .rounded_lg()
-            .bg(rgb(0x222326))
             .p_5();
         let panel = self.media_panel(panel, window, cx)?;
         let overlay = div()
@@ -1009,7 +1008,7 @@ impl Desktop {
         let mut close = None;
         match self.media_dialog.as_ref()? {
             Dialog::Filters(options, current) => {
-                panel = panel.child(div().text_xl().child(t!("Library filters")));
+                panel = panel.child(headed(Part::DialogHeading, div().text_xl(), t!("Library filters")));
                 let kind = match &self.page {
                     Page::Library(_, _, options) => options.item_kind(),
                     _ => None,
@@ -1057,7 +1056,7 @@ impl Desktop {
             Dialog::Info(item) => {
                 panel = panel
                     .w(rems(68.))
-                    .child(div().text_xl().child(t!("Media Info")))
+                    .child(headed(Part::DialogHeading, div().text_xl(), t!("Media Info")))
                     .child(item.name.clone());
                 let sources = item.raw["MediaSources"]
                     .as_array()
@@ -1094,7 +1093,7 @@ impl Desktop {
                                     .flex()
                                     .gap_2()
                                     .py_0p5()
-                                    .child(div().w(rems(7.)).flex_shrink_0().opacity(0.72).child(label))
+                                    .child(div().w(rems(7.)).flex_shrink_0().opacity(faint(0.72)).child(label))
                                     .child(div().flex_1().min_w_0().child(value)),
                             );
                         }
@@ -1107,7 +1106,7 @@ impl Desktop {
                                 .justify_center()
                                 .rounded_md()
                                 .cursor_pointer()
-                                .hover(|d| d.bg(rgba(0xffffff22)))
+                                .hover(|d| d.bg(veil(0xffffff22)))
                                 .child(Icon::new(IconName::Copy).size_4())
                                 .tooltip(|w, cx| {
                                     gpui_kit::component::tooltip::Tooltip::new(t!("Copy stream info")).build(w, cx)
@@ -1137,7 +1136,9 @@ impl Desktop {
                 let input = window.use_keyed_state("list-name", cx, |window, cx| {
                     InputState::new(window, cx).placeholder(new)
                 });
-                panel = panel.child(div().text_xl().child(add)).child(Input::new(&input));
+                panel = panel
+                    .child(headed(Part::DialogHeading, div().text_xl(), add))
+                    .child(Part::Field.on(Input::new(&input)));
                 for (n, list) in std::iter::once(None).chain(lists.iter().map(Some)).enumerate() {
                     let input = input.clone();
                     let id = list.map(|v| v.id.clone());
@@ -1152,17 +1153,17 @@ impl Desktop {
                 }
             }
             Dialog::Delete(items) => {
-                panel = panel.child(div().text_xl().child(match items.as_slice() {
+                let question = match items.as_slice() {
                     [item] => t!("Delete %{title}?", title = item.name),
                     items => plural!("Delete %{count} item?", "Delete %{count} items?", count = items.len()),
-                }));
+                };
+                panel = panel.child(headed(Part::DialogHeading, div().text_xl(), question));
                 if items.iter().any(|i| !matches!(i.kind.as_str(), "BoxSet" | "Playlist")) {
                     panel = panel.child(t!("The files on the server are deleted too."));
                 }
                 panel = panel.child(
-                    button("delete-items", t!("Delete"))
+                    delete_button("delete-items", t!("Delete"))
                         .flex_shrink_0()
-                        .bg(rgb(0x8f2d2d))
                         .on_click(cx.listener(|app, _, _, cx| app.delete_chosen(cx))),
                 );
             }
@@ -1171,10 +1172,9 @@ impl Desktop {
             &Dialog::Ask(question) => {
                 let [title, no, yes] = question.words();
                 close = Some(no);
-                panel = panel.child(div().text_xl().child(title)).child(
-                    button("agree", yes)
+                panel = panel.child(headed(Part::DialogHeading, div().text_xl(), title)).child(
+                    delete_button("agree", yes)
                         .flex_shrink_0()
-                        .bg(rgb(0x8f2d2d))
                         .on_click(cx.listener(move |app, _, window, cx| {
                             app.media_dialog = None;
                             question.agree(app, window, cx);
@@ -1183,7 +1183,7 @@ impl Desktop {
                 );
             }
             Dialog::Devices(devices) => {
-                panel = panel.child(div().text_xl().child(t!("Play on")));
+                panel = panel.child(headed(Part::DialogHeading, div().text_xl(), t!("Play on")));
                 if devices.is_empty() {
                     panel = panel.child(t!("No other devices"));
                 }
@@ -1208,7 +1208,7 @@ impl Desktop {
                     panel = panel.child(
                         button(("device", n), label)
                             .flex_shrink_0()
-                            .when(active, |d| d.bg(rgb(0x007da5)))
+                            .when(active, |d| accented(d, 0x007da5))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.media_dialog = None;
                                 match &device {
@@ -1228,7 +1228,7 @@ impl Desktop {
             button("close-media", close.unwrap_or(t!("Close")))
                 .flex_shrink_0()
                 .when(is_asking, |d| d.child(self.tv_start_here(true)))
-                .when(close.is_some(), |d| self.styles.accent(d.bg(rgb(0x007da5))))
+                .when(close.is_some(), |d| accented(d, 0x007da5))
                 .on_click(cx.listener(|app, _, _, cx| {
                     app.media_dialog = None;
                     cx.notify();

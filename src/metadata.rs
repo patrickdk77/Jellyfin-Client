@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::button;
+use crate::ui::{button, check_box};
 use gpui_kit::component::{
     checkbox::Checkbox,
     input::{Input, Textarea, TextareaState},
@@ -393,9 +393,11 @@ impl Desktop {
                     TextareaState::new(window, cx).default_value(initial.clone())
                 });
                 view = view.child(
-                    row(t(label).into())
-                        .items_start()
-                        .child(div().flex_1().child(Textarea::new(&area).h(rems(height)))),
+                    row(t(label).into()).items_start().child(
+                        div()
+                            .flex_1()
+                            .child(Part::Field.on(Textarea::new(&area)).h(rems(height))),
+                    ),
                 );
                 areas.push((key, field, initial, area));
             } else {
@@ -409,7 +411,7 @@ impl Desktop {
                         .placeholder(placeholder)
                         .default_value(initial.clone())
                 });
-                view = view.child(row(t(label).into()).child(div().flex_1().child(Input::new(&input))));
+                view = view.child(row(t(label).into()).child(div().flex_1().child(Part::Field.on(Input::new(&input)))));
                 inputs.push((key, field, admin::in_one_line(&initial), input));
             }
         }
@@ -425,7 +427,7 @@ impl Desktop {
             let name = [&info["Name"], &info["Type"]].map(|v| v.as_str().unwrap_or_default());
             view = view.child(
                 row(t!("%{provider} ID", provider = name.join(" ").trim()))
-                    .child(div().flex_1().child(Input::new(&input))),
+                    .child(div().flex_1().child(Part::Field.on(Input::new(&input)))),
             );
             ids.push((key.to_owned(), input));
         }
@@ -439,8 +441,7 @@ impl Desktop {
                         .flex_wrap()
                         .gap_4()
                         .children(options.iter().map(|&(value, name)| {
-                            Checkbox::new(SharedString::from(format!("{key}-{value}")))
-                                .label(t(name))
+                            check_box(SharedString::from(format!("{key}-{value}")), t(name))
                                 .checked(selected.iter().any(|v| v == value))
                                 .on_click(cx.listener(move |app, on: &bool, _, cx| {
                                     if let Some(list) = app.content.admin_edits[key].as_array_mut() {
@@ -471,7 +472,7 @@ impl Desktop {
         );
         let mut people = Vec::new();
         if kind != "Person" {
-            view = view.child(div().mt_5().mb_1().text_lg().child(t!("People")));
+            view = view.child(headed(Part::FormHeading, div().mt_5().mb_1().text_lg(), t!("People")));
             for person in edits["People"].as_array().into_iter().flatten() {
                 let number = person["Row"].as_u64().unwrap_or_default();
                 let [name, role] = [("Name", t!("Name")), ("Role", t!("Role"))].map(|(key, label)| {
@@ -489,7 +490,7 @@ impl Desktop {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(div().flex_1().child(Input::new(&name)))
+                        .child(div().flex_1().child(Part::Field.on(Input::new(&name))))
                         .child(div().w(rems(9.)).flex_shrink_0().child(Self::dropdown(
                             format!("person-{number}"),
                             choices,
@@ -502,7 +503,7 @@ impl Desktop {
                             },
                             cx,
                         )))
-                        .child(div().flex_1().child(Input::new(&role)))
+                        .child(div().flex_1().child(Part::Field.on(Input::new(&role))))
                         .child(button(("remove-person", number), t!("Remove")).on_click(cx.listener(
                             move |app, _, _, cx| {
                                 if let Some(people) = app.content.admin_edits["People"].as_array_mut() {

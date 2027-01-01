@@ -455,7 +455,8 @@ impl Desktop {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .hover(|s| s.bg(rgba(0xffffff30)))
+                .map(|d| Part::BarButton.on(d).rounded_full())
+                .hover(|s| s.bg(veil(0xffffff30)))
                 .child(Icon::new(icon).size_5())
                 .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
                 .on_click(cx.listener(move |app, _, window, cx| match &app.target {
@@ -473,9 +474,9 @@ impl Desktop {
             .child(button("Play on", IconName::Cast, t!("Play on")));
         let Some(item) = &target.item else {
             return Some(
-                div()
+                Part::Bar
+                    .dress(div().bg(panel(0x101319)))
                     .flex_shrink_0()
-                    .bg(rgb(0x101319))
                     .text_sm()
                     .child(row.child(div().flex_1().min_w_0().truncate().child(target.name.clone()))),
             );
@@ -507,7 +508,7 @@ impl Desktop {
                     .min_w_0()
                     .px_2()
                     .child(div().truncate().child(title))
-                    .child(div().truncate().opacity(0.7).child(target.name.clone())),
+                    .child(div().truncate().opacity(faint(0.7)).child(target.name.clone())),
             )
             .child(button("Playing/PreviousTrack", IconName::SkipBack, t!("Previous")))
             .child(button(
@@ -537,9 +538,9 @@ impl Desktop {
             })
             .child(button("Playing/Stop", IconName::Close, t!("Stop")));
         Some(
-            div()
+            Part::Bar
+                .dress(div().bg(panel(0x101319)))
                 .flex_shrink_0()
-                .bg(rgb(0x101319))
                 .text_sm()
                 .child(
                     div().px_5().pt_2().child(

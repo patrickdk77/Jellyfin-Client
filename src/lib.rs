@@ -20,7 +20,6 @@ mod keeper;
 mod keys;
 mod language;
 mod live;
-#[allow(dead_code)]
 mod look;
 mod lyrics;
 mod manage;
@@ -79,6 +78,10 @@ use jfc_core::{
 };
 use jfc_plugins::Event;
 use jfc_text::{decimal, grouped, known, letters, number, percent, plural, t, texts};
+use look::{
+    Part, Place, Touch, accent, accent_ink, accent_veil, accented, chosen, dim, faint, headed, ink, line, on_accent,
+    panel, panel_veil, raise, raise_more, signal, veil,
+};
 #[cfg(mobile)]
 use mobile::{can_download, download_places, has_24_hours, has_browser, is_tv};
 use player::Video;

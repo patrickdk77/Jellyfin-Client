@@ -6,6 +6,8 @@
 //! anything.
 
 mod color;
+#[cfg(test)]
+mod fixed;
 mod ground;
 mod paint;
 mod palette;

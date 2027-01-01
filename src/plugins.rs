@@ -1,4 +1,7 @@
-use super::{Desktop, Page};
+use super::{
+    Desktop, Page,
+    look::{Part, accent_ink, accented, dim, faint, headed, panel, veil},
+};
 use gpui_kit::{
     component::{
         input::{Input, InputEvent, InputState},
@@ -536,8 +539,8 @@ impl Plugins {
                 .p_4()
                 .rounded_lg()
                 .border_1()
-                .border_color(rgba(0xffffff13))
-                .bg(rgba(0xffffff0e))
+                .border_color(veil(0xffffff13))
+                .bg(veil(0xffffff0e))
                 .child(
                     div()
                         .flex()
@@ -562,8 +565,8 @@ impl Plugins {
                             })),
                         ),
                 )
-                .child(div().text_sm().text_color(rgb(0xcacacf)).child(m.description.clone()))
-                .child(div().text_xs().opacity(0.72).child(perms));
+                .child(div().text_sm().text_color(dim(0xcacacf)).child(m.description.clone()))
+                .child(div().text_xs().opacity(faint(0.72)).child(perms));
             let settings = self.engine.settings(&m.id).unwrap_or_default();
             for setting in &m.settings {
                 let value = settings.get(&setting.key).unwrap_or(&setting.default);
@@ -577,8 +580,9 @@ impl Plugins {
                     let label = setting.label.trim_end_matches(" (stored locally in plain text)");
                     let default = setting.default.clone();
                     card = card.child(div().text_sm().mt_1().child(label.to_owned()));
-                    row = row.child(div().flex_1().min_w_0().child(Input::new(&field))).child(
-                        button(t!("Reset"), format!("reset-{id}-{key}")).on_click(cx.listener(
+                    row = row
+                        .child(div().flex_1().min_w_0().child(Part::Field.on(Input::new(&field))))
+                        .child(button(t!("Reset"), format!("reset-{id}-{key}")).on_click(cx.listener(
                             move |app, _, window, cx| {
                                 if let Err(e) = app.plugins.engine.set_setting(&id, &key, default.clone()) {
                                     app.notice = e.to_string();
@@ -589,8 +593,7 @@ impl Plugins {
                                 }
                                 cx.notify();
                             },
-                        )),
-                    );
+                        )));
                     card = card.child(row);
                     continue;
                 }
@@ -605,7 +608,7 @@ impl Plugins {
                             .justify_between()
                             .text_sm()
                             .child(setting.label.clone())
-                            .child(div().text_color(rgb(0x62cef5)).child(current.to_string())),
+                            .child(div().text_color(accent_ink(0x62cef5)).child(current.to_string())),
                     );
                     for (label, delta) in [("-", -step), ("+", step)] {
                         if delta > 0. {
@@ -987,14 +990,13 @@ impl Plugins {
     }
 
     pub fn dialog(&self, cx: &mut Context<Desktop>) -> Option<AnyElement> {
-        let panel = div()
+        let panel = Part::Dialog
+            .dress(div().rounded_lg().bg(panel(0x242424)))
             .id("plugin-dialog")
             .w(rems(30.))
             .max_w_full()
             .max_h(rems(30.))
             .overflow_y_scroll()
-            .bg(rgb(0x242424))
-            .rounded_lg()
             .p_5()
             .flex()
             .flex_col()
@@ -1026,7 +1028,9 @@ impl Plugins {
         else {
             return None;
         };
-        let mut panel = panel.child(title.clone()).children(text.clone());
+        let mut panel = panel
+            .child(headed(Part::DialogHeading, div(), title.clone()))
+            .children(text.clone());
         if let Some(node) = body {
             panel = panel.child(tree(node, "dialog".into(), cx));
         }
@@ -1108,8 +1112,8 @@ fn button(label: impl Into<SharedString>, id: impl Into<SharedString>) -> Statef
         .id(id.into())
         .flex_none()
         .rounded_md()
-        .bg(rgba(0xffffff18))
-        .hover(|v| v.bg(rgb(0x0086b3)))
+        .bg(veil(0xffffff18))
+        .hover(|v| accented(v, 0x0086b3))
         .cursor_pointer()
         .px_3()
         .py_1()
@@ -1129,8 +1133,8 @@ fn tree(node: &Node, key: String, cx: &mut Context<Desktop>) -> AnyElement {
     if click.is_some() || item.is_some() {
         view = view
             .rounded_md()
-            .bg(rgba(0xffffff18))
-            .hover(|v| v.bg(rgb(0x0086b3)))
+            .bg(veil(0xffffff18))
+            .hover(|v| accented(v, 0x0086b3))
             .px_3()
             .py_1()
             .cursor_pointer()

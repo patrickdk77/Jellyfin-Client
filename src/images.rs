@@ -1,9 +1,6 @@
 use super::*;
-use crate::ui::button;
-use gpui_kit::{
-    assets::IconName,
-    component::{button::Button, checkbox::Checkbox},
-};
+use crate::ui::{button, check_box};
+use gpui_kit::{assets::IconName, component::button::Button};
 use jfc_core::api::{Error, ImageKind, ImageOptions};
 use serde_json::Value;
 
@@ -168,7 +165,7 @@ impl Desktop {
                 .flex_col()
                 .gap_1()
                 .rounded_md()
-                .bg(rgb(0x202020))
+                .bg(raise(0x202020))
                 .child(
                     div()
                         .h(rems(9.2))
@@ -185,7 +182,7 @@ impl Desktop {
                         })),
                 )
                 .child(div().text_sm().truncate().child(title))
-                .child(div().text_xs().opacity(0.7).child(size))
+                .child(div().text_xs().opacity(faint(0.7)).child(size))
         };
         let images = data["Images"].as_array().map(Vec::as_slice).unwrap_or_default();
         let backdrops = images.iter().filter(|image| image["ImageType"] == "Backdrop").count() as u64;
@@ -262,32 +259,38 @@ impl Desktop {
             }
         }
         let [find_id, upload_id] = [id.to_owned(), id.to_owned()];
-        view = view.child(div().mt_5().mb_2().text_lg().child(t!("Add image"))).child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_3()
-                .child(Self::dropdown(
-                    "image-type".into(),
-                    KINDS
-                        .iter()
-                        .map(|(kind, name)| (format!("{kind:?}"), t(name).to_owned()))
-                        .collect(),
-                    kind.clone(),
-                    |app, kind: String| {
-                        app.content.admin_edits.insert("Type".into(), kind.into());
-                        app.content.admin_edits.remove("Provider");
-                        app.content.server_data["RemoteImages"] = Value::Null;
-                    },
-                    cx,
-                ))
-                .child(
-                    button("upload-image", t!("Upload")).on_click(cx.listener(move |app, _, _, cx| {
-                        app.upload_image(&upload_id, kind.clone(), cx);
-                    })),
-                ),
-        );
+        view = view
+            .child(headed(
+                Part::FormHeading,
+                div().mt_5().mb_2().text_lg(),
+                t!("Add image"),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(Self::dropdown(
+                        "image-type".into(),
+                        KINDS
+                            .iter()
+                            .map(|(kind, name)| (format!("{kind:?}"), t(name).to_owned()))
+                            .collect(),
+                        kind.clone(),
+                        |app, kind: String| {
+                            app.content.admin_edits.insert("Type".into(), kind.into());
+                            app.content.admin_edits.remove("Provider");
+                            app.content.server_data["RemoteImages"] = Value::Null;
+                        },
+                        cx,
+                    ))
+                    .child(
+                        button("upload-image", t!("Upload")).on_click(cx.listener(move |app, _, _, cx| {
+                            app.upload_image(&upload_id, kind.clone(), cx);
+                        })),
+                    ),
+            );
         if providers.len() > 1 {
             let provider = edits.get("Provider").and_then(Value::as_str).unwrap_or_default();
             view = view.child(
@@ -308,8 +311,7 @@ impl Desktop {
                         cx,
                     ))
                     .child(
-                        Checkbox::new("image-languages")
-                            .label(t!("All languages"))
+                        check_box("image-languages", t!("All languages"))
                             .checked(edits.get("AllLanguages") == Some(&Value::Bool(true)))
                             .on_click(cx.listener(|app, on: &bool, _, cx| {
                                 app.content.admin_edits.insert("AllLanguages".into(), (*on).into());
@@ -341,7 +343,7 @@ impl Desktop {
                     card(Some(preview), title, image)
                         .id(("remote-image", n))
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0x404040)))
+                        .hover(|s| s.bg(raise_more(0x404040)))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.take_image(&id, kind.clone(), url.clone(), cx);
                         })),

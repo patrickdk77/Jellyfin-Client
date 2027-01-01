@@ -1,6 +1,6 @@
 //! The dialog, the page and the marks on a desktop. A phone has the marks from here too.
 use super::*;
-use crate::ui::button;
+use crate::ui::{button, delete_button, main_button, round_button};
 use gpui_kit::component::{
     Icon,
     button::{Button, ButtonVariants},
@@ -10,18 +10,30 @@ use gpui_kit::component::{
 };
 use std::f32::consts::TAU;
 
-const ACCENT: u32 = 0x00a4dc;
-const HERE: u32 = 0x4cc8f0;
-const WARNING: u32 = 0xff8a7a;
-const QUIET: u32 = 0x9a9a9a;
+fn here_color() -> Hsla {
+    accent(0x4cc8f0)
+}
+
+fn busy_color() -> Hsla {
+    accent_ink(0x00a4dc)
+}
+
+fn warning_color() -> Hsla {
+    signal(0xff8a7a)
+}
+
+fn quiet_color() -> Hsla {
+    dim(0x9a9a9a)
+}
 
 /// A ring that is full to some percent, with something in its middle.
-pub(crate) fn ring(percent: f32, color: Rgba, width: f32) -> Div {
+pub(crate) fn ring(percent: f32, color: Hsla, width: f32) -> Div {
+    let groove = veil(0xffffff38);
     let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
         let radius = f32::from(bounds.size.width.min(bounds.size.height)) / 2.;
         let arc = RingArc::new().inner_radius(radius * (1. - width)).outer_radius(radius);
         let part = |from: f32, to: f32| ArcData::new(&(), 0, 100., from * TAU, to * TAU);
-        arc.paint(&part(0., 1.), rgba(0xffffff38), &bounds, window);
+        arc.paint(&part(0., 1.), groove, &bounds, window);
         if percent > 0. {
             let end = (percent / 100.).clamp(0.01, 1.);
             arc.paint(&part(0., end), color, &bounds, window);
@@ -40,14 +52,14 @@ pub(crate) fn here(size: Rems) -> Div {
     div()
         .size(size)
         .rounded_full()
-        .bg(rgb(HERE))
+        .bg(here_color())
         .flex()
         .items_center()
         .justify_center()
         .child(
             Icon::new(IconName::ArrowDownToLine)
                 .size(size * 0.68)
-                .text_color(rgb(0x0c0c0c)),
+                .text_color(on_accent(0x0c0c0c)),
         )
 }
 
@@ -59,11 +71,11 @@ pub(crate) fn small(mark: Mark) -> Div {
         Mark::Waiting => Icon::new(IconName::Clock).size(size).into_any_element(),
         Mark::Failed(_) => Icon::new(IconName::TriangleAlert)
             .size(size)
-            .text_color(rgb(WARNING))
+            .text_color(warning_color())
             .into_any_element(),
-        Mark::Stopped(percent) => ring(percent, rgb(QUIET), 0.33).size(size).into_any_element(),
+        Mark::Stopped(percent) => ring(percent, quiet_color(), 0.33).size(size).into_any_element(),
         Mark::Loading(percent) | Mark::Some(_, _, percent) => {
-            ring(percent, rgb(ACCENT), 0.33).size(size).into_any_element()
+            ring(percent, busy_color(), 0.33).size(size).into_any_element()
         }
     };
     div().flex_shrink_0().child(element)
@@ -71,40 +83,49 @@ pub(crate) fn small(mark: Mark) -> Div {
 
 /// What stands in the button of a mark.
 pub(crate) fn large(mark: Mark, size: Rems) -> AnyElement {
-    let ring = |color: u32| ring(mark.percent(), rgb(color), 0.16).size(size);
+    let ring = |color: Hsla| ring(mark.percent(), color, 0.16).size(size);
     let number = |text: String| div().text_size(size * 0.39).font_weight(FontWeight::MEDIUM).child(text);
     match mark {
         Mark::Here => here(size * 0.675).into_any_element(),
-        Mark::Waiting => ring(ACCENT)
+        Mark::Waiting => ring(busy_color())
             .child(Icon::new(IconName::Clock).size_4())
             .into_any_element(),
-        Mark::Loading(percent) => ring(ACCENT).child(number(format!("{percent:.0}"))).into_any_element(),
-        Mark::Stopped(_) => ring(QUIET)
+        Mark::Loading(percent) => ring(busy_color())
+            .child(number(format!("{percent:.0}")))
+            .into_any_element(),
+        Mark::Stopped(_) => ring(quiet_color())
             .child(Icon::new(IconName::Pause).size_4())
             .into_any_element(),
-        Mark::Failed(_) => ring(WARNING)
+        Mark::Failed(_) => ring(warning_color())
             .child(
                 number("!".to_owned())
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(WARNING)),
+                    .text_color(warning_color()),
             )
             .into_any_element(),
-        Mark::Some(here, all, _) => ring(ACCENT).child(number(format!("{here}/{all}"))).into_any_element(),
+        Mark::Some(here, all, _) => ring(busy_color())
+            .child(number(format!("{here}/{all}")))
+            .into_any_element(),
     }
 }
 
 fn low(text: impl Into<SharedString>) -> Div {
-    div().text_sm().text_color(rgb(0xa9a9a9)).child(text.into())
+    div().text_sm().text_color(dim(0xa9a9a9)).child(text.into())
 }
 
 /// A choice of the dialog, with the circle of a radio button.
 fn option(id: (&'static str, usize), is_on: bool, name: impl IntoElement, right: String) -> Stateful<Div> {
     let circle = div().size(rems(1.1)).flex_shrink_0().rounded_full();
     let circle = if is_on {
-        let dot = div().size(rems(0.44)).rounded_full().bg(white());
-        circle.bg(rgb(ACCENT)).flex().items_center().justify_center().child(dot)
+        let dot = div().size(rems(0.44)).rounded_full().bg(on_accent(0xffffff));
+        circle
+            .bg(accent(0x00a4dc))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(dot)
     } else {
-        circle.border_2().border_color(rgb(0x8a8a8a))
+        circle.border_2().border_color(dim(0x8a8a8a))
     };
     div()
         .id(id)
@@ -116,11 +137,11 @@ fn option(id: (&'static str, usize), is_on: bool, name: impl IntoElement, right:
         .py(rems(0.3))
         .rounded_md()
         .cursor_pointer()
-        .when(is_on, |d| d.bg(rgb(0x2f3136)))
-        .hover(|d| d.bg(rgb(0x2f3136)))
+        .when(is_on, |d| d.bg(raise(0x2f3136)))
+        .hover(|d| d.bg(raise(0x2f3136)))
         .child(circle)
         .child(div().flex_1().min_w_0().child(name))
-        .child(div().flex_shrink_0().text_sm().text_color(rgb(0xc6c6c6)).child(right))
+        .child(div().flex_shrink_0().text_sm().text_color(dim(0xc6c6c6)).child(right))
 }
 
 /// The line of a menu that only says something.
@@ -130,7 +151,7 @@ fn note(text: String) -> PopupMenuItem {
         div()
             .max_w(rems(22.))
             .whitespace_normal()
-            .text_color(rgb(0xa8a8a8))
+            .text_color(dim(0xa8a8a8))
             .child(text.clone())
     })
     .disabled(true)
@@ -183,8 +204,8 @@ impl Desktop {
         };
         let button = Button::new("download-mark").ghost().p_0().rounded_full().size_10();
         Some(
-            div()
-                .bg(rgba(0x0c1017aa))
+            look::Part::Button
+                .on(div().bg(rgba(0x0c1017aa)))
                 .rounded_full()
                 .child(button.child(large(mark, rems(2.))).dropdown_menu(menu)),
         )
@@ -200,7 +221,7 @@ impl Desktop {
         let is_busy = overview.progress.is_some();
         let percent = overview.progress.as_ref().and_then(Progress::percent);
         let inner = if is_busy {
-            ring(percent.unwrap_or_default() as f32, rgb(ACCENT), 0.18)
+            ring(percent.unwrap_or_default() as f32, busy_color(), 0.18)
                 .size(rems(1.42))
                 .child(Icon::new(IconName::ArrowDownToLine).size(rems(0.7)))
                 .into_any_element()
@@ -208,11 +229,8 @@ impl Desktop {
             Icon::new(IconName::Download).size_5().into_any_element()
         };
         Some(
-            button("downloads", "")
+            round_button(look::Part::HeaderButton, "downloads")
                 .size_9()
-                .px_0()
-                .rounded_full()
-                .bg(transparent_black())
                 .child(inner)
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Downloads")).build(window, cx))
                 .on_click(cx.listener(|app, _, _, cx| app.go(Page::Downloads(None), cx))),
@@ -230,18 +248,18 @@ impl Desktop {
             .disk
             .zip(overview.free)
             .map(|(disk, free)| disk.saturating_sub(free));
-        let fill = |width: Option<f32>, color: u32| {
+        let fill = |width: Option<f32>, color: Hsla| {
             let width = relative(width.unwrap_or_default());
-            div().absolute().left_0().top_0().h_full().w(width).bg(rgb(color))
+            div().absolute().left_0().top_0().h_full().w(width).bg(color)
         };
         div()
             .relative()
             .h(rems(0.35))
             .rounded(rems(0.2))
             .overflow_hidden()
-            .bg(rgba(0xffffff2e))
-            .child(fill(full.and_then(part), 0x5c6066))
-            .child(fill(part(overview.used).map(|part| part.max(0.002)), ACCENT))
+            .bg(veil(0xffffff2e))
+            .child(fill(full.and_then(part), dim(0x5c6066)))
+            .child(fill(part(overview.used).map(|part| part.max(0.002)), accent(0x00a4dc)))
     }
 
     fn act_button(act: Act, id: (&'static str, usize), item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -254,7 +272,7 @@ impl Desktop {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|d| d.bg(rgba(0xffffff18)))
+            .hover(|d| d.bg(veil(0xffffff18)))
             .child(Icon::new(act.icon()).size(rems(1.1)))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(act.name()).build(window, cx))
             .on_click(cx.listener(move |app, _, window, cx| {
@@ -298,7 +316,7 @@ impl Desktop {
         };
         let warning = matches!(line.mark, Mark::Failed(_)).then(|| {
             let icon = Icon::new(IconName::TriangleAlert).size(rems(0.85));
-            icon.flex_shrink_0().text_color(rgb(WARNING))
+            icon.flex_shrink_0().text_color(warning_color())
         });
         let bar = line.percent().map(|percent| {
             div()
@@ -306,8 +324,8 @@ impl Desktop {
                 .h(rems(0.22))
                 .rounded_full()
                 .overflow_hidden()
-                .bg(rgba(0xffffff2e))
-                .child(div().h_full().w(relative(percent / 100.)).bg(rgb(ACCENT)))
+                .bg(veil(0xffffff2e))
+                .child(div().h_full().w(relative(percent / 100.)).bg(accent(0x00a4dc)))
         });
         let text = div()
             .flex_1()
@@ -317,7 +335,7 @@ impl Desktop {
             .children(bar);
         let right = (!is_narrow && !line.right.is_empty()).then(|| {
             let lines = line.right.iter().map(|text| div().child(text.clone()));
-            let right = div().flex_shrink_0().text_right().text_sm().text_color(rgb(0xc6c6c6));
+            let right = div().flex_shrink_0().text_right().text_sm().text_color(dim(0xc6c6c6));
             right.children(lines)
         });
         let mut acts = div().flex().flex_shrink_0().when(is_narrow, |d| d.mr(rems(-0.6)));
@@ -358,7 +376,7 @@ impl Desktop {
             .when(!is_narrow, |d| d.px(rems(0.6)))
             .rounded_md()
             .cursor_pointer()
-            .hover(|d| d.bg(rgba(0xffffff0a)))
+            .hover(|d| d.bg(veil(0xffffff0a)))
             .on_click(cx.listener(move |app, _, window, cx| {
                 if is_open {
                     app.act(Act::Open, &item, window, cx);
@@ -395,11 +413,15 @@ impl Desktop {
                 .into_any_element()
         };
         if let Some(text) = self.downloads.moving.clone() {
-            let title = div().px(side).pb_4().text_2xl().child(t!("Downloads"));
+            let title = headed(
+                look::Part::FormHeading,
+                div().px(side).pb_4().text_2xl(),
+                t!("Downloads"),
+            );
             return whole(column.child(title).child(low(text).px(side)));
         }
         if let Some(dir) = self.downloads.gone.clone() {
-            let icon = Icon::new(IconName::Unplug).size(rems(1.6)).text_color(rgb(0xffb86b));
+            let icon = Icon::new(IconName::Unplug).size(rems(1.6)).text_color(signal(0xffb86b));
             let text = t!(
                 "%{folder}. Is the drive connected? Nothing is lost, the app only waits for it.",
                 folder = dir.display()
@@ -412,7 +434,7 @@ impl Desktop {
             let again = button("look-again", t!("Look again"))
                 .on_click(cx.listener(|app, _, _, cx| app.reopen_downloads(offline::Moves::Now, cx)));
             // It looks like the one next to it, which has no menu.
-            let other = Button::new("other-folder").ghost().h_10().px_4().bg(rgb(0x292929));
+            let other = Button::new("other-folder").ghost().h_10().px_4().bg(raise(0x292929));
             let other = other.child(div().text_size(rems(1.)).child(t!("Another folder")));
             let other = self.folder_button(other, cx);
             let card = div()
@@ -420,7 +442,7 @@ impl Desktop {
                 .px_5()
                 .py_4()
                 .rounded_lg()
-                .bg(rgb(0x222326))
+                .bg(panel(0x222326))
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -437,7 +459,11 @@ impl Desktop {
                 );
             return whole(
                 column
-                    .child(div().px(side).pb_4().text_2xl().child(t!("Downloads")))
+                    .child(headed(
+                        look::Part::FormHeading,
+                        div().px(side).pb_4().text_2xl(),
+                        t!("Downloads"),
+                    ))
                     .child(card),
             );
         }
@@ -456,7 +482,7 @@ impl Desktop {
                 .justify_center()
                 .gap(rems(0.6))
                 .px_4()
-                .child(Icon::new(IconName::Download).size(rems(2.6)).text_color(rgb(0x8a8a8a)))
+                .child(Icon::new(IconName::Download).size(rems(2.6)).text_color(dim(0x8a8a8a)))
                 .child(
                     div()
                         .mt_2()
@@ -467,7 +493,7 @@ impl Desktop {
                 .child(
                     div()
                         .text_center()
-                        .text_color(rgb(0xc6c6c6))
+                        .text_color(dim(0xc6c6c6))
                         .child(t!("Open a film, a show or an album, then the dots, then Download.")),
                 )
                 .into_any_element();
@@ -529,7 +555,11 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(div().flex_1().text_2xl().child(t!("Downloads")))
+                    .child(headed(
+                        look::Part::FormHeading,
+                        div().flex_1().text_2xl(),
+                        t!("Downloads"),
+                    ))
                     .children(stop)
                     .child(more);
                 let room = div()
@@ -594,7 +624,7 @@ impl Desktop {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0xc6c6c6))
+                        .text_color(dim(0xc6c6c6))
                         .child(t!("Keep the next here")),
                 )
                 .child(count)
@@ -647,7 +677,7 @@ impl Desktop {
         let titles = wanted.chosen(wanted.which);
         let mut choices = div().flex().flex_col().flex_shrink_0().gap(rems(0.15)).mx(rems(-0.4));
         let line = |name: &'static str, list: AnyElement| {
-            let name = div().text_sm().text_color(rgb(0xc6c6c6)).child(name);
+            let name = div().text_sm().text_color(dim(0xc6c6c6)).child(name);
             div()
                 .flex()
                 .flex_shrink_0()
@@ -712,7 +742,7 @@ impl Desktop {
                         "An episode that you have watched goes away and the next one comes."
                     )));
                 let switch = Switch::new("keep-next")
-                    .color(rgb(ACCENT))
+                    .color(accent(0x00a4dc))
                     .checked(wanted.keep)
                     .on_click(cx.listener(|app, on: &bool, _, cx| {
                         let on = *on;
@@ -841,20 +871,17 @@ impl Desktop {
                 }))
         });
         Self::with_margin(panel, window)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_xl()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(wanted.name()),
-            )
+            .child(headed(
+                look::Part::DialogHeading,
+                div().flex_shrink_0().text_xl().font_weight(FontWeight::MEDIUM),
+                wanted.name(),
+            ))
             .child(choices)
             .children(more)
             .child(low(free).flex_shrink_0())
             .child(
-                button("start-download", t!("Download"))
+                main_button("start-download", t!("Download"), 0x007da9)
                     .flex_shrink_0()
-                    .bg(rgb(0x007da9))
                     .when(is_empty, |d| d.opacity(0.45))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if !is_empty {
@@ -872,14 +899,21 @@ impl Desktop {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let mut panel = Self::with_margin(panel, window)
-            .child(div().text_xl().font_weight(FontWeight::MEDIUM).child(t!("Sign out?")));
+        let mut panel = Self::with_margin(panel, window).child(headed(
+            look::Part::DialogHeading,
+            div().text_xl().font_weight(FontWeight::MEDIUM),
+            t!("Sign out?"),
+        ));
         for text in self.sign_out_words() {
             panel = panel.child(text);
         }
         let answer = |id: &'static str, name: &'static str, deletes: bool| {
-            let button = button(id, name).flex_shrink_0().when(deletes, |d| d.bg(rgb(0x8f2d2d)));
-            button.on_click(cx.listener(move |app, _, window, cx| {
+            let button = if deletes {
+                delete_button(id, name)
+            } else {
+                button(id, name)
+            };
+            button.flex_shrink_0().on_click(cx.listener(move |app, _, window, cx| {
                 app.media_dialog = None;
                 app.sign_out(deletes, window, cx);
                 cx.notify();
@@ -895,9 +929,9 @@ impl Desktop {
         let line = |name: &'static str, about: String| {
             let about = (!about.is_empty()).then(|| {
                 let text = div().text_size(rems(0.8)).line_height(relative(1.35));
-                text.text_color(rgb(0xa9a9a9)).child(about)
+                text.text_color(dim(0xa9a9a9)).child(about)
             });
-            let name = div().text_sm().opacity(0.8).child(name);
+            let name = div().text_sm().opacity(faint(0.8)).child(name);
             div()
                 .min_h(rems(2.5))
                 .mb_2()

@@ -257,7 +257,7 @@ impl Desktop {
             Some(progress) => {
                 let percent = progress.percent().unwrap_or_default() as f32;
                 let arrow = Icon::new(IconName::ArrowDownToLine).size(u(22.));
-                let ring = downloads::ring(percent, self.tv.paint.accent.into(), 0.18);
+                let ring = downloads::ring(percent, self.tv.paint.accent, 0.18);
                 ring.size(u(44.)).child(arrow).into_any_element()
             }
             None => Icon::new(entry.icon).size(u(44.)).into_any_element(),

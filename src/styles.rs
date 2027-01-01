@@ -35,7 +35,7 @@ pub struct Styles {
     editor: Entity<TextareaState>,
     engine: css::Engine,
     cache: RefCell<css::StyleCache>,
-    native: RefCell<std::collections::HashMap<(&'static str, css::State, bool), StyleRefinement>>,
+    native: RefCell<HashMap<&'static str, StyleRefinement>>,
     styled: bool,
     env: css::Env,
     plugins: Vec<String>,
@@ -455,31 +455,15 @@ impl Styles {
         el.bg(accent).text_color(if light { black() } else { white() })
     }
 
-    pub fn apply<T: Styled>(&self, el: T, classes: &'static str) -> T {
-        self.apply_state(el, classes, css::State::default())
-    }
-
-    pub fn apply_state<T: Styled>(&self, el: T, classes: &'static str, state: css::State) -> T {
-        self.refine(el, classes, state, true)
-    }
-
     /// Takes the colors, fonts, corners, borders and shadows of a theme, but nothing that moves the element or changes
     /// its size.
     pub fn look<T: Styled>(&self, el: T, classes: &'static str) -> T {
-        self.refine(el, classes, css::State::default(), false)
+        self.refine(el, classes)
     }
 
     /// The color of the text and the one behind everything.
     pub fn page_colors(&self) -> (Hsla, Hsla) {
-        let page = self.look(StyleRefinement::default(), "backgroundContainer");
-        let paper = page.background.as_ref().and_then(|fill| fill.color());
-        let paper = paper.and_then(|color| color.as_solid()).filter(|color| color.a == 1.);
-        let text = self.custom_color("text").map(Hsla::from).or(page.text.color);
-        let paper = self.custom_color("background").map(Hsla::from).or(paper);
-        (
-            text.unwrap_or(rgb(0xf6f6f6).into()),
-            paper.unwrap_or(rgb(0x101010).into()),
-        )
+        (look::ink(0xf6f6f6), look::page(0x101010))
     }
 
     /// Whether the page has the same color everywhere.
@@ -489,12 +473,12 @@ impl Styles {
         self.custom_color("background").is_some() || fill.is_none_or(|fill| fill.as_solid().is_some())
     }
 
-    fn refine<T: Styled>(&self, mut el: T, classes: &'static str, state: css::State, is_placed: bool) -> T {
+    fn refine<T: Styled>(&self, mut el: T, classes: &'static str) -> T {
         if !self.styled {
             return el;
         }
         let mut native = self.native.borrow_mut();
-        let refinement = native.entry((classes, state, is_placed)).or_insert_with(|| {
+        let refinement = native.entry(classes).or_insert_with(|| {
             let mut el = StyleRefinement::default();
             let mut cache = self.cache.borrow_mut();
             let mut walker = css::Walker::new(&self.engine, &self.env, &mut cache);
@@ -532,7 +516,6 @@ impl Styles {
                                 "div"
                             },
                         ),
-                        state,
                         id,
                         classes: &classes,
                         ..Default::default()
@@ -542,26 +525,14 @@ impl Styles {
             }
             let s = &*style;
             let scaled = |n: f32| px(n * self.scale);
-            if is_placed {
-                if s.display == css::Display::None || s.visibility != css::Visibility::Visible {
-                    return el.hidden();
-                }
-                el = layout(el, s, self.scale);
-            }
             if s.color != css::Rgba::new(1., 1., 1., 1.) {
                 el = el.text_color(color(s.color))
             }
             if let Some(family) = s.font_family.first() {
                 el = el.font_family(family.to_string());
             }
-            if is_placed && s.font_size != 16. {
-                el = el.text_size(scaled(s.font_size))
-            }
             if s.font_weight != 400. {
                 el = el.font_weight(FontWeight(s.font_weight))
-            }
-            if is_placed && s.opacity != 1. {
-                el = el.opacity(s.opacity)
             }
             let mut background = s;
             if classes == "backgroundContainer" {
@@ -782,7 +753,7 @@ impl Styles {
             })
             .flex_shrink_0()
             .p_3()
-            .bg(rgba(0x00000030));
+            .bg(look::panel_veil(0x00000030));
         let entries = [
             ("appearance", t!("Appearance")),
             ("css", "QuickCSS"),
@@ -813,10 +784,12 @@ impl Styles {
                     .rounded_md()
                     .cursor_pointer()
                     .when(stacked, |d| d.flex_shrink_0().whitespace_nowrap().mb_0().gap_1())
-                    .when(id == self.selected, |d| d.bg(rgba(0xffffff22)))
-                    .hover(|d| d.bg(rgba(0xffffff18)))
+                    .when(id == self.selected, |d| d.bg(look::veil(0xffffff22)))
+                    .hover(|d| d.bg(look::veil(0xffffff18)))
                     .child(div().flex_1().text_sm().child(name))
-                    .when(active, |d| d.child(div().size_2().rounded_full().bg(rgb(0x36c9ff))))
+                    .when(active, |d| {
+                        d.child(div().size_2().rounded_full().bg(look::accent_ink(0x36c9ff)))
+                    })
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.styles.selected = id.into();
                         app.scroll = Default::default();
@@ -950,7 +923,7 @@ impl Styles {
         } else if self.selected == "css" {
             heading = heading.child(
                 super::ui::button("apply", t!("Apply"))
-                    .bg(rgb(0x007fa9))
+                    .bg(look::accent(0x007fa9))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.styles.apply_css(cx);
                         cx.notify();
@@ -1043,9 +1016,17 @@ impl Styles {
                                 .p_3()
                                 .rounded_lg()
                                 .border_1()
-                                .border_color(if active { rgb(0x38bdec) } else { rgba(0xffffff18) })
-                                .bg(rgba(if active { 0x008ab532 } else { 0xffffff09 }))
-                                .hover(|d| d.bg(rgba(0xffffff18)))
+                                .border_color(if active {
+                                    look::accent(0x38bdec)
+                                } else {
+                                    look::veil(0xffffff18)
+                                })
+                                .bg(if active {
+                                    look::accent_veil(0x008ab532)
+                                } else {
+                                    look::veil(0xffffff09)
+                                })
+                                .hover(|d| d.bg(look::veil(0xffffff18)))
                                 .child(
                                     div()
                                         .size_4()
@@ -1053,8 +1034,8 @@ impl Styles {
                                         .rounded_sm()
                                         .when(base, |d| d.rounded_full())
                                         .border_1()
-                                        .border_color(rgba(0xffffff77))
-                                        .when(active, |d| d.bg(rgb(0x20b5ee))),
+                                        .border_color(look::veil(0xffffff77))
+                                        .when(active, |d| d.bg(look::accent(0x20b5ee))),
                                 )
                                 .child(div().text_sm().child(label))
                                 .on_click(cx.listener(move |app, _, _, cx| {
@@ -1067,7 +1048,7 @@ impl Styles {
         let problems = self.problems().into_iter();
         pane = pane
             .children(preview)
-            .children(problems.map(|e| div().mt_3().text_color(rgb(0xffaaaa)).child(e)));
+            .children(problems.map(|e| div().mt_3().text_color(look::signal(0xffaaaa)).child(e)));
         div()
             .size_full()
             .flex()
@@ -1190,154 +1171,6 @@ fn form_class() -> &'static str {
     }
 }
 
-fn layout<T: Styled>(mut el: T, s: &css::ComputedStyle, scale: f32) -> T {
-    use css::Align;
-    let length = |value: css::Length| -> Option<DefiniteLength> {
-        match value {
-            css::Length::Px(n) => Some(px(n * scale).into()),
-            css::Length::Percent(p) => Some(relative(p / 100.)),
-            css::Length::Calc { percent: 0., px: n } => Some(px(n * scale).into()),
-            _ => None,
-        }
-    };
-    el = match s.display {
-        css::Display::Flex | css::Display::InlineFlex => el.flex(),
-        css::Display::Grid | css::Display::InlineGrid => el.grid(),
-        _ => el,
-    };
-    if matches!(s.display, css::Display::Grid | css::Display::InlineGrid) {
-        let mut count = 0usize;
-        for track in &s.grid_template_columns {
-            count += match track {
-                css::Track::Size(_) => 1,
-                css::Track::Repeat(css::RepeatCount::Times(n), tracks) => (*n as usize).saturating_mul(tracks.len()),
-                _ => 0,
-            };
-        }
-        if count > 0 {
-            el = el.grid_cols(count.min(128) as u16);
-        }
-    }
-    el = match s.flex_direction {
-        css::FlexDirection::Column => el.flex_col(),
-        css::FlexDirection::ColumnReverse => el.flex_col_reverse(),
-        css::FlexDirection::RowReverse => el.flex_row_reverse(),
-        _ => el,
-    };
-    el = match s.flex_wrap {
-        css::FlexWrap::Wrap => el.flex_wrap(),
-        css::FlexWrap::WrapReverse => el.flex_wrap_reverse(),
-        _ => el,
-    };
-    el = match s.align_items {
-        Align::Center => el.items_center(),
-        Align::Start | Align::FlexStart => el.items_start(),
-        Align::End | Align::FlexEnd => el.items_end(),
-        Align::Stretch => el.items_stretch(),
-        Align::Baseline => el.items_baseline(),
-        _ => el,
-    };
-    el = match s.justify_content {
-        Align::Center => el.justify_center(),
-        Align::Start | Align::FlexStart => el.justify_start(),
-        Align::End | Align::FlexEnd => el.justify_end(),
-        Align::SpaceBetween => el.justify_between(),
-        Align::SpaceAround => el.justify_around(),
-        Align::SpaceEvenly => el.justify_evenly(),
-        _ => el,
-    };
-    if s.flex_grow != 0. {
-        el = el.flex_grow(s.flex_grow);
-    }
-    if s.flex_shrink != 1. {
-        el.style().flex_shrink = Some(s.flex_shrink);
-    }
-    if let Some(n) = length(s.width) {
-        el = el.w(n);
-    }
-    if let Some(n) = length(s.height) {
-        el = el.h(n);
-    }
-    if let Some(n) = length(s.min_width) {
-        el = el.min_w(n);
-    }
-    if let Some(n) = length(s.min_height) {
-        el = el.min_h(n);
-    }
-    if let Some(n) = length(s.max_width) {
-        el = el.max_w(n);
-    }
-    if let Some(n) = length(s.max_height) {
-        el = el.max_h(n);
-    }
-    let style = el.style();
-    for (value, target) in [
-        (s.margin.top, &mut style.margin.top),
-        (s.margin.bottom, &mut style.margin.bottom),
-        (s.margin.left, &mut style.margin.left),
-        (s.margin.right, &mut style.margin.right),
-    ] {
-        if value != css::Length::ZERO
-            && let Some(n) = length(value)
-        {
-            *target = Some(n.into());
-        }
-    }
-    for (value, target) in [
-        (s.padding.top, &mut style.padding.top),
-        (s.padding.bottom, &mut style.padding.bottom),
-        (s.padding.left, &mut style.padding.left),
-        (s.padding.right, &mut style.padding.right),
-        (s.column_gap, &mut style.gap.width),
-        (s.row_gap, &mut style.gap.height),
-    ] {
-        if value != css::Length::ZERO
-            && let Some(n) = length(value)
-        {
-            *target = Some(n);
-        }
-    }
-    for (value, target) in [
-        (s.overflow_x, &mut style.overflow.x),
-        (s.overflow_y, &mut style.overflow.y),
-    ] {
-        match value {
-            css::Overflow::Hidden => *target = Some(Overflow::Hidden),
-            css::Overflow::Clip => *target = Some(Overflow::Clip),
-            _ => {}
-        }
-    }
-    el = match s.text_align {
-        css::TextAlign::Center => el.text_center(),
-        css::TextAlign::Right => el.text_right(),
-        _ => el,
-    };
-    el = match s.line_height {
-        css::LineHeight::Number(n) => el.line_height(px(s.font_size * n * scale)),
-        css::LineHeight::Px(n) => el.line_height(px(n * scale)),
-        _ => el,
-    };
-    if s.font_style != css::FontStyle::Normal {
-        el = el.italic();
-    }
-    if s.text_decoration.underline {
-        el = el.underline();
-    }
-    if s.text_decoration.line_through {
-        el = el.line_through();
-    }
-    if s.white_space == css::WhiteSpace::NoWrap {
-        el = el.whitespace_nowrap();
-    }
-    if s.text_overflow == css::TextOverflow::Ellipsis {
-        el = el.text_ellipsis();
-    }
-    if let Some(lines) = s.line_clamp {
-        el = el.line_clamp(lines as usize);
-    }
-    el
-}
-
 fn color(c: css::Rgba) -> Hsla {
     Rgba {
         r: c.r,
@@ -1419,35 +1252,8 @@ pub(super) fn backdrop(filters: &[css::FilterFunction], scale: f32) -> BackdropF
 
 #[cfg(test)]
 mod tests {
-    use super::{backdrop, css, layout, px};
-    use gpui_kit::{FlexDirection, StyleRefinement, TextAlign, relative};
+    use super::{backdrop, css, px};
 
-    #[test]
-    fn scaled_layout_keeps_percentages_relative() {
-        let engine = css::Engine::compile(&[css::Sheet {
-            css: ".card { display:flex; flex-direction:column; width:50%; padding:6px 10px; gap:4px; text-align:center; line-height:1.5 }",
-            ..Default::default()
-        }]);
-        let mut cache = css::StyleCache::default();
-        let env = css::Env::default();
-        let mut walker = css::Walker::new(&engine, &env, &mut cache);
-        let style = walker.enter(
-            &css::ElementInfo {
-                tag: "div",
-                classes: &["card"],
-                ..Default::default()
-            },
-            css::SiblingInfo::ONLY,
-        );
-        let native = layout(StyleRefinement::default(), &style, 1.5);
-        assert_eq!(native.size.width, Some(relative(0.5).into()));
-        assert_eq!(native.flex_direction, Some(FlexDirection::Column));
-        assert_eq!(native.padding.top, Some(px(9.).into()));
-        assert_eq!(native.padding.left, Some(px(15.).into()));
-        assert_eq!(native.gap.width, Some(px(6.).into()));
-        assert_eq!(native.text.text_align, Some(TextAlign::Center));
-        assert_eq!(native.text.line_height, Some(px(36.).into()));
-    }
     use css::FilterFunction::*;
 
     #[test]

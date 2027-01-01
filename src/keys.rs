@@ -684,7 +684,7 @@ impl Desktop {
                     return;
                 }
                 if let Some(target) = app.current(window) {
-                    let mut ring = outline(target.visible.dilate(px(2.)), rgb(0x00a4dc), BorderStyle::Solid);
+                    let mut ring = outline(target.visible.dilate(px(2.)), accent(0x00a4dc), BorderStyle::Solid);
                     ring.border_widths = px(3.).into();
                     ring.corner_radii = px(8.).into();
                     window.paint_quad(ring);
@@ -701,7 +701,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_2xl().mb_3().child(t(KEYS)))
+            .child(headed(Part::FormHeading, div().text_2xl().mb_3(), t(KEYS)))
             .children(ACTIONS.map(|(name, _)| {
                 div()
                     .id(name)
@@ -711,8 +711,8 @@ impl Desktop {
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .bg(rgba(0xffffff10))
-                    .hover(|s| s.bg(rgba(0xffffff20)))
+                    .bg(veil(0xffffff10))
+                    .hover(|s| s.bg(veil(0xffffff20)))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.binding = Some(name);
                         cx.notify();
@@ -730,8 +730,8 @@ impl Desktop {
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .bg(rgba(0xffffff10))
-                    .hover(|s| s.bg(rgba(0xffffff20)))
+                    .bg(veil(0xffffff10))
+                    .hover(|s| s.bg(veil(0xffffff20)))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.ask(tv::Question::Keys);
                         cx.notify();

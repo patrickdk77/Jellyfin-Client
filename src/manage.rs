@@ -1,9 +1,11 @@
 use super::*;
-use crate::{media::Dialog, ui::button};
+use crate::{
+    media::Dialog,
+    ui::{button, check_box},
+};
 use gpui_kit::{
     assets::IconName,
     component::{
-        checkbox::Checkbox,
         input::Input,
         menu::{PopupMenu, PopupMenuItem},
     },
@@ -216,14 +218,14 @@ impl Desktop {
                     .items_center()
                     .mb_4()
                     .child(button("back", t!("Back")).on_click(cx.listener(|app, _, _, cx| app.back(cx))))
-                    .child(
-                        div().text_xl().flex_1().truncate().child(
-                            self.content.server_data["Item"]["Name"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .to_owned(),
-                        ),
-                    ),
+                    .child(headed(
+                        Part::FormHeading,
+                        div().text_xl().flex_1().truncate(),
+                        self.content.server_data["Item"]["Name"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    )),
             )
     }
 
@@ -235,13 +237,13 @@ impl Desktop {
             .items_center()
             .gap_3()
             .rounded_md()
-            .bg(rgb(0x202020))
+            .bg(raise(0x202020))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().child(title))
-                    .child(div().text_xs().opacity(0.7).truncate().child(detail)),
+                    .child(div().text_xs().opacity(faint(0.7)).truncate().child(detail)),
             )
     }
 
@@ -408,28 +410,29 @@ impl Desktop {
         refresh: &Refresh,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let mut panel = panel.child(div().text_xl().child(t!("Refresh metadata"))).child(
-            Self::media_selector(
-                t!("Mode"),
-                vec![
-                    ("scan", t!("Scan for new and updated files").into()),
-                    ("missing", t!("Search for missing metadata").into()),
-                    ("all", t!("Replace all metadata").into()),
-                ],
-                refresh.mode,
-                |app, mode| {
-                    if let Some(Dialog::Refresh(refresh)) = &mut app.media_dialog {
-                        refresh.mode = mode;
-                    }
-                },
-                cx,
-            )
-            .flex_wrap(),
-        );
+        let mut panel = panel
+            .child(headed(Part::DialogHeading, div().text_xl(), t!("Refresh metadata")))
+            .child(
+                Self::media_selector(
+                    t!("Mode"),
+                    vec![
+                        ("scan", t!("Scan for new and updated files").into()),
+                        ("missing", t!("Search for missing metadata").into()),
+                        ("all", t!("Replace all metadata").into()),
+                    ],
+                    refresh.mode,
+                    |app, mode| {
+                        if let Some(Dialog::Refresh(refresh)) = &mut app.media_dialog {
+                            refresh.mode = mode;
+                        }
+                    },
+                    cx,
+                )
+                .flex_wrap(),
+            );
         if refresh.mode != "scan" {
             panel = panel.child(
-                Checkbox::new("refresh-images")
-                    .label(t!("Replace existing images"))
+                check_box("refresh-images", t!("Replace existing images"))
                     .checked(refresh.images)
                     .on_click(cx.listener(|app, on: &bool, _, cx| {
                         if let Some(Dialog::Refresh(refresh)) = &mut app.media_dialog {
@@ -440,8 +443,7 @@ impl Desktop {
             );
             if refresh.has_trickplay() {
                 panel = panel.child(
-                    Checkbox::new("refresh-trickplay")
-                        .label(t!("Replace existing trickplay images"))
+                    check_box("refresh-trickplay", t!("Replace existing trickplay images"))
                         .checked(refresh.trickplay)
                         .on_click(cx.listener(|app, on: &bool, _, cx| {
                             if let Some(Dialog::Refresh(refresh)) = &mut app.media_dialog {
@@ -494,7 +496,11 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let item = &identify.item;
-        let mut panel = panel.child(div().text_xl().child(t!("Identify %{name}", name = item.name)));
+        let mut panel = panel.child(headed(
+            Part::DialogHeading,
+            div().text_xl(),
+            t!("Identify %{name}", name = item.name),
+        ));
         let mut fields = vec![("Name".to_owned(), t!("Name").to_owned(), item.name.clone())];
         if has_year(&item.kind) {
             let year = item.production_year.map(|y| y.to_string()).unwrap_or_default();
@@ -522,7 +528,7 @@ impl Desktop {
                     .items_center()
                     .gap_3()
                     .child(div().w(rems(11.)).flex_shrink_0().child(label))
-                    .child(div().flex_1().child(Input::new(&input))),
+                    .child(div().flex_1().child(Part::Field.on(Input::new(&input)))),
             );
             inputs.push((key, input));
         }
@@ -590,13 +596,13 @@ impl Desktop {
                         .p_1()
                         .rounded_md()
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0x404040)))
-                        .when(identify.picked == Some(n), |d| d.bg(rgb(0x505050)))
+                        .hover(|s| s.bg(raise_more(0x404040)))
+                        .when(identify.picked == Some(n), |d| d.bg(raise_more(0x505050)))
                         .child(
                             div()
                                 .h(rems(9.2))
                                 .rounded_md()
-                                .bg(rgb(0x292929))
+                                .bg(raise(0x292929))
                                 .children(image.map(|i| {
                                     img(i)
                                         .size_full()
@@ -611,7 +617,7 @@ impl Desktop {
                                 .as_i64()
                                 .map(|year| div().text_xs().child(year.to_string())),
                         )
-                        .child(div().text_xs().opacity(0.7).child(text("SearchProviderName")))
+                        .child(div().text_xs().opacity(faint(0.7)).child(text("SearchProviderName")))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if let Some(Dialog::Identify(identify)) = &mut app.media_dialog {
                                 identify.picked = Some(n);
@@ -625,8 +631,7 @@ impl Desktop {
         }
         panel
             .child(
-                Checkbox::new("identify-images")
-                    .label(t!("Replace existing images"))
+                check_box("identify-images", t!("Replace existing images"))
                     .checked(identify.images)
                     .on_click(cx.listener(|app, on: &bool, _, cx| {
                         if let Some(Dialog::Identify(identify)) = &mut app.media_dialog {

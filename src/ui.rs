@@ -3,6 +3,7 @@ use browse::{HomeEdit, ProfileEdit};
 use gpui_kit::component::{
     Disableable, Icon, WindowExt,
     button::{Button, ButtonCustomVariant, ButtonVariants},
+    checkbox::Checkbox,
     input::Input,
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     switch::Switch,
@@ -90,6 +91,51 @@ fn placement(ui: &jfc_core::store::Ui, label: &str, default: Placement) -> Place
 }
 
 pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    painted_button(Part::Raised, id, label)
+}
+
+/// A button that a theme paints like this part.
+pub(super) fn painted_button(part: Part, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let button = match part {
+        Part::Play => bare_button(id).bg(accent(0x007da5)).text_color(on_accent(0xffffff)),
+        _ => bare_button(id).bg(raise(0x292929)),
+    };
+    let button = part.dress(button).child(label.into());
+    button.hover(move |s| part.hover(s.bg(raise_more(0x404040)).text_color(ink(0xffffff))))
+}
+
+/// The button that a page or a dialog is for. `own` is its color without a theme.
+pub(super) fn main_button(id: impl Into<ElementId>, label: impl Into<SharedString>, own: u32) -> Stateful<Div> {
+    let button = Part::Submit.dress(bare_button(id).bg(accent(own))).child(label.into());
+    button.hover(|s| Part::Submit.hover(s.bg(raise_more(0x404040)).text_color(ink(0xffffff))))
+}
+
+/// A button that deletes something. It is red with every theme.
+pub(super) fn delete_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let button = Part::Raised.on(bare_button(id)).bg(rgb(0x8f2d2d)).child(label.into());
+    let is_plain = look::now().is_plain();
+    let button = button.when(!is_plain, |d| d.text_color(white()));
+    button.hover(|s| match is_plain {
+        true => s.bg(raise_more(0x404040)).text_color(ink(0xffffff)),
+        // Below a pointer that rests the ground changes at once, and the words only when it moves.
+        false => s.bg(rgb(0xa83a3a)),
+    })
+}
+
+/// A box with words next to it. The library gives them the color of its menus, which a theme can have like paper on a dark
+/// page.
+pub(super) fn check_box(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Checkbox {
+    let (own, label) = (Checkbox::new(id), label.into());
+    if look::now().has_paper() {
+        let words = div().text_color(ink(0xf6f6f6)).child(label.clone());
+        own.accessibility_label(label).child(words)
+    } else {
+        own.label(label)
+    }
+}
+
+/// The same without any color and without words.
+fn bare_button(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -98,16 +144,52 @@ pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
         .h_10()
         .px_4()
         .rounded_md()
-        .bg(rgb(0x292929))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(0x404040)).text_color(white()))
-        .child(label.into())
 }
 
-fn more_style(cx: &App) -> ButtonCustomVariant {
-    let highlight = rgba(0xffffff29).into();
+/// One line of a list at the side.
+pub(super) fn section_button(id: impl Into<ElementId>, label: &'static str, is_open: bool) -> Stateful<Div> {
+    let part = if is_open { Part::DrawerLineOn } else { Part::DrawerLine };
+    let line = bare_button(id).justify_start();
+    let line = line.when(is_open, |line| line.bg(veil(0x88888844)));
+    let line = part.dress(line).child(label);
+    line.hover(move |s| part.hover(s.bg(raise_more(0x404040)).text_color(ink(0xffffff))))
+}
+
+/// The main button of the page to sign in.
+fn sign_in_button(id: &'static str, label: &'static str) -> Stateful<Div> {
+    let button = bare_button(id)
+        .mt_3()
+        .bg(accent(0x008cbf))
+        .text_color(on_accent(0xf6f6f6));
+    let button = Part::SignInButton.dress(button).child(label);
+    button.hover(|s| Part::SignInButton.hover(s.bg(raise_more(0x404040)).text_color(ink(0xffffff))))
+}
+
+/// A round button of a list of which one is on.
+fn tab_button(id: impl Into<ElementId>, label: impl Into<SharedString>, is_on: bool) -> Stateful<Div> {
+    let button = bare_button(id)
+        .rounded_full()
+        .bg(transparent_black())
+        .child(label.into());
+    let button = if is_on {
+        button.bg(accent(0x007da5)).text_color(on_accent(0xf6f6f6))
+    } else {
+        button
+    };
+    button.hover(|s| s.bg(raise_more(0x404040)).text_color(ink(0xffffff)))
+}
+
+/// The same for a letter next to a library.
+fn letter_button(id: impl Into<ElementId>, label: impl Into<SharedString>, is_on: bool) -> Stateful<Div> {
+    let part = if is_on { Part::LetterOn } else { Part::Letter };
+    part.on(tab_button(id, label, is_on)).rounded_full()
+}
+
+fn more_style(ink: Hsla, cx: &App) -> ButtonCustomVariant {
+    let highlight = ink.opacity(f32::from(0x29_u8) / 255.);
     ButtonCustomVariant::new(cx)
-        .foreground(white())
+        .foreground(ink)
         .hover(highlight)
         .active(highlight)
 }
@@ -176,7 +258,7 @@ fn top_card(cards: &[Bounds<Pixels>], top: Pixels) -> Option<(usize, f32)> {
     (hidden > -0.5).then_some((n, hidden))
 }
 
-fn icon(id: &'static str, glyph: &'static str) -> Stateful<Div> {
+fn icon(part: Part, id: &'static str, glyph: &'static str) -> Stateful<Div> {
     let symbol = if cfg!(windows) {
         glyph
     } else {
@@ -189,13 +271,18 @@ fn icon(id: &'static str, glyph: &'static str) -> Stateful<Div> {
             _ => glyph,
         }
     };
-    button(id, symbol)
+    round_button(part, id)
+        .child(symbol)
         .when(cfg!(windows), |d| d.font_family("Segoe MDL2 Assets"))
         .text_lg()
-        .rounded_full()
         .w_10()
-        .px_0()
-        .bg(transparent_black())
+}
+
+/// A button without a ground of its own, that shows only a sign.
+pub(super) fn round_button(part: Part, id: impl Into<ElementId>) -> Stateful<Div> {
+    let button = bare_button(id).rounded_full().px_0().bg(transparent_black());
+    let button = part.dress(button);
+    button.hover(move |s| part.hover(s.bg(raise_more(0x404040)).text_color(ink(0xffffff))))
 }
 
 /// The logo of the app with this side.
@@ -370,8 +457,8 @@ impl Desktop {
         let list = div().flex().flex_col().gap_2();
         let about = t!("My Media shows a library on Home, Latest the row with its new titles.");
         let list = list
-            .child(div().mt_5().text_lg().child(t!("Libraries")))
-            .child(div().mb_1().text_xs().opacity(0.62).child(about));
+            .child(headed(Part::FormHeading, div().mt_5().text_lg(), t!("Libraries")))
+            .child(div().mb_1().text_xs().opacity(faint(0.62)).child(about));
         let rows = libraries.iter().enumerate().map(|(i, library)| {
             let name = div().flex_1().min_w_24().truncate().child(library.name.clone());
             let id = library.id.clone();
@@ -432,7 +519,7 @@ impl Desktop {
         label
             .id("series-link")
             .cursor_pointer()
-            .hover(move |d| d.text_color(rgb(if secondary { 0xd3d3d3 } else { 0xffffff })))
+            .hover(move |d| d.text_color(ink(if secondary { 0xd3d3d3 } else { 0xffffff })))
             .on_click(cx.listener(move |app, _, _, cx| {
                 cx.stop_propagation();
                 app.open(id.clone(), cx);
@@ -469,6 +556,7 @@ impl Desktop {
                     .size_full()
                     .rounded_md()
                     .when(self.styles.elegant, |i| i.rounded_xl())
+                    .map(|i| Part::CardImage.at(self.place()).round(i))
                     .when(round, |i| i.rounded_full())
                     .object_fit(ObjectFit::Cover),
             ),
@@ -755,16 +843,19 @@ impl Desktop {
     }
 
     pub(super) fn picture(&mut self, item: &Item, wide: bool, card: Option<(usize, usize, &mut Context<Self>)>) -> Div {
+        let place = self.place();
         let mut frame = div()
             .relative()
             .size_full()
-            .bg(rgb(0x252a31))
+            .bg(raise(0x252a31))
             .overflow_hidden()
             .rounded_md()
             .when(self.styles.elegant, |d| d.rounded_xl());
 
         if let Some(url) = self.picture_url(item, wide) {
-            frame = self.image_frame(frame, url, false);
+            frame = self.image_frame(Part::CardImage.at(place).on(frame), url, false);
+        } else {
+            frame = Part::CardImage.at(place).round(Part::CardSign.at(place).dress(frame));
         }
         let (count, played) = Self::watched(item);
         if card.is_some() {
@@ -774,7 +865,8 @@ impl Desktop {
                     .inset_0()
                     .rounded_md()
                     .when(self.styles.elegant, |d| d.rounded_xl())
-                    .group_hover("media-card", |d| d.bg(rgba(0xffffff12))),
+                    .map(|d| Part::CardImage.at(place).round(d))
+                    .group_hover("media-card", |d| d.bg(veil(0xffffff12))),
             );
         }
         if let Some((row, column, cx)) = card
@@ -798,11 +890,12 @@ impl Desktop {
                             .items_center()
                             .justify_center()
                             .text_color(white())
+                            .map(|d| Part::CardPlay.at(place).on(d).rounded_full())
                             .cursor_pointer()
                             .invisible()
                             .group_hover("media-card", |d| d.visible())
-                            .hover(|d| d.bg(rgb(0x007da5)))
-                            .child(svg().size_6().text_color(white()).data(
+                            .hover(|d| d.bg(accent(0x007da5)))
+                            .child(svg().size_6().text_color(Part::CardPlay.at(place).ink(0xffffff)).data(
                                 br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 4L22 12L7 20Z"/></svg>"#,
                             ))
                             .tooltip(move |window, cx| {
@@ -825,6 +918,7 @@ impl Desktop {
                 .items_center()
                 .rounded_full()
                 .bg(rgba(0x101010df))
+                .map(|d| Part::CardButton.at(place).on(d).rounded_full())
                 .invisible()
                 .group_hover("media-card", |d| d.visible());
             for (key, active, glyph, tip) in [
@@ -860,12 +954,12 @@ impl Desktop {
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .text_color(if active {
-                            rgb(if key == "favorite" { 0xffcf57 } else { 0x00b4ed })
-                        } else {
-                            rgb(0xffffff)
+                        .text_color(match (active, key) {
+                            (true, "favorite") => rgb(0xffcf57).into(),
+                            (true, _) => accent_ink(0x00b4ed),
+                            _ => Part::CardButton.at(place).ink(0xffffff),
                         })
-                        .hover(|d| d.bg(rgba(0xffffff29)))
+                        .hover(|d| d.bg(veil(0xffffff29)))
                         .child(glyph.size_4())
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
                         .on_click(cx.listener(move |app, _, _, cx| {
@@ -883,8 +977,9 @@ impl Desktop {
                         .inset_0()
                         .border_2()
                         .rounded_md()
-                        .border_color(rgb(0x00b4ed))
-                        .bg(rgba(0x00b4ed22))
+                        .map(|d| Part::CardImage.at(place).round(d))
+                        .border_color(accent(0x00b4ed))
+                        .bg(accent_veil(0x00b4ed22))
                         .child(
                             div()
                                 .absolute()
@@ -892,7 +987,8 @@ impl Desktop {
                                 .left_2()
                                 .size_6()
                                 .rounded_full()
-                                .bg(rgb(0x007da5))
+                                .bg(accent(0x007da5))
+                                .text_color(on_accent(0xf6f6f6))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -907,7 +1003,7 @@ impl Desktop {
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
                             Button::new("card-more")
-                                .custom(more_style(cx))
+                                .custom(more_style(Part::CardButton.at(place).ink(0xffffff), cx))
                                 .rounded_full()
                                 .size_8()
                                 .p_0()
@@ -919,7 +1015,8 @@ impl Desktop {
                 ),
             );
         }
-        if (count.is_some() && self.page != Page::Home) || played {
+        let mark = if count.is_some() { Part::Count } else { Part::Watched }.at(place);
+        if ((count.is_some() && self.page != Page::Home) || played) && !mark.is_hidden() {
             frame = frame.child(
                 div()
                     .absolute()
@@ -932,9 +1029,10 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc)))
+                    .bg(accent(0x00a4dc))
                     .text_xs()
-                    .text_color(white())
+                    .text_color(on_accent(0xffffff))
+                    .map(|d| mark.on(d))
                     .when_else(
                         count.is_some(),
                         |d| {
@@ -945,29 +1043,33 @@ impl Desktop {
                     ),
             );
         }
-        if let Some(progress) = tv::progress(item) {
-            frame = frame.child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .h_1()
-                    .w(relative(progress))
-                    .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x00a4dc))),
-            );
+        let groove = Part::Progress.at(place);
+        if !groove.is_hidden()
+            && let Some(progress) = tv::progress(item)
+        {
+            if groove.is_boxed() {
+                frame = frame.child(groove.on(div()).absolute().bottom_0().left_0().right_0().h_1());
+            }
+            let fill = div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .h_1()
+                .w(relative(progress))
+                .bg(accent(0x00a4dc));
+            frame = frame.child(Part::ProgressFill.at(place).on(fill));
         }
-        self.styles
-            .apply(frame, "card > cardBox > cardScalable > cardImageContainer")
+        frame
     }
 
     /// The page of the web client that this one is like, for the rules of a theme.
-    pub(super) fn place(&self) -> look::Place {
+    pub(super) fn place(&self) -> Place {
         match self.page {
-            _ if self.client.is_none() => look::Place::SignIn,
-            Page::Home => look::Place::Home,
-            Page::Details(_) | Page::Extras(..) => look::Place::Title,
-            Page::Search(_) => look::Place::Search,
-            _ => look::Place::Library,
+            _ if self.client.is_none() => Place::SignIn,
+            Page::Home => Place::Home,
+            Page::Details(_) | Page::Extras(..) => Place::Title,
+            Page::Search(_) => Place::Search,
+            _ => Place::Library,
         }
     }
 
@@ -1113,7 +1215,8 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let app = cx.weak_entity();
-        let button = Button::new(id)
+        let button = Part::Choice
+            .on(Button::new(id))
             .label(name)
             .max_w(rems(31.))
             .min_w_0()
@@ -1132,7 +1235,7 @@ impl Desktop {
                         let line = move |_: &mut Window, _: &mut App| {
                             let name = div().flex_1().min_w_0().truncate().child(left.clone());
                             let note = div().flex_none().max_w(relative(0.5)).truncate();
-                            let note = note.opacity(0.72).child(right.clone());
+                            let note = note.opacity(faint(0.72)).child(right.clone());
                             // Without a limit the line gets as long as the text. The menu needs some room of its own.
                             let line = div().w_full().max_w(widest - rem * 3.).flex().gap_4();
                             line.child(name).child(note)
@@ -1155,19 +1258,27 @@ impl Desktop {
     fn selector_line(label: &'static str) -> Div {
         // Its words can go to a second line, and what is chosen has only one. If that loses even a part of a pixel, it
         // ends with "...".
-        let name = div().min_w_24().flex_shrink(1e9).text_sm().opacity(0.8);
+        let name = div().min_w_24().flex_shrink(1e9).text_sm().opacity(faint(0.8));
         div().flex().items_center().gap_2().child(name.child(label))
     }
 
     /// The name of a setting, and below it in gray what it does.
     fn setting_name(name: impl IntoElement, about: &'static str) -> Div {
-        let about = div().text_xs().line_height(rems(1.06)).opacity(0.62).child(about);
+        let about = div()
+            .text_xs()
+            .line_height(rems(1.06))
+            .opacity(faint(0.62))
+            .child(about);
         div().flex_1().min_w(relative(0.4)).child(name).child(about)
     }
 
     /// A setting with what changes it at its right side.
     fn setting_line(name: &'static str, about: &'static str, control: impl IntoElement) -> Div {
-        let name = div().text_sm().line_height(rems(1.16)).opacity(0.8).child(t(name));
+        let name = div()
+            .text_sm()
+            .line_height(rems(1.16))
+            .opacity(faint(0.8))
+            .child(t(name));
         let line = div().flex().items_center().gap_2().min_h(rems(2.35));
         line.child(Self::setting_name(name, about)).child(control)
     }
@@ -1199,7 +1310,9 @@ impl Desktop {
 
     fn settings_panel(&self, panel: Div, groups: Vec<settings::Group>, cx: &Context<Self>) -> Div {
         groups.into_iter().fold(panel, |panel, group| {
-            let title = group.title.map(|title| div().mt_5().mb_1().text_lg().child(t(title)));
+            let title = group
+                .title
+                .map(|title| headed(Part::FormHeading, div().mt_5().mb_1().text_lg(), t(title)));
             let settings = group.settings.into_iter().map(|setting| Self::setting(setting, cx));
             let panel = panel.children(title).children(settings);
             if group.title != Some("Player controls") {
@@ -1496,8 +1609,9 @@ impl Desktop {
         let scale = window.rem_size() / px(16.);
         let width = f32::from(phone::page_width(window)) / scale;
         let classic = ui.classic_details && matches!(item.kind.as_str(), "Movie" | "Series");
+        let is_centered = self.styles.elegant || Part::Name.at(Place::Title).is_centered();
         let centered =
-            !classic && self.styles.elegant && matches!(item.kind.as_str(), "Movie" | "Series" | "Episode" | "Season");
+            !classic && is_centered && matches!(item.kind.as_str(), "Movie" | "Series" | "Episode" | "Season");
         let has_poster = classic || (!centered && window.viewport_size().width > px(720.) * scale);
         // The poster has the number.
         meta.extend(tv::unwatched(&item).filter(|_| !has_poster && Self::watched(&item).0.is_some()));
@@ -1507,24 +1621,27 @@ impl Desktop {
             .items_center()
             .gap_2()
             .when(centered, |d| d.justify_center());
-        let action = |label: &'static str, icon: IconName, tip: &'static str| {
+        let painted_action = |part: Part, label: &'static str, icon: IconName, tip: &'static str| {
             if ui.action_icons {
-                div()
-                    .id(label)
-                    .size_10()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(rgba(0x0c1017aa))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgba(0xffffff30)))
-                    .child(Icon::new(icon).size_5())
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(t(tip)).build(window, cx))
+                let ground = div().id(label).rounded_full();
+                part.dress(match part {
+                    Part::Play => ground.bg(accent(0x007da5)).text_color(on_accent(0xffffff)),
+                    _ => ground.bg(rgba(0x0c1017aa)),
+                })
+                .size_10()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |d| part.hover(d.bg(veil(0xffffff30))))
+                .child(Icon::new(icon).size_5())
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(t(tip)).build(window, cx))
             } else {
-                button(label, t(label)).when(centered, |d| d.rounded_full())
+                painted_button(part, label, t(label)).when(centered, |d| d.rounded_full())
             }
         };
+        let action = |label, icon, tip| painted_action(Part::Button, label, icon, tip);
+        let main_action = |label, icon| painted_action(Part::Play, label, icon, label);
         // On a TV the selection starts at the button that plays, and never at one that marks the title.
         let start_here =
             |control: Stateful<Div>, is_play: bool| control.when(is_tv(), |d| d.child(self.tv_start_here(is_play)));
@@ -1545,12 +1662,13 @@ impl Desktop {
                 } else {
                     texts!("Play")
                 };
-                let control = action(label, if restart { IconName::RotateCw } else { IconName::Play }, label);
+                let control = if restart {
+                    action(label, IconName::RotateCw, label)
+                } else {
+                    main_action(label, IconName::Play)
+                };
                 actions = actions.child(
                     start_here(control, !restart)
-                        .when(!restart, |d| {
-                            self.styles.accent(d.bg(rgb(0x007da5)).text_color(white()))
-                        })
                         .on_click(cx.listener(move |app, _, window, cx| app.play_title(&media, restart, window, cx))),
                 );
             }
@@ -1650,20 +1768,14 @@ impl Desktop {
                 } else {
                     texts!("Read")
                 };
-                let icon = if restart {
-                    IconName::RotateCw
+                let control = if restart {
+                    action(label, IconName::RotateCw, label)
                 } else {
-                    IconName::BookOpen
+                    main_action(label, IconName::BookOpen)
                 };
-                actions = actions.child(
-                    start_here(action(label, icon, label), !restart)
-                        .when(!restart, |d| {
-                            self.styles.accent(d.bg(rgb(0x007da5)).text_color(white()))
-                        })
-                        .on_click(
-                            cx.listener(move |app, _, window, cx| app.open_reader(media.clone(), restart, window, cx)),
-                        ),
-                );
+                actions = actions.child(start_here(control, !restart).on_click(
+                    cx.listener(move |app, _, window, cx| app.open_reader(media.clone(), restart, window, cx)),
+                ));
             }
         }
         if item.kind == "Photo" {
@@ -1680,17 +1792,17 @@ impl Desktop {
             let room = div().h_0().whitespace_nowrap().invisible();
             let room = room.child(t!("Resume %{episode}", episode = "S88 E88"));
             let control = if ui.action_icons {
-                div()
-                    .id("play-next")
+                let ground = div().id("play-next").rounded_full();
+                Part::Play
+                    .dress(ground.bg(accent(0x007da5)).text_color(on_accent(0xffffff)))
                     .h_10()
                     .pl(rems(0.95))
                     .pr(rems(1.15))
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .rounded_full()
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgba(0xffffff30)))
+                    .hover(|d| Part::Play.hover(d.bg(veil(0xffffff30))))
                     // An upright phone has no room for the others next to it.
                     .when(width < 420., |d| d.w_full())
                     .child(
@@ -1704,11 +1816,10 @@ impl Desktop {
                     )
                     .child(room.pl(rems(1.8)))
             } else {
-                let control = button("play-next", label).flex_col().child(room);
+                let control = painted_button(Part::Play, "play-next", label).flex_col().child(room);
                 control.when(centered, |d| d.rounded_full())
             };
             let media = item.clone();
-            let control = self.styles.accent(control.bg(rgb(0x007da5)).text_color(white()));
             actions = actions.child(
                 start_here(control, true)
                     .on_click(cx.listener(move |app, _, window, cx| app.play_next(media.clone(), window, cx))),
@@ -1767,7 +1878,11 @@ impl Desktop {
             actions = actions.child(
                 action(label, icon, tip)
                     .when(active, |b| {
-                        b.text_color(rgb(if favorite { 0xffcf57 } else { 0x00b4ed }))
+                        b.text_color(if favorite {
+                            signal(0xffcf57)
+                        } else {
+                            accent_ink(0x00b4ed)
+                        })
                     })
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if !app.has_moved_buttons() {
@@ -1782,14 +1897,16 @@ impl Desktop {
         let offered = self.available(&item, Self::media_actions(&item, is_selected, true));
         let manage = self.manage_actions(std::slice::from_ref(&item), false);
         let title = item.id.clone();
+        let more = div()
+            .bg(rgba(0x0c1017aa))
+            .when_else(ui.action_icons, |d| d.rounded_full(), |d| d.rounded_md());
         actions = actions.child(
-            div()
-                .bg(rgba(0x0c1017aa))
-                .when_else(ui.action_icons, |d| d.rounded_full(), |d| d.rounded_md())
+            Part::More
+                .on(more)
                 .when(is_tv(), |d| d.child(self.tv_start_here(false)))
                 .child(
                     Button::new("detail-more")
-                        .custom(more_style(cx))
+                        .custom(more_style(Part::More.at(Place::Title).ink(0xffffff), cx))
                         .when_else(
                             ui.action_icons,
                             |b| {
@@ -1870,18 +1987,11 @@ impl Desktop {
                         .size_full()
                         .object_fit(ObjectFit::Cover),
                     )
-                    .child(
-                        div().absolute().inset_0().bg(linear_gradient(
-                            180.,
-                            linear_color_stop(rgba(if classic { 0x030610a0 } else { 0x03061030 }), 0.),
-                            linear_color_stop(
-                                self.styles
-                                    .custom_color("background")
-                                    .unwrap_or(rgba(if self.styles.elegant { 0x111827ff } else { 0x08090aff })),
-                                1.,
-                            ),
-                        )),
-                    );
+                    .child(div().absolute().inset_0().bg(linear_gradient(
+                        180.,
+                        linear_color_stop(look::shade(if classic { 0x030610a0 } else { 0x03061030 }), 0.),
+                        linear_color_stop(look::now().page_at(Place::Title, 0.69, 0x08090a), 1.),
+                    )));
                 hero = hero.child(backdrop_layer);
             }
         }
@@ -1942,21 +2052,20 @@ impl Desktop {
                 info = info.child(Self::series_link(div().child(name.clone()), &item, false, cx));
             }
             info = info.child(
-                self.styles.apply(
-                    div()
+                Part::Name
+                    .on(div()
                         .text_3xl()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(item.name.clone()),
-                    "#itemDetailPage > detailPagePrimaryContainer > itemName",
-                ),
+                        .child(Part::Name.words(item.name.clone())))
+                    .when(!centered, |d| d.text_left()),
             );
         }
         let alternate = self.original_title(&item);
         if let Some(text) = alternate.filter(|s| logo.is_some() || s != &item.name) {
-            info = info.child(div().opacity(0.85).child(text));
+            info = info.child(div().opacity(faint(0.85)).child(text));
         }
         info = info
-            .child(div().text_color(rgb(0xe0e5eb)).child(meta.join("    ")))
+            .child(Self::facts_line(meta, item.official_rating.as_deref(), centered))
             .child(actions);
         let (layout, mut page) = if classic {
             (
@@ -1972,7 +2081,14 @@ impl Desktop {
         };
         page = page
             .when(!selectors.is_empty(), |d| {
-                let tracks = div().mt_4().flex().flex_col().gap_2().children(selectors);
+                let tracks = Part::TracksBox
+                    .dress(div())
+                    .mt_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(selectors);
+                let tracks = tracks.when(Part::TracksBox.at(Place::Title).is_boxed(), |d| d.p_3());
                 if centered {
                     d.child(div().flex().justify_center().child(tracks.max_w_full().min_w_0()))
                 } else {
@@ -1981,21 +2097,19 @@ impl Desktop {
             })
             .when(classic, |d| {
                 d.when_some(item.taglines.iter().find(|t| !t.trim().is_empty()), |d, t| {
-                    d.child(div().mt_4().font_weight(FontWeight::MEDIUM).child(t.clone()))
+                    d.child(Part::Tagline.on(div().mt_4().font_weight(FontWeight::MEDIUM).child(t.clone())))
                 })
             })
             .when(is_here && show("Description"), |d| {
                 let overview = item.overview.as_deref().map(str::trim).filter(|text| !text.is_empty());
                 d.when(episode || overview.is_some(), |d| {
                     d.child(
-                        self.styles.apply(
-                            div()
-                                .mt_4()
-                                .w_full()
-                                .when(centered, |d| d.text_center())
-                                .child(overview.unwrap_or(t!("No episode description available")).to_owned()),
-                            "#itemDetailPage > detailPageContent > overview",
-                        ),
+                        Part::Plot
+                            .on(div())
+                            .mt_4()
+                            .w_full()
+                            .when(centered, |d| d.text_center())
+                            .child(overview.unwrap_or(t!("No episode description available")).to_owned()),
                     )
                 })
             })
@@ -2016,7 +2130,7 @@ impl Desktop {
                             .id(("provider", i))
                             .cursor_pointer()
                             .text_sm()
-                            .opacity(0.8)
+                            .opacity(faint(0.8))
                             .hover(|d| d.opacity(1.))
                             .child(link.name.clone())
                             .on_click(cx.listener(move |app, _, _, cx| app.open_link(url.as_str(), cx))),
@@ -2025,16 +2139,33 @@ impl Desktop {
             }
             page = page.child(links);
         }
-        let mut credits = div().flex().flex_col().gap_1().text_sm().mt_3();
+        let is_plain = look::now().is_plain();
+        let mut credits = Part::Groups.dress(div()).flex().flex_col().gap_1().text_sm().mt_3();
         let facts = photos::facts(&item, &ui.date_format, clock_format());
         for (label, values) in facts.into_iter().chain(Self::credits(&item)) {
             if is_here && !values.is_empty() && show(label) {
+                if Part::Groups.at(Place::Title).is_boxed() {
+                    credits = credits.p_3();
+                }
                 credits = credits.child(
                     div()
                         .flex()
                         .gap_3()
-                        .child(div().w_24().flex_shrink_0().opacity(0.72).child(t(label)))
-                        .child(div().min_w_0().flex_1().font_weight(FontWeight::MEDIUM).child(values)),
+                        .child(
+                            Part::GroupName
+                                .on(div())
+                                .w_24()
+                                .flex_shrink_0()
+                                .when(is_plain, |d| d.opacity(0.72))
+                                .child(t(label)),
+                        )
+                        .child(
+                            Part::Link
+                                .on(div().font_weight(FontWeight::MEDIUM))
+                                .min_w_0()
+                                .flex_1()
+                                .child(values),
+                        ),
                 );
             }
         }
@@ -2049,6 +2180,28 @@ impl Desktop {
             None => page,
         }
     }
+    /// Year, length and so on in one line. A theme can give each of them a box, or only the age rating.
+    fn facts_line(facts: Vec<String>, rating: Option<&str>, centered: bool) -> Div {
+        let (fact, tag) = (Part::Facts.at(Place::Title), Part::Rating.at(Place::Title));
+        let line = div().text_color(ink(0xe0e5eb));
+        let line = if fact.is_boxed() { line } else { fact.on(line) };
+        if !fact.is_boxed() && !tag.is_boxed() {
+            return line.child(facts.join("    "));
+        }
+        let facts = facts.into_iter().map(|text| {
+            let is_rating = Some(text.as_str()) == rating;
+            let part = if is_rating && tag.is_boxed() { tag } else { fact };
+            let piece = div().child(text);
+            if part.is_boxed() {
+                part.dress(piece.rounded_sm()).px(rems(0.45))
+            } else {
+                piece
+            }
+        });
+        let line = line.flex().flex_wrap().items_center().gap_x(rems(0.95)).gap_y_1();
+        line.when(centered, |d| d.justify_center()).children(facts)
+    }
+
     /// Opens a link in the browser of the device.
     pub(super) fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
         #[cfg(not(mobile))]
@@ -2196,12 +2349,9 @@ impl Desktop {
                 let mut tabs = div().flex().flex_wrap().gap_2().pt_3();
                 for (i, &label) in options.tabs().iter().enumerate() {
                     tabs = tabs.child(
-                        button(("section-tab", i), t(label))
+                        tab_button(("section-tab", i), t(label), options.tab == i)
                             .h_8()
                             .text_sm()
-                            .rounded_full()
-                            .bg(transparent_black())
-                            .when(options.tab == i, |d| self.styles.accent(d.bg(rgb(0x007da5))))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 if let Page::Library(_, _, options) = &mut app.page {
                                     *options = browse::LibraryOptions {
@@ -2229,7 +2379,7 @@ impl Desktop {
                 .flex()
                 .rounded_md()
                 .overflow_hidden()
-                .bg(self.styles.custom_color("accent").unwrap_or(rgb(0x007ea5)))
+                .map(|d| Part::Play.dress(d.bg(accent(0x007ea5))))
                 .child(
                     div()
                         .id(command)
@@ -2240,7 +2390,7 @@ impl Desktop {
                         .items_center()
                         .justify_center()
                         .text_sm()
-                        .text_color(white())
+                        .text_color(Part::Play.at(Place::Title).ink(0xffffff))
                         .child(Icon::new(IconName::Play).size_4())
                         .child(t(label))
                         .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(t(label)).build(w, cx))
@@ -2248,7 +2398,7 @@ impl Desktop {
                             size > 0,
                             |d| {
                                 d.cursor_pointer()
-                                    .hover(|d| d.bg(rgba(0xffffff24)))
+                                    .hover(|d| d.bg(veil(0xffffff24)))
                                     .on_click(cx.listener(move |app, _, window, cx| {
                                         if let Some(first) = app.content.rows.first().and_then(|r| r.1.first()).cloned()
                                         {
@@ -2261,7 +2411,7 @@ impl Desktop {
                 );
             let count = div()
                 .rounded_full()
-                .bg(rgba(0xffffff16))
+                .bg(veil(0xffffff16))
                 .px_3()
                 .py_1()
                 .text_sm()
@@ -2381,15 +2531,12 @@ impl Desktop {
             for (i, letter) in [None, Some('#')].into_iter().chain(('A'..='Z').map(Some)).enumerate() {
                 let label = letter.map_or_else(|| t!("All", context = "letters").to_owned(), |c| c.to_string());
                 bar = bar.child(
-                    button(("letter", i), label)
+                    letter_button(("letter", i), label, shown == letter)
                         .flex_shrink_0()
                         .w_9()
                         .px_0()
                         .h_6()
                         .text_sm()
-                        .rounded_full()
-                        .bg(transparent_black())
-                        .when(shown == letter, |d| self.styles.accent(d.bg(rgb(0x007da5))))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if jumps {
                                 app.go_to_letter(letter, cx);
@@ -2454,7 +2601,7 @@ impl Desktop {
                     .items_center()
                     .gap_2()
                     .py_4()
-                    .child(div().flex_1().child(Input::new(&self.search))),
+                    .child(div().flex_1().child(Part::Search.on(Input::new(&self.search)))),
             );
         }
         if let Some(item) = self.tv_opened().cloned() {
@@ -2473,7 +2620,7 @@ impl Desktop {
                 let mut face = div()
                     .size(rems(6.5))
                     .rounded_full()
-                    .bg(rgba(0xffffff15))
+                    .bg(veil(0xffffff15))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2490,12 +2637,19 @@ impl Desktop {
                     face = face.child(person.name.chars().take(1).collect::<String>());
                 }
                 let person_id = person.id.clone();
-                cast = cast.child(
+                let whole = Part::PersonBox.at(Place::Title);
+                let whole = if whole.is_boxed() {
+                    let words = Part::PersonText.at(Place::Title).ink(0xf6f6f6);
+                    whole.dress(div()).text_color(words).py_2().px_1()
+                } else {
                     div()
+                };
+                cast = cast.child(
+                    whole
                         .id(("person", index))
                         .when(!person_id.is_empty() && !self.is_away(), |d| {
                             d.cursor_pointer()
-                                .hover(|d| d.text_color(white()))
+                                .hover(|d| d.text_color(ink(0xffffff)))
                                 .on_click(cx.listener(move |app, _, _, cx| app.open(person_id.clone(), cx)))
                         })
                         .w(rems(7.75))
@@ -2505,9 +2659,16 @@ impl Desktop {
                         .items_center()
                         .gap_1()
                         .child(face)
-                        .child(div().max_w_full().text_ellipsis().text_sm().child(person.name.clone()))
                         .child(
-                            div().max_w_full().text_ellipsis().text_xs().opacity(0.7).child(
+                            Part::PersonText
+                                .on(div())
+                                .max_w_full()
+                                .text_ellipsis()
+                                .text_sm()
+                                .child(person.name.clone()),
+                        )
+                        .child(
+                            div().max_w_full().text_ellipsis().text_xs().opacity(faint(0.7)).child(
                                 person
                                     .role
                                     .clone()
@@ -2518,10 +2679,10 @@ impl Desktop {
             }
             cast_section = Some(
                 div()
-                    .child(
-                        self.styles
-                            .apply(div().mt_6().text_xl().child(t!("Cast & Crew")), "sectionTitle"),
-                    )
+                    .child({
+                        let spot = Part::Heading.at(Place::Title);
+                        spot.on(div().mt_6().text_xl().child(spot.words(t!("Cast & Crew"))))
+                    })
                     .child(cast),
             );
         }
@@ -2598,19 +2759,24 @@ impl Desktop {
                 _ => name == "Tracks" || (name == "Episodes" && settings.ui.episode_list && !is_search && !is_show),
             };
             let shelf = home || is_search || season_row || recommendations || tab == "Suggestions";
+            // A theme that sets the margins of a card means the whole space between two of them.
+            let place = self.place();
+            let (gap, below) = look::now().space(place).unwrap_or((14., 14.));
             let columns = settings.ui.media_columns;
             let cols = match (library, columns) {
                 (true, Some(n)) => {
                     let count = if n == 0 { items.len() } else { n };
-                    (count as f32).min((area / 112.).floor()).max(1.)
+                    (count as f32).min(((area + gap - 14.) / (98. + gap)).floor()).max(1.)
                 }
-                _ => (area / if wide { 255. } else { 164. }).floor().max(1.),
+                _ => ((area + gap - 14.) / (gap + if wide { 241. } else { 150. }))
+                    .floor()
+                    .max(1.),
             };
-            let width = ((area + 14.) / cols - 14.).floor();
+            let width = ((area + gap) / cols - gap).floor();
             if is_show && season_row && self.shelves[index].children_count() == 0 {
                 // It starts at the next episode.
                 let place = items.iter().position(|episode| Some(&episode.id) == next.as_ref());
-                let x = place.unwrap_or(0) as f32 * scale * (width + 14.);
+                let x = place.unwrap_or(0) as f32 * scale * (width + gap);
                 self.shelves[index].set_offset(point(px(-x), px(0.)));
             }
             let image_width = if list {
@@ -2640,7 +2806,7 @@ impl Desktop {
                 self.fits = (lines.ceil() as usize * if list { 1 } else { cols as usize }, wide);
             }
             if let Some(first) = items.first().filter(|_| is_grid) {
-                let (across, high) = ((width + 14.) * scale, image_height(first, image_width));
+                let (across, high) = ((width + gap) * scale, image_height(first, image_width));
                 self.lines
                     .set_look(if list { 1 } else { cols as usize }, px(width * scale), list);
                 let usual = px(high) + window.rem_size() * 4.5;
@@ -2656,7 +2822,12 @@ impl Desktop {
                     let _ = app.update(cx, |app, _| app.keep_place(index, &cards, window));
                 })
             });
-            let mut row = row.id(("row", index)).flex().gap(rems(0.875)).py_2().when_else(
+            let row = row
+                .id(("row", index))
+                .flex()
+                .gap_x(rems(gap / 16.))
+                .gap_y(rems(below / 16.));
+            let mut row = row.py_2().when_else(
                 shelf,
                 |d| {
                     d.overflow_x_scroll()
@@ -2668,11 +2839,13 @@ impl Desktop {
             if items.is_empty() {
                 row = row.child(t!("No results"))
             }
-            let path = if wide {
-                "card overflowBackdropCard"
+            let (whole, words) = if library {
+                (Part::LibraryBox.at(place), Part::LibraryText.at(place))
             } else {
-                "card portraitCard"
+                (Part::CardBox.at(place), Part::CardText.at(place))
             };
+            // Words in a box of the theme do not touch its border.
+            let inside = |text: Div| text.when(whole.is_boxed(), |d| d.px(rems(0.6)));
             // A season can have hundreds of episodes, and a search can find more. The ones that are far away only have a
             // place, so the row has to stay as high as its highest card so far.
             let is_long = season_row || is_search;
@@ -2686,19 +2859,19 @@ impl Desktop {
             for at in lines.map_or(0..items.len(), |lines| lines.before.start..lines.here.end) {
                 let Some((n, item)) = at.checked_sub(start).and_then(|n| Some((n, items.get(n)?))) else {
                     // The server has not sent it yet.
-                    let image = div().w(px(image_width * scale)).rounded_md().bg(rgb(0x252a31));
+                    let image = div().w(px(image_width * scale)).rounded_md().bg(raise(0x252a31));
                     let image = image.when(self.styles.elegant, |d| d.rounded_xl());
+                    let image = Part::CardImage.at(place).round(image);
                     let image = image.h(px(items.first().map_or(0., |first| image_height(first, image_width))));
                     let card = div().flex_shrink_0().child(image);
                     let card = card.when_else(list, |d| d.w_full(), |d| d.w(px(width * scale)));
-                    // With the margins of the theme as many fit into a line as later.
-                    cards.push(self.styles.apply(card, path).into_any_element());
+                    cards.push(card.into_any_element());
                     continue;
                 };
                 let card = handle.bounds_for_item(n).filter(|_| is_long);
                 if card.is_some_and(|card| is_far(card, handle.offset().x, handle.bounds(), screen)) {
                     let card = div().flex_shrink_0().w(px(width * scale));
-                    cards.push(self.styles.apply(card, path).into_any_element());
+                    cards.push(card.into_any_element());
                     continue;
                 }
                 let title = browse::card_name(item);
@@ -2750,7 +2923,8 @@ impl Desktop {
                         .clone()
                         .filter(|id| !links.is_empty() && !id.is_empty() && id != &item.id)
                     else {
-                        return text.into_any_element();
+                        let spot = if line == 0 { words } else { Part::CardMore.at(place) };
+                        return spot.words(text).into_any_element();
                     };
                     let app = weak.clone();
                     InteractiveText::new(("series-caption", line), StyledText::new(text))
@@ -2776,7 +2950,8 @@ impl Desktop {
                         let _ = asker.update(cx, |app, _| app.ask_for((index, n), wide, distance));
                     },
                 );
-                let card = div()
+                let card = whole
+                    .dress(div().rounded_md())
                     .id(("card", at))
                     .group("media-card")
                     .flex_shrink_0()
@@ -2786,28 +2961,7 @@ impl Desktop {
                         |d| d.w_full().flex().items_start().gap_4(),
                         |d| d.w(px(width * scale)),
                     )
-                    .rounded_md()
-                    .hover(|s| {
-                        self.styles.apply_state(
-                            s,
-                            path,
-                            jfc_css::State {
-                                hover: true,
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .active(|s| {
-                        self.styles.apply_state(
-                            s,
-                            path,
-                            jfc_css::State {
-                                hover: true,
-                                active: true,
-                                ..Default::default()
-                            },
-                        )
-                    })
+                    .hover(|s| whole.touched(Touch::Hover).on(s))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -2816,20 +2970,20 @@ impl Desktop {
                             .child(picture),
                     )
                     .child(
-                        div()
+                        inside(div())
+                            .when(whole.is_boxed(), |d| d.pb(rems(0.45)))
                             .when(list, |d| d.flex_1().min_w_0())
-                            .child({
-                                self.styles.apply(
-                                    div()
+                            .when(!words.is_hidden() || list, |d| {
+                                d.child({
+                                    words.on(div()
                                         .mt_1()
                                         .when_else(
                                             list,
                                             |d| d.text_lg().font_weight(FontWeight::MEDIUM),
                                             |d| if is_grid { d.truncate() } else { d.text_ellipsis() },
                                         )
-                                        .child(caption_text(caption, 0)),
-                                    "card > cardBox > cardText",
-                                )
+                                        .child(caption_text(caption, 0)))
+                                })
                             })
                             .when(sub.is_some() || left.is_some() || mark.is_some(), |el| {
                                 // The sign of a download needs a line, also without words.
@@ -2837,7 +2991,7 @@ impl Desktop {
                                 let sub = sub.or_else(empty);
                                 let has_name = sub.is_some();
                                 let name = sub.map(|subtitle| caption_text(subtitle, 1));
-                                let line = div().text_sm().text_color(rgb(0xa9a9a9));
+                                let line = div().text_sm().text_color(dim(0xa9a9a9));
                                 let line = match left {
                                     None if is_grid => line.truncate().children(name),
                                     None => line.text_ellipsis().children(name),
@@ -2856,7 +3010,7 @@ impl Desktop {
                                     let mark = place.flex().items_center().child(downloads::small(mark));
                                     line.relative().pl(rems(1.25)).child(mark)
                                 });
-                                let label = self.styles.apply(line, "card > cardBox > cardText cardText-secondary");
+                                let label = Part::CardMore.at(place).on(line);
                                 let mut label = if item.kind != "Episode" && !live {
                                     match settings.ui.year_alignment.as_str() {
                                         "Center" => label.text_center(),
@@ -2874,7 +3028,7 @@ impl Desktop {
                             })
                             .when(list, |d| {
                                 d.when_some(item.overview.clone(), |d, text| {
-                                    d.child(div().mt_2().text_sm().opacity(0.85).child(text))
+                                    d.child(div().mt_2().text_sm().opacity(faint(0.85)).child(text))
                                 })
                             }),
                     )
@@ -2883,7 +3037,6 @@ impl Desktop {
                         let n = if is_grid { at.saturating_sub(app.offset) } else { n };
                         app.open_card(index, n, window, cx)
                     }));
-                let card = self.styles.apply(card, path);
                 // A finger cannot point at the buttons on the card, so a long press opens the menu.
                 cards.push(if Self::has_card_menu(item) && self.is_on_phone() {
                     self.phone_card_menu(card, (index, n), cx).into_any_element()
@@ -2906,25 +3059,25 @@ impl Desktop {
                 _ if self.content.is_from_disk => known(name),
                 _ => browse::row_title(name),
             };
+            let heading_part = Part::Heading.at(place);
             let mut heading = div().id(("heading", index)).mt_5().flex().items_center().child(
-                self.styles.apply(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xl()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title),
-                    "sectionTitle",
-                ),
+                heading_part.on(div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xl()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(heading_part.words(title))),
             );
             if !cfg!(mobile) && shelf && items.len() > cols as usize {
                 for (id, glyph, direction) in [("previous", "\u{e76b}", 1.), ("next", "\u{e76c}", -1.)] {
                     let handle = self.shelves[index].clone();
-                    heading = heading.child(icon(id, glyph).h_8().on_click(cx.listener(move |_, _, _, cx| {
-                        let x = handle.offset().x + px(direction * scale * cols * (width + 14.));
-                        handle.set_offset(point(x.clamp(-handle.max_offset().x, px(0.)), px(0.)));
-                        cx.notify();
-                    })));
+                    heading = heading.child(icon(Part::Arrow, id, glyph).h_8().on_click(cx.listener(
+                        move |_, _, _, cx| {
+                            let x = handle.offset().x + px(direction * scale * cols * (width + gap));
+                            handle.set_offset(point(x.clamp(-handle.max_offset().x, px(0.)), px(0.)));
+                            cx.notify();
+                        },
+                    )));
                 }
             }
             let nth = rows[..index].iter().filter(|(other, _)| other == name).count();
@@ -2937,7 +3090,6 @@ impl Desktop {
                 div().relative().top(-end)
             });
             drawn.push(None);
-            let row = self.styles.apply(row, "verticalSection > itemsContainer");
             view = view.child(heading).children(anchor).child(match lines {
                 Some(lines) => self.place_lines(row, lines, start..start + items.len(), cards, cx),
                 None => row.children(cards),
@@ -2964,7 +3116,7 @@ impl Desktop {
         }
         if self.loading {
             drawn.push(None);
-            view = view.child(div().py_4().text_color(rgb(0xaaaaaa)).child(t!("Loading...")))
+            view = view.child(div().py_4().text_color(dim(0xaaaaaa)).child(t!("Loading...")))
         }
         self.live.drawn = drawn;
         div()
@@ -2994,8 +3146,8 @@ impl Render for Desktop {
             .flex()
             .flex_col()
             .when(cfg!(windows), |d| d.font_family("Segoe UI"))
-            .text_color(look::ink(0xf6f6f6))
-            .map(|d| look::Part::Page.font(d))
+            .text_color(ink(0xf6f6f6))
+            .map(|d| Part::Page.font(d))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.modifiers.control {
@@ -3068,7 +3220,7 @@ impl Render for Desktop {
                 let now = video.session.as_ref().and_then(|session| session.now_playing());
                 self.plugins.slot("player", now.as_ref().map(|n| &n.item), cx)
             });
-            root = root.child(video.view(window, cx, slot, &self.styles));
+            root = root.child(video.view(window, cx, slot));
         } else {
             root = look::now().page(self.place(), root.bg(look::page(0x101010)));
             let is_framed = is_tv() && self.client.is_some();
@@ -3111,13 +3263,16 @@ impl Render for Desktop {
                     })
                     .sum();
                 let stacked = width < (center_width + 180 * pins.len() + 2 * (100 + 48 * right_count).max(210)) as f32;
-                let mut header = div()
+                let (side, above) = look::now().header_gap();
+                let mut header = Part::Header
+                    .dress(div().bg(panel(0x080808)))
+                    .mx(rems(side / 16.))
+                    .mt(rems(above / 16.))
                     .flex()
                     .items_center()
                     .h_16()
                     .flex_shrink_0()
-                    .px_5()
-                    .bg(rgb(if self.styles.elegant { 0x1b2433 } else { 0x080808 }));
+                    .px_5();
                 let left = div()
                     .flex_1()
                     .min_w_0()
@@ -3125,22 +3280,20 @@ impl Render for Desktop {
                     .items_center()
                     .gap_3()
                     .when(!self.history.is_empty(), |d| {
-                        d.child(icon("back", "\u{e72b}").on_click(cx.listener(|app, _, _, cx| app.back(cx))))
-                    })
-                    .child(
-                        brand(
-                            window,
-                            cx,
-                            settings
-                                .active()
-                                .map(|s| s.name.trim())
-                                .filter(|n| !n.is_empty())
-                                .unwrap_or("Kasafin"),
+                        d.child(
+                            icon(Part::HeaderButton, "back", "\u{e72b}")
+                                .on_click(cx.listener(|app, _, _, cx| app.back(cx))),
                         )
-                        .id("brand-home")
-                        .cursor_pointer()
-                        .on_click(cx.listener(|app, _, _, cx| app.go(Page::Home, cx))),
-                    );
+                    })
+                    .children((!Part::Logo.is_hidden()).then(|| {
+                        let name = settings.active().map(|s| s.name.trim());
+                        let brand = brand(window, cx, name.filter(|n| !n.is_empty()).unwrap_or("Kasafin"));
+                        Part::HeaderTitle
+                            .on(brand)
+                            .id("brand-home")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|app, _, _, cx| app.go(Page::Home, cx)))
+                    }));
                 let mut tabs = div()
                     .flex()
                     .items_center()
@@ -3154,30 +3307,18 @@ impl Render for Desktop {
                     .flex()
                     .gap_1()
                     .when(stacked, |d| d.flex_none().max_w(relative(0.8)).flex_wrap());
+                let elegant = self.styles.elegant;
                 let style_tab = |tab: Stateful<Div>, active: bool| {
-                    self.styles
-                        .apply(
-                            tab.max_w(rems(11.))
-                                .truncate()
-                                .px_3()
-                                .bg(transparent_black())
-                                .when(active, |d| d.bg(rgb(0x404040)).text_color(white()))
-                                .when(self.styles.elegant, |d| {
-                                    d.rounded_full()
-                                        .border_0()
-                                        .h_8()
-                                        .text_sm()
-                                        .px_5()
-                                        .bg(rgb(if active { 0xe0e6ed } else { 0x101726 }))
-                                        .text_color(rgb(if active { 0x121926 } else { 0xe0e6ed }))
-                                }),
-                            if active {
-                                "skinHeader > headerTabs > emby-tabs > emby-tab-button emby-tab-button-active"
-                            } else {
-                                "skinHeader > headerTabs > emby-tabs > emby-tab-button"
-                            },
-                        )
-                        .when(active, |d| self.styles.accent(d))
+                    let part = if active { Part::TabOn } else { Part::Tab };
+                    let tab = tab
+                        .max_w(rems(11.))
+                        .truncate()
+                        .px_3()
+                        .bg(transparent_black())
+                        .when(active, |d| d.bg(raise_more(0x404040)).text_color(ink(0xffffff)))
+                        .when(elegant, |d| d.rounded_full().border_0().h_8().text_sm().px_5());
+                    part.on(tab)
+                        .hover(move |s| part.hover(s.bg(raise_more(0x404040)).text_color(ink(0xffffff))))
                         .when(compact, |d| d.px_2().text_sm())
                 };
                 let mut entries = vec![Some((texts!("Profile"), IconName::CircleUser))];
@@ -3201,11 +3342,8 @@ impl Render for Desktop {
                         )
                     };
                     right = right.child(
-                        button("update", "")
+                        round_button(Part::HeaderButton, "update")
                             .size_9()
-                            .px_0()
-                            .rounded_full()
-                            .bg(transparent_black())
                             .child(Icon::new(glyph).size_5())
                             .tooltip(move |window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
@@ -3284,8 +3422,11 @@ impl Render for Desktop {
                             };
                             let page = Page::Library(id.clone(), name.clone(), options);
                             tabs = tabs.child(
-                                style_tab(button(("library-tab", i), name.clone()), active)
-                                    .on_click(cx.listener(move |app, _, _, cx| app.go(page.clone(), cx))),
+                                style_tab(
+                                    bare_button(("library-tab", i)).child(Part::Tab.words(name.clone())),
+                                    active,
+                                )
+                                .on_click(cx.listener(move |app, _, _, cx| app.go(page.clone(), cx))),
                             );
                         }
                     }
@@ -3294,11 +3435,8 @@ impl Render for Desktop {
                     }
                     if pos == Placement::BesideAvatar || (label == "Settings" && pos == Placement::Menu) {
                         right = right.child(
-                            button(label, "")
+                            round_button(Part::HeaderButton, label)
                                 .size_9()
-                                .px_0()
-                                .rounded_full()
-                                .bg(transparent_black())
                                 .child(Icon::new(glyph).size_5())
                                 .tooltip(move |window, cx| {
                                     gpui_kit::component::tooltip::Tooltip::new(t(label)).build(window, cx)
@@ -3307,6 +3445,10 @@ impl Render for Desktop {
                         );
                     }
                     if !matches!(pos, Placement::Text | Placement::Icon) {
+                        continue;
+                    }
+                    // Some themes have no tabs at all, but a menu at the side that the app does not have.
+                    if label == "Favorites" && Part::Tab.is_hidden() && !Part::TabOn.is_hidden() {
                         continue;
                     }
                     let active = match self.page {
@@ -3321,13 +3463,13 @@ impl Render for Desktop {
                         _ => false,
                     };
                     let tab = if pos == Placement::Icon {
-                        button(label, "")
+                        bare_button(label)
                             .child(Icon::new(glyph).size_5())
                             .tooltip(move |window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(t(label)).build(window, cx)
                             })
                     } else {
-                        button(label, t(label))
+                        bare_button(label).child(Part::Tab.words(t(label)))
                     };
                     tabs = tabs.child(
                         style_tab(tab, active)
@@ -3356,7 +3498,7 @@ impl Render for Desktop {
                     None => div()
                         .size_9()
                         .rounded_full()
-                        .bg(rgb(0x405166))
+                        .map(|d| look::faced(d, 0x405166))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -3403,6 +3545,14 @@ impl Render for Desktop {
                             menu
                         }),
                 );
+                // A theme can put all tabs, and all buttons at the right, on one ground.
+                if Part::Tabs.at(Place::Home).is_boxed() {
+                    tabs = Part::Tabs.dress(div()).p_1().child(tabs);
+                }
+                if Part::HeaderButtons.at(Place::Home).is_boxed() {
+                    let group = Part::HeaderButtons.dress(div()).px_2().py_1().child(right.flex_none());
+                    right = div().flex_1().min_w_0().flex().justify_end().child(group);
+                }
                 header = if stacked {
                     header
                         .flex_col()
@@ -3414,14 +3564,7 @@ impl Render for Desktop {
                 } else {
                     header.child(left).child(tabs).child(right)
                 };
-                root = root.child(
-                    self.styles.apply(header, "skinHeader").when_some(
-                        self.styles
-                            .custom_color("header")
-                            .or_else(|| self.styles.custom_color("background")),
-                        |d, c| d.bg(c),
-                    ),
-                );
+                root = root.child(header);
             }
             if let Some(group) = &self.group
                 && self.page != Page::SyncPlay
@@ -3448,8 +3591,9 @@ impl Render for Desktop {
                         .p_3()
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(0x565656))
-                        .bg(rgb(0x292929))
+                        .border_color(line(0x565656))
+                        .bg(raise(0x292929))
+                        .map(|d| Part::Message.on(d))
                         .cursor_pointer()
                         .child(self.notice.clone())
                         .on_click(cx.listener(|app, _, _, cx| {
@@ -3486,7 +3630,7 @@ impl Render for Desktop {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(self.styles.apply(form, "readOnlyContent loginPage"))
+                    .child(form)
                     .into_any_element()
             } else if self.client.is_none() {
                 let mut form = div()
@@ -3511,7 +3655,7 @@ impl Render for Desktop {
                 if let Some((_, file)) = &self.reset {
                     form = form
                         .child(t!("Enter the PIN from this file on the server:"))
-                        .child(div().text_sm().text_color(rgb(0xcacaca)).child(file.clone()));
+                        .child(div().text_sm().text_color(dim(0xcacaca)).child(file.clone()));
                 }
                 let fields = [
                     (texts!("Server"), &self.address),
@@ -3531,8 +3675,8 @@ impl Render for Desktop {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_sm().text_color(rgb(0xcacaca)).child(t(label)))
-                            .child(Input::new(input)),
+                            .child(div().text_sm().text_color(dim(0xcacaca)).child(t(label)))
+                            .child(Part::SignInField.on(Input::new(input))),
                     );
                     if label != "Server" {
                         continue;
@@ -3547,7 +3691,7 @@ impl Render for Desktop {
                                 .flex_col()
                                 .h_auto()
                                 .py_2()
-                                .child(div().text_sm().text_color(rgb(0xcacaca)).child(address.clone()))
+                                .child(div().text_sm().text_color(dim(0xcacaca)).child(address.clone()))
                                 .on_click(cx.listener(move |app, _, window, cx| {
                                     app.leave_server(window, cx);
                                     app.address
@@ -3580,21 +3724,15 @@ impl Render for Desktop {
                 } else if self.reset.is_some() {
                     form = form
                         .child(
-                            self.styles
-                                .apply(
-                                    button(
-                                        "redeem",
-                                        if self.loading {
-                                            t!("Connecting...")
-                                        } else {
-                                            t!("Reset Password")
-                                        },
-                                    )
-                                    .mt_3()
-                                    .bg(rgb(0x008cbf)),
-                                    "button-submit",
-                                )
-                                .on_click(cx.listener(|app, _, window, cx| app.redeem_pin(window, cx))),
+                            sign_in_button(
+                                "redeem",
+                                if self.loading {
+                                    t!("Connecting...")
+                                } else {
+                                    t!("Reset Password")
+                                },
+                            )
+                            .on_click(cx.listener(|app, _, window, cx| app.redeem_pin(window, cx))),
                         )
                         .child(
                             button("cancel-reset", t!("Cancel")).on_click(cx.listener(|app, _, window, cx| {
@@ -3611,21 +3749,15 @@ impl Render for Desktop {
                 } else {
                     form = form
                         .child(
-                            self.styles
-                                .apply(
-                                    button(
-                                        "login",
-                                        if self.loading {
-                                            t!("Connecting...")
-                                        } else {
-                                            t!("Sign In")
-                                        },
-                                    )
-                                    .mt_3()
-                                    .bg(rgb(0x008cbf)),
-                                    "button-submit",
-                                )
-                                .on_click(cx.listener(|app, _, window, cx| app.login(None, false, window, cx))),
+                            sign_in_button(
+                                "login",
+                                if self.loading {
+                                    t!("Connecting...")
+                                } else {
+                                    t!("Sign In")
+                                },
+                            )
+                            .on_click(cx.listener(|app, _, window, cx| app.login(None, false, window, cx))),
                         )
                         .child(if self.loading {
                             button("stop-sign-in", t!("Cancel")).on_click(cx.listener(|app, _, _, cx| {
@@ -3661,7 +3793,11 @@ impl Render for Desktop {
                     )
                     .id("login-scroll")
                     .overflow_y_scroll()
-                    .child(self.styles.apply(form.flex_shrink_0(), "readOnlyContent loginPage"))
+                    .child(
+                        Part::SignIn
+                            .dress(form.flex_shrink_0())
+                            .when(Part::SignIn.at(Place::Home).is_boxed(), |d| d.p_5()),
+                    )
                     .into_any_element()
             } else {
                 use SettingsSection::*;
@@ -3734,8 +3870,9 @@ impl Render for Desktop {
                                 sections
                                     .sort_by_key(|(key, _)| shown.iter().position(|s| s == key).unwrap_or(shown.len()));
                                 let order: Vec<_> = sections.iter().take(shown.len()).map(|(key, _)| *key).collect();
-                                let panel = panel.child(div().text_2xl().mb_3().child(t!("Home"))).children(
-                                    sections.into_iter().enumerate().map(|(i, (key, label))| {
+                                let panel = panel
+                                    .child(headed(Part::FormHeading, div().text_2xl().mb_3(), t!("Home")))
+                                    .children(sections.into_iter().enumerate().map(|(i, (key, label))| {
                                         let visible = i < shown.len();
                                         let row = div().flex().items_center().gap_2().child(
                                             Self::setting_name(browse::row_title(label), section_about(key))
@@ -3766,15 +3903,14 @@ impl Render for Desktop {
                                                 },
                                             )),
                                         )
-                                    }),
-                                );
+                                    }));
                                 let panel =
                                     panel.when(!self.home.libraries.is_empty(), |d| d.child(self.library_settings(cx)));
                                 Self::settings_panel(self, panel, groups, cx)
                             }
                             Details => Self::settings_panel(
                                 self,
-                                panel.child(div().text_2xl().mb_3().child(t!("Details"))),
+                                panel.child(headed(Part::FormHeading, div().text_2xl().mb_3(), t!("Details"))),
                                 groups,
                                 cx,
                             )
@@ -3798,7 +3934,7 @@ impl Render for Desktop {
                             ),
                             Media => Self::settings_panel(
                                 self,
-                                panel.child(div().text_2xl().mb_3().child(t!("My Media"))),
+                                panel.child(headed(Part::FormHeading, div().text_2xl().mb_3(), t!("My Media"))),
                                 groups,
                                 cx,
                             )
@@ -3810,22 +3946,23 @@ impl Render for Desktop {
                             .child(
                                 div()
                                     .text_sm()
-                                    .opacity(0.75)
+                                    .opacity(faint(0.75))
                                     .child("{series}   {title}   {season}   {episode}   {season:02}   {episode:02}"),
                             )
-                            .child(Input::new(&self.episode_lines[0]))
-                            .child(Input::new(&self.episode_lines[1]))
+                            .child(Part::Field.on(Input::new(&self.episode_lines[0])))
+                            .child(Part::Field.on(Input::new(&self.episode_lines[1])))
                             .child(
                                 div()
                                     .px_3()
                                     .py_2()
                                     .rounded_md()
-                                    .bg(rgba(0xffffff0c))
+                                    .bg(veil(0xffffff0c))
                                     .child(example[0].clone())
-                                    .child(div().text_sm().opacity(0.75).child(example[1].clone())),
+                                    .child(div().text_sm().opacity(faint(0.75)).child(example[1].clone())),
                             ),
                             Profile => {
-                                let mut profile = panel.child(div().text_2xl().mb_3().child(t!("Profile")));
+                                let mut profile =
+                                    panel.child(headed(Part::FormHeading, div().text_2xl().mb_3(), t!("Profile")));
                                 if let Some(server) = settings.active() {
                                     if let Some(image) = self.avatar.clone().and_then(|url| self.artwork(url)) {
                                         profile = profile
@@ -3834,25 +3971,29 @@ impl Render for Desktop {
                                     profile = profile
                                         .child(div().text_xl().child(server.user_name.clone()))
                                         .child(server.name.clone())
-                                        .child(div().text_sm().opacity(0.75).child(server.address.clone()));
+                                        .child(div().text_sm().opacity(faint(0.75)).child(server.address.clone()));
                                 }
                                 let code = window.use_keyed_state("quick-connect-code", cx, |window, cx| {
                                     InputState::new(window, cx).placeholder(t!("Device code"))
                                 });
-                                profile =
-                                    profile
-                                        .child(div().mt_4().text_lg().child(t!("Quick Connect")))
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .opacity(0.8)
-                                                .child(t!("Only enter a code from a device you want to sign in.")),
-                                        )
-                                        .child(div().flex().gap_2().items_center().child(Input::new(&code)).child(
-                                            button("authorize", t!("Approve device")).on_click(cx.listener(
+                                profile = profile
+                                    .child(headed(Part::FormHeading, div().mt_4().text_lg(), t!("Quick Connect")))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .opacity(faint(0.8))
+                                            .child(t!("Only enter a code from a device you want to sign in.")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_2()
+                                            .items_center()
+                                            .child(Part::Field.on(Input::new(&code)))
+                                            .child(button("authorize", t!("Approve device")).on_click(cx.listener(
                                                 move |app, _, window, cx| app.approve_device(&code, window, cx),
-                                            )),
-                                        ));
+                                            ))),
+                                    );
                                 let inputs = window.use_keyed_state("profile-passwords", cx, |window, cx| {
                                     [t!("Current password"), t!("New password"), t!("Confirm new password")].map(
                                         |label| {
@@ -3867,8 +4008,12 @@ impl Render for Desktop {
                                             .mt_2()
                                             .on_click(cx.listener(|app, _, _, cx| app.change_avatar(cx))),
                                     )
-                                    .child(div().mt_5().mb_1().text_lg().child(t!("Change password")))
-                                    .children(fields.iter().map(Input::new))
+                                    .child(headed(
+                                        Part::FormHeading,
+                                        div().mt_5().mb_1().text_lg(),
+                                        t!("Change password"),
+                                    ))
+                                    .children(fields.iter().map(|field| Part::Field.on(Input::new(field))))
                                     .child(
                                         button(
                                             "change-password",
@@ -3885,7 +4030,7 @@ impl Render for Desktop {
                             }
                             Playback => Self::settings_panel(
                                 self,
-                                panel.child(div().text_2xl().mb_3().child(t!("Playback"))),
+                                panel.child(headed(Part::FormHeading, div().text_2xl().mb_3(), t!("Playback"))),
                                 groups,
                                 cx,
                             )
@@ -3911,7 +4056,8 @@ impl Render for Desktop {
                             }),
                             Keys => panel.child(self.key_settings(cx)),
                             Display => {
-                                let panel = panel.child(div().text_2xl().mb_3().child(t!("Display")));
+                                let panel =
+                                    panel.child(headed(Part::FormHeading, div().text_2xl().mb_3(), t!("Display")));
                                 #[cfg(not(mobile))]
                                 let panel = panel.when(super::window::can_control(window), |d| {
                                     let (name, about) = if cfg!(target_os = "macos") {
@@ -3945,12 +4091,13 @@ impl Render for Desktop {
                                 let name = Self::setting_line(
                                     texts!("Device name"),
                                     t!("The server and your other devices show this name."),
-                                    div().w(px(240.)).child(Input::new(&self.device_name)),
+                                    div().w(px(240.)).child(Part::Field.on(Input::new(&self.device_name))),
                                 );
                                 Self::settings_panel(self, panel.child(name), groups, cx)
                             }
                             Header => {
-                                let mut panel = panel.child(div().text_2xl().mb_3().child(t!("Header")));
+                                let mut panel =
+                                    panel.child(headed(Part::FormHeading, div().text_2xl().mb_3(), t!("Header")));
                                 for &(label, glyph, default) in SHORTCUTS {
                                     let selected = placement(&settings.ui, label, default);
                                     let options = [
@@ -3999,7 +4146,11 @@ impl Render for Desktop {
                                             ),
                                     );
                                 }
-                                panel = panel.child(div().mt_5().mb_1().text_lg().child(t!("Pin to header")));
+                                panel = panel.child(headed(
+                                    Part::FormHeading,
+                                    div().mt_5().mb_1().text_lg(),
+                                    t!("Pin to header"),
+                                ));
                                 if self.loading {
                                     panel = panel.child(t!("Loading..."));
                                 }
@@ -4014,7 +4165,7 @@ impl Render for Desktop {
                                         button(("pin", i), name.clone())
                                             .justify_between()
                                             .child(if pinned { "✓" } else { "+" })
-                                            .when(pinned, |d| self.styles.accent(d.bg(rgb(0x007da5))))
+                                            .when(pinned, |d| accented(d, 0x007da5))
                                             .on_click(cx.listener(move |app, _, _, cx| {
                                                 app.store.update(|s| {
                                                     let pins =
@@ -4034,7 +4185,7 @@ impl Render for Desktop {
                                 panel
                             }
                             SettingsSection::Downloads => {
-                                let title = div().text_2xl().mb_3().child(t!("Downloads"));
+                                let title = headed(Part::FormHeading, div().text_2xl().mb_3(), t!("Downloads"));
                                 self.download_settings(panel.child(title), groups, cx)
                             }
                             Themes | Plugins => unreachable!(),
@@ -4081,7 +4232,8 @@ impl Render for Desktop {
                         .gap_1()
                         .p_3()
                         .flex_shrink_0()
-                        .bg(rgba(0x80808012))
+                        .bg(panel_veil(0x80808012))
+                        .map(|d| Part::Drawer.on(d))
                         .when(narrow, |d| d.w_full().overflow_x_scroll())
                         .when(!narrow, |d| d.flex_col().w(rems(sidebar_width)).overflow_y_scroll());
                     for (section, label) in [
@@ -4102,14 +4254,8 @@ impl Render for Desktop {
                     .filter(|(section, _)| *section != Header || !phone::is_phone())
                     {
                         nav = nav.child(
-                            button(("section", section as usize), t(label))
+                            section_button(("section", section as usize), t(label), self.section == section)
                                 .flex_shrink_0()
-                                .justify_start()
-                                .bg(if self.section == section {
-                                    rgba(0x88888844)
-                                } else {
-                                    rgba(0)
-                                })
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     app.section = section;
                                     app.scroll = Default::default();
@@ -4122,7 +4268,7 @@ impl Render for Desktop {
                     }
                     // As high as a button, so that it is one more line of the list.
                     let version = concat!("Kasafin ", env!("CARGO_PKG_VERSION"));
-                    let version = div().text_xs().opacity(0.62).child(version);
+                    let version = div().text_xs().opacity(faint(0.62)).child(version);
                     let nav = nav.child(div().h_10().px_4().flex_shrink_0().flex().items_center().child(version));
                     div()
                         .size_full()
