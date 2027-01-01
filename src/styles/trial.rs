@@ -72,9 +72,10 @@ impl Trial {
 /// The window for which a small page is made: the own one, or a usual one for another device.
 fn small_env(form: Form, own: css::Env) -> css::Env {
     let (width, height) = match form {
+        // Its small page is an upright phone, also on a tablet and on a phone on its side.
+        Form::Phone => crate::preview::PHONE,
         _ if form == super::form() => return own,
         Form::Desktop | Form::Tv => (1920., 1080.),
-        Form::Phone => (412., 892.),
     };
     css::Env { width, height, ..own }
 }

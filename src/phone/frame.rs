@@ -633,6 +633,7 @@ impl Desktop {
     /// Opens another place, the way the user has left it.
     fn phone_enter(&mut self, place: Place, cx: &mut Context<Self>) {
         self.phone_close_all();
+        self.keep_sample();
         self.phone_closes_user(cx);
         let view = self.take_view();
         let page = Visited {
