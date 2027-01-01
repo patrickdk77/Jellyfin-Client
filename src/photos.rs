@@ -55,6 +55,21 @@ pub(super) fn library(
     Ok(fits.then_some((has_photos.then_some(albums), page)))
 }
 
+/// Whether there are photos in a library, of which `page` is the first part. All of them can come behind it, and the
+/// kind of the library says only that it can have some.
+pub(super) fn has_photos(client: &Client, query: &ItemsQuery, page: &ItemsPage) -> bool {
+    let is_here = albums_in(&page.items).is_some();
+    if is_here || page.items.len() >= page.total_record_count as usize {
+        return is_here;
+    }
+    let query = ItemsQuery {
+        types: ["Photo", "PhotoAlbum"].map(str::to_owned).into(),
+        limit: Some(0),
+        ..query.clone()
+    };
+    client.items(&query).is_ok_and(|page| page.total_record_count > 0)
+}
+
 /// How many folders come first in a library, of which `page` is a part, and whether there are photos in it.
 fn albums_of(client: &Client, query: &ItemsQuery, page: &ItemsPage) -> jfc_core::api::Result<(usize, bool)> {
     let count = |types: &[&str], filter: Option<&str>, recursive: bool| {
@@ -793,7 +808,7 @@ impl Desktop {
 mod tests {
     use super::{
         HashMap, Item, ItemsPage, Photos, Point, Task, TimeZone, albums_in, albums_of, aperture, camera, date_taken,
-        days_between, exposure, facts, point, px, size, taken_in, with_size,
+        days_between, exposure, facts, has_photos, point, px, size, taken_in, with_size,
     };
     use crate::browse::{LibraryOptions, tests::serve};
     use serde_json::json;
@@ -923,6 +938,39 @@ mod tests {
         assert_eq!(ask(0, &page("fff", 3), [0, 0]), (None, 2));
         assert_eq!(ask(0, &page("", 0), [0, 0]), (None, 0));
         assert_eq!(albums_in(&page("fvv", 3).items), None);
+    }
+
+    #[test]
+    fn a_library_knows_about_photos_that_come_later() {
+        // How many the server has, and how often it is asked.
+        let ask = |kinds: &[&str], total: usize, count: Option<usize>| {
+            let (seen, asked) = flume::unbounded();
+            let client = serve(move |line, _| {
+                let _ = seen.send(line.to_owned());
+                match count {
+                    Some(count) => ("200 OK", json!({"Items": [], "TotalRecordCount": count}).to_string()),
+                    None => ("500 Internal Server Error", String::new()),
+                }
+            });
+            let items: Vec<_> = kinds.iter().map(|kind| json!({"Type": kind})).collect();
+            let page = serde_json::from_value(json!({"Items": items, "TotalRecordCount": total})).unwrap();
+            let query = LibraryOptions::default().query("films", 0);
+            let has_photos = has_photos(&client, &query, &page);
+            let asked: Vec<_> = asked.try_iter().collect();
+            assert!(
+                asked
+                    .iter()
+                    .all(|line| line.contains("Photo") && line.contains("limit=0"))
+            );
+            (has_photos, asked.len())
+        };
+        assert_eq!(ask(&["Video"; 100], 130, Some(30)), (true, 1));
+        assert_eq!(ask(&["Video"; 100], 130, Some(0)), (false, 1));
+        assert_eq!(ask(&["Video"; 100], 130, None), (false, 1));
+        // The part says it itself.
+        assert_eq!(ask(&["Video", "Photo"], 130, Some(30)), (true, 0));
+        assert_eq!(ask(&["Video", "Video"], 2, Some(30)), (false, 0));
+        assert_eq!(ask(&[], 0, Some(30)), (false, 0));
     }
 
     #[test]

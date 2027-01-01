@@ -526,6 +526,8 @@ pub struct Content {
     pub more: bool,
     /// How many albums a library with photos starts with on a TV. `None` for a library without photos.
     pub albums: Option<usize>,
+    /// The library has photos, also if all of them come behind this part.
+    pub has_photos: bool,
     /// The rows that an error has kept away.
     pub lost: Vec<Lost>,
     /// The open season of a show on a TV, and its episodes. Only a refresh brings them.
@@ -1751,6 +1753,12 @@ impl Page {
                     }
                     None => client.page(path, &query)?,
                 };
+                if let Self::Library(_, _, options) = self {
+                    // A phone draws a library with photos in another way from the first part on.
+                    let is_asked = phone::is_phone() && start == 0 && options.may_have_photos();
+                    content.has_photos =
+                        content.albums.is_some() || (is_asked && photos::has_photos(client, &query, &result));
+                }
                 content.total = result.total_record_count as usize;
                 content.more =
                     !result.items.is_empty() && start + result.items.len() < result.total_record_count as usize;
