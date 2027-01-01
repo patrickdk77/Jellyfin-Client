@@ -84,6 +84,16 @@ Server tokens, plugins and their settings stay in `settings.json` and the plugin
 - Its settings are in the Jellyfin profile.
 - On a TV the app keeps the device on, because it would go to sleep before the screensaver starts. "When the remote is not used" under Display turns that off. That setting stays on the device. Without a screensaver, and on the sign-in page, the TV may sleep.
 
+## New and next episodes
+
+The rows "Latest ..." of Home have one line below the name of a show. It says which episode the user is in or which one comes next. Only a show without a next episode, because the user has watched it, says what is new. `Items/Latest` knows neither. So `src/news.rs` asks, and `crates/core/src/news.rs` finds out what is new.
+
+- The questions start when the rows and the pictures on the screen are here, one at a time. First comes what is next, with one question for a library and one for every show that is not in the answer. The shows without a next episode get the second question, about their newest episodes.
+- New is what came to the server in the 24 hours before the newest episode of the show, and that episode. If the first episodes of a season are new, the app asks for all episodes of the show, because only these say whether the season is whole.
+- `News::fresh` has the shows whose words are right. A message of the live connection takes out the shows of its titles, and only these get a new question. Without a live connection every visit to Home asks again.
+- The rows have the height of the line from the start. `home-news` next to the stored rows of Home keeps the words for the next start.
+- On a TV the words at the top of Home have the same line, where the years of a show were.
+
 ## Loading ahead
 
 The server scales a picture when somebody asks for it the first time, and that can take seconds. So the app loads what comes next while the user looks at a page. The code is in `src/ahead.rs`.

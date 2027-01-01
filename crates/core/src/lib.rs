@@ -2,6 +2,7 @@ pub mod api;
 mod automatic;
 pub mod discord;
 pub mod mpv;
+pub mod news;
 pub mod offline;
 pub mod quality;
 pub mod queue;

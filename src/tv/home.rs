@@ -359,7 +359,11 @@ impl Desktop {
                 || matches!(name.as_str(), "Continue Watching" | "Next Up" | "On Now");
             Shelf {
                 title: Some(name.clone()),
-
+                second: if self.has_news(name, items) {
+                    Second::New
+                } else {
+                    Second::Usual
+                },
                 ..Shelf::new(index, items.len(), Shape::of(items, is_wide))
             }
         };
@@ -896,16 +900,24 @@ impl Desktop {
         let is_episode = item.kind == "Episode";
         let series = item.series_name.clone().filter(|name| is_episode && !name.is_empty());
         let year = if item.kind == "Series" {
-            browse::series_caption(item, false)
+            browse::series_caption(item)
         } else {
             show.production_year.map(|year| year.to_string())
         };
+        let shelves = self.tv_shelves();
+        let is_new = shelves
+            .get(self.tv.place.row)
+            .is_some_and(|shelf| shelf.second == Second::New);
+        let news = (is_new && item.kind == "Series").then(|| self.news_of(&item.id));
         let is_hdr = self.tv.hero.hdr.get(&item.id) == Some(&true);
         let mut facts = Vec::new();
         facts.extend(item.current_program.is_some().then(|| Fact::Text(item.name.clone())));
         if series.is_some() {
             facts.extend(episode_number(item).map(Fact::Text));
             facts.push(Fact::Long(item.name.clone()));
+        } else if let Some(news) = news {
+            // The page of the show has the years.
+            facts.extend(Some(news).filter(|news| !news.is_empty()).map(Fact::Long));
         } else {
             facts.extend(year.map(Fact::Text));
         }

@@ -8,7 +8,7 @@ const WAIT: Duration = Duration::from_secs(2);
 /// From one refresh to the next. A scan sends messages for as long as it runs.
 const APART: Duration = Duration::from_secs(10);
 /// From one answer with an error to the next try. After that the page waits for a message.
-const AGAIN: [Duration; 3] = [
+pub(super) const AGAIN: [Duration; 3] = [
     Duration::from_secs(10),
     Duration::from_secs(30),
     Duration::from_secs(60),
@@ -72,6 +72,11 @@ impl Live {
         let first = *self.first.get_or_insert(now);
         self.due = Some((now + WAIT).min(first + APART));
         self.failed = 0;
+    }
+
+    /// Whether the server has said what changes.
+    pub(super) fn has_connected(&self) -> bool {
+        self.was_connected
     }
 
     fn start(&mut self, now: Instant) {
@@ -274,6 +279,7 @@ impl Desktop {
         (self.loader, self.finder) = (None, None);
         self.ask_server(cx);
         self.live_miss(WAIT);
+        self.news.forget();
         cx.notify();
     }
 
@@ -317,9 +323,11 @@ impl Desktop {
                 self.meet_again();
                 if self.live.connect(Instant::now()) {
                     self.live_miss(Duration::ZERO);
+                    self.news.forget();
                 }
             }
             SocketEvent::LibraryChanged(change) => {
+                self.news_library(&change);
                 let item = self.content.item.as_ref().or(self.tv.known.as_ref());
                 if shows_titles(&self.page, item, &change) {
                     self.live.message(Instant::now());
@@ -346,6 +354,7 @@ impl Desktop {
 
     /// Changes the marks everywhere, also on the pages that the user can go back to.
     pub(super) fn set_marks(&mut self, marks: Vec<UserData>) {
+        self.news_marks(&marks);
         let photos = self.photos.iter_mut().flat_map(|photos| &mut photos.items);
         let next = self.next.iter_mut().flat_map(|next| &mut next.content);
         let track = self.video.iter_mut().filter_map(|video| video.track.as_mut());

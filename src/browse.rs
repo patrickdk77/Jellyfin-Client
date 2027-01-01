@@ -2,6 +2,7 @@ use jfc_core::api::{
     Client, DisplayPreferences, Error, ExternalUrl, ImageKind, ImageOptions, Item, ItemData, ItemsPage, ItemsQuery,
     Result, UserConfiguration,
 };
+use jfc_core::news::Words;
 use jfc_core::store::{APP_SETTINGS, ChannelOrder, EpisodeArtwork, JELLYFIN_SETTINGS, LibraryView, Settings, Ui};
 use jfc_text::{t, texts};
 
@@ -330,19 +331,11 @@ pub fn series_years(item: &Item, range: impl FnOnce(&str, Option<&str>) -> Strin
     })
 }
 
-pub fn series_caption(item: &Item, updated: bool) -> Option<String> {
-    let years = series_years(item, |start, end| match end {
+pub fn series_caption(item: &Item) -> Option<String> {
+    series_years(item, |start, end| match end {
         Some(end) => format!("{start} - {end}"),
         None => t!("%{year} - Present", year = start),
-    });
-    if updated {
-        Some(years.map_or_else(
-            || t!("Updated").to_owned(),
-            |years| t!("Updated · %{years}", years = years),
-        ))
-    } else {
-        years
-    }
+    })
 }
 
 impl LibraryOptions {
@@ -537,6 +530,8 @@ pub struct Content {
     pub season: Option<(String, Vec<Item>)>,
     /// The rows of Home are from the downloads. They stay until the server has sent others.
     pub is_from_disk: bool,
+    /// The words below the shows of Home that the app knew when it was last open.
+    pub news: HashMap<String, Words>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1916,7 +1911,7 @@ fn open_episodes(
 }
 
 /// The name of the season of an episode.
-fn season_name(episode: &Item) -> Option<String> {
+pub fn season_name(episode: &Item) -> Option<String> {
     let name = episode.season_name.clone().filter(|name| !name.trim().is_empty());
     let number = episode.parent_index_number;
     name.or_else(|| number.map(|number| t!("Season %{number}", number = number)))
@@ -3257,17 +3252,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn series_years_can_hide_the_update_label() {
+    fn a_show_has_the_years_from_its_first_to_its_last() {
         let mut item = Item::default();
-        assert_eq!(series_caption(&item, false), None);
+        assert_eq!(series_caption(&item), None);
         item.production_year = Some(2020);
-        assert_eq!(series_caption(&item, true).as_deref(), Some("Updated · 2020"));
+        assert_eq!(series_caption(&item).as_deref(), Some("2020"));
         item.status = Some("Continuing".into());
-        assert_eq!(series_caption(&item, false).as_deref(), Some("2020 - Present"));
+        assert_eq!(series_caption(&item).as_deref(), Some("2020 - Present"));
         item.end_date = Some("2024-02-09T00:00:00Z".into());
-        assert_eq!(series_caption(&item, true).as_deref(), Some("Updated · 2020 - 2024"));
+        assert_eq!(series_caption(&item).as_deref(), Some("2020 - 2024"));
         item.end_date = Some("2020-12-09".into());
-        assert_eq!(series_caption(&item, false).as_deref(), Some("2020"));
+        assert_eq!(series_caption(&item).as_deref(), Some("2020"));
     }
 
     #[test]

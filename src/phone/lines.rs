@@ -82,7 +82,7 @@ pub(super) fn facts(item: &Item) -> String {
     let parts = match item.kind.as_str() {
         "Episode" => [item.series_name.clone(), tv::episode_number(item), time()],
         "Audio" => [artist(), None, item.duration().map(timestamp)],
-        "Series" => [browse::series_caption(item, false), None, None],
+        "Series" => [browse::series_caption(item), None, None],
         "MusicAlbum" => [item.album_artist.clone(), year(), None],
         // The server calls an empty playlist one of songs, and it stays that with films in it.
         "BoxSet" | "Playlist" => [count(item), None, None],

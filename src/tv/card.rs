@@ -166,7 +166,7 @@ pub(crate) fn caption(item: &Item, episode_format: Option<&[String; 2]>, is_seas
     if item.kind != "Episode" {
         let detail = time_left(item).or_else(|| match item.kind.as_str() {
             "Audio" | "MusicAlbum" => item.album_artist.clone(),
-            "Series" => browse::series_caption(item, false),
+            "Series" => browse::series_caption(item),
             "Person" => item.taglines.first().cloned(),
             "Season" => item.series_name.clone(),
             "PhotoAlbum" => photos::count_in(item),
@@ -240,12 +240,14 @@ pub(super) enum Second {
     Year,
     /// For the books on the page of another one.
     Author,
+    /// Which episode of a show on Home comes next or is new.
+    New,
 }
 
 impl Second {
     fn of(self, item: &Item) -> Option<String> {
         match self {
-            Self::Usual => None,
+            Self::Usual | Self::New => None,
             Self::Year => Some(item.production_year.map(|year| year.to_string()).unwrap_or_default()),
             Self::Author => Some(songs::authors(item)).filter(|names| !names.is_empty()),
         }
@@ -366,6 +368,9 @@ impl Desktop {
             let caption = item.filter(|_| cards.text > 0.);
             let caption = caption.map(|item| {
                 let [name, usual] = self::caption(item, format, cards.is_season);
+                if cards.second == Second::New && item.kind == "Series" {
+                    return [name, self.news_of(&item.id)];
+                }
                 [name, cards.second.of(item).unwrap_or(usual)]
             });
             caption.hash(&mut content);

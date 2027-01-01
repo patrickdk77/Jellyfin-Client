@@ -98,7 +98,7 @@ const NOTE_LETTERS: usize = 28;
 fn place(section: SettingsSection, title: Option<&str>, name: &str) -> Option<Group> {
     Some(match (name, section) {
         // They are for pages that look different on a TV, for more than one screen, and for Windows.
-        ("Movie and show layout" | "Cards per row" | "Latest shows" | "Episode layout" | "Quick play", _)
+        ("Movie and show layout" | "Cards per row" | "Episode layout" | "Quick play", _)
         | ("Monitor for fullscreen" | "Match refresh rate in fullscreen", _) => return None,
         // It is the first line, so that a user who cannot read the others finds it.
         ("Language", _) => return None,
@@ -1130,7 +1130,7 @@ mod tests {
     /// The list has them on Android, and `video_output` on Linux if the desktop can show HDR.
     const ANDROID: [&str; 2] = ["keep_tv_on", "video_output"];
     /// A TV has no header, no window and one screen, and other forms of the pages that these belong to.
-    const NOT_ON_A_TV: [&str; 22] = [
+    const NOT_ON_A_TV: [&str; 21] = [
         "times_on_seek_bar",
         "player_controls",
         "end_time_on_top",
@@ -1139,7 +1139,6 @@ mod tests {
         "header",
         "pinned_libraries",
         "classic_details",
-        "hide_updated",
         "episode_list",
         "resume_quick_play",
         "media_columns",

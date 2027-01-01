@@ -111,11 +111,10 @@ impl Desktop {
 
     /// The two lines below a card of Home.
     fn phone_home_lines(&self, name: &str, item: &Item) -> [String; 2] {
-        let ui = &self.settings.ui;
-        if name.starts_with("Latest ") && item.kind == "Series" && !ui.hide_updated {
-            return [item.name.clone(), t!("Updated").into()];
+        if self.has_news(name, std::slice::from_ref(item)) {
+            return [item.name.clone(), self.news_of(&item.id)];
         }
-        tv::caption(item, ui.episode_format.as_ref(), false)
+        tv::caption(item, self.settings.ui.episode_format.as_ref(), false)
     }
 
     pub(super) fn phone_home(&mut self, screen: &Screen, window: &Window, cx: &mut Context<Self>) -> PhonePage {
