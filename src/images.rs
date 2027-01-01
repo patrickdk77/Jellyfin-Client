@@ -78,6 +78,17 @@ impl Desktop {
         });
     }
 
+    pub(super) fn upload_image(&mut self, id: &str, kind: String, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        self.pick_file(t!("Choose image"), cx, move |app, path, cx| {
+            let item = id.clone();
+            app.image_task(&id, "Images", Vec::new(), cx, move |client| {
+                let bytes = std::fs::read(&*path).map_err(|e| Error::Refused(e.to_string()))?;
+                client.set_item_image(&item, &kind, &bytes)
+            });
+        });
+    }
+
     fn image_task(
         &mut self,
         id: &str,
@@ -273,14 +284,7 @@ impl Desktop {
                 ))
                 .child(
                     button("upload-image", t!("Upload")).on_click(cx.listener(move |app, _, _, cx| {
-                        let (id, kind) = (upload_id.clone(), kind.clone());
-                        app.pick_file(t!("Choose image"), cx, move |app, path, cx| {
-                            let item = id.clone();
-                            app.image_task(&id, "Images", Vec::new(), cx, move |client| {
-                                let bytes = std::fs::read(path).map_err(|e| Error::Refused(e.to_string()))?;
-                                client.set_item_image(&item, &kind, &bytes)
-                            });
-                        });
+                        app.upload_image(&upload_id, kind.clone(), cx);
                     })),
                 ),
         );

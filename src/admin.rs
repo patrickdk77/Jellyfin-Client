@@ -8,10 +8,10 @@ use gpui_kit::component::{
     progress::Progress,
 };
 use jfc_core::api::AdminEditor;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use ui::button;
 
-const SECTIONS: &[&str] = texts!(&[
+pub(super) const SECTIONS: &[&str] = texts!(&[
     "Overview",
     "Sessions",
     "Users",
@@ -165,6 +165,314 @@ fn field_name(key: &str) -> String {
     known.map_or(label, |known| t(known).to_owned())
 }
 
+/// The settings of a section, or the rights of a user. The other sections are lists.
+pub(super) fn fields_of(section: &str) -> &'static [&'static str] {
+    match section {
+        "General" => &[
+            "ServerName",
+            "UICulture",
+            "QuickConnectAvailable",
+            "LibraryScanFanoutConcurrency",
+            "ParallelImageEncodingLimit",
+            "CachePath",
+            "MetadataPath",
+        ],
+        "Display" => &[
+            "DisplaySpecialsWithinSeasons",
+            "EnableExternalContentInSuggestions",
+            "EnableFolderView",
+            "EnableGroupingMoviesIntoCollections",
+            "EnableGroupingShowsIntoCollections",
+            "UseFileCreationTimeForDateAdded",
+        ],
+        "Metadata" => &[
+            "MetadataCountryCode",
+            "PreferredMetadataLanguage",
+            "ChapterImageResolution",
+            "DummyChapterDuration",
+        ],
+        "Resume" => &[
+            "MinResumePct",
+            "MaxResumePct",
+            "MinResumeDurationSeconds",
+            "MinAudiobookResume",
+            "MaxAudiobookResume",
+        ],
+        "Streaming" => &["RemoteClientBitrateLimit"],
+        "NFO" => &[
+            "EnableExtraThumbsDuplication",
+            "EnablePathSubstitution",
+            "SaveImagePathsInNfo",
+            "UserId",
+        ],
+        "Networking" => &[
+            "EnableRemoteAccess",
+            "EnableIPv4",
+            "EnableIPv6",
+            "EnableHttps",
+            "RequireHttps",
+            "InternalHttpPort",
+            "InternalHttpsPort",
+            "PublicHttpPort",
+            "PublicHttpsPort",
+            "BaseUrl",
+            "LocalNetworkAddresses",
+            "LocalNetworkSubnets",
+            "KnownProxies",
+            "RemoteIPFilter",
+            "IsRemoteIPFilterBlacklist",
+            "EnablePublishedServerUriByRequest",
+        ],
+        "Recording settings" => &[
+            "GuideDays",
+            "RecordingPath",
+            "MovieRecordingPath",
+            "SeriesRecordingPath",
+            "PrePaddingSeconds",
+            "PostPaddingSeconds",
+            "SaveRecordingImages",
+            "SaveRecordingNFO",
+        ],
+        "Trickplay" => &[
+            "EnableHwAcceleration",
+            "EnableHwEncoding",
+            "EnableKeyFrameOnlyExtraction",
+            "Interval",
+            "JpegQuality",
+            "ProcessPriority",
+            "ProcessThreads",
+            "Qscale",
+            "ScanBehavior",
+            "TileHeight",
+            "TileWidth",
+            "WidthResolutions",
+        ],
+        "Transcoding" => &[
+            "HardwareAccelerationType",
+            "HardwareDecodingCodecs",
+            "EnableHardwareEncoding",
+            "AllowAv1Encoding",
+            "AllowHevcEncoding",
+            "EnableDecodingColorDepth10Hevc",
+            "EnableDecodingColorDepth10Vp9",
+            "EnableTonemapping",
+            "EnableVppTonemapping",
+            "EnableAudioVbr",
+            "EnableThrottling",
+            "ThrottleDelaySeconds",
+            "EnableSegmentDeletion",
+            "SegmentKeepSeconds",
+            "EncodingThreadCount",
+            "EncoderPreset",
+            "H264Crf",
+            "H265Crf",
+            "TranscodingTempPath",
+            "EnableSubtitleExtraction",
+            "DownMixAudioBoost",
+        ],
+        "Users" => &[
+            "IsDisabled",
+            "IsHidden",
+            "IsAdministrator",
+            "EnableRemoteAccess",
+            "EnableMediaPlayback",
+            "EnableAudioPlaybackTranscoding",
+            "EnableVideoPlaybackTranscoding",
+            "EnablePlaybackRemuxing",
+            "EnableContentDownloading",
+            "EnableContentDeletion",
+            "EnableLiveTvAccess",
+            "EnableLiveTvManagement",
+            "EnableRemoteControlOfOtherUsers",
+            "EnableSharedDeviceControl",
+            "EnableAllFolders",
+            "EnabledFolders",
+            "EnableAllDevices",
+            "EnabledDevices",
+            "EnableCollectionManagement",
+            "EnableSubtitleManagement",
+            "EnableLyricManagement",
+            "SyncPlayAccess",
+            "MaxActiveSessions",
+            "MaxParentalRating",
+            "BlockUnratedItems",
+            "AllowedTags",
+            "BlockedTags",
+            "AccessSchedules",
+        ],
+        _ => &[],
+    }
+}
+
+/// The days of an access schedule.
+pub(super) fn days() -> [(&'static str, &'static str); 10] {
+    [
+        ("Everyday", t!("Every day")),
+        ("Weekday", t!("Weekdays")),
+        ("Weekend", t!("Weekends")),
+        ("Monday", t!("Monday")),
+        ("Tuesday", t!("Tuesday")),
+        ("Wednesday", t!("Wednesday")),
+        ("Thursday", t!("Thursday")),
+        ("Friday", t!("Friday")),
+        ("Saturday", t!("Saturday")),
+        ("Sunday", t!("Sunday")),
+    ]
+}
+
+/// The kinds of titles that can have no age rating.
+pub(super) fn unrated() -> [(&'static str, &'static str); 9] {
+    [
+        ("Movie", t!("Movies")),
+        ("Series", t!("Shows")),
+        ("Trailer", t!("Trailers")),
+        ("Music", t!("Music")),
+        ("Book", t!("Books")),
+        ("LiveTvChannel", t!("Live TV channels")),
+        ("LiveTvProgram", t!("Live TV programs")),
+        ("ChannelContent", t!("Channels")),
+        ("Other", t!("Other")),
+    ]
+}
+
+pub(super) fn sync_play_choices() -> Vec<(Value, String)> {
+    vec![
+        (Value::from("None"), t!("Disabled").into()),
+        (Value::from("JoinGroups"), t!("Join groups").into()),
+        (Value::from("CreateAndJoinGroups"), t!("Create and join groups").into()),
+    ]
+}
+
+/// The changes of a section or of the rights of a user: the switches and lists in `edits`, texts and numbers with what
+/// the server has, and lists with one entry in each line. The error names a field that has no valid value.
+pub(super) fn section_changes<'a, T: AsRef<str>>(
+    mut edits: Map<String, Value>,
+    texts: impl IntoIterator<Item = (&'a str, &'a str, String, bool)>,
+    lists: impl IntoIterator<Item = (&'a str, &'a Value, T)>,
+) -> Result<Map<String, Value>, &'a str> {
+    for (key, initial, text, is_text) in texts {
+        if text == initial {
+            continue;
+        }
+        let value = if is_text {
+            Value::String(text)
+        } else {
+            serde_json::from_str(&text).map_err(|_| key)?
+        };
+        edits.insert(key.to_owned(), value);
+    }
+    for (key, initial, text) in lists {
+        let entries = text.as_ref().lines().map(str::trim).filter(|entry| !entry.is_empty());
+        let entries = entries.collect::<Value>();
+        if entries != *initial {
+            edits.insert(key.to_owned(), entries);
+        }
+    }
+    Ok(edits)
+}
+
+/// The form of a row, if it has one. The sources of Live TV are tuners and guide providers.
+pub(super) fn editor_of(section: &str, row: &Value, is_tuner: bool) -> Option<AdminEditor> {
+    let value = |key: &str| row[key].as_str().unwrap_or_default();
+    let id = || value("Id").to_owned();
+    match section {
+        "Server Plugins" if !id().is_empty() && value("Status") == "Active" => Some(AdminEditor::Plugin(id())),
+        "Backups" if !value("Path").is_empty() => Some(AdminEditor::Backup(value("Path").into())),
+        "Devices" if !id().is_empty() => Some(AdminEditor::Device(id())),
+        "Scheduled Tasks" if !id().is_empty() => Some(AdminEditor::Task(id())),
+        "Libraries" if !value("ItemId").is_empty() => Some(AdminEditor::Library(value("ItemId").into())),
+        "Logs" if !value("Name").is_empty() => Some(AdminEditor::Log(value("Name").into())),
+        "Live TV settings" if !id().is_empty() => {
+            if is_tuner {
+                Some(AdminEditor::Tuner(id()))
+            } else {
+                Some(AdminEditor::Provider(id()))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// What can be done with a row at once.
+pub(super) fn row_actions(section: &str, row: &Value) -> &'static [&'static str] {
+    let value = |key: &str| row[key].as_str().unwrap_or_default();
+    match section {
+        "Scheduled Tasks" if value(texts!("State")) == "Idle" => &[texts!("Run")],
+        "Scheduled Tasks" if value(texts!("State")) == "Running" => &[texts!("Stop")],
+        "Server Plugins" if value(texts!("Status")) == "Disabled" => &[texts!("Enable")],
+        "Server Plugins" if value(texts!("Status")) == "Active" && row["CanUninstall"] == true => &[texts!("Disable")],
+        "Sessions" if row["SupportsRemoteControl"] == true && row["NowPlayingItem"].is_object() => {
+            if row["PlayState"]["IsPaused"] == true {
+                &[texts!("Unpause"), texts!("Stop playback")]
+            } else {
+                &[texts!("Pause"), texts!("Stop playback")]
+            }
+        }
+        _ => &[],
+    }
+}
+
+/// The fields of a form of the server, first the ones that everybody looks for.
+pub(super) fn editor_keys(fields: &Map<String, Value>) -> Vec<&String> {
+    let mut keys = fields.keys().collect::<Vec<_>>();
+    keys.sort_by_key(|k| match k.as_str() {
+        "Name" => 0,
+        "Type" => 1,
+        "FriendlyName" => 2,
+        "Url" | "Path" => 3,
+        "Username" => 4,
+        "Password" => 5,
+        _ => 6,
+    });
+    keys
+}
+
+/// Whether a field has something that nobody may read.
+pub(super) fn is_secret(key: &str) -> bool {
+    ["password", "secret", "token", "apikey", "api_key"]
+        .iter()
+        .any(|s| key.to_lowercase().contains(s))
+}
+
+/// What a field with one line makes of a text. It drops the ends of the lines and the tabs.
+pub(super) fn in_one_line(text: &str) -> String {
+    text.replace(['\n', '\r', '\t'], "")
+}
+
+/// A form of the server with the changes: the switches and lists in `edits`, texts and numbers, and other parts as JSON.
+/// The error names a field that has no valid value.
+pub(super) fn editor_changes<'a>(
+    original: &Value,
+    edits: &Map<String, Value>,
+    texts: impl IntoIterator<Item = (&'a str, &'a str, String)>,
+    parts: impl IntoIterator<Item = (&'a str, &'a str, String)>,
+) -> Result<Value, &'a str> {
+    let mut edited = original.clone();
+    for (k, v) in edits {
+        edited[k] = v.clone();
+    }
+    for (key, initial, text) in texts {
+        if text == initial {
+            continue;
+        }
+        edited[key] = if original[key].is_number() {
+            Value::Number(text.parse().map_err(|_| key)?)
+        } else {
+            Value::String(text)
+        };
+    }
+    for (key, initial, text) in parts {
+        if text == initial {
+            continue;
+        }
+        edited[key] = match serde_json::from_str::<Value>(&text) {
+            Ok(v) if v.is_array() == original[key].is_array() && v.is_object() == original[key].is_object() => v,
+            _ => return Err(key),
+        };
+    }
+    Ok(edited)
+}
+
 /// What a button says before it does something that takes work to undo.
 fn confirm_text(action: &str) -> &'static str {
     match action {
@@ -253,6 +561,102 @@ impl Desktop {
         cx.notify();
     }
 
+    /// The age ratings of the server, and the one that the user has.
+    pub(super) fn rating_choices(&self, policy: &Value) -> (Vec<([Value; 2], String)>, [Value; 2]) {
+        let mut current = ["MaxParentalRating", "MaxParentalSubRating"]
+            .map(|key| self.content.admin_edits.get(key).unwrap_or(&policy[key]).clone());
+        let mut choices = self.content.admin_ratings.clone();
+        if !current[0].is_null() && !choices.iter().any(|(score, _)| *score == current) {
+            match choices
+                .iter()
+                .rfind(|(score, _)| score[0].as_i64() <= current[0].as_i64())
+            {
+                Some((score, _)) => current = score.clone(),
+                None => choices.push((current.clone(), t!("Unknown").into())),
+            }
+        }
+        choices.insert(0, ([Value::Null, Value::Null], t!("None").into()));
+        (choices, current)
+    }
+
+    /// Sends the changes of a section, or of the rights of the open user.
+    pub(super) fn save_section(&mut self, section: &'static str, edits: Map<String, Value>, cx: &mut Context<Self>) {
+        let data = &self.content.server_data;
+        let original = self
+            .content
+            .admin_user
+            .and_then(|i| data.get(i))
+            .unwrap_or(data)
+            .clone();
+        self.server_action(cx, move |client| {
+            client.save_admin_settings(section, &original, &Value::Object(edits))
+        });
+    }
+
+    /// Adds a list of plugins. Says whether its name and its address can be used.
+    pub(super) fn add_repository(&mut self, name: &str, url: &str, cx: &mut Context<Self>) -> bool {
+        let is_address =
+            url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "https" | "http") && url.host().is_some());
+        if name.is_empty() || !is_address {
+            self.notice = if name.is_empty() {
+                t!("Enter a name")
+            } else {
+                t!("Enter an HTTP or HTTPS manifest URL")
+            }
+            .into();
+            cx.notify();
+            return false;
+        }
+        let original = self.content.server_data.clone();
+        let mut repos = original.as_array().cloned().unwrap_or_default();
+        repos.push(serde_json::json!({"Name": name, "Url": url, "Enabled": true}));
+        self.server_action(cx, move |client| client.save_repositories(&original, &repos));
+        true
+    }
+
+    /// The order that takes a row away, or that installs a plugin. The user has to say yes to it.
+    pub(super) fn removal(&self, section: &str, row: &Value) -> Option<&'static str> {
+        let value = |key: &str| row[key].as_str().unwrap_or_default();
+        match section {
+            "Users"
+                if self
+                    .client
+                    .as_ref()
+                    .and_then(|c| c.user_id().ok())
+                    .is_some_and(|id| id != value("Id")) =>
+            {
+                Some(texts!("Delete user"))
+            }
+            "Devices" => Some(texts!("Forget device")),
+            "Libraries" => Some(texts!("Remove library")),
+            "Server Plugins" if row["CanUninstall"] == true => Some(texts!("Uninstall")),
+            "API Keys" if !value("AccessToken").is_empty() => Some(texts!("Revoke")),
+            "Repositories" => Some(texts!("Remove")),
+            "Plugin Catalog" if !value("guid").is_empty() => Some(texts!("Install")),
+            _ => None,
+        }
+    }
+
+    pub(super) fn remove_row(&mut self, action: &'static str, row: Value, cx: &mut Context<Self>) {
+        let value = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+        let (id, version) = match action {
+            "Remove library" => (value("Name"), String::new()),
+            "Revoke" => (value("AccessToken"), String::new()),
+            "Install" => (value("guid"), value("name")),
+            "Remove" => {
+                let original = self.content.server_data.clone();
+                let mut rows = original.as_array().cloned().unwrap_or_default();
+                if let Some(at) = rows.iter().position(|other| *other == row) {
+                    rows.remove(at);
+                    self.server_action(cx, move |client| client.save_repositories(&original, &rows));
+                }
+                return;
+            }
+            _ => (value("Id"), value("Version")),
+        };
+        self.server_action(cx, move |client| client.admin_action(action, &id, &version));
+    }
+
     pub(super) fn admin(&self, section: &'static str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.policy.is_administrator {
             return div().child(t!("Administrator access required")).into_any_element();
@@ -288,141 +692,8 @@ impl Desktop {
         // A long name goes to a second line, so there is room for the value.
         let rem = window.rem_size();
         let widest = ((window.viewport_size().width - rem * 18.) * 0.7).max(rem * 8.);
-        let fields: &[&str] = match section {
-            "General" => &[
-                "ServerName",
-                "UICulture",
-                "QuickConnectAvailable",
-                "LibraryScanFanoutConcurrency",
-                "ParallelImageEncodingLimit",
-                "CachePath",
-                "MetadataPath",
-            ],
-            "Display" => &[
-                "DisplaySpecialsWithinSeasons",
-                "EnableExternalContentInSuggestions",
-                "EnableFolderView",
-                "EnableGroupingMoviesIntoCollections",
-                "EnableGroupingShowsIntoCollections",
-                "UseFileCreationTimeForDateAdded",
-            ],
-            "Metadata" => &[
-                "MetadataCountryCode",
-                "PreferredMetadataLanguage",
-                "ChapterImageResolution",
-                "DummyChapterDuration",
-            ],
-            "Resume" => &[
-                "MinResumePct",
-                "MaxResumePct",
-                "MinResumeDurationSeconds",
-                "MinAudiobookResume",
-                "MaxAudiobookResume",
-            ],
-            "Streaming" => &["RemoteClientBitrateLimit"],
-            "NFO" => &[
-                "EnableExtraThumbsDuplication",
-                "EnablePathSubstitution",
-                "SaveImagePathsInNfo",
-                "UserId",
-            ],
-            "Networking" => &[
-                "EnableRemoteAccess",
-                "EnableIPv4",
-                "EnableIPv6",
-                "EnableHttps",
-                "RequireHttps",
-                "InternalHttpPort",
-                "InternalHttpsPort",
-                "PublicHttpPort",
-                "PublicHttpsPort",
-                "BaseUrl",
-                "LocalNetworkAddresses",
-                "LocalNetworkSubnets",
-                "KnownProxies",
-                "RemoteIPFilter",
-                "IsRemoteIPFilterBlacklist",
-                "EnablePublishedServerUriByRequest",
-            ],
-            "Recording settings" => &[
-                "GuideDays",
-                "RecordingPath",
-                "MovieRecordingPath",
-                "SeriesRecordingPath",
-                "PrePaddingSeconds",
-                "PostPaddingSeconds",
-                "SaveRecordingImages",
-                "SaveRecordingNFO",
-            ],
-            "Trickplay" => &[
-                "EnableHwAcceleration",
-                "EnableHwEncoding",
-                "EnableKeyFrameOnlyExtraction",
-                "Interval",
-                "JpegQuality",
-                "ProcessPriority",
-                "ProcessThreads",
-                "Qscale",
-                "ScanBehavior",
-                "TileHeight",
-                "TileWidth",
-                "WidthResolutions",
-            ],
-            "Transcoding" => &[
-                "HardwareAccelerationType",
-                "HardwareDecodingCodecs",
-                "EnableHardwareEncoding",
-                "AllowAv1Encoding",
-                "AllowHevcEncoding",
-                "EnableDecodingColorDepth10Hevc",
-                "EnableDecodingColorDepth10Vp9",
-                "EnableTonemapping",
-                "EnableVppTonemapping",
-                "EnableAudioVbr",
-                "EnableThrottling",
-                "ThrottleDelaySeconds",
-                "EnableSegmentDeletion",
-                "SegmentKeepSeconds",
-                "EncodingThreadCount",
-                "EncoderPreset",
-                "H264Crf",
-                "H265Crf",
-                "TranscodingTempPath",
-                "EnableSubtitleExtraction",
-                "DownMixAudioBoost",
-            ],
-            "Users" if user.is_some() => &[
-                "IsDisabled",
-                "IsHidden",
-                "IsAdministrator",
-                "EnableRemoteAccess",
-                "EnableMediaPlayback",
-                "EnableAudioPlaybackTranscoding",
-                "EnableVideoPlaybackTranscoding",
-                "EnablePlaybackRemuxing",
-                "EnableContentDownloading",
-                "EnableContentDeletion",
-                "EnableLiveTvAccess",
-                "EnableLiveTvManagement",
-                "EnableRemoteControlOfOtherUsers",
-                "EnableSharedDeviceControl",
-                "EnableAllFolders",
-                "EnabledFolders",
-                "EnableAllDevices",
-                "EnabledDevices",
-                "EnableCollectionManagement",
-                "EnableSubtitleManagement",
-                "EnableLyricManagement",
-                "SyncPlayAccess",
-                "MaxActiveSessions",
-                "MaxParentalRating",
-                "BlockUnratedItems",
-                "AllowedTags",
-                "BlockedTags",
-                "AccessSchedules",
-            ],
-            _ => &[],
-        };
+        let is_list = section == "Users" && user.is_none();
+        let fields = if is_list { &[] } else { fields_of(section) };
         let mut tools = div()
             .flex()
             .flex_wrap()
@@ -524,19 +795,7 @@ impl Desktop {
             let mut areas = Vec::new();
             for &key in fields {
                 if key == "MaxParentalRating" {
-                    let mut current = ["MaxParentalRating", "MaxParentalSubRating"]
-                        .map(|key| self.content.admin_edits.get(key).unwrap_or(&values[key]).clone());
-                    let mut choices = self.content.admin_ratings.clone();
-                    if !current[0].is_null() && !choices.iter().any(|(score, _)| *score == current) {
-                        match choices
-                            .iter()
-                            .rfind(|(score, _)| score[0].as_i64() <= current[0].as_i64())
-                        {
-                            Some((score, _)) => current = score.clone(),
-                            None => choices.push((current.clone(), t!("Unknown").into())),
-                        }
-                    }
-                    choices.insert(0, ([Value::Null, Value::Null], t!("None").into()));
+                    let (choices, current) = self.rating_choices(values);
                     view = view.child(
                         Self::media_selector(
                             t!("Max Parental Rating"),
@@ -565,11 +824,7 @@ impl Desktop {
                 };
                 if key == "SyncPlayAccess" {
                     let current = self.content.admin_edits.get(key).unwrap_or(value).clone();
-                    let mut choices = vec![
-                        (Value::from("None"), t!("Disabled").into()),
-                        (Value::from("JoinGroups"), t!("Join groups").into()),
-                        (Value::from("CreateAndJoinGroups"), t!("Create and join groups").into()),
-                    ];
+                    let mut choices = sync_play_choices();
                     if !choices.iter().any(|(id, _)| id == &current) {
                         choices.push((current.clone(), t!("Unknown").into()));
                     }
@@ -630,18 +885,6 @@ impl Desktop {
                     for (i, schedule) in rows.iter().enumerate() {
                         let [start, end] = ["StartHour", "EndHour"]
                             .map(|field| (schedule[field].as_f64().unwrap_or_default() * 60.).round() as i64);
-                        let days = [
-                            ("Everyday", t!("Every day")),
-                            ("Weekday", t!("Weekdays")),
-                            ("Weekend", t!("Weekends")),
-                            ("Monday", t!("Monday")),
-                            ("Tuesday", t!("Tuesday")),
-                            ("Wednesday", t!("Wednesday")),
-                            ("Thursday", t!("Thursday")),
-                            ("Friday", t!("Friday")),
-                            ("Saturday", t!("Saturday")),
-                            ("Sunday", t!("Sunday")),
-                        ];
                         let mut row = div()
                             .flex()
                             .items_center()
@@ -650,7 +893,7 @@ impl Desktop {
                             .py_1()
                             .child(Self::dropdown(
                                 format!("schedule-{i}-day"),
-                                days.map(|(day, name)| (Value::from(day), name.to_owned())).to_vec(),
+                                days().map(|(day, name)| (Value::from(day), name.to_owned())).to_vec(),
                                 schedule["DayOfWeek"].clone(),
                                 move |app, day| {
                                     if let Some(schedule) = app.content.schedule(i) {
@@ -721,19 +964,7 @@ impl Desktop {
                         .child(div().w(rems(23.)).max_w_full().child(Textarea::new(&area).h(rems(5.))));
                     areas.push((key, value.clone(), area));
                 } else if key == "EnabledFolders" || key == "BlockUnratedItems" {
-                    let unrated = [
-                        ("Movie", t!("Movies")),
-                        ("Series", t!("Shows")),
-                        ("Trailer", t!("Trailers")),
-                        ("Music", t!("Music")),
-                        ("Book", t!("Books")),
-                        ("LiveTvChannel", t!("Live TV channels")),
-                        ("LiveTvProgram", t!("Live TV programs")),
-                        ("ChannelContent", t!("Channels")),
-                        ("Other", t!("Other")),
-                    ]
-                    .map(|(id, name)| (id.to_owned(), name.to_owned()))
-                    .to_vec();
+                    let unrated = unrated().map(|(id, name)| (id.to_owned(), name.to_owned())).to_vec();
                     let folders = key == "EnabledFolders";
                     let all = folders
                         && self
@@ -856,7 +1087,7 @@ impl Desktop {
                             })),
                     );
                 } else {
-                    let initial = value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
+                    let initial = value.as_str().map_or_else(|| value.to_string(), in_one_line);
                     let input = window.use_keyed_state(
                         SharedString::from(format!(
                             "admin-{generation}-{}-{key}",
@@ -872,36 +1103,19 @@ impl Desktop {
             }
             view = view.child(button("save-config", t!("Save to server")).mt_4().on_click(cx.listener(
                 move |app, _, _, cx| {
-                    let mut edits = app.content.admin_edits.clone();
-                    for (key, initial, input, string) in &inputs {
-                        let text = input.read(cx).value().to_string();
-                        if &text == initial {
-                            continue;
-                        }
-                        let value = if *string {
-                            Value::String(text)
-                        } else if let Ok(v) = serde_json::from_str(&text) {
-                            v
-                        } else {
+                    let texts = inputs.iter().map(|(key, initial, input, is_text)| {
+                        (*key, initial.as_str(), input.read(cx).value().to_string(), *is_text)
+                    });
+                    let tags = areas
+                        .iter()
+                        .map(|(key, initial, area)| (*key, initial, area.read(cx).value()));
+                    match section_changes(app.content.admin_edits.clone(), texts, tags) {
+                        Ok(edits) => app.save_section(section, edits, cx),
+                        Err(key) => {
                             app.notice = t!("Invalid value for %{name}", name = key);
                             cx.notify();
-                            return;
-                        };
-                        edits.insert(key.to_string(), value);
-                    }
-                    for (key, initial, area) in &areas {
-                        let text = area.read(cx).value();
-                        let tags = text.lines().map(str::trim).filter(|tag| !tag.is_empty());
-                        let tags = tags.collect::<Value>();
-                        if tags != *initial {
-                            edits.insert(key.to_string(), tags);
                         }
                     }
-                    let data = &app.content.server_data;
-                    let original = app.content.admin_user.and_then(|i| data.get(i)).unwrap_or(data).clone();
-                    app.server_action(cx, move |client| {
-                        client.save_admin_settings(section, &original, &Value::Object(edits))
-                    });
                 },
             )));
         } else if section == "Server Themes" && data.is_object() {
@@ -953,27 +1167,15 @@ impl Desktop {
                                 cx.listener(move |app, _, _, cx| {
                                     let name = name.read(cx).value().trim().to_string();
                                     let url = url.read(cx).value().trim().to_string();
-                                    if name.is_empty() {
+                                    if !keys {
+                                        app.add_repository(&name, &url, cx);
+                                    } else if name.is_empty() {
                                         app.notice = t!("Enter a name").into();
                                         cx.notify();
-                                        return;
-                                    }
-                                    if keys {
+                                    } else {
                                         app.server_action(cx, move |client| {
                                             client.admin_action("Create key", &name, "")
                                         });
-                                    } else if url::Url::parse(&url)
-                                        .is_ok_and(|u| matches!(u.scheme(), "https" | "http") && u.host().is_some())
-                                    {
-                                        let original = app.content.server_data.clone();
-                                        let mut repos = original.as_array().cloned().unwrap_or_default();
-                                        repos.push(serde_json::json!({"Name":name,"Url":url,"Enabled":true}));
-                                        app.server_action(cx, move |client| {
-                                            client.save_repositories(&original, &repos)
-                                        });
-                                    } else {
-                                        app.notice = t!("Enter an HTTP or HTTPS manifest URL").into();
-                                        cx.notify();
                                     }
                                 }),
                             ),
@@ -1126,23 +1328,8 @@ impl Desktop {
                     .rounded_lg()
                     .bg(rgba(0x80808018))
                     .child(text);
-                let id = value("Id").to_owned();
-                let editor = match section {
-                    "Server Plugins" if !id.is_empty() && value("Status") == "Active" => Some(AdminEditor::Plugin(id)),
-                    "Backups" if !value("Path").is_empty() => Some(AdminEditor::Backup(value("Path").into())),
-                    "Devices" if !id.is_empty() => Some(AdminEditor::Device(id)),
-                    "Scheduled Tasks" if !id.is_empty() => Some(AdminEditor::Task(id)),
-                    "Libraries" if !value("ItemId").is_empty() => Some(AdminEditor::Library(value("ItemId").into())),
-                    "Logs" if !value("Name").is_empty() => Some(AdminEditor::Log(value("Name").into())),
-                    "Live TV settings" if !id.is_empty() => {
-                        if i < self.content.server_data["TunerHosts"].as_array().map_or(0, Vec::len) {
-                            Some(AdminEditor::Tuner(id))
-                        } else {
-                            Some(AdminEditor::Provider(id))
-                        }
-                    }
-                    _ => None,
-                };
+                let is_tuner = i < self.content.server_data["TunerHosts"].as_array().map_or(0, Vec::len);
+                let editor = editor_of(section, row, is_tuner);
                 if let Some(editor) = editor {
                     let action = match editor {
                         AdminEditor::Backup(_) => t!("Review restore"),
@@ -1160,22 +1347,7 @@ impl Desktop {
                         cx.listener(move |app, _, _, cx| app.go(Page::Editor(editor.clone(), title.clone()), cx)),
                     ));
                 }
-                let actions: &[&str] = match section {
-                    "Scheduled Tasks" if value(texts!("State")) == "Idle" => &[texts!("Run")],
-                    "Scheduled Tasks" if value(texts!("State")) == "Running" => &[texts!("Stop")],
-                    "Server Plugins" if value(texts!("Status")) == "Disabled" => &[texts!("Enable")],
-                    "Server Plugins" if value(texts!("Status")) == "Active" && row["CanUninstall"] == true => {
-                        &[texts!("Disable")]
-                    }
-                    "Sessions" if row["SupportsRemoteControl"] == true && row["NowPlayingItem"].is_object() => {
-                        if row["PlayState"]["IsPaused"] == true {
-                            &[texts!("Unpause"), texts!("Stop playback")]
-                        } else {
-                            &[texts!("Pause"), texts!("Stop playback")]
-                        }
-                    }
-                    _ => &[],
-                };
+                let actions = row_actions(section, row);
                 if section == "Users" && row["Policy"].is_object() {
                     card = card.child(button(("policy", i), t!("Access")).on_click(cx.listener(
                         move |app, _, _, cx| {
@@ -1222,24 +1394,7 @@ impl Desktop {
                         },
                     )));
                 }
-                if let Some(action) = match section {
-                    "Users"
-                        if self
-                            .client
-                            .as_ref()
-                            .and_then(|c| c.user_id().ok())
-                            .is_some_and(|id| id != value("Id")) =>
-                    {
-                        Some(texts!("Delete user"))
-                    }
-                    "Devices" => Some(texts!("Forget device")),
-                    "Libraries" => Some(texts!("Remove library")),
-                    "Server Plugins" if row["CanUninstall"] == true => Some(texts!("Uninstall")),
-                    "API Keys" if !value("AccessToken").is_empty() => Some(texts!("Revoke")),
-                    "Repositories" => Some(texts!("Remove")),
-                    "Plugin Catalog" if !value("guid").is_empty() => Some(texts!("Install")),
-                    _ => None,
-                } {
+                if let Some(action) = self.removal(section, row) {
                     let confirm = self.content.admin_edits.get(action).and_then(Value::as_u64) == Some(i as u64);
                     card = card.child(
                         button((action, i), if confirm { confirm_text(action) } else { t(action) }).on_click(
@@ -1251,39 +1406,9 @@ impl Desktop {
                                     return;
                                 }
                                 app.content.admin_edits.clear();
-                                let original = app.content.server_data.clone();
-                                if matches!(action, "Delete user" | "Forget device" | "Remove library" | "Uninstall") {
-                                    let row = if original.is_array() {
-                                        &original[i]
-                                    } else {
-                                        &original["Items"][i]
-                                    };
-                                    let id = row[if action == "Remove library" { "Name" } else { "Id" }]
-                                        .as_str()
-                                        .unwrap_or_default()
-                                        .to_string();
-                                    let version = row["Version"].as_str().unwrap_or_default().to_string();
-                                    app.server_action(cx, move |client| client.admin_action(action, &id, &version));
-                                } else if action == "Remove" {
-                                    if let Some(mut rows) = original.as_array().cloned()
-                                        && i < rows.len()
-                                    {
-                                        rows.remove(i);
-                                        app.server_action(cx, move |client| client.save_repositories(&original, &rows));
-                                    }
-                                } else {
-                                    let row = if action == "Revoke" {
-                                        &original["Items"][i]
-                                    } else {
-                                        &original[i]
-                                    };
-                                    let id = row[if action == "Revoke" { "AccessToken" } else { "guid" }]
-                                        .as_str()
-                                        .unwrap_or_default()
-                                        .to_owned();
-                                    let name = row["name"].as_str().unwrap_or_default().to_owned();
-                                    app.server_action(cx, move |client| client.admin_action(action, &id, &name));
-                                }
+                                let data = &app.content.server_data;
+                                let row = if data.is_array() { &data[i] } else { &data["Items"][i] };
+                                app.remove_row(action, row.clone(), cx);
                             }),
                         ),
                     );
@@ -1306,6 +1431,53 @@ impl Desktop {
 }
 
 impl Desktop {
+    /// What the type of a library, a tuner or a guide provider can be.
+    pub(super) fn source_types(&self, editor: &AdminEditor, current: &str) -> Vec<(String, String)> {
+        use AdminEditor::*;
+        let mut choices = if matches!(editor, NewLibrary) {
+            [
+                ("movies", texts!("Movies")),
+                ("tvshows", texts!("Shows")),
+                ("music", texts!("Music")),
+                ("musicvideos", texts!("Music videos")),
+                ("books", texts!("Books")),
+                ("homevideos", texts!("Home videos and photos")),
+                ("", texts!("Mixed")),
+            ]
+            .into_iter()
+            .map(|(id, name)| (id.to_owned(), t(name).to_owned()))
+            .collect()
+        } else if matches!(editor, Provider(_)) {
+            vec![
+                ("xmltv".to_string(), "XMLTV".to_string()),
+                ("SchedulesDirect".into(), "Schedules Direct".into()),
+            ]
+        } else {
+            self.content
+                .tuners
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| Some((t["Id"].as_str()?.to_string(), t["Name"].as_str()?.to_string())))
+                .collect()
+        };
+        if choices.is_empty() {
+            choices = vec![("m3u".into(), "M3U".into()), ("hdhomerun".into(), "HDHomeRun".into())];
+        }
+        if !choices.iter().any(|(id, _)| id == current) {
+            choices.push((current.to_owned(), current.to_owned()));
+        }
+        choices
+    }
+
+    /// Sends a form of the server, or takes away what it is about.
+    pub(super) fn save_editor(&mut self, editor: AdminEditor, edited: Value, remove: bool, cx: &mut Context<Self>) {
+        let original = self.content.server_data.clone();
+        self.server_action(cx, move |client| {
+            client.apply_editor(&editor, &original, &edited, remove)
+        });
+    }
+
     pub(super) fn admin_editor(
         &self,
         editor: &AdminEditor,
@@ -1377,16 +1549,7 @@ impl Desktop {
         let removable = matches!(editor,Tuner(id)|Provider(id) if !id.is_empty());
         let mut inputs = Vec::new();
         let mut areas = Vec::new();
-        let mut keys = fields.keys().collect::<Vec<_>>();
-        keys.sort_by_key(|k| match k.as_str() {
-            "Name" => 0,
-            "Type" => 1,
-            "FriendlyName" => 2,
-            "Url" | "Path" => 3,
-            "Username" => 4,
-            "Password" => 5,
-            _ => 6,
-        });
+        let keys = editor_keys(fields);
         for (index, key) in keys.into_iter().enumerate() {
             let value = &fields[key];
             let label = key.to_string();
@@ -1409,40 +1572,8 @@ impl Desktop {
                 continue;
             }
             if key == "Type" && matches!(editor, NewLibrary | Tuner(_) | Provider(_)) {
-                let mut choices = if matches!(editor, NewLibrary) {
-                    [
-                        ("movies", texts!("Movies")),
-                        ("tvshows", texts!("Shows")),
-                        ("music", texts!("Music")),
-                        ("musicvideos", texts!("Music videos")),
-                        ("books", texts!("Books")),
-                        ("homevideos", texts!("Home videos and photos")),
-                        ("", texts!("Mixed")),
-                    ]
-                    .into_iter()
-                    .map(|(id, name)| (id.to_owned(), t(name).to_owned()))
-                    .collect()
-                } else if matches!(editor, Provider(_)) {
-                    vec![
-                        ("xmltv".to_string(), "XMLTV".to_string()),
-                        ("SchedulesDirect".into(), "Schedules Direct".into()),
-                    ]
-                } else {
-                    self.content
-                        .tuners
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|t| Some((t["Id"].as_str()?.to_string(), t["Name"].as_str()?.to_string())))
-                        .collect()
-                };
-                if choices.is_empty() {
-                    choices = vec![("m3u".into(), "M3U".into()), ("hdhomerun".into(), "HDHomeRun".into())];
-                }
                 let current = control.as_str().unwrap_or_default().to_owned();
-                if !choices.iter().any(|(id, _)| id == &current) {
-                    choices.push((current.clone(), current.clone()));
-                }
+                let choices = self.source_types(editor, &current);
                 view = view.child(Self::media_selector(
                     t!("Type"),
                     choices,
@@ -1454,9 +1585,7 @@ impl Desktop {
                 ));
                 continue;
             }
-            let secret = ["password", "secret", "token", "apikey", "api_key"]
-                .iter()
-                .any(|s| key.to_lowercase().contains(s));
+            let secret = is_secret(key);
             if let Some(on) = control.as_bool() {
                 row = row.child(
                     button(("flag", index), if on { t!("On") } else { t!("Off") })
@@ -1480,7 +1609,7 @@ impl Desktop {
                 let initial = if secret || value.is_null() {
                     String::new()
                 } else {
-                    value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())
+                    value.as_str().map_or_else(|| value.to_string(), in_one_line)
                 };
                 let input = window.use_keyed_state(
                     SharedString::from(format!("config-{generation}-{index}")),
@@ -1503,6 +1632,35 @@ impl Desktop {
         }
         if self.loading {
             return view.child(t!("Saving...")).into_any_element();
+        }
+        let edited = {
+            let (editor, inputs, areas) = (editor.clone(), inputs.clone(), areas.clone());
+            move |app: &Self, cx: &App| {
+                let original = &app.content.server_data;
+                let texts = inputs
+                    .iter()
+                    .map(|(key, initial, input): &(String, String, Entity<InputState>)| {
+                        (key.as_str(), initial.as_str(), input.read(cx).value().to_string())
+                    });
+                let parts = areas
+                    .iter()
+                    .map(|(key, initial, area): &(String, String, Entity<TextareaState>)| {
+                        (key.as_str(), initial.as_str(), area.read(cx).value().to_string())
+                    });
+                let edited = editor_changes(original, &app.content.admin_edits, texts, parts);
+                let edited = edited.map_err(str::to_owned)?;
+                let gone = editor.folders_gone(original, &edited);
+                Ok::<_, String>((edited, gone))
+            }
+        };
+        // The folders that go with "Save to server", once the user has pressed it.
+        let is_asked = self.content.confirm_action == Some("Save to server");
+        let gone = is_asked.then(|| edited(self, cx).ok()).flatten();
+        let gone = gone.map(|(_, gone)| gone).unwrap_or_default();
+        let has_gone = !gone.is_empty();
+        if has_gone {
+            let name = gone.join(", ");
+            view = view.child(div().mt_4().child(t!("Remove %{name}?", name = name)));
         }
         let mut actions = div().flex().gap_3().mt_4().items_center();
         if backup {
@@ -1527,10 +1685,9 @@ impl Desktop {
             } else {
                 texts!("Save to server")
             };
-            let confirm = self.content.confirm_action == Some(label);
+            let confirm = self.content.confirm_action == Some(label) && (backup || remove || has_gone);
             let editor = editor.clone();
-            let inputs = inputs.clone();
-            let areas = areas.clone();
+            let edited = edited.clone();
             actions = actions.child(
                 button(
                     label,
@@ -1551,52 +1708,27 @@ impl Desktop {
                         return;
                     }
                     app.content.confirm_action = None;
-                    let original = app.content.server_data.clone();
-                    let mut edited = original.clone();
-                    if !remove && !backup {
-                        for (k, v) in &app.content.admin_edits {
-                            edited[k] = v.clone();
+                    let original = &app.content.server_data;
+                    let edited = if remove || backup {
+                        Ok((original.clone(), Vec::new()))
+                    } else {
+                        edited(app, cx)
+                    };
+                    match edited {
+                        Ok((_, gone)) if !gone.is_empty() && !confirm => {
+                            app.content.confirm_action = Some(label);
+                            cx.notify();
                         }
-                        for (key, initial, input) in &inputs {
-                            let text = input.read(cx).value().to_string();
-                            if &text == initial {
-                                continue;
-                            }
-                            edited[key] = if original[key].is_number() {
-                                let Ok(number) = text.parse::<serde_json::Number>() else {
-                                    app.notice = t!("Invalid number for %{name}", name = key);
-                                    cx.notify();
-                                    return;
-                                };
-                                Value::Number(number)
+                        Ok((edited, _)) => app.save_editor(editor.clone(), edited, remove, cx),
+                        Err(key) => {
+                            app.notice = if original[&key].is_number() {
+                                t!("Invalid number for %{name}", name = key)
                             } else {
-                                Value::String(text)
+                                t!("Check the JSON for %{name}", name = key)
                             };
-                        }
-                        for (key, initial, area) in &areas {
-                            let text = area.read(cx).value().to_string();
-                            if &text == initial {
-                                continue;
-                            }
-                            match serde_json::from_str::<Value>(&text) {
-                                Ok(v)
-                                    if v.is_array() == original[key].is_array()
-                                        && v.is_object() == original[key].is_object() =>
-                                {
-                                    edited[key] = v
-                                }
-                                _ => {
-                                    app.notice = t!("Check the JSON for %{name}", name = key);
-                                    cx.notify();
-                                    return;
-                                }
-                            }
+                            cx.notify();
                         }
                     }
-                    let editor = editor.clone();
-                    app.server_action(cx, move |client| {
-                        client.apply_editor(&editor, &original, &edited, remove)
-                    });
                 })),
             );
         }
@@ -1609,5 +1741,95 @@ impl Desktop {
             );
         }
         view.child(actions).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{editor_changes, editor_of, in_one_line, row_actions, section_changes};
+    use jfc_core::api::AdminEditor;
+    use serde_json::{Map, Value, json};
+
+    fn edits(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn a_section_sends_only_what_has_changed() {
+        let text = |key: &'static str, before: &'static str, now: &str, is_text| (key, before, now.to_owned(), is_text);
+        let tags = json!(["kids"]);
+        let changes = section_changes(
+            edits(json!({"EnableHttps": true})),
+            [
+                text("ServerName", "Home", "Home", true),
+                text("BaseUrl", "", "/a", true),
+                text("InternalHttpPort", "8096", "8097", false),
+            ],
+            [
+                ("BlockedTags", &tags, " kids \n\n"),
+                ("AllowedTags", &tags, "kids\nshort"),
+            ],
+        );
+        let expected =
+            json!({"EnableHttps": true, "BaseUrl": "/a", "InternalHttpPort": 8097, "AllowedTags": ["kids", "short"]});
+        assert_eq!(changes, Ok(edits(expected)));
+        let none = std::iter::empty::<(&str, &Value, &str)>();
+        let wrong = section_changes(Map::new(), [text("InternalHttpPort", "8096", "many", false)], none);
+        assert_eq!(wrong, Err("InternalHttpPort"));
+    }
+
+    #[test]
+    fn a_form_of_the_server_keeps_the_kinds_of_its_fields() {
+        let before = json!({"Port": 1, "Name": "a", "Rules": [1], "On": false});
+        let change = |texts: &[(&'static str, &'static str, &str)], parts: &[(&'static str, &'static str, &str)]| {
+            let own = |list: &[(&'static str, &'static str, &str)]| {
+                list.iter()
+                    .map(|(key, old, now)| (*key, *old, (*now).to_owned()))
+                    .collect::<Vec<_>>()
+            };
+            editor_changes(&before, &edits(json!({"On": true})), own(texts), own(parts))
+        };
+        let after = json!({"Port": 2, "Name": "b", "Rules": [1, 2], "On": true});
+        let all = change(&[("Port", "1", "2"), ("Name", "a", "b")], &[("Rules", "[1]", "[1, 2]")]);
+        assert_eq!(all, Ok(after));
+        assert_eq!(change(&[("Port", "1", "many")], &[]), Err("Port"));
+        // It was a list, so it stays one.
+        assert_eq!(change(&[], &[("Rules", "[1]", "{}")]), Err("Rules"));
+    }
+
+    #[test]
+    fn a_text_with_several_lines_stays_when_nobody_changes_it() {
+        let before = json!({"Port": 1, "Certificate": "BEGIN\n\tabc\r\nEND"});
+        let initial = in_one_line(before["Certificate"].as_str().unwrap());
+        // A field with one line starts with this.
+        assert_eq!(initial, "BEGINabcEND");
+        let after = |text: &str| {
+            let texts = [("Certificate", initial.as_str(), text.to_owned())];
+            editor_changes(&before, &edits(json!({"Port": 2})), texts, [])
+        };
+        assert_eq!(after("BEGINabcEND").unwrap()["Certificate"], before["Certificate"]);
+        assert_eq!(after("new").unwrap()["Certificate"], "new");
+    }
+
+    #[test]
+    fn a_row_has_the_form_and_the_orders_that_belong_to_it() {
+        let plugin = json!({"Id": "a", "Status": "Active", "CanUninstall": true});
+        assert_eq!(
+            editor_of("Server Plugins", &plugin, false),
+            Some(AdminEditor::Plugin("a".into()))
+        );
+        assert_eq!(row_actions("Server Plugins", &plugin), ["Disable"]);
+        let off = json!({"Id": "a", "Status": "Disabled"});
+        assert_eq!(editor_of("Server Plugins", &off, false), None);
+        assert_eq!(row_actions("Server Plugins", &off), ["Enable"]);
+        let source = json!({"Id": "a"});
+        assert_eq!(
+            editor_of("Live TV settings", &source, true),
+            Some(AdminEditor::Tuner("a".into()))
+        );
+        assert_eq!(
+            editor_of("Live TV settings", &source, false),
+            Some(AdminEditor::Provider("a".into()))
+        );
     }
 }

@@ -8,6 +8,7 @@ use super::{
     episodes::Season,
     facts::Topic,
     field,
+    form::{Form, Paper, act},
     home::Spot,
     is_phone,
     letters::Slide,
@@ -175,6 +176,8 @@ pub(super) enum Sheet {
     Program {
         is_of_day: bool,
     },
+    /// A list, a question or fields of the administration and of the forms.
+    Paper(Paper),
 }
 
 impl Sheet {
@@ -351,6 +354,20 @@ pub(crate) struct Frame {
     pub(super) is_away: bool,
     /// How far the dialog that asks what to take along was scrolled when one of its lists opened.
     pub(super) asked_at: Pixels,
+    pub(super) form: Form,
+    /// The page that an open `Sheet::Paper` belongs to, and the user whose rights are open there.
+    pub(super) paper_of: Option<(Page, Option<usize>)>,
+    /// How high the button below the page is, which a message must not cover.
+    pub(super) foot: Pixels,
+    /// Whether the line at the top has the button of a form, so that it stays.
+    pub(super) line_stays: bool,
+    /// What to say when the server has taken an order.
+    pub(super) said: Option<&'static str>,
+    /// How far the list of the users was scrolled when one of them was opened.
+    pub(super) list_at: Option<Pixels>,
+    /// The devices of the server with their names, for the rights of a user.
+    /// If they did not load, it is what stands in their place.
+    pub(super) known_devices: Option<Result<Vec<(String, String)>, &'static str>>,
     pub(super) live: super::live::Kept,
     /// A picture is behind the status bar.
     pub(super) is_over_picture: bool,
@@ -582,6 +599,7 @@ impl Desktop {
     /// Opens another place, the way the user has left it.
     fn phone_enter(&mut self, place: Place, cx: &mut Context<Self>) {
         self.phone_close_all();
+        self.phone_closes_user(cx);
         let view = self.take_view();
         let page = Visited {
             page: self.page.clone(),
@@ -609,6 +627,9 @@ impl Desktop {
 
     /// A tap on a place. The one that is open goes to its first page, or to the top of it.
     pub(super) fn phone_tap(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if self.phone_asks_to_leave(act(move |app, window, cx| app.phone_tap(place, window, cx)), cx) {
+            return;
+        }
         self.phone_close_all();
         if place != self.phone.place {
             self.phone_enter(place, cx);
@@ -673,6 +694,11 @@ impl Desktop {
             return false;
         }
         match self.phone.sheet.take() {
+            Some(Sheet::Paper(Paper::Lines(lines))) if lines.back.is_some() => {
+                self.phone.sheet = lines.back.clone().map(Sheet::Paper);
+                self.phone.drawn = 0;
+                true
+            }
             // The lists of `media_dialog` are still behind it.
             Some(sheet) => {
                 self.phone.sheet = sheet.before();
@@ -688,6 +714,12 @@ impl Desktop {
         if !self.is_on_phone() || self.is_covered() {
             return false;
         }
+        let leave = act(|app, _, cx| {
+            app.phone_back(cx);
+        });
+        if self.phone_asks_to_leave(leave, cx) {
+            return true;
+        }
         if self.phone_is_choosing() {
             self.phone_end_choice();
         } else if self.phone_ends_editing() {
@@ -695,6 +727,8 @@ impl Desktop {
         } else if self.phone_close_part() {
             // What was open on the page of the settings, and its message.
             self.notice.clear();
+        } else if self.phone_leaves_user(cx) {
+            // The list of the users is there again.
         } else if !self.history.is_empty() {
             self.back(cx);
         } else if !self.phone_leaves_place(cx) {
@@ -761,6 +795,8 @@ impl Desktop {
         self.phone_follow_title();
         self.phone_follow_download();
         self.phone_follow_library();
+        self.phone_follow_form();
+        self.phone_follow_found(window, cx);
         self.phone_ask_groups(cx);
         if self.target.is_none() {
             self.phone.has_remote = false;
@@ -799,6 +835,8 @@ impl Desktop {
         let screen = &self.phone_screen(window);
         self.phone.is_over_picture = false;
         self.phone.is_wide = screen.has_rail() && self.page == Page::Settings;
+        self.phone.foot = px(0.);
+        self.phone.line_stays = false;
         let page = match &self.page {
             Page::Home => Some(self.phone_home(screen, window, cx)),
             Page::Libraries if self.is_away() => Some(self.phone_downloads(None, screen, window, cx)),
@@ -830,6 +868,18 @@ impl Desktop {
             Page::Guide(_) => Some(self.phone_guide(screen, window, cx)),
             Page::Recordings => Some(self.phone_recordings(screen, window, cx)),
             Page::Timers(_) => Some(self.phone_schedule(screen, cx)),
+            &Page::Admin(section) => Some(self.phone_admin(section, screen, window, cx)),
+            Page::Editor(editor, name) => {
+                let (editor, name) = (editor.clone(), name.clone());
+                Some(self.phone_editor(editor, name, screen, window, cx))
+            }
+            Page::Metadata(id) => {
+                let id = id.clone();
+                Some(self.phone_metadata(id, screen, window, cx))
+            }
+            Page::Identify(_) | Page::Images(_) | Page::Subtitles(_) | Page::Lyrics(_) => {
+                Some(self.phone_edit(screen, window, cx))
+            }
             _ => None,
         };
         self.phone_drop_far(cx);
@@ -911,7 +961,7 @@ impl Desktop {
         let area = screen.page();
         let moves = has_form || self.phone_moves_line();
         let hidden = &mut self.phone.hidden;
-        if moves {
+        if moves && !self.phone.line_stays {
             hidden.follow(&self.page, -self.scroll.offset().y, screen.line_height());
             if hidden.settle(Instant::now(), screen.line_height()) {
                 window.request_animation_frame();

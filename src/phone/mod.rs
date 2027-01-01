@@ -1,6 +1,7 @@
 //! What a phone and a tablet draw in their own way, and what a finger does there. `docs/architecture.md` has the rules.
 
 mod account;
+mod admin;
 mod bars;
 mod card;
 mod choices;
@@ -8,10 +9,12 @@ mod choices;
 mod device;
 mod dialog;
 mod downloads;
+mod edit;
 mod episodes;
 mod facts;
 mod field;
 mod filters;
+mod form;
 mod frame;
 mod guide;
 mod home;
@@ -21,7 +24,9 @@ mod library;
 mod lines;
 mod live;
 mod menu;
+mod metadata;
 mod music;
+mod names;
 mod parts;
 mod photos;
 mod player;
@@ -34,6 +39,7 @@ mod remote;
 mod rows;
 mod schedule;
 mod search;
+mod server;
 mod settings;
 mod sheet;
 mod sign_in;
@@ -47,6 +53,7 @@ mod tracks;
 #[cfg(target_os = "android")]
 use crate::android as device;
 
+pub(super) use admin::shows_now;
 pub(super) use frame::{Frame, PhonePage};
 pub(super) use home::Spot;
 pub(super) use photos::Viewer;

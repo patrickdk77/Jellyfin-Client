@@ -158,7 +158,7 @@ fn shown(block: Block, len: usize, shift: f32, bottom: f32) -> Range<usize> {
 }
 
 /// The shape of an image of this kind, for a title of that kind.
-fn shape(kind: ImageKind, title: &str) -> Shape {
+pub(crate) fn shape(kind: ImageKind, title: &str) -> Shape {
     match kind {
         ImageKind::Primary => match title {
             "Audio" | "MusicAlbum" | "MusicArtist" | "Playlist" | "Genre" | "MusicGenre" | "PhotoAlbum" => {
@@ -174,7 +174,7 @@ fn shape(kind: ImageKind, title: &str) -> Shape {
 }
 
 /// The name of a kind of images, for a title of that kind.
-fn kind_name(kind: usize, title: &str) -> &'static str {
+pub(crate) fn kind_name(kind: usize, title: &str) -> &'static str {
     match (KINDS[kind].0, title) {
         (ImageKind::Primary, "Movie" | "Series" | "Season" | "BoxSet" | "Trailer" | "MusicVideo") => t!("Poster"),
         (ImageKind::Primary, "Audio" | "MusicAlbum" | "Book" | "AudioBook") => t!("Cover", context = "image"),
@@ -184,7 +184,7 @@ fn kind_name(kind: usize, title: &str) -> &'static str {
 
 /// The kinds of images that the title has or that a provider can have for it, and the one that is open. Nothing can be
 /// done with the others.
-fn kinds(images: &[Value], providers: &[Value], open: usize) -> Vec<usize> {
+pub(crate) fn kinds(images: &[Value], providers: &[Value], open: usize) -> Vec<usize> {
     let is_there = |name: &str| {
         let supports = |provider: &Value| {
             let kinds = provider["SupportedImages"].as_array();
@@ -206,7 +206,7 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 }
 
 /// What is in a field of the search. The server has the year as a number.
-fn typed(value: Option<&Value>) -> String {
+pub(crate) fn typed(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Number(number)) => number.to_string(),
@@ -215,7 +215,7 @@ fn typed(value: Option<&Value>) -> String {
 }
 
 /// "2000 x 3000"
-fn size_of(image: &Value) -> String {
+pub(crate) fn size_of(image: &Value) -> String {
     match (image["Width"].as_u64(), image["Height"].as_u64()) {
         (Some(width), Some(height)) if width > 0 && height > 0 => {
             t!("%{width} x %{height}", width = width, height = height)
@@ -226,13 +226,13 @@ fn size_of(image: &Value) -> String {
 
 /// A line with subtitles or lyrics.
 #[derive(Debug, Default, Hash, PartialEq)]
-struct Entry {
-    name: String,
-    about: String,
-    value: String,
+pub(crate) struct Entry {
+    pub(crate) name: String,
+    pub(crate) about: String,
+    pub(crate) value: String,
 }
 
-fn found_subtitles(found: &Value) -> Entry {
+pub(crate) fn found_subtitles(found: &Value) -> Entry {
     let format = text(found, "Format").to_uppercase();
     // Nearly all of them have this format.
     let format = Some(format).filter(|format| format != "SRT");
@@ -258,7 +258,7 @@ fn found_subtitles(found: &Value) -> Entry {
 }
 
 /// Subtitles of a title of this kind. Only the ones in a file of their own can be deleted.
-fn own_subtitles(stream: &Value, title: &str, can_delete: bool) -> Entry {
+pub(crate) fn own_subtitles(stream: &Value, title: &str, can_delete: bool) -> Entry {
     let track = Track(stream);
     let codec = text(stream, "Codec").to_uppercase();
     let file = file_of(stream);
@@ -295,16 +295,16 @@ fn own_subtitles(stream: &Value, title: &str, can_delete: bool) -> Entry {
 }
 
 /// The file with only these subtitles.
-fn file_of(stream: &Value) -> Option<&str> {
+pub(crate) fn file_of(stream: &Value) -> Option<&str> {
     stream["Path"].as_str().filter(|_| stream["IsExternal"] == true)
 }
 
 /// The last part of a path, of a server with Windows too.
-fn file_name(path: &str) -> &str {
+pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-fn found_lyrics(found: &Value) -> Entry {
+pub(crate) fn found_lyrics(found: &Value) -> Entry {
     let lines = list(&found["Lyrics"]["Lyrics"]);
     let (words, provider) = (lyrics::preview(lines), text(found, "ProviderName"));
     let synced = if lyrics::are_synced(lines) {
@@ -345,7 +345,7 @@ fn is_usable(page: &Page, found: &Value) -> bool {
 }
 
 impl Desktop {
-    fn tv_edit_id(&self) -> String {
+    pub(crate) fn tv_edit_id(&self) -> String {
         match &self.page {
             Page::Identify(id) | Page::Images(id) | Page::Subtitles(id) | Page::Lyrics(id) => id.clone(),
             _ => String::new(),
@@ -353,12 +353,12 @@ impl Desktop {
     }
 
     /// The kind of the title that is changed.
-    fn tv_edit_kind(&self) -> &str {
+    pub(crate) fn tv_edit_kind(&self) -> &str {
         text(&self.content.server_data["Item"], "Type")
     }
 
     /// The kind of the images on the page, as a place in `KINDS`.
-    fn tv_image_kind(&self) -> usize {
+    pub(crate) fn tv_image_kind(&self) -> usize {
         let kind = self.content.admin_edits.get("Type").and_then(Value::as_str);
         let kind = KINDS
             .iter()
@@ -367,14 +367,14 @@ impl Desktop {
     }
 
     /// The providers with images of the kind that is open.
-    fn tv_image_providers(&self) -> Vec<&str> {
+    pub(crate) fn tv_image_providers(&self) -> Vec<&str> {
         let kind = format!("{:?}", KINDS[self.tv_image_kind()].0);
         let providers = list(&self.content.server_data["Providers"]).iter();
         let providers = providers.filter(|provider| list(&provider["SupportedImages"]).iter().any(|own| *own == kind));
         providers.filter_map(|provider| provider["Name"].as_str()).collect()
     }
 
-    fn tv_found(&self) -> &[Value] {
+    pub(crate) fn tv_found(&self) -> &[Value] {
         let data = &self.content.server_data;
         match self.page {
             Page::Images(_) => list(&data["RemoteImages"]["Images"]),
@@ -383,7 +383,7 @@ impl Desktop {
     }
 
     /// What the title has of it already.
-    fn tv_owned(&self) -> Vec<&Value> {
+    pub(crate) fn tv_owned(&self) -> Vec<&Value> {
         let data = &self.content.server_data;
         match self.page {
             Page::Images(_) => {
@@ -421,7 +421,7 @@ impl Desktop {
     }
 
     /// The fields of the search for another title: the names for `identify_query` and for the user.
-    fn tv_edit_fields(&self) -> Vec<(String, String)> {
+    pub(crate) fn tv_edit_fields(&self) -> Vec<(String, String)> {
         let mut fields = vec![("Name".to_owned(), t!("Name").to_owned())];
         if has_year(self.tv_edit_kind()) {
             fields.push(("Year".into(), t!("Year").into()));
@@ -542,13 +542,16 @@ impl Desktop {
         let has_searched = ["Found", "RemoteImages"]
             .iter()
             .any(|key| self.content.server_data.get(key).is_some());
-        if self.tv_form() == Some(Form::Edit) && !self.content.server_data.is_null() && !has_searched {
+        // On a phone the other pages show first what the title has.
+        let is_there =
+            self.tv_form() == Some(Form::Edit) || (phone::is_phone() && matches!(self.page, Page::Identify(_)));
+        if is_there && !self.content.server_data.is_null() && !has_searched {
             self.tv_search_edit(cx);
         }
     }
 
     /// Asks the providers for what the buttons say.
-    fn tv_search_edit(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn tv_search_edit(&mut self, cx: &mut Context<Self>) {
         let edits = &self.content.admin_edits;
         match self.page.clone() {
             Page::Identify(id) => {
@@ -647,7 +650,7 @@ impl Desktop {
     }
 
     /// Adds the next part of the images.
-    pub(super) fn tv_join_images(&mut self, mut part: Content, start: usize) {
+    pub(crate) fn tv_join_images(&mut self, mut part: Content, start: usize) {
         self.content.admin_edits.insert("Start".into(), start.into());
         let part = part.server_data["Images"].as_array_mut().map(std::mem::take);
         let part = part.unwrap_or_default().into_iter();
@@ -817,7 +820,6 @@ impl Desktop {
             self.notice = t!("The server is still busy. Try again in a moment.").into();
             return;
         }
-        let id = self.tv_edit_id();
         if source == Source::Server {
             let is_one = self.tv_owned().len() < 2;
             let ask = match self.page {
@@ -834,12 +836,18 @@ impl Desktop {
             };
             return self.tv_open_list(Kind::Page(ask), cx);
         }
-        let found = &self.tv_found()[at];
-        let own = |key: &str| text(found, key).to_owned();
-        let (kind, url, found) = (own("Type"), own("Url"), own("Id"));
         if matches!(self.page, Page::Identify(_)) {
             return self.tv_open_list(Kind::Page(Ask::Result), cx);
         }
+        self.tv_take_entry(at, cx);
+    }
+
+    /// The server gets an image, subtitles or lyrics that a provider has.
+    pub(crate) fn tv_take_entry(&mut self, at: usize, cx: &mut Context<Self>) {
+        let id = self.tv_edit_id();
+        let Some(found) = self.tv_found().get(at) else { return };
+        let own = |key: &str| text(found, key).to_owned();
+        let (kind, url, found) = (own("Type"), own("Url"), own("Id"));
         let (starts, ends) = match self.page {
             Page::Images(_) => {
                 self.take_image(&id, kind, url, cx);
@@ -857,15 +865,25 @@ impl Desktop {
                 (t!("The server gets the lyrics."), t!("The server has the lyrics now."))
             }
         };
-        self.notice = starts.into();
-        self.tv.saved = Some((ends, None));
+        self.tell(starts);
+        self.tv_say_when_saved(ends);
         self.tv_note_move();
+    }
+
+    /// What to say when the server has saved the next change.
+    pub(crate) fn tv_say_when_saved(&mut self, text: &'static str) {
+        self.tv.saved = Some((text, None));
+    }
+
+    /// The small copy of a picture of a provider, once it is made.
+    pub(crate) fn tv_small_picture(&self, url: &str) -> Option<Arc<RenderImage>> {
+        self.tv.small.pictures.get(url).cloned().flatten()
     }
 
     /// Says that the server has done what the user wanted, and selects the entry at its new place.
     pub(crate) fn tv_saved(&mut self) {
         if let Some((text, at)) = self.tv.saved.take() {
-            self.notice = text.into();
+            self.tell(text);
             if let (Some(at), Some(card)) = (at, self.tv.place.cards.first_mut()) {
                 card.0 = at;
             }
@@ -1067,11 +1085,15 @@ impl Desktop {
     }
 
     fn tv_delete_entry(&mut self, cx: &mut Context<Self>) {
-        let Some((Source::Server, at)) = self.tv_entry().filter(|_| !self.loading) else {
-            return;
-        };
+        if let Some((Source::Server, at)) = self.tv_entry().filter(|_| !self.loading) {
+            self.tv_delete_own(at, cx);
+        }
+    }
+
+    /// Deletes something that the title has.
+    pub(crate) fn tv_delete_own(&mut self, at: usize, cx: &mut Context<Self>) {
         let id = self.tv_edit_id();
-        let own = self.tv_owned()[at];
+        let Some(&own) = self.tv_owned().get(at) else { return };
         match self.page {
             Page::Images(_) => {
                 let image = image_path(text(own, "ImageType"), own["ImageIndex"].as_u64());
@@ -1216,7 +1238,7 @@ impl Desktop {
     }
 
     /// Makes the pictures of the providers small that are on the screen or right of it, and forgets the others.
-    fn tv_shrink(&mut self, near: Vec<String>, width: u32, cx: &mut Context<Self>) {
+    pub(crate) fn tv_shrink(&mut self, near: Vec<String>, width: u32, cx: &mut Context<Self>) {
         let known = self.tv.ahead.iter().map(|(_, url)| &**url);
         if !known.eq(near.iter().map(String::as_str)) {
             // The large ones are still on the disk. The ones with a tag are from the server and have the right size.
@@ -1339,6 +1361,11 @@ impl Desktop {
             (_, Page::Subtitles(_)) => t!("No subtitles found"),
             _ => t!("No lyrics found"),
         }
+    }
+
+    /// What the list of the providers says while it is empty.
+    pub(crate) fn tv_found_state(&self) -> &'static str {
+        self.tv_edit_state(Source::Providers)
     }
 
     fn tv_edit_title(&self, title: String, top: f32) -> Div {

@@ -1239,6 +1239,38 @@ impl Client {
         self.call(Method::POST, &path, &[], Some(body)).map(drop)
     }
 
+    /// Saves the name and the rights of a user.
+    pub fn save_user(&self, original: &Value, name: &str, rights: &Value) -> Result<()> {
+        let has_rights = rights.as_object().is_some_and(|rights| !rights.is_empty());
+        if original["Name"] != name {
+            let id = original["Id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or(Error::NotFound)?;
+            let mut user: Value = self.get(&format!("Users/{id}"), &[])?;
+            user["Name"] = json!(name);
+            self.call(Method::POST, "Users", &[("userId", id)], Some(&user))?;
+            if !has_rights {
+                return Ok(());
+            }
+        }
+        self.save_admin_settings("Users", original, rights)
+    }
+
+    /// Gives another user a new password. Only an administrator can do that, and does not need the old one.
+    pub fn set_password(&self, user: &str, new: &str) -> Result<()> {
+        if new.is_empty() {
+            return Err(Error::Refused(t!("Enter a new password").into()));
+        }
+        self.call(
+            Method::POST,
+            "Users/Password",
+            &[("userId", user)],
+            Some(&json!({"CurrentPw": "", "NewPw": new, "ResetPassword": false})),
+        )
+        .map(drop)
+    }
+
     pub fn update_branding(&self, original: &Value, css: &str, disclaimer: &str) -> Result<()> {
         let mut current = self.admin_section("Server Themes")?;
         if &current != original || !current.is_object() {

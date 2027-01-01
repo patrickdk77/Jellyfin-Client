@@ -582,6 +582,12 @@ impl Desktop {
 
     /// The buttons of the open sheet that are always in view, below its lines.
     pub(super) fn phone_sheet_foot(&self, screen: &Screen, cx: &mut Context<Self>) -> Option<Div> {
+        match (&self.phone.sheet, &self.media_dialog) {
+            _ if self.plugins.has_dialog() => return None,
+            (Some(Sheet::Paper(paper)), _) => return self.phone_paper_foot(paper, screen, cx),
+            (None, Some(Dialog::Refresh(_))) => return Some(self.phone_refresh_foot(screen, cx)),
+            _ => {}
+        }
         let Some(Dialog::Download(wanted)) = &self.media_dialog else {
             return None;
         };
@@ -659,6 +665,7 @@ impl Desktop {
         if let (Some(Sheet::Day), Some(day)) = (&self.phone.sheet, &self.phone.live.day) {
             return self.phone.list.set_offset(point(px(0.), day.at));
         }
+        self.phone_place_paper();
         let Some(Dialog::Download(wanted)) = &self.media_dialog else {
             return;
         };

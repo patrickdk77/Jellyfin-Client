@@ -33,6 +33,10 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Opens the file picker of Android for an upload, and copies the file into the cache of the app. -->
+        <activity android:name="dev.gpui.mobile.GpuiPathPicker" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|smallestScreenSize|screenLayout|uiMode|density|locale|layoutDirection|fontScale|fontWeightAdjustment|assetsPaths"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service android:name=".DownloadJob" android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".DownloadJob$Holder" android:exported="false" android:foregroundServiceType="dataSync" />

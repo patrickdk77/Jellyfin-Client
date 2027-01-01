@@ -48,6 +48,33 @@ impl Desktop {
         });
     }
 
+    /// Sends a file with subtitles to the server. Whether they are forced and for whom they are is in `admin_edits`.
+    pub(super) fn upload_subtitles(&mut self, id: &str, language: String, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        self.pick_file(t!("Choose subtitles"), cx, move |app, file, cx| {
+            let edits = &app.content.admin_edits;
+            let [forced, impaired] =
+                ["Forced", "HearingImpaired"].map(|key| edits.get(key) == Some(&Value::Bool(true)));
+            let path = format!("Videos/{id}/Subtitles");
+            app.subtitle_task(&id, cx, move |client, _| {
+                let format = file.extension().and_then(|e| e.to_str()).unwrap_or_default();
+                let format = format.to_ascii_lowercase();
+                if !FORMATS.contains(&format.as_str()) {
+                    return Err(Error::Refused(t!("Choose an SRT, VTT, ASS, SSA or SUB file").into()));
+                }
+                let bytes = std::fs::read(&*file).map_err(|e| Error::Refused(e.to_string()))?;
+                let body = json!({
+                    "Language": language,
+                    "Format": format,
+                    "IsForced": forced,
+                    "IsHearingImpaired": impaired,
+                    "Data": STANDARD.encode(bytes),
+                });
+                client.request("POST", &path, &[], Some(&body)).map(drop)
+            });
+        });
+    }
+
     fn subtitle_task(
         &mut self,
         id: &str,
@@ -151,31 +178,7 @@ impl Desktop {
                     )
                     .child(
                         button("upload-subtitle", t!("Upload")).on_click(cx.listener(move |app, _, _, cx| {
-                            let (id, language) = (upload_id.clone(), language.clone());
-                            app.pick_file(t!("Choose subtitles"), cx, move |app, file, cx| {
-                                let edits = &app.content.admin_edits;
-                                let [forced, impaired] =
-                                    ["Forced", "HearingImpaired"].map(|key| edits.get(key) == Some(&Value::Bool(true)));
-                                let path = format!("Videos/{id}/Subtitles");
-                                app.subtitle_task(&id, cx, move |client, _| {
-                                    let format = file.extension().and_then(|e| e.to_str()).unwrap_or_default();
-                                    let format = format.to_ascii_lowercase();
-                                    if !FORMATS.contains(&format.as_str()) {
-                                        return Err(Error::Refused(
-                                            t!("Choose an SRT, VTT, ASS, SSA or SUB file").into(),
-                                        ));
-                                    }
-                                    let bytes = std::fs::read(file).map_err(|e| Error::Refused(e.to_string()))?;
-                                    let body = json!({
-                                        "Language": language,
-                                        "Format": format,
-                                        "IsForced": forced,
-                                        "IsHearingImpaired": impaired,
-                                        "Data": STANDARD.encode(bytes),
-                                    });
-                                    client.request("POST", &path, &[], Some(&body)).map(drop)
-                                });
-                            });
+                            app.upload_subtitles(&upload_id, language.clone(), cx);
                         })),
                     )
                     .children(

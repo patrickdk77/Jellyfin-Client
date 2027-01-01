@@ -242,9 +242,12 @@ fn lists_recordings(page: &Page) -> bool {
     is_menu || (has_long_guide() && matches!(page, Page::Guide(_) | Page::Timers(_)))
 }
 
-/// The administration has nothing to edit on a TV.
+/// The administration has nothing to edit on a TV, and on a phone in the parts that say what the server does.
 fn shows_server(page: &Page) -> bool {
-    is_tv() && matches!(page, Page::Admin(_))
+    match page {
+        Page::Admin(section) => is_tv() || (phone::is_phone() && phone::shows_now(section)),
+        _ => false,
+    }
 }
 
 /// The titles of the pages that the user can go back to.

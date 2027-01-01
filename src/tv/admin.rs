@@ -19,8 +19,8 @@ const GROUPS: [(&str, &str, IconName); 4] = [
     ("Scheduled Tasks", texts!("Tasks"), IconName::CalendarClock),
     ("Activity", texts!("Activity"), IconName::Activity),
 ];
-pub(super) const RESTART: &str = texts!("Restart the server");
-pub(super) const SHUT_DOWN: &str = texts!("Shut down the server");
+pub(crate) const RESTART: &str = texts!("Restart the server");
+pub(crate) const SHUT_DOWN: &str = texts!("Shut down the server");
 /// The space to the right of the lines.
 const END: f32 = 122.;
 /// The height of a line with a picture, and of one with only a name and a bar.
@@ -35,32 +35,32 @@ pub(super) fn place(section: &str) -> Option<usize> {
 }
 
 /// The id of a device, a task or an entry of the activity, which has a number.
-fn id_of(row: &Value) -> String {
+pub(crate) fn id_of(row: &Value) -> String {
     row["Id"].as_str().map_or_else(|| row["Id"].to_string(), str::to_owned)
 }
 
-fn rows_of(data: &Value) -> &[Value] {
+pub(crate) fn rows_of(data: &Value) -> &[Value] {
     let rows = data.as_array().or_else(|| data["Items"].as_array());
     rows.map_or(&[], Vec::as_slice)
 }
 
-fn text_of<'a>(row: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text_of<'a>(row: &'a Value, key: &str) -> &'a str {
     row[key].as_str().unwrap_or_default()
 }
 
-fn plays(session: &Value) -> bool {
+pub(crate) fn plays(session: &Value) -> bool {
     session["NowPlayingItem"].is_object()
 }
 
 /// "Demo, Living Room"
-fn device(session: &Value) -> String {
+pub(crate) fn device(session: &Value) -> String {
     let names = ["UserName", "DeviceName"].map(|key| text_of(session, key));
     let names = names.into_iter().filter(|name| !name.is_empty());
     names.collect::<Vec<_>>().join(", ")
 }
 
 /// How the server sends what plays on a device.
-fn way(session: &Value) -> String {
+pub(crate) fn way(session: &Value) -> String {
     if session["PlayState"]["IsPaused"] == true {
         return t!("Paused").into();
     }
@@ -89,7 +89,7 @@ fn way(session: &Value) -> String {
 }
 
 /// "Today, 20:30"
-fn when(time: &Value) -> Option<String> {
+pub(crate) fn when(time: &Value) -> Option<String> {
     let time: Timestamp = time.as_str()?.parse().ok()?;
     let clock = time.to_zoned(TimeZone::system()).strftime(clock_format()).to_string();
     let day = day_name(time.as_second(), now());
@@ -97,7 +97,7 @@ fn when(time: &Value) -> Option<String> {
 }
 
 /// When a task has run, or that it has failed.
-fn last_run(task: &Value) -> String {
+pub(crate) fn last_run(task: &Value) -> String {
     let last = &task["LastExecutionResult"];
     match last["Status"].as_str() {
         Some("Completed") => when(&last["EndTimeUtc"]).unwrap_or_default(),

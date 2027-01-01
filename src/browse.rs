@@ -515,6 +515,8 @@ pub struct Content {
     pub server_data: serde_json::Value,
     pub log_offset: usize,
     pub confirm_action: Option<&'static str>,
+    /// Where the lines of the open log start, once somebody has asked for them.
+    pub log_lines: Vec<usize>,
     pub admin_user: Option<usize>,
     pub admin_folders: Option<Vec<(String, String)>>,
     pub admin_ratings: Vec<([Value; 2], String)>,
@@ -1534,6 +1536,9 @@ impl Page {
             }
             Self::Admin(section) => {
                 content.server_data = client.admin_section(section)?;
+                if *section == "Overview" && crate::phone::is_phone() {
+                    content.server_data["Sessions"] = client.admin_section("Sessions")?;
+                }
                 if *section == "Users" {
                     content.admin_folders = client
                         .request("GET", "Library/VirtualFolders", &[], None)

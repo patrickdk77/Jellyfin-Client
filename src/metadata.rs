@@ -4,10 +4,10 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     input::{Input, Textarea, TextareaState},
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-#[derive(Clone, Copy, PartialEq)]
-enum Field {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Field {
     Text,
     Tagline,
     Area,
@@ -19,7 +19,7 @@ enum Field {
     Choice,
 }
 
-const FIELDS: &[(&str, &str, Field, &str)] = &[
+pub(super) const FIELDS: &[(&str, &str, Field, &str)] = &[
     (texts!("Title"), "Name", Field::Text, ""),
     (
         texts!("Original title"),
@@ -109,7 +109,7 @@ const FIELDS: &[(&str, &str, Field, &str)] = &[
     ),
 ];
 
-fn field_text(value: &Value, field: Field) -> String {
+pub(super) fn field_text(value: &Value, field: Field) -> String {
     let lines = |key: Option<&str>| {
         let entries = value.as_array().into_iter().flatten();
         entries
@@ -145,7 +145,200 @@ fn field_value(text: &str, field: Field) -> Option<Value> {
     })
 }
 
+/// Whether a field belongs to a title of this kind.
+pub(super) fn has_field(kinds: &str, kind: &str) -> bool {
+    match kinds.strip_prefix('!') {
+        Some(hidden) => hidden != kind,
+        None => kinds.is_empty() || kinds.split(' ').any(|k| k == kind),
+    }
+}
+
+/// The values of a field with a list, first the one for nothing.
+pub(super) fn field_choices(key: &str, kind: &str, editor: &Value, current: &str) -> Vec<(String, String)> {
+    let listed = |list: &str, value: &str, name: &str| {
+        editor[list]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| Some((v[value].as_str()?.to_owned(), v[name].as_str()?.to_owned())))
+            .filter(|(value, _)| !value.is_empty())
+            .collect::<Vec<_>>()
+    };
+    let mut choices = match key {
+        "OfficialRating" | "CustomRating" => listed("ParentalRatingOptions", "Name", "Name"),
+        "PreferredMetadataLanguage" => listed("Cultures", "TwoLetterISOLanguageName", "DisplayName"),
+        "PreferredMetadataCountryCode" => listed("Countries", "TwoLetterISORegionName", "DisplayName"),
+        "Status" => ["Continuing", "Ended", "Unreleased"]
+            .map(|v| (v.to_owned(), language::server_word(v)))
+            .to_vec(),
+        "Video3DFormat" => [
+            ("HalfSideBySide", t!("Half side by side")),
+            ("FullSideBySide", t!("Full side by side")),
+            ("HalfTopAndBottom", t!("Half top and bottom")),
+            ("FullTopAndBottom", t!("Full top and bottom")),
+            ("MVC", "MVC"),
+        ]
+        .map(|(v, name)| (v.to_owned(), name.to_owned()))
+        .to_vec(),
+        _ if kind == "BoxSet" => [("SortName", t!("Title")), ("PremiereDate", t!("Release date"))]
+            .map(|(v, name)| (v.to_owned(), name.to_owned()))
+            .to_vec(),
+        _ => [
+            ("originalAirDate", t!("Original air date")),
+            ("absolute", t!("Absolute")),
+            ("dvd", t!("DVD")),
+            ("digital", t!("Digital")),
+            ("storyArc", t!("Story arc")),
+            ("production", t!("Production")),
+            ("tv", t!("TV")),
+        ]
+        .map(|(v, name)| (v.to_owned(), name.to_owned()))
+        .to_vec(),
+    };
+    if !current.is_empty() && !choices.iter().any(|(value, _)| value == current) {
+        choices.insert(0, (current.to_owned(), current.to_owned()));
+    }
+    let unset = if matches!(key, "OfficialRating" | "CustomRating" | "Status" | "Video3DFormat") {
+        t!("None")
+    } else {
+        t!("Default")
+    };
+    choices.insert(0, (String::new(), unset.into()));
+    choices
+}
+
+pub(super) const AIR_DAYS: [(&str, &str); 7] = [
+    ("Monday", texts!("Monday")),
+    ("Tuesday", texts!("Tuesday")),
+    ("Wednesday", texts!("Wednesday")),
+    ("Thursday", texts!("Thursday")),
+    ("Friday", texts!("Friday")),
+    ("Saturday", texts!("Saturday")),
+    ("Sunday", texts!("Sunday")),
+];
+
+/// The fields that a refresh can leave alone.
+pub(super) const LOCKABLE: [(&str, &str); 9] = [
+    ("Name", texts!("Title")),
+    ("Overview", texts!("Overview")),
+    ("Genres", texts!("Genres")),
+    ("OfficialRating", texts!("Parental rating")),
+    ("Cast", texts!("People")),
+    ("Studios", texts!("Studios")),
+    ("Tags", texts!("Tags")),
+    ("ProductionLocations", texts!("Countries")),
+    ("Runtime", texts!("Runtime")),
+];
+
+/// What somebody can have done for a title.
+pub(super) fn person_kinds() -> Vec<(String, String)> {
+    [
+        ("Actor", t!("Actor")),
+        ("GuestStar", t!("Guest star")),
+        ("Director", t!("Director")),
+        ("Writer", t!("Writer")),
+        ("Producer", t!("Producer")),
+        ("Creator", t!("Creator")),
+        ("Composer", t!("Composer")),
+        ("Conductor", t!("Conductor")),
+        ("Lyricist", t!("Lyricist")),
+        ("Arranger", t!("Arranger")),
+        ("Engineer", t!("Engineer")),
+        ("Mixer", t!("Mixer")),
+        ("Remixer", t!("Remixer")),
+        ("Artist", t!("Artist")),
+        ("AlbumArtist", t!("Album artist")),
+        ("Author", t!("Author")),
+        ("Illustrator", t!("Illustrator")),
+        ("Penciller", t!("Penciller")),
+        ("Inker", t!("Inker")),
+        ("Colorist", t!("Colorist")),
+        ("Letterer", t!("Letterer")),
+        ("CoverArtist", t!("Cover artist")),
+        ("Editor", t!("Editor")),
+        ("Translator", t!("Translator")),
+        ("Narrator", t!("Narrator")),
+        ("Unknown", t!("Unknown")),
+    ]
+    .map(|(value, name)| (value.to_owned(), name.to_owned()))
+    .to_vec()
+}
+
+/// What stands in the fields for text of the form.
+pub(super) struct Typed {
+    /// Each with the text that the server has.
+    pub(super) texts: Vec<(&'static str, Field, String, String)>,
+    /// The numbers of the providers.
+    pub(super) ids: Vec<(String, String)>,
+    /// Name and role of the people in `admin_edits`.
+    pub(super) people: Vec<[String; 2]>,
+}
+
+/// The title with everything that has changed. The error names the field that has no valid value.
+fn edited(item: &Value, edits: &Map<String, Value>, typed: Typed) -> Result<Value, &'static str> {
+    let mut edited = item.clone();
+    if let Some(fields) = edited.as_object_mut() {
+        fields.remove("Trickplay");
+        fields.extend(edits.clone());
+    }
+    for (key, field, initial, text) in typed.texts {
+        if text == initial {
+            continue;
+        }
+        match field_value(&text, field) {
+            Some(value) if key != "Name" || !value.is_null() => edited[key] = value,
+            _ => return Err(key),
+        }
+    }
+    for (key, text) in typed.ids {
+        if !text.is_empty() {
+            edited["ProviderIds"][key] = text.into();
+        } else if let Some(ids) = edited["ProviderIds"].as_object_mut() {
+            ids.remove(&key);
+        }
+    }
+    if let Some(list) = edited["People"].as_array_mut() {
+        for (person, [name, role]) in list.iter_mut().zip(typed.people) {
+            person["Name"] = name.into();
+            person["Role"] = role.into();
+            person.as_object_mut().map(|p| p.remove("Row"));
+        }
+        list.retain(|person| person["Name"] != "");
+    }
+    Ok(edited)
+}
+
 impl Desktop {
+    pub(super) fn add_person(&mut self) {
+        if let Some(people) = self.content.admin_edits["People"].as_array_mut() {
+            let next = people
+                .iter()
+                .filter_map(|p| p["Row"].as_u64())
+                .max()
+                .map_or(0, |n| n + 1);
+            people.push(json!({"Row": next, "Type": "Actor"}));
+        }
+    }
+
+    pub(super) fn save_metadata(&mut self, id: &str, typed: Typed, cx: &mut Context<Self>) {
+        let edited = match edited(&self.content.server_data["Item"], &self.content.admin_edits, typed) {
+            Ok(edited) => edited,
+            Err(key) => {
+                let kind = self.content.server_data["Item"]["Type"].as_str().unwrap_or_default();
+                let mut fields = FIELDS.iter().filter(|(.., kinds)| has_field(kinds, kind));
+                let label = fields
+                    .find(|(_, own, ..)| *own == key)
+                    .map_or(key, |(label, ..)| t(label));
+                self.notice = t!("Check %{field}", field = label);
+                return cx.notify();
+            }
+        };
+        let path = format!("Items/{id}");
+        self.server_action(cx, move |client| {
+            client.request("POST", &path, &[], Some(&edited)).map(drop)
+        });
+    }
+
     pub(super) fn metadata_editor(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let generation = self.generation.load(std::sync::atomic::Ordering::Relaxed);
         let item = &self.content.server_data["Item"];
@@ -169,64 +362,13 @@ impl Desktop {
         let mut inputs = Vec::new();
         let mut areas = Vec::new();
         for &(label, key, field, kinds) in FIELDS {
-            let shown = match kinds.strip_prefix('!') {
-                Some(hidden) => hidden != kind,
-                None => kinds.is_empty() || kinds.split(' ').any(|k| k == kind),
-            };
+            let shown = has_field(kinds, kind);
             if !shown {
                 continue;
             }
             if field == Field::Choice {
                 let current = edits.get(key).unwrap_or(&item[key]).as_str().unwrap_or_default();
-                let listed = |list: &str, value: &str, name: &str| {
-                    editor[list]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|v| Some((v[value].as_str()?.to_owned(), v[name].as_str()?.to_owned())))
-                        .filter(|(value, _)| !value.is_empty())
-                        .collect::<Vec<_>>()
-                };
-                let mut choices = match key {
-                    "OfficialRating" | "CustomRating" => listed("ParentalRatingOptions", "Name", "Name"),
-                    "PreferredMetadataLanguage" => listed("Cultures", "TwoLetterISOLanguageName", "DisplayName"),
-                    "PreferredMetadataCountryCode" => listed("Countries", "TwoLetterISORegionName", "DisplayName"),
-                    "Status" => ["Continuing", "Ended", "Unreleased"]
-                        .map(|v| (v.to_owned(), language::server_word(v)))
-                        .to_vec(),
-                    "Video3DFormat" => [
-                        ("HalfSideBySide", t!("Half side by side")),
-                        ("FullSideBySide", t!("Full side by side")),
-                        ("HalfTopAndBottom", t!("Half top and bottom")),
-                        ("FullTopAndBottom", t!("Full top and bottom")),
-                        ("MVC", "MVC"),
-                    ]
-                    .map(|(v, name)| (v.to_owned(), name.to_owned()))
-                    .to_vec(),
-                    _ if kind == "BoxSet" => [("SortName", t!("Title")), ("PremiereDate", t!("Release date"))]
-                        .map(|(v, name)| (v.to_owned(), name.to_owned()))
-                        .to_vec(),
-                    _ => [
-                        ("originalAirDate", t!("Original air date")),
-                        ("absolute", t!("Absolute")),
-                        ("dvd", t!("DVD")),
-                        ("digital", t!("Digital")),
-                        ("storyArc", t!("Story arc")),
-                        ("production", t!("Production")),
-                        ("tv", t!("TV")),
-                    ]
-                    .map(|(v, name)| (v.to_owned(), name.to_owned()))
-                    .to_vec(),
-                };
-                if !current.is_empty() && !choices.iter().any(|(value, _)| value == current) {
-                    choices.insert(0, (current.to_owned(), current.to_owned()));
-                }
-                let unset = if matches!(key, "OfficialRating" | "CustomRating" | "Status" | "Video3DFormat") {
-                    t!("None")
-                } else {
-                    t!("Default")
-                };
-                choices.insert(0, (String::new(), unset.into()));
+                let choices = field_choices(key, kind, editor, current);
                 view = view.child(row(t(label).into()).child(Self::dropdown(
                     key.to_owned(),
                     choices,
@@ -268,7 +410,7 @@ impl Desktop {
                         .default_value(initial.clone())
                 });
                 view = view.child(row(t(label).into()).child(div().flex_1().child(Input::new(&input))));
-                inputs.push((label, key, field, initial, input));
+                inputs.push((key, field, admin::in_one_line(&initial), input));
             }
         }
         let mut ids = Vec::new();
@@ -313,37 +455,11 @@ impl Desktop {
                 )
         };
         if kind == "Series" {
-            view = view.child(toggles(
-                t!("Air days"),
-                "AirDays",
-                &[
-                    ("Monday", texts!("Monday")),
-                    ("Tuesday", texts!("Tuesday")),
-                    ("Wednesday", texts!("Wednesday")),
-                    ("Thursday", texts!("Thursday")),
-                    ("Friday", texts!("Friday")),
-                    ("Saturday", texts!("Saturday")),
-                    ("Sunday", texts!("Sunday")),
-                ],
-            ));
+            view = view.child(toggles(t!("Air days"), "AirDays", &AIR_DAYS));
         }
         let locked = edits["LockData"] == true;
         if !locked {
-            view = view.child(toggles(
-                texts!("Locked fields"),
-                "LockedFields",
-                &[
-                    ("Name", texts!("Title")),
-                    ("Overview", texts!("Overview")),
-                    ("Genres", texts!("Genres")),
-                    ("OfficialRating", texts!("Parental rating")),
-                    ("Cast", texts!("People")),
-                    ("Studios", texts!("Studios")),
-                    ("Tags", texts!("Tags")),
-                    ("ProductionLocations", texts!("Countries")),
-                    ("Runtime", texts!("Runtime")),
-                ],
-            ));
+            view = view.child(toggles(texts!("Locked fields"), "LockedFields", &LOCKABLE));
         }
         view = view.child(
             row(t!("Lock all metadata").into()).child(Checkbox::new("lock-data").checked(locked).on_click(
@@ -366,36 +482,7 @@ impl Desktop {
                         |window, cx| InputState::new(window, cx).placeholder(label).default_value(initial),
                     )
                 });
-                let choices = [
-                    ("Actor", t!("Actor")),
-                    ("GuestStar", t!("Guest star")),
-                    ("Director", t!("Director")),
-                    ("Writer", t!("Writer")),
-                    ("Producer", t!("Producer")),
-                    ("Creator", t!("Creator")),
-                    ("Composer", t!("Composer")),
-                    ("Conductor", t!("Conductor")),
-                    ("Lyricist", t!("Lyricist")),
-                    ("Arranger", t!("Arranger")),
-                    ("Engineer", t!("Engineer")),
-                    ("Mixer", t!("Mixer")),
-                    ("Remixer", t!("Remixer")),
-                    ("Artist", t!("Artist")),
-                    ("AlbumArtist", t!("Album artist")),
-                    ("Author", t!("Author")),
-                    ("Illustrator", t!("Illustrator")),
-                    ("Penciller", t!("Penciller")),
-                    ("Inker", t!("Inker")),
-                    ("Colorist", t!("Colorist")),
-                    ("Letterer", t!("Letterer")),
-                    ("CoverArtist", t!("Cover artist")),
-                    ("Editor", t!("Editor")),
-                    ("Translator", t!("Translator")),
-                    ("Narrator", t!("Narrator")),
-                    ("Unknown", t!("Unknown")),
-                ]
-                .map(|(value, name)| (value.to_owned(), name.to_owned()))
-                .to_vec();
+                let choices = person_kinds();
                 view = view.child(
                     div()
                         .my_2()
@@ -430,14 +517,7 @@ impl Desktop {
             view = view.child(
                 div().flex().child(
                     button("add-person", t!("Add person")).on_click(cx.listener(|app, _, _, cx| {
-                        if let Some(people) = app.content.admin_edits["People"].as_array_mut() {
-                            let next = people
-                                .iter()
-                                .filter_map(|p| p["Row"].as_u64())
-                                .max()
-                                .map_or(0, |n| n + 1);
-                            people.push(json!({"Row": next, "Type": "Actor"}));
-                        }
+                        app.add_person();
                         cx.notify();
                     })),
                 ),
@@ -453,51 +533,26 @@ impl Desktop {
                 .mt_5()
                 .child(
                     button("save-metadata", t!("Save to server")).on_click(cx.listener(move |app, _, _, cx| {
-                        let mut edited = app.content.server_data["Item"].clone();
-                        if let Some(fields) = edited.as_object_mut() {
-                            fields.remove("Trickplay");
-                            fields.extend(app.content.admin_edits.clone());
-                        }
-                        for (label, key, field, initial, input) in &inputs {
-                            let text = input.read(cx).value().to_string();
-                            if &text == initial {
-                                continue;
-                            }
-                            match field_value(&text, *field) {
-                                Some(value) if *key != "Name" || !value.is_null() => edited[key] = value,
-                                _ => {
-                                    app.notice = t!("Check %{field}", field = t(label));
-                                    cx.notify();
-                                    return;
-                                }
-                            }
-                        }
-                        for (key, field, initial, area) in &areas {
-                            let text = area.read(cx).value().to_string();
-                            if &text != initial {
-                                edited[key] = field_value(&text, *field).unwrap_or_default();
-                            }
-                        }
-                        for (key, input) in &ids {
-                            let text = input.read(cx).value().trim().to_owned();
-                            if !text.is_empty() {
-                                edited["ProviderIds"][key] = text.into();
-                            } else if let Some(ids) = edited["ProviderIds"].as_object_mut() {
-                                ids.remove(key);
-                            }
-                        }
-                        if let Some(list) = edited["People"].as_array_mut() {
-                            for (person, (name, role)) in list.iter_mut().zip(&people) {
-                                person["Name"] = name.read(cx).value().trim().into();
-                                person["Role"] = role.read(cx).value().trim().into();
-                                person.as_object_mut().map(|p| p.remove("Row"));
-                            }
-                            list.retain(|person| person["Name"] != "");
-                        }
-                        let path = format!("Items/{id}");
-                        app.server_action(cx, move |client| {
-                            client.request("POST", &path, &[], Some(&edited)).map(drop)
-                        });
+                        let typed = Typed {
+                            texts: inputs
+                                .iter()
+                                .map(|(key, field, initial, input)| {
+                                    (*key, *field, initial.clone(), input.read(cx).value().to_string())
+                                })
+                                .chain(areas.iter().map(|(key, field, initial, area)| {
+                                    (*key, *field, initial.clone(), area.read(cx).value().to_string())
+                                }))
+                                .collect(),
+                            ids: ids
+                                .iter()
+                                .map(|(key, input)| (key.clone(), input.read(cx).value().trim().to_owned()))
+                                .collect(),
+                            people: people
+                                .iter()
+                                .map(|(name, role)| [name, role].map(|field| field.read(cx).value().trim().to_owned()))
+                                .collect(),
+                        };
+                        app.save_metadata(&id, typed, cx);
                     })),
                 ),
         )
@@ -507,8 +562,34 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Field, field_text, field_value};
+    use super::{Field, Typed, edited, field_text, field_value};
     use serde_json::{Value, json};
+
+    #[test]
+    fn a_title_is_sent_with_everything_that_has_changed() {
+        let item = json!({
+            "Name": "Film", "ProductionYear": 2008, "Trickplay": {}, "ProviderIds": {"Imdb": "tt1", "Tmdb": "2"},
+            "People": [{"Name": "Ann"}],
+        });
+        let edits = json!({"LockData": true, "People": [{"Row": 0, "Name": "Ann"}, {"Row": 1, "Type": "Actor"}]});
+        let typed = |name: &str, year: &str| Typed {
+            texts: vec![
+                ("Name", Field::Text, "Film".into(), name.into()),
+                ("ProductionYear", Field::Integer, "2008".into(), year.into()),
+            ],
+            ids: vec![("Imdb".into(), String::new()), ("Tmdb".into(), "3".into())],
+            people: vec![["Ann Bell".into(), "Mara".into()], [String::new(), String::new()]],
+        };
+        let edit = |name: &str, year: &str| edited(&item, edits.as_object().unwrap(), typed(name, year));
+        // Somebody without a name is not sent, and neither are the numbers that the form gives the people.
+        let expected = json!({
+            "Name": "Film", "ProductionYear": null, "ProviderIds": {"Tmdb": "3"}, "LockData": true,
+            "People": [{"Name": "Ann Bell", "Role": "Mara"}],
+        });
+        assert_eq!(edit("Film", ""), Ok(expected));
+        assert_eq!(edit(" ", "2008"), Err("Name"));
+        assert_eq!(edit("Film", "soon"), Err("ProductionYear"));
+    }
 
     #[test]
     fn metadata_fields_round_trip() {

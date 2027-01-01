@@ -10,7 +10,10 @@ use gpui_kit::{
 };
 use jfc_core::api::ExternalId;
 use serde_json::{Value, json};
-use std::sync::atomic::Ordering;
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::Ordering,
+};
 
 pub(super) struct Refresh {
     pub(super) items: Vec<Item>,
@@ -62,6 +65,43 @@ pub(super) fn identify_query<T: AsRef<str>>(fields: impl IntoIterator<Item = (T,
         }
     }
     search
+}
+
+/// A file that the user has picked. Android gives the app a copy of it in a folder of its own, which goes with this.
+pub(super) struct Picked(pub(super) PathBuf);
+
+impl std::ops::Deref for Picked {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Picked {
+    fn drop(&mut self) {
+        let folder = self
+            .0
+            .parent()
+            .filter(|folder| cfg!(target_os = "android") && is_copy(folder));
+        if let Some(folder) = folder {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
+fn is_copy(folder: &Path) -> bool {
+    let name = folder.file_name().and_then(|name| name.to_str());
+    name.is_some_and(|name| name.starts_with("gpui-import-"))
+}
+
+/// Deletes the copies in the cache that nobody has taken, like after the end of the app.
+#[cfg(any(test, target_os = "android"))]
+pub(super) fn forget_picked(cache: &Path) {
+    let folders = std::fs::read_dir(cache).into_iter().flatten().flatten();
+    for folder in folders.map(|folder| folder.path()).filter(|folder| is_copy(folder)) {
+        let _ = std::fs::remove_dir_all(folder);
+    }
 }
 
 impl Desktop {
@@ -123,11 +163,12 @@ impl Desktop {
         );
     }
 
+    /// Opens the file picker. `done` gets the file.
     pub(super) fn pick_file(
         &self,
         prompt: &'static str,
         cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, std::path::PathBuf, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, Picked, &mut Context<Self>) + 'static,
     ) {
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -138,18 +179,25 @@ impl Desktop {
         let generation = self.generation.load(Ordering::Relaxed);
         cx.spawn(async move |this, cx| {
             let selection = picker.await;
+            let has_failed = !matches!(selection, Ok(Ok(_)));
+            let paths = selection.ok().and_then(|paths| paths.ok().flatten());
+            // Its copy goes also when nobody takes it.
+            let file = paths.into_iter().flatten().next().map(Picked);
             let _ = this.update(cx, |app, cx| {
                 if app.generation.load(Ordering::Relaxed) != generation {
                     return;
                 }
-                match selection {
-                    Ok(Ok(Some(mut paths))) if !paths.is_empty() => done(app, paths.remove(0), cx),
-                    Ok(Ok(_)) => {}
-                    _ => {
-                        app.notice = t!("Could not open the file picker").into();
-                        cx.notify();
+                match file {
+                    Some(file) if !phone::is_phone() => return done(app, file, cx),
+                    // Another order can be on its way since then.
+                    Some(file) if app.phone_is_free() => {
+                        done(app, file, cx);
+                        app.phone_sends_file();
                     }
+                    _ if has_failed => app.notice = t!("Could not open the file picker").into(),
+                    _ => {}
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -319,7 +367,7 @@ impl Desktop {
                 };
                 self.show_dialog(Dialog::Refresh(refresh), cx);
             }
-            "Identify" if is_tv() => self.go(Page::Identify(items[0].id.clone()), cx),
+            "Identify" if is_tv() || phone::is_phone() => self.go(Page::Identify(items[0].id.clone()), cx),
             "Identify" => {
                 let item = items[0].clone();
                 let id = item.id.clone();
@@ -635,8 +683,23 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::identify_query;
+    use super::{forget_picked, identify_query};
     use serde_json::json;
+
+    #[test]
+    fn a_copy_of_a_picked_file_does_not_stay_in_the_cache() {
+        let cache = tempfile::tempdir().unwrap();
+        for folder in ["gpui-import-1", "gpui-import-2", "pictures"] {
+            std::fs::create_dir(cache.path().join(folder)).unwrap();
+            std::fs::write(cache.path().join(folder).join("film.mkv"), "x").unwrap();
+        }
+        forget_picked(cache.path());
+        let rest: Vec<_> = std::fs::read_dir(cache.path()).unwrap().flatten().collect();
+        assert_eq!(rest.len(), 1);
+        assert!(cache.path().join("pictures/film.mkv").exists());
+        // There is no cache yet.
+        forget_picked(&cache.path().join("none"));
+    }
 
     #[test]
     fn a_search_has_only_the_fields_that_are_not_empty() {

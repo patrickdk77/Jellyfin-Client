@@ -60,7 +60,7 @@ fn solid_ground(color: Hsla) -> Hsla {
 }
 
 /// A sign for another device, by what it says about itself.
-fn device_icon(device: &Value) -> IconName {
+pub(super) fn device_icon(device: &Value) -> IconName {
     let text = |key: &str| device[key].as_str().unwrap_or_default().to_lowercase();
     let (name, client) = (text("DeviceName"), text("Client"));
     let has = |parts: &[&str]| parts.iter().any(|part| name.contains(part) || client.contains(part));
@@ -669,6 +669,7 @@ impl Desktop {
             Some(Sheet::Channel) => return self.phone_channel_menu(look, screen, window, cx),
             Some(Sheet::Day) => return self.phone_day(look, screen, window, cx),
             Some(&Sheet::Program { is_of_day }) => return self.phone_program(is_of_day, screen, cx),
+            Some(Sheet::Paper(paper)) => return self.phone_paper(paper, screen, window, cx),
             None => {}
         }
         match self.media_dialog.as_ref()? {
@@ -691,6 +692,7 @@ impl Desktop {
                 Some(self.phone_question_of(words, (screen, window), |app, _, cx| app.delete_chosen(cx), cx))
             }
             Dialog::Download(wanted) => Some(self.phone_wanted(wanted, screen, cx)),
+            Dialog::Refresh(refresh) => Some(self.phone_refresh_sheet(refresh, screen, cx)),
             // It has more than two answers.
             Dialog::Ask(Question::SignOutWith) => Some(self.phone_sign_out(screen, cx)),
             &Dialog::Ask(question) => {
@@ -726,6 +728,7 @@ impl Desktop {
                 self.phone.sheet,
                 Some(Sheet::NewGroup | Sheet::NewList | Sheet::NewPlaylist | Sheet::Text(_) | Sheet::Color(_))
             )
+            || matches!(&self.phone.sheet, Some(Sheet::Paper(paper)) if paper.has_field())
             || matches!(self.media_dialog, Some(Dialog::Identify(_)))
     }
 
@@ -761,6 +764,7 @@ impl Desktop {
             Sheet::Channel => 114,
             Sheet::Day => 115,
             Sheet::Program { .. } => 116,
+            Sheet::Paper(paper) => paper.kind(),
         };
         let dialog = |dialog: &Dialog| match dialog {
             Dialog::Info(_) => 11,

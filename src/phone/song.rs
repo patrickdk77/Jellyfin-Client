@@ -926,6 +926,8 @@ impl Desktop {
             video.menu = None;
             video.minimized = true;
         }
+        // A question about a form with changes stays when the page of the song goes.
+        self.phone.cover = self.phone_cover();
         if self.page != crate::browse::Page::Details(id.clone()) {
             self.open(id, cx);
         }
