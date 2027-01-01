@@ -13,6 +13,8 @@ pub(super) const OPEN_TAB: &str = "skinHeader > headerTabs sectionTabs > emby-ta
 const HIGH_TOP: f32 = 150.;
 /// Room for the ring around the cards at the left and upper side.
 pub(super) const RING: f32 = 16.;
+/// The space beside the name of a small button, between two of them, and before the ones that are apart.
+pub(super) const CHIP: [f32; 3] = [28., 14., 34.];
 pub(crate) const LETTERS: &str = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 /// How many titles stay in memory, and how far the selection can go beyond them before others replace them.
 const KEPT: usize = 600;
@@ -981,7 +983,7 @@ impl Desktop {
         let has_letters = self.tv_has_letters();
         let width = screen - LEFT + RING - if has_letters { 110. } else { 0. };
         let chips = self.tv_part(("chips", 0), key((view, chips)), (width, 60. + 2. * RING), cx, || {
-            |app, _, cx| app.tv_draw_chips(cx)
+            |app, window, cx| app.tv_draw_chips(window, cx)
         });
         let chips = div().absolute().left(u(LEFT - RING)).top(u(134. - RING)).child(chips);
         let page = div().size_full().child(title).child(chips);
@@ -1230,7 +1232,7 @@ impl Desktop {
             .h(u(60.))
             .flex_none()
             .rounded(u(30.))
-            .px(u(if name.is_empty() { 16. } else { 28. }))
+            .px(u(if name.is_empty() { 16. } else { CHIP[0] }))
             .gap(u(14.))
             .flex()
             .items_center()
@@ -1255,7 +1257,7 @@ impl Desktop {
             .children((!name.is_empty()).then(|| name.to_owned()))
     }
 
-    pub(super) fn tv_draw_chips(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn tv_draw_chips(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         const TOOL: &str = "libraryPage > flex padded-top padded-left padded-right > <button paper-icon-button-light autoSize btnFilter btnSort btnShuffle";
         let options = match &self.page {
             Page::Library(_, _, options) => options,
@@ -1266,6 +1268,8 @@ impl Desktop {
         let selected = selected.map(|chip| chip.min(chips.len().saturating_sub(1)));
         let facets = options.facets.iter().filter(|value| !value.is_empty()).count();
         let facets = facets - usize::from(options.opened.is_some());
+        let part = self.tv_guide_squeeze(window);
+        let [pad, gap, apart] = CHIP.map(|space| u(space * part));
         let row = chips.iter().enumerate().map(|(n, chip)| {
             let (icon, name, look) = match chip {
                 Chip::Tab(tab) => {
@@ -1311,7 +1315,8 @@ impl Desktop {
             let is_first_tool = matches!(chip, Chip::Sort | Chip::Day) && n > 0;
             let chip = *chip;
             self.tv_chip(icon, &name, look, is_on, selected == Some(n))
-                .when(is_first_tool, |d| d.ml(u(34.)))
+                .when(!name.is_empty(), |d| d.px(pad))
+                .when(is_first_tool, |d| d.ml(apart))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |app, _, window, cx| {
@@ -1329,7 +1334,7 @@ impl Desktop {
             .overflow_x_scroll()
             .track_scroll(&self.tv.chips)
             .flex()
-            .gap(u(14.))
+            .gap(gap)
             .children(row)
             .into_any_element()
     }
