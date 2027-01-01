@@ -960,6 +960,17 @@ impl Desktop {
             .apply(frame, "card > cardBox > cardScalable > cardImageContainer")
     }
 
+    /// The page of the web client that this one is like, for the rules of a theme.
+    pub(super) fn place(&self) -> look::Place {
+        match self.page {
+            _ if self.client.is_none() => look::Place::SignIn,
+            Page::Home => look::Place::Home,
+            Page::Details(_) | Page::Extras(..) => look::Place::Title,
+            Page::Search(_) => look::Place::Search,
+            _ => look::Place::Library,
+        }
+    }
+
     /// The version that is open on the page of a title.
     pub(super) fn opened_source<'a>(&self, item: &'a Item) -> Option<&'a jfc_core::api::MediaSource> {
         self.selected_source
@@ -2983,7 +2994,8 @@ impl Render for Desktop {
             .flex()
             .flex_col()
             .when(cfg!(windows), |d| d.font_family("Segoe UI"))
-            .text_color(rgb(0xf6f6f6))
+            .text_color(look::ink(0xf6f6f6))
+            .map(|d| look::Part::Page.font(d))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.modifiers.control {
@@ -3058,11 +3070,7 @@ impl Render for Desktop {
             });
             root = root.child(video.view(window, cx, slot, &self.styles));
         } else {
-            root = self
-                .styles
-                .apply(root.bg(rgb(0x101010)), "backgroundContainer")
-                .when_some(self.styles.custom_color("background"), |d, c| d.bg(c))
-                .when_some(self.styles.custom_color("text"), |d, c| d.text_color(c));
+            root = look::now().page(self.place(), root.bg(look::page(0x101010)));
             let is_framed = is_tv() && self.client.is_some();
             let is_on_phone = self.is_on_phone();
             if self.client.is_some() && !is_framed && !is_on_phone {
@@ -4183,6 +4191,7 @@ impl Render for Desktop {
                 },
             ))
         };
+        self.styles.draw_grounds(cx);
         root.children(self.screensaver_view(window))
     }
 }

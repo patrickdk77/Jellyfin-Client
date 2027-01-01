@@ -1,0 +1,228 @@
+/* Rules of Jellyfin Web 10.11.11 for the elements in parts.rs, from https://github.com/jellyfin/jellyfin-web, GPL-2.0-or-later. */
+.material-icons{font-family:Material Icons;font-size:24px;font-style:normal;font-weight:400;text-transform:none}
+.toast{border-radius:.15em;box-shadow:0 .0725em .29em 0 rgba(0,0,0,.37);font-size:110%;margin:.25em 0;margin-right:auto}
+.emby-button{border:0;border-radius:.2em;color:inherit;font-family:inherit;font-size:inherit;font-weight:600;margin:.3em;outline:none!important;outline-width:0;text-align:center}
+.button-flat,.button-link{background:transparent}
+.button-link{margin:0}
+.emby-button>.material-icons{font-size:1.36em}
+.button-link>.material-icons{font-size:1em}
+.emby-button.block{margin:.25em 0}
+.paper-icon-button-light{background:transparent;border:0;border-radius:50%;color:inherit;font-family:inherit;font-size:inherit;margin:0 .29em;outline:none!important;text-align:center}
+.paper-icon-button-light>.material-icons{font-size:1.6695652174em}
+.paper-icon-button-light>div{margin:0 auto}
+.dialog{border-radius:.2em;margin:0;border:0;box-shadow:0 16px 24px 2px rgba(0,0,0,.14),0 6px 30px 5px rgba(0,0,0,.12),0 8px 10px -5px rgba(0,0,0,.4)}
+.dialog-fixedSize{border-radius:0}
+@media (max-width:80em),all and (max-height:45em){.dialog-fixedSize{box-shadow:none;margin:0!important}}
+.dialogBackdrop{background-color:#000;margin:0!important;opacity:0}
+.dialogBackdropOpened{opacity:.5}
+.emby-input{font-family:inherit;font-size:110%;font-weight:inherit;margin:0;margin-bottom:0!important;outline:none!important}
+.emby-input:required{box-shadow:none}
+.inputContainer{margin-bottom:1.8em}
+.inputLabel{margin-bottom:.25em}
+.emby-input+.fieldDescription{margin-top:.25em}
+.formDialogHeaderTitle{margin-bottom:0;margin-top:0}
+[dir=ltr] .formDialogHeaderTitle{margin-left:.25em}
+.dialog-content-centered{margin:0 auto}
+.formDialogFooterItem{margin:.5em!important;text-align:center}
+.listItemMediaInfo{margin-right:1em}
+.listItem{background:transparent;border:0;color:inherit;font-family:inherit;font-size:inherit;margin:0;outline:none!important}
+[dir=ltr] .listItem{text-align:left}
+.listItem-border{border-radius:0;border-style:solid;border-width:0 0 .1em 0;margin:0}
+.listItemBodyText{font-weight:400;margin:0}
+.listItemIcon{font-size:143%}
+[dir=ltr] .listItemIcon{margin:0 .25em 0 0}
+.listItemIcon:not(.listItemIcon-transparent){background-color:#00a4dc;border-radius:100em;color:#fff}
+[dir=ltr] .listItemIcon:not(.listItemIcon-transparent){margin:0 .2em 0 .4em}
+.listItem:focus{border-radius:.2em}
+.emby-checkbox-label{margin:0}
+.checkboxContainer{margin-bottom:1.8em}
+.emby-checkbox{border:none;margin:0;opacity:0}
+.checkboxOutline{border:.14em solid currentcolor;border-radius:.14em;margin:0}
+.checkboxIcon{color:#fff;font-size:1.6em}
+.checkboxLabel{margin:0}
+.card{background:none!important;background-color:transparent!important;border:0;color:inherit!important;font-family:inherit!important;font-size:inherit!important;margin:0;text-transform:none;font-weight:inherit!important;outline:none!important}
+.cardBox{border:0 solid transparent;margin:.6em;outline:none!important}
+.card.show-focus:not(.show-animation) .cardBox{margin:.4em}
+.card.show-focus:not(.show-animation) .cardBox:not(.visualCardBox) .cardScalable{border:.5em solid transparent;border-radius:.7em}
+.cardBox-bottompadded{margin-bottom:1.8em!important}
+@media(max-width:50em){.cardBox-bottompadded{margin-bottom:1.2em!important}}
+.card:focus{font-weight:inherit!important}
+.cardImageContainer{background-clip:content-box!important;background-position:50%;background-repeat:no-repeat;background-size:cover;border-radius:.2em;color:inherit}
+.cardContent{border:0!important;border-radius:.2em;color:inherit;font-family:inherit;font-size:inherit;margin:0!important;outline:none!important}
+.cardContent:not(.defaultCardBackground){background-color:transparent}
+.coveredImage{background-position:50%;background-size:cover}
+.innerCardFooter{background:rgba(0,0,0,.7);color:#fff;text-align:left}
+.innerCardFooterClear{background-color:transparent}
+[dir=ltr] .cardText{text-align:left}
+.cardText-secondary{font-size:86%}
+.cardTextCentered{text-align:center!important}
+.cardImageIcon{color:inherit;font-size:5em}
+.cardImageContainer .cardImageIcon{margin:auto}
+.cardOverlayButton{color:hsla(0,0%,100%,.76);font-size:88%;margin:0}
+.cardOverlayButtonIcon{background-color:rgba(0,0,0,.7)!important;border-radius:100em;font-size:1.6695652174em!important}
+.cardOverlayContainer{background:rgba(0,0,0,.5);border-radius:.2em;opacity:0}
+.cardOverlayButton-hover{background:transparent;opacity:0}
+.cardOverlayButtonIcon-hover{background:transparent!important}
+.cardOverlayContainer>.cardOverlayFab-primary{background-color:rgba(0,0,0,.7);font-size:130%;margin-left:-1.5em;margin-top:-1.5em}
+html{font-family:Arial,Helvetica,sans-serif}
+body,html{margin:0}
+body{background-color:transparent!important}
+.pageTitle{font-family:inherit;margin-top:0}
+.fieldDescription{font-weight:400}
+.fieldDescription+.fieldDescription{margin-top:.3em}
+.margin-auto-x{margin-left:auto;margin-right:auto}
+.margin-auto-y{margin-bottom:auto;margin-top:auto}
+.detailButton,.sectionTabs{text-align:center}
+.absolutePageTabContent{margin:0!important}
+[dir=ltr] .pageTitle{margin:0 0 0 .5em}
+.pageTitleWithDefaultLogo{margin-top:0}
+.pageTitleWithLogo{background-position:0;background-repeat:no-repeat;background-size:contain}
+.skinHeader{border:0}
+.navMenuOption{border-radius:0!important;color:inherit;font-weight:400!important;margin:0!important}
+@media (max-width:100em){.sectionTabs{font-size:83.5%}}
+@media (min-width:100em){.headerTabs{margin-top:-4.3em}}
+[dir=ltr] .layout-desktop .detailPageContent .emby-scroller,[dir=ltr] .layout-tv .detailPageContent .emby-scroller{margin-left:0}
+.detailSectionContent a{color:inherit}
+.mainDetailButtons{margin:1em 0}
+.itemName{font-weight:600;margin:.5em 0}
+.itemName.parentNameLast{margin:0 0 0}
+.layout-mobile .itemName.parentNameLast{margin:.4em 0 .4em}
+.layout-mobile h1.itemName{font-size:1.6em}
+@media (orientation:portrait)and (max-width:40em){.layout-mobile .itemMiscInfo{margin-bottom:0!important}.layout-mobile .itemMiscInfo .mediaInfoItem{margin-top:.5em}}
+.layout-mobile .itemMiscInfo,.layout-mobile .itemName,.layout-mobile .mainDetailButtons{text-align:center}
+.layout-mobile .mainDetailButtons{margin-bottom:.5em;margin-top:1em}
+.layout-mobile [dir=ltr] .mainDetailButtons{margin-left:0}
+@media (max-width:32em){.layout-mobile [dir=ltr] .mainDetailButtons{margin-bottom:0}}
+.layout-desktop .detailRibbon{margin-top:-7.2em}
+@media (max-width:62.5em){.layout-desktop .detailPageWrapperContainer,.layout-tv .detailPageWrapperContainer{margin-top:.1em}}
+.detailButton{margin:0!important}
+.detailButton-icon{font-size:1.6em!important}
+@media (min-width:100em){.mainDetailButtons{font-size:108%;margin:1.25em 0}.layout-tv .mainDetailButtons{font-size:108%;margin:1em 0 1.25em}}
+.layout-tv .detailVerticalSection{margin-bottom:3.4em!important}
+.itemsContainer{margin:0 auto}
+.verticalSection-extrabottompadding{margin-bottom:2.7em}
+.layout-mobile .verticalSection-extrabottompadding{margin-bottom:1em}
+div:not(.sectionTitleContainer-cards)>.sectionTitle-cards{margin:0}
+.layout-mobile :not(.sectionTitleContainer-cards)>.sectionTitle-cards{margin:0}
+.layout-tv .padded-top-focusscale{margin-top:-1.5em}
+.layout-tv .padded-bottom-focusscale{margin-bottom:-1.5em}
+.itemDetailsGroup{margin-top:1.5em}
+.detailsGroupItem,.trackSelections .selectContainer{margin:0 0 .5em!important}
+.trackSelections .selectContainer{margin:0 0 .3em!important}
+.detailsGroupItem .label,.trackSelections .selectContainer .selectLabel{margin:0 .6em 0 0}
+.trackSelections .selectContainer .selectLabel{margin:0 .2em 0 0}
+.trackSelections .selectContainer .detailTrackSelect{font-size:inherit}
+.lazy-image-fadein-fast{opacity:1}
+.itemProgressBar{background:rgba(51,51,51,.8)}
+.indicator{border-radius:100em;font-weight:500}
+[dir=ltr] .indicator+.indicator{margin-left:.25em}
+.indicatorIcon{font-size:1.6em}
+.countIndicator{font-size:88%;font-weight:500}
+.countIndicator,.playedIndicator{border-radius:100em;box-shadow:0 2px 2px 0 rgba(0,0,0,.14),0 1px 5px 0 rgba(0,0,0,.12),0 3px 1px -2px rgba(0,0,0,.2);color:#fff}
+.playedIndicator{font-size:80%}
+.emby-tab-button{background:transparent;border-radius:0;box-shadow:none;font-family:inherit;font-size:inherit;font-weight:600;margin:0;outline:none}
+.emby-tab-button.show-focus:focus{background:0!important}
+.actionSheet{border:none;border-radius:.1em!important}
+.actionSheetContent{margin:0!important}
+.actionSheetMenuItem{border-radius:0;box-shadow:none;font-weight:inherit;margin:0}
+.actionSheetScroller{margin-bottom:0!important}
+.actionSheetTitle{margin:.6em 0 .7em!important}
+[dir=ltr] .actionsheetMenuItemIcon{margin:0 .85em 0 .45em!important}
+.emby-select{font-family:inherit;font-size:110%;font-weight:inherit;margin:0;margin-bottom:0!important;outline:none!important}
+.emby-select+.fieldDescription{margin-top:.25em}
+.selectContainer{margin-bottom:1.8em}
+.selectLabel{margin-bottom:.25em}
+.trackSelections>.selectContainer{margin:.4em 0}
+.emby-select-withcolor{border-radius:.2em}
+.drawer-open{box-shadow:2px 0 12px rgba(0,0,0,.4)}
+.emby-scrollbuttons{color:#fff}
+[dir=ltr] .itemsContainer>.card>.cardBox{margin-left:0;margin-right:1.2em}
+[dir=ltr] .mediaInfoItem{margin:0 1em 0 0}
+.mediaInfoText{border-radius:.25em;font-size:92%;margin:0 .5em 0 0}
+.alphaPicker{text-align:center}
+.alphaPickerButton{border:0!important;border-radius:.1em;font-family:inherit;font-size:inherit;font-weight:400;margin:0;outline:none!important}
+@media (max-height:49em){.alphaPicker-vertical{font-size:94%}}
+@media (max-height:44em){.alphaPicker-vertical{font-size:90%}}
+@media (max-height:37em){.alphaPicker-vertical{font-size:82%}}
+@media (max-height:32em){.alphaPicker-vertical{font-size:74%}}
+.alphaPickerButton-vertical{text-align:center}
+.programContainer.emby-scroller{margin:0}
+.channelPrograms{border-style:solid;border-width:1px 0 1px 0}
+.guide-channelHeaderCell,.programCell{outline:none!important}
+.guide-channelHeaderCell{border-radius:.12em;color:inherit;font-family:inherit;font-size:inherit;margin:0 1px 0 0;outline:none!important;text-align:left}
+.guide-channelHeaderCell{background:transparent;border-style:solid;border-width:1px 1px 1px 0}
+.channelPrograms+.channelPrograms,.guide-channelHeaderCell+.guide-channelHeaderCell{margin-top:-1px}
+.programCell{background:transparent;border-style:solid;border-width:0 0 0 1px;color:inherit;font-family:inherit;font-size:inherit;margin:0!important;outline:none!important;text-align:left}
+.guide-programNameCaret{font-size:200%}
+[dir=ltr] .guideChannelName{margin-left:auto;margin-right:1em}
+.searchFieldsInner{margin:0 auto}
+h1{font-size:1.8em;font-weight:400}
+.layout-desktop h1{font-size:2em}
+h2{font-size:1.8em}
+h2,h3{font-weight:400}
+h3{font-size:1.17em}
+.mdl-slider-container{background:none}
+.mdl-slider-background-flex{background:hsla(0,0%,100%,.3);border:0;margin-top:-.1em}
+.mdl-slider-background-lower{background-color:#00a4dc}
+.videoOsdBottom{background:linear-gradient(0deg,hsla(0,0%,6%,.75),hsla(0,0%,6%,0));color:#fff}
+@media (max-width:33.75em){.videoOsdBottom .paper-icon-button-light{margin:0}}
+.nowPlayingBar{text-align:center}
+.mediaButton{margin:0;text-align:center}
+.mediaButton{font-size:120%}
+.nowPlayingBarText{font-size:92%}
+[dir=ltr] .nowPlayingBarText{margin-left:.5em;margin-right:1em;text-align:left}
+.nowPlayingBarCenter{text-align:center}
+@media (orientation:portrait)and (max-width:43em){.paper-icon-button-light{background-color:transparent!important}}
+html{font-size:93%}
+h1{font-size:1.8em}
+h1,h2{font-weight:400}
+h2{font-size:1.5em}
+h3{font-size:1.17em;font-weight:400}
+.layout-tv{font-size:125%}
+.layout-mobile{font-size:90%}
+html{font-family:Noto Sans,Noto Sans HK,Noto Sans JP,Noto Sans KR,Noto Sans SC,Noto Sans TC,sans-serif}
+.skinHeader,html{color:hsla(0,0%,100%,.8)}
+.skinHeader-withBackground{background-color:#202020}
+.backgroundContainer,.dialog,html{background-color:#101010}
+.paper-icon-button-light.show-focus:focus{color:#00a4dc}
+.raised{background:#303030;color:hsla(0,0%,100%,.87)}
+.raised:focus{background:#383838}
+.button-submit{background:#00a4dc;color:#fff}
+.button-submit:focus{background:#0cb0e8;color:#fff}
+.checkboxLabel{color:inherit}
+.inputLabel,.inputLabelUnfocused{color:hsla(0,0%,100%,.7)}
+.checkboxOutline{border-color:currentColor}
+.formDialogFooter:not(.formDialogFooter-clear),.formDialogHeader:not(.formDialogHeader-clear){background-color:#202020}
+.layout-tv .formDialogFooter:not(.formDialogFooter-clear){background-color:transparent}
+.defaultCardBackground1{background-color:#00455c}
+.cardText-secondary,.fieldDescription,.guide-programNameCaret,.listItem .secondary,.nowPlayingBarSecondaryText{color:hsla(0,0%,100%,.5)}
+.toast{background:#303030;color:hsla(0,0%,100%,.87)}
+.appfooter{background:#202020;color:hsla(0,0%,100%,.78)}
+.alphaPickerButton{background-color:transparent;color:hsla(0,0%,100%,.5)}
+.alphaPickerButton-selected{color:#fff}
+.detailRibbon{background:rgba(32,32,32,.8)}
+.layout-tv .detailRibbon{background:none}
+.listItem-border{border-color:rgba(34,34,34,.9)!important}
+.listItem:focus{background:#333}
+.listItem:hover{background:#242424}
+.button-flat:hover,.button-link{color:#00a4dc}
+.mediaInfoText{background:rgba(170,170,190,.2);color:#ddd}
+.emby-input{background:#292929;border:.16em solid #292929;border-radius:.2em;color:inherit}
+.emby-input:focus{border-color:#00a4dc}
+.emby-select-withcolor{background:#292929;border:.07em solid #292929;color:inherit}
+.emby-select-withcolor>option{background:#222;color:inherit}
+.emby-select-withcolor:focus{border-color:#00a4dc!important}
+.emby-checkbox:checked+span+.checkboxOutline{border-color:#00a4dc}
+.emby-checkbox:checked+span+.checkboxOutline,.itemProgressBarForeground{background-color:#00a4dc}
+.countIndicator,.playedIndicator{background:#00a4dc}
+.drawer-open,.mainDrawer{background-color:#101010}
+.navMenuOption:hover{background:#252528}
+.navMenuOption-selected{background:#00a4dc!important;color:#fff}
+.emby-button.show-focus:focus{background:#00a4dc;color:#fff}
+.emby-tab-button{color:#999}
+.emby-tab-button-active{color:#fff}
+.emby-tab-button.show-focus:focus,.emby-tab-button:hover{color:#00a4dc}
+.channelPrograms,.guide-channelHeaderCell,.programCell{border-color:hsla(0,0%,100%,.05)}
+.guide-channelHeaderCell:focus,.programCell:focus{background-color:#00a4dc!important;color:#fff!important}
+#itemDetailPage .itemDetailsGroup .detailsGroupItem .content a.button-link.emby-button{color:inherit}
+.actionsheet-fullscreen{border-radius:0!important}

@@ -20,6 +20,8 @@ mod keeper;
 mod keys;
 mod language;
 mod live;
+#[allow(dead_code)]
+mod look;
 mod lyrics;
 mod manage;
 mod media;

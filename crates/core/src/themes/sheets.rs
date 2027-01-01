@@ -20,6 +20,18 @@ pub struct Sheet {
     pub origin: Origin,
 }
 
+impl Sheet {
+    /// Every address in it, also of what is not shown at the moment.
+    pub(super) fn links(&self) -> impl Iterator<Item = String> {
+        let base = self.base_url.as_deref().and_then(|base| Url::parse(base).ok());
+        let links = self.css.split("url(").skip(1).filter_map(|rest| rest.split(')').next());
+        links.filter_map(move |link| {
+            let link = link.trim().trim_matches(['"', '\'']);
+            base.as_ref()?.join(link).ok().map(String::from)
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FontFace {
     pub family: String,
@@ -213,7 +225,9 @@ fn font_sources(input: &mut Parser, base: &Url) -> Vec<String> {
         }
     }
     sources.retain(|(url, format)| {
-        (url.starts_with("https:") || url.starts_with("data:"))
+        ["https:", "data:", "file:"]
+            .iter()
+            .any(|scheme| url.starts_with(scheme))
             && !matches!(format.as_str(), "svg" | "eot" | "embedded-opentype")
     });
     sources.into_iter().map(|(url, _)| url).collect()
