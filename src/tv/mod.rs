@@ -32,9 +32,7 @@ mod timers;
 mod title;
 
 pub(crate) use actions::Chosen;
-pub(crate) use card::{
-    COUNT, PICTURE, PLAYED, SUBTITLE, Shape, TITLE, accent, caption, icon, is_played, is_watchable, progress,
-};
+pub(crate) use card::{Shape, caption, icon, is_played, is_watchable, progress};
 pub(super) use card::{episode_number, length, time_left};
 pub(super) use entry::CUSTOM;
 pub(crate) use guide::{Rows, Show, Slot, day_name, now, when};

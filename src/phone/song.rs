@@ -2,12 +2,12 @@
 
 use super::{
     Screen,
-    parts::words,
+    parts::{Look, Under, sheet_ink, with_font, words},
     player::{filled, pieces},
     sheet::End,
 };
 use crate::{
-    Desktop,
+    Desktop, look,
     player::{Hidden, MORE, Video, chapter_name, menu_face, step_label, timestamp},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
@@ -23,7 +23,7 @@ use std::{
 };
 
 /// The lower end of the page when a theme does not have a dark page of its own.
-const GROUND: u32 = 0x15181d;
+pub(super) const GROUND: u32 = 0x15181d;
 /// How far down the color of the cover goes.
 const FADES: f32 = 0.62;
 /// A cover that is smaller than this says nothing, in dp.
@@ -140,6 +140,17 @@ fn tone(pixels: &[u8]) -> Hsla {
         l: color.l.clamp(0.1, 0.2),
         ..color
     }
+}
+
+/// The color of a cover for a page with a theme: light behind dark words, and as much of the page in it as the words need.
+fn under_words(color: Hsla, look: &Look) -> Hsla {
+    let color = Hsla {
+        l: if look.is_light() { 1. - color.l } else { color.l },
+        ..color
+    };
+    let mixed = (0..=4).map(|part| color.blend(look.paper.opacity(part as f32 / 4.)));
+    let mut mixed = mixed.filter(|color| look::contrast(look.ink, *color) >= 4.5);
+    mixed.next().unwrap_or(look.paper)
 }
 
 /// How far the lyrics go in this time on their way to a place.
@@ -294,6 +305,7 @@ impl Desktop {
         let places = screen.song();
         let has_lyrics = video.shows_lyrics();
         let is_beside = screen.has_song_beside();
+        let under = self.phone.under.replace(Under::Song);
         let mut parts = vec![self.phone_song_ground(video, screen, window, cx)];
         if has_lyrics {
             parts.push(self.phone_lyrics(video, &state, places.lyrics, screen, cx));
@@ -333,14 +345,13 @@ impl Desktop {
             parts.push(beside.into_any_element());
             parts.push(self.phone_sheet(video, kind, now, &state, screen, cx));
         }
-        let page = self.styles.look(StyleRefinement::default(), "backgroundContainer");
-        let place = div()
+        let place = with_font(div())
             .absolute()
             .inset_0()
             .overflow_hidden()
             .occlude()
-            .text_color(white());
-        let place = place.when_some(page.text.font_family, |d, font| d.font_family(font));
+            .text_color(self.phone_look().ink);
+        self.phone.under.set(under);
         let app = cx.weak_entity();
         let place = place.when(self.phone_wants_pictures(), |d| {
             d.on_children_prepainted(move |_, _, cx| {
@@ -350,19 +361,10 @@ impl Desktop {
         Some(place.children(parts).into_any_element())
     }
 
-    /// The page stays dark, because the words and the sheets are white on something dark, as over a film.
-    fn phone_song_paper(&self) -> Hsla {
-        let look = self.phone_look();
-        if look.is_light() || look.paper == rgb(0x101010).into() {
-            rgb(GROUND).into()
-        } else {
-            look.paper
-        }
-    }
-
-    /// The color of the cover, which ends above the buttons.
+    /// The color of the cover, which ends above the buttons. With a theme it lies on the page of the theme.
     fn phone_song_ground(&self, video: &Video, screen: &Screen, window: &mut Window, cx: &mut App) -> AnyElement {
-        let paper = self.phone_song_paper();
+        let look = self.phone_look();
+        let paper = look.paper;
         let page = &video.phone.song;
         let cover = video.track_info.cover.clone();
         let color = cover.as_ref().and_then(|cover| {
@@ -375,16 +377,25 @@ impl Desktop {
             page.tone.set(Some((id, color)));
             Some(color)
         });
-        let ground = div()
-            .absolute()
-            .left_0()
-            .top_0()
-            .w_full()
-            .h(screen.size.height)
-            .bg(paper);
+        let ground = div().absolute().left_0().top_0().w_full().h(screen.size.height);
+        let has_theme = !look::now().is_plain();
+        let ground = if has_theme {
+            ground.child(self.phone_ground(Point::default(), screen))
+        } else {
+            ground.bg(paper)
+        };
         let Some(color) = color else {
             return ground.into_any_element();
         };
+        if has_theme {
+            let color = under_words(color, &look);
+            let stops = [
+                linear_color_stop(color, 0.),
+                linear_color_stop(color.opacity(0.), FADES),
+            ];
+            let color = div().absolute().inset_0().bg(linear_gradient(180., stops[0], stops[1]));
+            return ground.child(color).into_any_element();
+        }
         let stops = [linear_color_stop(color, 0.), linear_color_stop(paper, FADES)];
         ground.bg(linear_gradient(180., stops[0], stops[1])).into_any_element()
     }
@@ -408,8 +419,12 @@ impl Desktop {
                 let icon = if is_book { IconName::BookOpen } else { IconName::Music };
                 let icon = Icon::new(icon)
                     .size(place.size.width * 0.3)
-                    .text_color(white().opacity(0.25));
-                let frame = frame.bg(white().opacity(0.06)).flex().items_center().justify_center();
+                    .text_color(self.phone_look().ink.opacity(0.25));
+                let frame = frame
+                    .bg(self.phone_look().ink.opacity(0.06))
+                    .flex()
+                    .items_center()
+                    .justify_center();
                 frame.child(icon).into_any_element()
             }
         }
@@ -453,7 +468,7 @@ impl Desktop {
             .flex_1()
             .min_w_0()
             .text_center()
-            .child(words(side(12.), 1.35).opacity(0.6).child(above))
+            .child(self.phone_look().weaken(words(side(12.), 1.35), 0.6).child(above))
             .child(words(side(14.), 1.35).font_weight(FontWeight::SEMIBOLD).child(name));
         row.child(down)
             .child(names)
@@ -474,7 +489,8 @@ impl Desktop {
         let side = |side: f32| screen.dp(side);
         let row = div().absolute().top(place.top()).h(place.size.height);
         let name = |size: f32, name: String| words(side(size), 1.35).font_weight(FontWeight::BOLD).child(name);
-        let small = |size: f32, text: String| words(side(size), 1.35).mt(side(2.)).opacity(0.72).child(text);
+        let look = self.phone_look();
+        let small = |size: f32, text: String| look.weaken(words(side(size), 1.35), 0.72).mt(side(2.)).child(text);
         let chapters = video.chapters();
         // The sound does not always stop exactly at the start of a chapter.
         let chapter = chapter_name(&chapters, video.osd_position(state) + 0.05).filter(|_| chapters.len() > 1);
@@ -528,6 +544,7 @@ impl Desktop {
         let lines = &video.track_info.lyrics.lyrics;
         let now = sung(lines, state.position);
         let is_timed = is_timed(lines);
+        let look = self.phone_look();
         let size = match (screen.is_tablet(), screen.has_song_beside()) {
             (true, _) => 26.,
             (false, true) => 17.,
@@ -547,14 +564,15 @@ impl Desktop {
                 (true, true) => 1.,
                 (true, false) => 0.42,
             };
-            let text = text.text_color(white().opacity(strength));
+            let text = text.text_color(look.weak(strength));
             if is_empty {
                 text.h(side(size * 1.3 + 6.))
             } else {
                 text.child(line.text.clone())
             }
         };
-        let paper = self.phone_song_paper();
+        let below = place.bottom() / screen.size.height;
+        let paper = look::now().page_at(self.place(), below, GROUND);
         let fade = place.size.height * 0.2;
         let fade = div()
             .absolute()
@@ -626,7 +644,12 @@ impl Desktop {
         let gap = side(2.5);
         let middle = side(24.);
         let high = side(if is_down { 5. } else { 4. });
-        let accent = self.phone_accent();
+        let look = self.phone_look();
+        let accent = if look::now().is_plain() {
+            self.phone_accent()
+        } else {
+            look.bright()
+        };
         let pieces = pieces(starts).into_iter().map(|[from, to]| {
             let end = if to < 1. { gap } else { px(0.) };
             let long = (width * (to - from) - end).max(px(1.));
@@ -638,7 +661,7 @@ impl Desktop {
                 .w(long)
                 .h(high)
                 .rounded_full()
-                .bg(white().opacity(0.26))
+                .bg(look.ink.opacity(0.26))
                 .child(div().h_full().w(done).rounded_full().bg(accent))
         });
         let knob = side(if is_down { 20. } else { 14. });
@@ -663,7 +686,7 @@ impl Desktop {
             .justify_between()
             .text_size(side(12.))
             .line_height(side(16.))
-            .text_color(white().opacity(0.6))
+            .text_color(look.low())
             .child(timestamp(position))
             .child(last);
         let bar = div()
@@ -798,7 +821,7 @@ impl Desktop {
                 .child(
                     words(side(11.), 1.35)
                         .font_weight(FontWeight::MEDIUM)
-                        .when(!is_on, |d| d.opacity(0.72))
+                        .when(!is_on, |d| self.phone_look().weaken(d, 0.72))
                         .child(name),
                 )
                 .on_click(cx.listener(move |app, _, window, cx| app.phone_song_tool(key, window, cx)))
@@ -873,7 +896,7 @@ impl Desktop {
             .into_any_element()
         };
         let mut lines: Vec<_> = hidden.into_iter().map(|line| entry(line, cx)).collect();
-        let rule = || self.phone_rule(screen, white().opacity(0.1)).into_any_element();
+        let rule = || self.phone_rule(screen, sheet_ink().opacity(0.1)).into_any_element();
         let mut others = Vec::new();
         // Nobody can leave the player in a group.
         let links = if video.sync.is_some() {
@@ -968,11 +991,32 @@ fn phone_song_finger(bar: Bounds<Pixels>, cx: &mut Context<Desktop>) -> impl Int
 #[cfg(test)]
 mod tests {
     use super::{
-        BOOK, Bounds, Duration, Item, LyricLine, SONG, Screen, glide, heading, is_timed, maker, ratio, sung, tone,
+        BOOK, Bounds, Duration, Item, Look, LyricLine, SONG, Screen, glide, heading, is_timed, maker, ratio, sung,
+        tone, under_words,
     };
     use crate::player::{MENUS, MORE};
+    use crate::{
+        look::{self, Place},
+        phone::parts::with_theme,
+    };
     use gpui_kit::{Edges, point, px, size};
     use serde_json::{Value, json};
+
+    #[test]
+    fn the_color_of_a_cover_goes_with_the_words_of_a_theme() {
+        let cover = tone(&[200, 60, 30, 255].repeat(100));
+        for (page, is_light) in [
+            ("background: #ffffff; color: #555555", true),
+            ("background: #000000", false),
+        ] {
+            with_theme(&format!("html, body, .backgroundContainer {{ {page} }}"), || {
+                let look = Look::page(Place::Home);
+                let color = under_words(cover, &look);
+                assert!(look::contrast(look.ink, color) >= 4.5, "{page}: {color:?}");
+                assert!(color != look.paper && (color.l > 0.5) == is_light, "{page}: {color:?}");
+            });
+        }
+    }
 
     fn item(value: Value) -> Item {
         serde_json::from_value(value).unwrap()

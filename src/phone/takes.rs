@@ -5,12 +5,13 @@ use super::{
     Screen,
     dialog::Parts,
     frame::Sheet,
-    parts::{Entry, Kind, Look, words},
+    parts::{Entry, Kind, Look, sheet_ink, words},
     sheet::{End, phone_handle, phone_head},
 };
 use crate::{
     Desktop, Item,
     downloads::{self, Act, COUNTS, DELETE, KEEP, Mark, Wanted, Which},
+    look,
     media::Dialog,
     tv::{self, Question, Shape},
 };
@@ -197,7 +198,11 @@ impl Desktop {
             .cursor_pointer()
             .child(downloads::large(mark, rems(2.)))
             .on_click(cx.listener(move |app, _, _, cx| app.phone_open_download(&title, cx)));
-        div().bg(rgba(0x0c1017aa)).rounded_full().size(rems(2.5)).child(button)
+        div()
+            .bg(look::raise_veil(0x0c1017aa))
+            .rounded_full()
+            .size(rems(2.5))
+            .child(button)
     }
 
     fn phone_acts(&self, screen: &Screen, item: &Item, acts: Vec<Act>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -231,14 +236,15 @@ impl Desktop {
         };
         let area = area.map(side);
         let image = self.phone_art(item, shape, area[0], 0., window);
-        let picture = self.phone_frame_of(image, tv::icon(item), shape, area, look, screen);
+        let picture = self.phone_frame_of(image, tv::icon(item), area, look, screen);
         let title = words(side(16.), 1.35)
             .font_weight(FontWeight::SEMIBOLD)
             .child(downloads::short_name(item));
-        let state = div()
+        let state = self
+            .phone_look()
+            .weaken(div(), 0.72)
             .text_size(side(13.))
             .line_height(side(18.))
-            .opacity(0.72)
             .child(downloads::sentence(&state));
         let is_busy = mark.is_some_and(|mark| !matches!(mark, Mark::Here));
         let ring = mark.filter(|_| is_busy).map(|mark| downloads::large(mark, rems(2.5)));
@@ -256,7 +262,7 @@ impl Desktop {
             .flex_none()
             .child(phone_handle(screen))
             .child(headline)
-            .child(self.phone_rule(screen, white().opacity(0.1)));
+            .child(self.phone_rule(screen, sheet_ink().opacity(0.1)));
         let store = self.downloads.store.as_ref()?;
         let acts = downloads::acts(store, mark.unwrap_or(Mark::Waiting), item);
         let is_open = self.page == crate::browse::Page::Downloads(Some(item.id.clone()));
@@ -338,8 +344,8 @@ impl Desktop {
     fn phone_small_note(&self, text: impl Into<SharedString>, screen: &Screen) -> AnyElement {
         let side = |side: f32| screen.dp(side);
         let note = div().flex_none().px(side(16.)).py(side(6.)).text_size(side(13.));
-        note.line_height(side(18.))
-            .opacity(0.65)
+        self.phone_look()
+            .weaken(note.line_height(side(18.)), 0.65)
             .child(text.into())
             .into_any_element()
     }
@@ -365,15 +371,14 @@ impl Desktop {
         let side = |side: f32| screen.dp(side);
         let circle = div().size(side(20.)).flex_none().rounded_full();
         let circle = if is_on {
-            let dot = div().size(side(8.)).rounded_full().bg(white());
-            circle
-                .bg(self.phone_accent())
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(dot)
+            let [ground, dot] = match look::now().is_plain() {
+                true => [self.phone_accent(), white()],
+                false => self.phone_look().switched(),
+            };
+            let dot = div().size(side(8.)).rounded_full().bg(dot);
+            circle.bg(ground).flex().items_center().justify_center().child(dot)
         } else {
-            circle.border(side(1.5)).border_color(white().opacity(0.55))
+            circle.border(side(1.5)).border_color(sheet_ink().opacity(0.55))
         };
         div()
             .id(id)
@@ -396,10 +401,16 @@ impl Desktop {
             .text_size(side(15.))
             .line_height(side(20.))
             .cursor_pointer()
-            .when(is_on, |d| d.bg(white().opacity(0.08)))
+            .when(is_on, |d| d.bg(sheet_ink().opacity(0.08)))
             .child(circle)
             .child(div().flex_1().min_w_0().child(name))
-            .child(div().flex_none().text_size(side(14.)).opacity(0.72).child(right))
+            .child(
+                self.phone_look()
+                    .weaken(div(), 0.72)
+                    .flex_none()
+                    .text_size(side(14.))
+                    .child(right),
+            )
     }
 
     /// The names of the episodes that can come along, with the number for "The next 3 not watched" as a button.
@@ -413,7 +424,7 @@ impl Desktop {
             .pl(side(12.))
             .pr(side(8.))
             .rounded(side(8.))
-            .bg(white().opacity(0.12))
+            .bg(sheet_ink().opacity(0.12))
             .flex()
             .items_center()
             .gap(side(6.))
@@ -493,7 +504,8 @@ impl Desktop {
                 let facts = original.map(|source| {
                     let facts = jfc_core::quality::version_labels(std::slice::from_ref(source)).remove(0);
                     let facts = t!("%{facts}, every sound track and all subtitles", facts = facts);
-                    let line = div().text_size(side(13.)).line_height(side(18.)).opacity(0.6);
+                    let line = div().text_size(side(13.)).line_height(side(18.));
+                    let line = self.phone_look().weaken(line, 0.6);
                     line.child(facts)
                 });
                 let label = downloads::quality_label(quality);
@@ -550,10 +562,11 @@ impl Desktop {
     fn phone_keep_switch(&self, wanted: &Wanted, screen: &Screen, cx: &mut Context<Self>) -> AnyElement {
         let side = |side: f32| screen.dp(side);
         let is_on = wanted.keep;
-        let about = div()
+        let about = self
+            .phone_look()
+            .weaken(div(), 0.6)
             .text_size(side(13.))
             .line_height(side(18.))
-            .opacity(0.6)
             .child(t!("An episode that you have watched goes away and the next one comes."));
         let name = wanted.keep_name();
         let words = div().flex_1().min_w_0().child(name.clone()).child(about);
@@ -694,7 +707,7 @@ impl Desktop {
                 .text_size(side(15.))
                 .line_height(side(21.))
                 .child(text);
-            text.opacity(0.72)
+            self.phone_look().weaken(text, 0.72)
         });
         let answer = |id: &'static str, name: &'static str, deletes: bool| {
             let kind = if deletes { Kind::Danger } else { Kind::Plain };

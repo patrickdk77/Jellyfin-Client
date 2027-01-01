@@ -5,7 +5,7 @@ use super::{
     dialog::Parts,
     frame::{Line, Sheet},
     menu::Subject,
-    parts::{End, Entry, words},
+    parts::{End, Entry, sheet_ink, with_font, words},
     player::{filled, phone_shades},
     sheet::phone_head,
 };
@@ -486,7 +486,7 @@ impl Desktop {
         let mut count = 0_usize;
         for group in groups {
             if !lines.is_empty() {
-                lines.push(self.phone_rule(screen, white().opacity(0.1)).into_any_element());
+                lines.push(self.phone_rule(screen, sheet_ink().opacity(0.1)).into_any_element());
             }
             for entry in group {
                 count += 1;
@@ -545,8 +545,7 @@ impl Desktop {
             place.child(message).into_any_element()
         });
         parts.extend(message);
-        let page = self.styles.look(StyleRefinement::default(), "backgroundContainer");
-        let stage = div()
+        let stage = with_font(div())
             .id("photo")
             .absolute()
             .inset_0()
@@ -554,7 +553,6 @@ impl Desktop {
             .overflow_hidden()
             .bg(black())
             .text_color(white())
-            .when_some(page.text.font_family, |d, font| d.font_family(font))
             .on_click(cx.listener(|app, event: &ClickEvent, window, cx| app.phone_tap_photo(event, window, cx)))
             .on_scroll(cx.listener(|app, event: &ScrollEvent, window, cx| app.phone_slide_photo(event, window, cx)))
             .on_pinch(cx.listener(|app, event: &PinchEvent, window, cx| {
@@ -689,7 +687,9 @@ impl Desktop {
                 .justify_center()
                 .gap(side(4.))
                 .cursor_pointer()
-                .when(key == "favorite" && is_favorite, |d| d.text_color(self.phone_bright()))
+                .when(key == "favorite" && is_favorite, |d| {
+                    d.text_color(self.phone_bright_over())
+                })
                 .child(icon.size(side(if is_beside { 22. } else { 23. })))
                 .on_click(cx.listener(move |app, _, window, cx| {
                     cx.stop_propagation();
@@ -891,7 +891,12 @@ impl Desktop {
         let mut lines: Vec<_> = rows
             .into_iter()
             .map(|(label, value)| {
-                let label = div().flex_none().w(side(96.)).opacity(0.6).child(jfc_text::t(label));
+                let label = self
+                    .phone_look()
+                    .weaken(div(), 0.6)
+                    .flex_none()
+                    .w(side(96.))
+                    .child(jfc_text::t(label));
                 let line = div().flex_none().px(side(16.)).py(side(5.)).flex();
                 line.text_size(side(15.))
                     .line_height(side(20.))
@@ -921,7 +926,7 @@ impl Desktop {
                 app.close_photos(cx);
                 app.phone_open_sheet(Sheet::Menu(subject.clone()), cx);
             });
-            lines.push(self.phone_rule(screen, white().opacity(0.1)).into_any_element());
+            lines.push(self.phone_rule(screen, sheet_ink().opacity(0.1)).into_any_element());
             let more = self.phone_entry(screen, "photo-more", more.end(End::Arrow), [50., 15.], cx);
             lines.push(more.into_any_element());
         }
@@ -976,7 +981,7 @@ impl Desktop {
             .filter(|text| !text.is_empty());
         let about = about.map(|text| {
             let about = div().mt(side(12.)).text_size(side(15.)).line_height(side(21.75));
-            about.text_color(look.ink.opacity(0.86)).child(text)
+            about.text_color(look.soft(0.86)).child(text)
         });
         let view = div()
             .id(("photo", self.generation.load(Ordering::Relaxed)))

@@ -5,13 +5,14 @@ use super::{
     PhonePage, Screen,
     dialog::Parts,
     frame::{Line, Sheet},
-    parts::{DANGER, Entry, FILL, Kind, Look, Run, words},
+    parts::{DANGER, Entry, FILL, Kind, Look, Run, field_colors, pill, press, sheet_ink, words},
     server::{Shape, values_of},
     sheet::{End, phone_handle, phone_head},
 };
 use crate::{
     Desktop, InputEvent, InputState,
     browse::{Content, Page},
+    look,
     tv::admin::rows_of,
 };
 use gpui_kit::{
@@ -585,18 +586,6 @@ impl Desktop {
         }
     }
 
-    pub(super) fn phone_form_switch(&self, is_on: bool, look: &Look, screen: &Screen) -> Div {
-        let side = |side: f32| screen.dp(side);
-        // Some themes have a white accent.
-        let is_bright = is_on && look.accent.l > 0.75;
-        let knob = div().size(side(20.)).rounded_full();
-        let knob = knob.bg(if is_bright { black().opacity(0.8) } else { white() });
-        let ground = if is_on { look.accent } else { look.ink.opacity(0.24) };
-        let switch = div().flex_none().w(side(44.)).h(side(26.)).p(side(3.));
-        let switch = switch.rounded_full().bg(ground).flex();
-        switch.when(is_on, |d| d.justify_end()).child(knob)
-    }
-
     /// A line with its sentence, and with its value or its switch at the right end.
     pub(super) fn phone_form_line(
         &self,
@@ -625,7 +614,7 @@ impl Desktop {
                 let value = value.text_size(side(14.)).line_height(side(19.));
                 Some(value.text_ellipsis().text_color(look.bright()))
             }
-            Right::Switch(is_on) => Some(self.phone_form_switch(is_on, look, screen)),
+            Right::Switch(is_on) => Some(self.phone_set_switch(is_on, look, screen)),
             Right::Arrow => {
                 let arrow = Icon::new(IconName::ChevronRight).size(side(20.));
                 Some(div().opacity(0.55).child(arrow))
@@ -692,7 +681,7 @@ impl Desktop {
         let side = |side: f32| screen.dp(side);
         let note = div().flex_none().px(side(16.)).py(side(10.)).child(text.into());
         let note = note.text_size(side(14.)).line_height(side(20.));
-        note.text_color(look.ink.opacity(0.72)).into_any_element()
+        note.text_color(look.soft(0.72)).into_any_element()
     }
 
     /// A field with its name above it and a sentence below it.
@@ -712,14 +701,15 @@ impl Desktop {
         } else {
             (1., look.ink.opacity(0.28))
         };
+        let (ground, ink) = field_colors(look::Part::Field, 0.05, look);
         let (input, height) = match field {
             Field::Line(input) => {
-                let input = Input::new(input).appearance(false).text_color(look.ink);
+                let input = Input::new(input).appearance(false).text_color(ink);
                 (input.aria_label(name.clone()).into_any_element(), side(FIELD))
             }
             Field::Lines(input) => {
                 let height = side(TEXT * height_of(&input.read(cx).value()) + 20.);
-                let input = Textarea::new(input).appearance(false).text_color(look.ink);
+                let input = Textarea::new(input).appearance(false).text_color(ink);
                 let input = input.h(height - side(4.)).aria_label(name.clone());
                 (input.into_any_element(), height)
             }
@@ -734,14 +724,15 @@ impl Desktop {
             .flex()
             .when(!is_long, |d| d.items_center())
             .rounded(side(10.))
+            .map(|d| look::Part::Field.at(look::Place::Home).round(d))
             .border(side(line))
             .border_color(color)
-            .bg(look.ink.opacity(0.05))
+            .bg(ground)
             .text_size(side(16.))
             .child(div().flex_1().min_w_0().child(input))
             .when(is_open, |d| d.child(self.phone_keeps_field(field.id(), cx)))
             .on_click(move |_, window, cx| touched.focus(cx).focus(window, cx));
-        let name = words(side(13.), 1.35).text_color(look.ink.opacity(0.72)).child(name);
+        let name = words(side(13.), 1.35).text_color(look.soft(0.72)).child(name);
         let about = (!about.is_empty()).then(|| {
             let about = div().mt(side(4.)).child(about).text_color(look.low());
             about.text_size(side(13.)).line_height(side(17.6))
@@ -811,6 +802,7 @@ impl Desktop {
             } else {
                 chip.bg(look.ink.opacity(0.1))
             };
+            let chip = pill(chip, is_on, look);
             div()
                 .id(name.clone())
                 .role(Role::Tab)
@@ -961,7 +953,10 @@ impl Desktop {
                     .text_color(white());
                 let pill = match kind {
                     Kind::Danger => pill.bg(rgb(DANGER)),
-                    _ => self.styles.accent(pill.bg(rgb(FILL))),
+                    _ => {
+                        let pill = pill.bg(look::accent(FILL)).text_color(look::on_accent(0xffffff));
+                        press(look::Part::Submit, pill, look.paper)
+                    }
                 };
                 let button = div().id("save").role(Role::Button).aria_label(name.clone());
                 let button = button
@@ -1049,10 +1044,11 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let side = |side: f32| screen.dp(side);
+        let look = self.phone_look();
         let line = |(n, part): (usize, Part), cx: &mut Context<Self>| match part {
             Part::Note(text) => self.phone_note(text, screen),
             Part::Fact(name, value) => {
-                let name = div().flex_none().w(side(132.)).opacity(0.6).child(name);
+                let name = look.weaken(div().flex_none().w(side(132.)), 0.6).child(name);
                 let value = div().flex_1().min_w_0().child(value);
                 let line = div().flex_none().px(side(16.)).py(side(6.)).flex();
                 let line = line.text_size(side(14.)).line_height(side(19.));
@@ -1109,6 +1105,17 @@ impl Desktop {
         parts.into_iter().enumerate().map(|part| line(part, cx)).collect()
     }
 
+    /// Whether the open sheet is a menu, see `look::in_menu`.
+    pub(super) fn phone_has_menu(&self) -> bool {
+        match self.phone_own_sheet() {
+            Some(Sheet::Paper(Paper::Lines(lines))) => {
+                let is_line = |part: &Part| matches!(part, Part::Do(_) | Part::Pick(..));
+                (lines.make)(self).is_some_and(|listed| listed.parts.iter().all(is_line))
+            }
+            sheet => sheet.is_some_and(Sheet::has_only_lines),
+        }
+    }
+
     /// The part of the app that a sheet of a form shows.
     pub(super) fn phone_paper(
         &self,
@@ -1137,7 +1144,8 @@ impl Desktop {
             }
             Paper::Typed(typed) => {
                 let side = |side: f32| screen.dp(side);
-                let label = |name: &SharedString| words(side(13.), 1.35).opacity(0.72).child(name.clone());
+                let look = self.phone_look();
+                let label = |name: &SharedString| look.weaken(words(side(13.), 1.35), 0.72).child(name.clone());
                 let mut fields = typed.fields.iter();
                 let open = fields.position(|(_, field)| field.read(cx).focus_handle(cx).is_focused(window));
                 let done = screen.is_low().then(|| {
@@ -1164,7 +1172,7 @@ impl Desktop {
                     let color = if open == Some(n) {
                         self.phone_bright()
                     } else {
-                        white().opacity(0.28)
+                        sheet_ink().opacity(0.28)
                     };
                     let field = self
                         .phone_input(screen, name.clone(), field)

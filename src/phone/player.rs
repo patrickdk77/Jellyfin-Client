@@ -2,6 +2,7 @@
 
 use super::{
     Screen, device, is_phone,
+    parts::{Under, card_over, press, sheet_ink, with_font},
     sheet::Drawer,
     touch::{Finger, Half, Jump, Taps},
 };
@@ -9,6 +10,7 @@ use super::{
 use crate::player::WordsAt;
 use crate::{
     Desktop,
+    look::{self, Part, Place},
     player::{
         MENUS, MORE, Offer, Video, chapter_name, episode_title, jump_icon, menu_face, step_icon, step_label, timestamp,
     },
@@ -32,14 +34,9 @@ const DARKEST: f32 = 0.01;
 /// The loudest, with the help of mpv above the end of the phone.
 const LOUDEST: f32 = 1.3;
 
-const ACCENT: u32 = 0x00a4dc;
+pub(super) const ACCENT: u32 = 0x00a4dc;
 /// Dark enough for white words.
 const FILL: u32 = 0x007da9;
-const TITLE: &str = "skinHeader osdHeader > headerTop > headerLeft > <h3 pageTitle";
-const SKIP: &str = "skip-button-container > <button skip-button emby-button";
-const CARD: &str = "upNextContainer";
-const PLAY: &str = "upNextContainer > upNextDialog-buttons > <button btnStartNow raised raised-mini emby-button";
-const HIDE: &str = "upNextContainer > upNextDialog-buttons > <button btnHide raised raised-mini emby-button";
 
 /// The buttons on the picture, each with its size on a phone and on a tablet.
 const MIDDLE: [(&str, [f32; 2]); 5] = [
@@ -790,32 +787,36 @@ impl Desktop {
 
     /// The color of the theme for what is chosen.
     pub(super) fn phone_accent(&self) -> Hsla {
-        let accent = self.styles.custom_color("accent").map(Hsla::from);
-        let accent = accent.or_else(|| crate::tv::accent(&self.styles));
-        accent.unwrap_or(rgb(ACCENT).into())
+        look::accent(ACCENT)
     }
 
-    /// The same for words on something dark.
+    /// The same over a video, which is dark.
+    fn phone_video_accent(&self) -> Hsla {
+        let accent = Part::VideoFill.at(Place::Home).ground(ACCENT);
+        if look::contrast(accent, black()) < 3. {
+            look::legible(accent, black())
+        } else {
+            accent
+        }
+    }
+
+    /// The same for words and signs.
     pub(super) fn phone_bright(&self) -> Hsla {
+        if look::now().is_plain() {
+            self.phone_bright_over()
+        } else {
+            self.phone_look().bright()
+        }
+    }
+
+    /// The same for the ones on a photo or on something else that is dark with every theme.
+    pub(super) fn phone_bright_over(&self) -> Hsla {
         let accent = self.phone_accent();
         Hsla {
             s: accent.s * 0.85,
             l: accent.l.max(0.62),
             ..accent
         }
-    }
-
-    /// Takes the look of a theme for something over the video. The words are white, so a bright ground stays away.
-    /// Nothing behind it can be read back for a blur.
-    pub(super) fn phone_over<T: Styled>(&self, element: T, look: &'static str, ground: Rgba) -> T {
-        let mut element = self.styles.look(element, look);
-        let style = element.style();
-        style.backdrop_filter = None;
-        let color = style.background.as_ref().and_then(|fill| fill.color()?.as_solid());
-        if color.is_none_or(|color| color.a < 0.5 || color.l > 0.55) {
-            return element.bg(ground).text_color(white());
-        }
-        element.text_color(white())
     }
 
     /// The picture of a title on a small card.
@@ -826,7 +827,7 @@ impl Desktop {
             .h(area.height)
             .rounded(corners)
             .overflow_hidden();
-        let frame = frame.relative().bg(white().opacity(0.08));
+        let frame = frame.relative().bg(sheet_ink().opacity(0.08));
         match self.picture_url(item, true) {
             Some(url) => self.image_frame(frame, url, false),
             None => frame,
@@ -928,9 +929,11 @@ impl Desktop {
         if let Some((kind, now)) = sheet {
             parts.push(self.phone_sheet(video, kind, now, &state, screen, cx));
         }
-        let page = self.styles.look(StyleRefinement::default(), "backgroundContainer");
-        let place = div().absolute().inset_0().overflow_hidden().text_color(white());
-        let place = place.when_some(page.text.font_family, |d, font| d.font_family(font));
+        let place = with_font(div())
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .text_color(white());
         let app = cx.weak_entity();
         let place = place.when(self.phone_wants_pictures(), |d| {
             d.on_children_prepainted(move |_, _, cx| {
@@ -962,7 +965,7 @@ impl Desktop {
         let title = line(screen.pick(16., 19.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(title);
-        let title = self.styles.look(title, TITLE).text_color(white());
+        let title = Part::HeaderTitle.font(title).text_color(white());
         let detail = (!detail.is_empty()).then(|| line(screen.pick(13., 15.)).opacity(0.72).child(detail.join(" | ")));
         div()
             .absolute()
@@ -1048,14 +1051,18 @@ impl Desktop {
                 .justify_center()
                 .cursor_pointer();
             let button = button.when(key == "space", |d| {
-                let (ground, ring) = if is_song {
-                    (white(), black().opacity(0.5))
-                } else {
-                    (black().opacity(0.45), white())
+                let [round, sign] = match look::now().is_plain() {
+                    true => [white(), look::ink(0x111111)],
+                    false => self.phone_look_of(Under::Song).chosen(),
+                };
+                let (ground, ring) = match is_song {
+                    true if look::now().is_plain() => (round, black().opacity(0.5)),
+                    true => (round, sign),
+                    false => (black().opacity(0.45), white()),
                 };
                 d.rounded_full()
                     .bg(ground)
-                    .when(is_song, |d| d.text_color(rgb(0x111111)))
+                    .when(is_song, |d| d.text_color(sign))
                     .children(phone_progress(state, large, ring))
             });
             button
@@ -1221,7 +1228,7 @@ impl Desktop {
                 .rounded_full()
                 .bg(white().opacity(0.28))
                 .child(fill(here).bg(white().opacity(0.28)))
-                .child(fill(played).bg(self.phone_accent()))
+                .child(fill(played).bg(self.phone_video_accent()))
         });
         let knob = if is_down { screen.dp(20.) } else { screen.pick(14., 16.) };
         let knob = div()
@@ -1230,7 +1237,7 @@ impl Desktop {
             .top(middle - knob / 2.)
             .size(knob)
             .rounded_full()
-            .bg(self.phone_accent());
+            .bg(self.phone_video_accent());
         let bar = div()
             .id("seek")
             .absolute()
@@ -1364,7 +1371,8 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let side = |side: f32| screen.dp(side);
-        let button = |id: &'static str, look: &'static str, ground: Rgba| {
+        let card = self.phone_look().on(Part::Dialog, Part::Dialog);
+        let button = |id: &'static str, part: Part, ground: Hsla| {
             let button = div()
                 .id(id)
                 .h(side(48.))
@@ -1372,7 +1380,11 @@ impl Desktop {
                 .flex()
                 .items_center()
                 .justify_center();
-            let button = self.phone_over(button.rounded(side(24.)), look, ground);
+            let button = press(
+                part,
+                button.rounded(side(24.)).bg(ground).text_color(white()),
+                card.paper,
+            );
             let button = button.gap(side(10.)).text_size(side(15.)).line_height(side(20.));
             button
                 .cursor_pointer()
@@ -1381,7 +1393,7 @@ impl Desktop {
         };
         let skip = video.skip_label().map(|label| {
             let icon = filled(IconName::SkipForward, "stroke-width=\"2\"").size(side(20.));
-            let skip = button("skip", SKIP, rgb(FILL)).child(label).child(icon);
+            let skip = button("skip", Part::Play, look::accent(FILL)).child(label).child(icon);
             skip.on_click(cx.listener(|app, _, window, cx| app.phone_offer(Offer::Skip, window, cx)))
         });
         // On its side there is no room for the card and the controls.
@@ -1392,10 +1404,9 @@ impl Desktop {
                 .flex_1()
                 .min_w_0()
                 .child(
-                    div()
+                    card.weaken(div(), 0.6)
                         .text_size(side(13.))
                         .line_height(side(17.5))
-                        .opacity(0.6)
                         .child(t!("Next episode in %{seconds} s", seconds = left)),
                 )
                 .child(
@@ -1408,31 +1419,28 @@ impl Desktop {
                         .child(episode_title(next)),
                 );
             let picture = self.phone_picture(next, size(side(112.), side(63.)), side(8.));
-            let hide = button("dismiss-next", HIDE, rgba(0xffffff1f))
+            let hide = button("dismiss-next", Part::Raised, look::veil(0xffffff1f))
                 .flex_1()
                 .child(t!("Hide"));
             let hide = hide.on_click(cx.listener(|app, _, window, cx| app.phone_offer(Offer::Hide, window, cx)));
             let icon = filled(IconName::Play, "stroke-width=\"2\"").size(side(18.));
-            let play = button("play-next", PLAY, rgb(FILL))
+            let play = button("play-next", Part::Play, look::accent(FILL))
                 .flex_1()
                 .child(icon)
                 .child(t!("Play now"));
             let play = play.on_click(cx.listener(|app, _, window, cx| app.phone_offer(Offer::PlayNext, window, cx)));
-            self.phone_over(div(), CARD, rgb(0x1e1f22))
+            card_over(side(16.))
                 .w(side(328.))
                 .max_w_full()
-                .rounded(side(16.))
                 .p(side(12.))
                 .child(div().flex().items_center().gap(side(12.)).child(picture).child(words))
                 .child(div().mt(side(12.)).flex().gap(side(8.)).child(hide).child(play))
         });
         let message = video.notice.as_ref().map(|(_, text)| {
-            div()
+            card_over(side(12.))
                 .max_w(side(400.))
-                .rounded(side(12.))
                 .px(side(16.))
                 .py(side(12.))
-                .bg(rgb(0x1e1f22))
                 .text_size(side(14.))
                 .line_height(side(19.))
                 .child(text.clone())
@@ -1481,10 +1489,11 @@ impl Desktop {
         screen: &Screen,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        const LOOK: &str = "dialogContainer > focuscontainer dialog";
         let side = |side: f32| screen.dp(side);
-        let button = |key: &'static str, name: &'static str, ground: Rgba| {
+        let card = self.phone_look().on(Part::Dialog, Part::Dialog);
+        let button = |key: &'static str, name: &'static str, part: Part, ground: Hsla| {
             let button = div().id(key).flex_1().h(side(48.)).rounded(side(24.)).bg(ground);
+            let button = press(part, button, card.paper);
             let button = button.flex().items_center().justify_center().cursor_pointer();
             let button = button
                 .text_size(side(15.))
@@ -1494,11 +1503,9 @@ impl Desktop {
                 .child(name)
                 .on_click(cx.listener(move |app, _, window, cx| app.phone_press(key, window, cx)))
         };
-        let card = self.phone_over(div(), LOOK, rgb(0x1e1f22));
-        let card = card
+        let card = card_over(side(16.))
             .w(side(328.))
             .max_w_full()
-            .rounded(side(16.))
             .px(side(16.))
             .pt(side(20.))
             .pb(side(16.))
@@ -1515,8 +1522,8 @@ impl Desktop {
                     .mt(side(18.))
                     .flex()
                     .gap(side(8.))
-                    .child(button("stop", t!("Stop"), rgba(0xffffff1f)))
-                    .child(button("space", t!("Continue"), rgb(FILL))),
+                    .child(button("stop", t!("Stop"), Part::Raised, look::veil(0xffffff1f)))
+                    .child(button("space", t!("Continue"), Part::Play, look::accent(FILL))),
             );
         let below = picture.bottom() + side(29.);
         let place = div()

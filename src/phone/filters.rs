@@ -5,12 +5,13 @@ use super::{
     card::can_choose,
     dialog::Parts,
     frame::Sheet,
-    parts::{Entry, Kind},
+    parts::{Entry, Kind, sheet_ink},
     sheet::{End, phone_head, shown},
 };
 use crate::{
     Desktop,
     browse::{self, LibraryOptions, Page},
+    look,
     media::{FilterOptions, filter_choices},
     tv,
 };
@@ -122,10 +123,11 @@ impl Desktop {
     /// Choices next to each other, below the name of what they are for.
     fn phone_choices_line(&self, name: &'static str, pills: Vec<AnyElement>, screen: &Screen) -> AnyElement {
         let side = |side: f32| screen.dp(side);
-        let name = div()
+        let name = self
+            .phone_look()
+            .weaken(div(), 0.6)
             .text_size(side(13.))
             .line_height(side(18.))
-            .opacity(0.6)
             .mb(side(2.))
             .child(name);
         let line = div().flex_none().px(side(16.)).pt(side(8.)).child(name);
@@ -161,24 +163,30 @@ impl Desktop {
             } else {
                 t(name).to_owned()
             };
-            self.phone_filter_pill(screen, ("sort", n), t(name), is_on.then_some(sign), colors(is_on))
-                .aria_label(label)
-                .aria_selected(is_on)
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.phone_change_view(cx, |options| {
-                        if options.sort == n {
-                            options.descending = !options.descending;
-                        } else {
-                            options.sort = n;
-                        }
-                    });
-                }))
-                .into_any_element()
+            self.phone_filter_pill(
+                screen,
+                ("sort", n),
+                t(name),
+                is_on.then_some(sign),
+                (Some(is_on), colors(is_on)),
+            )
+            .aria_label(label)
+            .aria_selected(is_on)
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.phone_change_view(cx, |options| {
+                    if options.sort == n {
+                        options.descending = !options.descending;
+                    } else {
+                        options.sort = n;
+                    }
+                });
+            }))
+            .into_any_element()
         });
         let sorts = self.phone_choices_line(t!("Sort by"), sorts.collect(), screen);
         let filters = browse::FILTERS.iter().enumerate().map(|(n, (name, _))| {
             let is_on = options.filter == n;
-            self.phone_filter_pill(screen, ("show", n), t(name), None, colors(is_on))
+            self.phone_filter_pill(screen, ("show", n), t(name), None, (Some(is_on), colors(is_on)))
                 .aria_selected(is_on)
                 .on_click(cx.listener(move |app, _, _, cx| {
                     if !is_on {
@@ -320,6 +328,10 @@ impl Desktop {
             (texts!("Grid"), IconName::Grid3x3, false),
             (texts!("List"), IconName::List, true),
         ];
+        let [ground, words] = match look::now().is_plain() {
+            true => [white(), black().opacity(0.93)],
+            false => self.phone_look().chosen(),
+        };
         let views = views.map(|(name, icon, list)| {
             let is_on = is_list == list;
             div()
@@ -334,7 +346,7 @@ impl Desktop {
                 .items_center()
                 .gap(side(6.))
                 .cursor_pointer()
-                .when(is_on, |d| d.bg(white()).text_color(black().opacity(0.93)))
+                .when(is_on, |d| d.bg(ground).text_color(words))
                 .when(is_on, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .child(Icon::new(icon).size(side(16.)))
                 .child(t(name))
@@ -368,7 +380,7 @@ impl Desktop {
                     .flex_none()
                     .flex()
                     .rounded_full()
-                    .bg(white().opacity(0.1))
+                    .bg(sheet_ink().opacity(0.1))
                     .children(views),
             );
         lines.push(view.into_any_element());

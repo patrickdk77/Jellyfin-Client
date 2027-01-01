@@ -474,7 +474,7 @@ impl Desktop {
             .gap(side(4.))
             .text_size(side(14.))
             .line_height(side(18.9))
-            .text_color(look.ink.opacity(0.72))
+            .text_color(look.soft(0.72))
             .children(text);
         parts.push(about.into_any_element());
         if !manifest.settings.is_empty() {

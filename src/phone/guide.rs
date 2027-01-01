@@ -12,7 +12,7 @@ use super::{
 use crate::{
     Desktop, Item, browse,
     grid::Shown,
-    has_24_hours,
+    has_24_hours, look,
     tv::{self, Rows, Show, Slot},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
@@ -187,7 +187,7 @@ impl Desktop {
                 let mark = (start..start + board.long).contains(&now).then(|| {
                     let at = board.time + (now - start) as f32 / 60. * board.minute;
                     let mark = div().absolute().top_0().bottom_0().left(screen.dp(at - 1.));
-                    mark.w(screen.dp(2.)).bg(rgb(NOW))
+                    mark.w(screen.dp(2.)).bg(look::signal(NOW))
                 });
                 div().relative().children(mark).child(list)
             } else {
@@ -398,7 +398,7 @@ impl Desktop {
                         .ml(side(time_width + 10.))
                         .mt(side(4.))
                 });
-                let line = line(Some(show.start), name, !show.timer.is_empty(), look.ink.opacity(0.72));
+                let line = line(Some(show.start), name, !show.timer.is_empty(), look.soft(0.72));
                 half(self.phone_guide_program(("program", row), (n, channel), show, cx))
                     .pt(side(15.))
                     .child(line)
@@ -500,7 +500,7 @@ impl Desktop {
         let mark = (start..start + board.long).contains(&now).then(|| {
             let at = board.time + (now - start) as f32 / 60. * board.minute;
             let mark = div().absolute().left(side(at - 1.)).bottom_0();
-            mark.w(side(2.)).h(side(4.)).bg(rgb(NOW))
+            mark.w(side(2.)).h(side(4.)).bg(look::signal(NOW))
         });
         let ruler = div().h(side(RULER)).text_size(side(12.)).line_height(side(17.));
         ruler.children(times).children(mark)
@@ -568,11 +568,17 @@ impl Desktop {
                             _ => later,
                         };
                         let cell = self.phone_guide_program(id, (at, channel), show, cx);
+                        let cell = cell.text_color(look::legible(look.ink, ground));
                         (cell, show.item.name.clone(), ground, !show.timer.is_empty())
                     }
                     None => {
                         let name = self.tv_guide_word(slot.is_known).to_owned();
-                        (div().id(id).text_color(look.low()), name, over, false)
+                        (
+                            div().id(id).text_color(look::legible(look.low(), over)),
+                            name,
+                            over,
+                            false,
+                        )
                     }
                 };
                 let name = words(side(size), 1.35).font_weight(FontWeight::MEDIUM).child(name);

@@ -299,6 +299,16 @@ pub fn raise(own: u32) -> Hsla {
     pick(own, |palette| palette.raise)
 }
 
+/// The same, if it lets something through, as RGBA.
+pub fn raise_veil(own: u32) -> Hsla {
+    let clear = pick(own >> 8, |palette| palette.raise);
+    if now().is_plain() {
+        rgba(own).into()
+    } else {
+        clear.opacity(hex(own).a)
+    }
+}
+
 /// The same with the pointer on it.
 pub fn raise_more(own: u32) -> Hsla {
     pick(own, |palette| {
@@ -317,6 +327,20 @@ pub fn veil(own: u32) -> Hsla {
     let look = now();
     let ink = look.computed.as_ref().and_then(|computed| computed.palette.ink);
     ink.map_or_else(|| rgba(own).into(), |ink| hsla(ink).opacity(hex(own).a))
+}
+
+/// The color for words or signs on that ground: the same one, or a lighter or darker one if nobody could read it. Without a
+/// theme it stays as it is.
+pub fn legible(ink: Hsla, ground: Hsla) -> Hsla {
+    if now().is_plain() {
+        return ink;
+    }
+    hsla(color::readable(from_gpui(ink.into()), from_gpui(ground.into())))
+}
+
+/// How far a color stands out from the one beside it, from 1 to 21.
+pub fn contrast(color: Hsla, beside: Hsla) -> f32 {
+    color::contrast(from_gpui(color.into()), from_gpui(beside.into()))
 }
 
 /// The shade on a picture with words, as RGBA. On a light page the words are dark, so it is light there and covers more.
@@ -350,20 +374,8 @@ impl Part {
     }
 
     /// Gives an element only the font and the color of the text.
-    pub fn font<T: Styled>(self, mut el: T) -> T {
-        self.at(Place::Home).painted(&now(), |painted| {
-            let text = &painted.style.text;
-            let font = StyleRefinement {
-                text: TextStyleRefinement {
-                    color: text.color,
-                    font_family: text.font_family.clone(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            el.style().refine(&font);
-        });
-        el
+    pub fn font<T: Styled>(self, el: T) -> T {
+        self.at(Place::Home).font(el)
     }
 
     /// Paints an element that can have a picture as its ground, before it gets its children.
@@ -389,6 +401,28 @@ impl Spot {
         Self { touch, ..self }
     }
 
+    /// Gives an element only the font and the color of the text.
+    pub fn font<T: Styled>(self, mut el: T) -> T {
+        self.painted(&now(), |painted| {
+            let text = &painted.style.text;
+            let font = StyleRefinement {
+                text: TextStyleRefinement {
+                    color: text.color,
+                    font_family: text.font_family.clone(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            el.style().refine(&font);
+        });
+        el
+    }
+
+    /// Another part on the same page.
+    pub fn of(self, part: Part) -> Self {
+        Self { part, ..self }
+    }
+
     fn painted<T>(self, look: &Look, read: impl FnOnce(&Painted) -> T) -> Option<T> {
         let place = if self.part.has_places() {
             self.place
@@ -408,8 +442,13 @@ impl Spot {
 
     /// Paints an element whose ground may need a picture. The picture is behind the children that the element gets later.
     pub fn dress<T: Styled + ParentElement>(self, el: T) -> T {
+        self.dress_as(el, |el| el)
+    }
+
+    /// The same with other corners or borders than the theme has there. `shape` changes them before the picture takes them.
+    pub fn dress_as<T: Styled + ParentElement>(self, el: T, shape: impl FnOnce(T) -> T) -> T {
         let look = now();
-        let mut el = self.on(el);
+        let mut el = shape(self.on(el));
         let ground = self
             .painted(&look, |painted| painted.ground.is_some())
             .unwrap_or_default();
@@ -433,7 +472,8 @@ impl Spot {
                 image.style().corner_radii = corners;
                 el = el.bg(transparent_black()).child(image);
             }
-            look.ask(backing, look.nominal(self.part));
+            let (size, sharpness) = (look.nominal(self.part), look.sharpness());
+            look.ask(backing, (size.0 * sharpness, size.1 * sharpness));
         }
         el
     }
@@ -485,10 +525,22 @@ impl Spot {
         self.painted(&now(), |painted| painted.is_boxed).unwrap_or_default()
     }
 
+    /// Whether somebody sees the box that a theme gives it on this ground. Some have the color of the page.
+    pub fn is_seen(self, below: Hsla) -> bool {
+        let border = self.painted(&now(), |painted| painted.style.border_widths.bottom.is_some());
+        self.is_boxed() && (border.unwrap_or_default() || contrast(self.over(below), below) > 1.03)
+    }
+
     /// The color of its text, or the one of the app without a theme.
     pub fn ink(self, own: u32) -> Hsla {
         let ink = self.painted(&now(), |painted| painted.style.text.color).flatten();
         ink.unwrap_or_else(|| rgb(own).into())
+    }
+
+    /// What this part makes of the color below it. A part without a ground lets it through.
+    pub fn over(self, below: Hsla) -> Hsla {
+        let ground = self.painted(&now(), |painted| painted.middle).flatten();
+        ground.map_or(below, |ground| below.blend(ground))
     }
 
     /// The color of its ground, or the one of the app without a theme.
@@ -632,7 +684,7 @@ impl Look {
         if behind.is_plain {
             return el;
         }
-        let (backing, detail) = (Backing::Page(behind.first), behind.detail);
+        let (backing, detail) = (Backing::Page(behind.first), behind.detail.min(self.sharpness()));
         self.ask(backing, (self.env.width * detail, self.env.height * detail));
         let Some(image) = self.image(backing) else { return el };
         // A small picture that is stretched mixes its outer half pixel with its neighbors in the graphics memory.
@@ -651,6 +703,12 @@ impl Look {
         let (width, whole) = (self.env.width, self.env.height);
         let below = hex(0x101010ff);
         hsla(ground::at(plates, width * 0.5, whole * height, width, whole, below))
+    }
+
+    /// Whether a page has the same color everywhere.
+    pub fn is_even(&self, place: Place) -> bool {
+        let plates = self.computed.as_ref().and_then(|computed| computed.pages.get(&place));
+        plates.is_none_or(|plates| plates.iter().all(|plate| *plate == Plate::solid(plate.ground.color)))
     }
 
     /// How far a theme keeps the header away from the sides and the top of the window.
@@ -694,6 +752,17 @@ impl Look {
         let mut backings = self.backings.borrow_mut();
         if !backings.has(backing, wanted) && !backings.failed.contains(&backing) {
             backings.asked.insert(backing, wanted);
+        }
+    }
+
+    /// The share of the pixels of the screen that a ground gets. A phone has three or four for each pixel of the web page
+    /// and little memory. Half of them are still more than a usual desktop has.
+    fn sharpness(&self) -> f32 {
+        let fine = self.scale * self.density();
+        if crate::phone::is_phone() {
+            (1.5 / fine).min(1.)
+        } else {
+            1.
         }
     }
 
@@ -802,6 +871,12 @@ thread_local! {
 
 pub fn set_density(density: f32) {
     DENSITY.set(density);
+}
+
+/// The closest place where a pixel of the screen starts. Two parts of a page that end there have no seam between them.
+pub fn on_pixel(at: Pixels) -> Pixels {
+    let density = DENSITY.get();
+    px((f32::from(at) * density).round() / density)
 }
 
 /// The colors of the fields, switches, menus and lists that come from the library, on top of its own ones.

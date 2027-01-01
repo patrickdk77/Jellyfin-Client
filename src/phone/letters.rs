@@ -4,7 +4,11 @@ use super::{
     Screen,
     parts::{Look, words},
 };
-use crate::{Desktop, tv::LETTERS};
+use crate::{
+    Desktop,
+    look::{self, Part},
+    tv::LETTERS,
+};
 use gpui_kit::{prelude::*, *};
 use std::{sync::atomic::Ordering, time::Duration};
 
@@ -61,6 +65,11 @@ impl Desktop {
         let here = self.lines.letter.or_else(|| self.tv_letter_at(0));
         let open = slide.map(|slide| slide.letter).or_else(|| LETTERS.find(here?));
         let size = side(11.).min(step * 0.86);
+        let open_ink = if look::now().is_plain() {
+            look.ink
+        } else {
+            look.bright()
+        };
         let letters = LETTERS.chars().enumerate().map(|(n, letter)| {
             let is_open = open == Some(n);
             let weight = if is_open { FontWeight::BOLD } else { FontWeight::MEDIUM };
@@ -76,7 +85,7 @@ impl Desktop {
                 .text_size(size)
                 .line_height(step)
                 .font_weight(weight)
-                .text_color(if is_open { look.ink } else { look.low() })
+                .text_color(if is_open { open_ink } else { look.low() })
                 .cursor_pointer()
                 .child(letter.to_string())
                 .on_click(cx.listener(move |app, _, _, cx| app.go_to_letter(Some(letter), cx)))
@@ -111,11 +120,15 @@ impl Desktop {
                 .justify_center()
                 .bg(rgb(FILL))
                 .text_color(white());
+            let bubble = Part::LetterOn
+                .font(bubble)
+                .bg(look::accent(FILL))
+                .text_color(look::on_accent(0xffffff));
             let letter = LETTERS.chars().nth(slide.letter).unwrap_or('#');
             let letter = words(side(30.), 1.2)
                 .font_weight(FontWeight::BOLD)
                 .child(letter.to_string());
-            self.styles.accent(bubble).child(letter).into_any_element()
+            bubble.child(letter).into_any_element()
         });
         [column.into_any_element()].into_iter().chain(bubble).collect()
     }

@@ -3,7 +3,7 @@
 use super::{
     Screen,
     frame::Sheet,
-    parts::{End, Entry, Look, words},
+    parts::{End, Entry, Look, sheet_ink, words},
     sheet::phone_handle,
 };
 use crate::{
@@ -217,7 +217,7 @@ impl Desktop {
                 .child(icon)
                 .child(
                     words(side(12.), 1.35)
-                        .when(!is_on, |d| d.opacity(0.72))
+                        .when(!is_on, |d| self.phone_look().weaken(d, 0.72))
                         .child(entry.name),
                 )
                 .on_click(cx.listener(move |app, _, window, cx| {
@@ -385,12 +385,14 @@ impl Desktop {
         let shape = if shape == Shape::Wide { shape } else { Shape::Square };
         let image = self.phone_art(item, shape, side(width), 0., window);
         let area = [width, height].map(side);
-        let picture = self.phone_frame_of(image, tv::icon(item), shape, area, look, screen);
+        let picture = self.phone_frame_of(image, tv::icon(item), area, look, screen);
         let names = div()
             .flex_1()
             .min_w_0()
             .child(words(side(16.), 1.35).font_weight(FontWeight::SEMIBOLD).child(title))
-            .children((!second.is_empty()).then(|| words(side(13.), 1.35).opacity(0.6).child(second)));
+            .children(
+                (!second.is_empty()).then(|| self.phone_look().weaken(words(side(13.), 1.35), 0.6).child(second)),
+            );
         let headline = div().flex().items_center().gap(side(12.)).px(side(16.));
         let headline = headline.pt(side(4.)).pb(side(8.)).child(picture).child(names);
         let head = div()
@@ -398,7 +400,7 @@ impl Desktop {
             .child(phone_handle(screen))
             .child(headline)
             .child(self.phone_menu_buttons(subject, item, screen, cx))
-            .child(self.phone_rule(screen, white().opacity(0.1)));
+            .child(self.phone_rule(screen, sheet_ink().opacity(0.1)));
         let lines = self.phone_menu_lines(subject, item).into_iter().enumerate();
         let lines = lines.map(|(n, entry)| {
             self.phone_entry(screen, ("line", n), entry, [LINE, 15.], cx)

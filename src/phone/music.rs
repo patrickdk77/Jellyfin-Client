@@ -12,6 +12,7 @@ use crate::{
     Desktop,
     browse::Page,
     downloads, language,
+    look::{self, Part, Place},
     player::timestamp,
     tv::{self, Shape, length},
 };
@@ -383,7 +384,7 @@ impl Desktop {
                     .child(face)
             }
             image => {
-                let picture = self.phone_frame_of(image, tv::icon(item), shape, area, look, screen);
+                let picture = self.phone_frame_of(image, tv::icon(item), area, look, screen);
                 picture.when(is_artist, |d| d.rounded_full())
             }
         };
@@ -393,8 +394,10 @@ impl Desktop {
             .line_height(side(size * 1.15))
             .font_weight(FontWeight::BOLD)
             .line_clamp(4)
-            .text_ellipsis()
-            .child(item.name.clone());
+            .text_ellipsis();
+        let name = self
+            .phone_card_words(name, Part::Name, look)
+            .child(Part::Name.words(item.name.clone()));
         let original = self.original_title(item).filter(|name| *name != item.name);
         let original = original.map(|name| words(side(13.), 1.35).text_color(look.low()).child(name));
         let links = self.phone_makers(item, look, screen, cx);
@@ -519,17 +522,23 @@ impl Desktop {
         let first = buttons[0].0;
         let buttons = buttons.into_iter().map(|(action, name, icon)| {
             let kind = if action == first && action != "Instant Mix" {
-                Kind::Main
+                Kind::Play
             } else {
                 Kind::Plain
             };
-            let progress = progress.filter(|_| kind == Kind::Main).map(|part: f32| {
-                let (corners, bright) = (side(24.), white().opacity(0.6));
+            let progress = progress.filter(|_| kind == Kind::Play).map(|part: f32| {
+                let bright = Part::Play.at(Place::Title).ink(0xffffff).opacity(0.6);
+                let mut round = Part::Play.at(Place::Title).round(div().rounded(side(24.)));
+                let corners = Corners::default().refined(round.style().corner_radii.clone());
+                let high = side(4.);
                 let paint = move |button: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
                     // The button has round ends, and so has the line at its lower edge.
                     let mut line = button;
-                    line.origin.y = button.bottom() - corners / 6.;
-                    line.size = size(button.size.width * part.clamp(0., 1.), corners / 6.);
+                    line.origin.y = button.bottom() - high;
+                    line.size = size(button.size.width * part.clamp(0., 1.), high);
+                    let corners = corners
+                        .to_pixels(window.rem_size())
+                        .clamp_radii_for_quad_size(button.size);
                     window.with_content_mask(Some(ContentMask { bounds: line }), |window| {
                         window.paint_quad(fill(button, bright).corner_radii(corners));
                     });
@@ -538,7 +547,9 @@ impl Desktop {
             });
             let look = self.phone_look();
             self.phone_wide_button(screen, action, name, icon, kind)
-                .when(kind == Kind::Plain, |d| d.bg(look.ink.opacity(0.12)))
+                .when(kind == Kind::Plain && look::now().is_plain(), |d| {
+                    d.bg(look.ink.opacity(0.12))
+                })
                 .relative()
                 .px(side(12.))
                 .flex_1()
@@ -594,7 +605,7 @@ impl Desktop {
             .w(width)
             .text_size(size)
             .line_height(size * 1.45)
-            .text_color(look.ink.opacity(0.86));
+            .text_color(look.soft(0.86));
         if lines <= WHOLE {
             return Some(block.child(text).into_any_element());
         }
@@ -781,11 +792,16 @@ impl Desktop {
         let names = div()
             .flex_1()
             .min_w_0()
-            .child(words(side(16.), 1.3).text_color(color).child(song.name.clone()))
+            .child(
+                Part::Item
+                    .font(words(side(16.), 1.3))
+                    .text_color(color)
+                    .child(song.name.clone()),
+            )
             .children((!by.is_empty()).then(|| words(side(12.), 1.3).text_color(look.low()).child(by)));
         let heart = song.user_data.is_favorite.then(|| {
             let heart = filled(IconName::Heart, "stroke-width=\"2\"").size(side(12.));
-            div().flex_none().text_color(rgb(HEART)).child(heart)
+            div().flex_none().text_color(look::signal(HEART)).child(heart)
         });
         // Without the server every song on the page is here.
         let mark = self.mark_of(&song.id).filter(|_| !self.is_away());

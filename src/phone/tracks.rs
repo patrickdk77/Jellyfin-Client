@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     Desktop,
+    look::Part,
     player::{audio_lines, chosen_track, track_lines},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
@@ -199,21 +200,7 @@ impl Desktop {
         }
         let buttons = names.into_iter().map(|(track, name)| {
             let (kind, icon) = track.face();
-            let chip = div()
-                .h(side(36.))
-                .px(side(if is_tablet { 16. } else { 10. }))
-                .rounded(side(18.))
-                .bg(look.ink.opacity(0.1))
-                .flex()
-                .items_center()
-                .gap(side(6.))
-                .child(Icon::new(icon).size(side(16.)))
-                .child(
-                    words(side(13.), 1.35)
-                        .max_w(side(MOST))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(name.clone()),
-                );
+            let chip = track_face(icon, name.clone(), screen, look);
             let id = item.id.clone();
             div()
                 .id(kind)
@@ -322,6 +309,27 @@ impl Desktop {
             self.phone.list.scroll_to_top_of_item(at - 2);
         }
     }
+}
+
+/// A button that says what will play.
+pub(super) fn track_face(icon: IconName, name: String, screen: &Screen, look: &Look) -> Div {
+    let side = |side: f32| screen.dp(side);
+    let chip = div()
+        .h(side(36.))
+        .px(side(if screen.is_tablet() { 16. } else { 10. }))
+        .rounded(side(18.))
+        .bg(look.ink.opacity(0.1));
+    let name = words(side(13.), 1.35)
+        .max_w(side(MOST))
+        .font_weight(FontWeight::MEDIUM)
+        .child(name);
+    Part::Tracks
+        .dress(chip)
+        .flex()
+        .items_center()
+        .gap(side(6.))
+        .child(Icon::new(icon).size(side(16.)))
+        .child(name)
 }
 
 #[cfg(test)]

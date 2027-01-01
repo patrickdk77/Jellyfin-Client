@@ -51,8 +51,8 @@ const FIXED: &[(&str, &[&str])] = &[
     ("ui.rs", &["rgba(0x0c1017aa)", "rgba(0x101010dc)", "rgba(0x101010df)"]),
 ];
 
-/// The pages of a TV and of a phone do not follow a theme everywhere yet.
-const OPEN: [&str; 2] = ["phone/", "tv/"];
+/// The pages of a TV do not follow a theme everywhere yet.
+const OPEN: [&str; 1] = ["tv/"];
 
 /// This file, which names them.
 const HERE: &str = "look/fixed.rs";

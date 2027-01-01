@@ -4,7 +4,7 @@ use super::{
     PhonePage, Screen,
     parts::{End, Entry, Look, words},
 };
-use crate::Desktop;
+use crate::{Desktop, look};
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_text::{t, texts};
 use std::sync::atomic::Ordering;
@@ -90,8 +90,8 @@ impl Desktop {
             .size(side)
             .rounded_full()
             .overflow_hidden()
-            .bg(rgb(FACE))
             .text_color(white())
+            .map(|d| look::faced(d, FACE))
             .text_size(side * 0.5)
             .line_height(side)
             .font_weight(FontWeight::SEMIBOLD)

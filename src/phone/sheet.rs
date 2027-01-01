@@ -1,9 +1,15 @@
 //! The sheets: lists that come from the lower edge, or stand at the right side when the screen lies on its side. The
 //! player and the pages have the same ones.
 
-use super::{Screen, bars::Pulled, touch::Finger};
+use super::{
+    Screen,
+    bars::Pulled,
+    parts::{Under, sheet_ink, skin_as},
+    touch::Finger,
+};
 use crate::{
     Desktop,
+    look::{self, Part},
     player::{Choice, Entry, Hidden, MORE, Stepper, Video, audio_lines, menu_face},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
@@ -24,8 +30,7 @@ const HANDLE: f32 = 18.;
 const HEADING: f32 = 44.;
 /// A sheet that a finger has moved so far down closes.
 const CLOSES: f32 = 64.;
-const GROUND: u32 = 0x1e1f22;
-const LOOK: &str = "dialogContainer > focuscontainer dialog actionSheet";
+pub(super) const GROUND: u32 = 0x1e1f22;
 
 /// Where an open sheet is, and how far a finger has pulled it down.
 #[derive(Default)]
@@ -194,7 +199,7 @@ impl Desktop {
                 .text_right()
                 .text_size(side(14.))
                 .child(value);
-            value.when(!is_on, |d| d.opacity(0.62))
+            value.when(!is_on, |d| self.phone_look().weaken(d, 0.62))
         });
         let end = match end {
             End::Nothing => None,
@@ -235,12 +240,13 @@ impl Desktop {
 
     pub(super) fn phone_switch(&self, is_on: bool, screen: &Screen) -> Div {
         let side = |side: f32| screen.dp(side);
-        let knob = div().size(side(20.)).rounded_full().bg(white());
-        let ground = if is_on {
-            self.phone_accent()
-        } else {
-            white().opacity(0.22)
+        let look = self.phone_look();
+        let [ground, knob] = match (is_on, look::now().is_plain()) {
+            (true, true) => [self.phone_accent(), white()],
+            (true, false) => look.switched(),
+            (false, _) => [sheet_ink().opacity(0.22), sheet_ink()],
         };
+        let knob = div().size(side(20.)).rounded_full().bg(knob);
         let switch = div().w(side(44.)).h(side(26.)).p(side(3.)).rounded_full().bg(ground);
         switch.flex_none().flex().when(is_on, |d| d.justify_end()).child(knob)
     }
@@ -255,7 +261,7 @@ impl Desktop {
             set,
         } = stepper;
         let button = |icon: IconName| {
-            let round = div().size(side(40.)).rounded_full().bg(white().opacity(0.1));
+            let round = div().size(side(40.)).rounded_full().bg(sheet_ink().opacity(0.1));
             let round = round.flex().items_center().justify_center();
             round.child(Icon::new(icon).size(side(20.))).into_any_element()
         };
@@ -436,7 +442,7 @@ impl Desktop {
                 )
                 .children(number.map(|number| {
                     let line = div().truncate().text_size(side(12.)).line_height(side(16.));
-                    line.when(!is_on, |d| d.opacity(0.6)).child(number)
+                    line.when(!is_on, |d| self.phone_look().weaken(d, 0.6)).child(number)
                 }));
             let playing = is_on.then(|| Icon::new(IconName::AudioLines).size(side(20.)).flex_none());
             let line = div()
@@ -476,9 +482,15 @@ impl Desktop {
                 let line = line.font_weight(FontWeight::SEMIBOLD).text_color(self.phone_bright());
                 return line.child(label).into_any_element();
             }
-            line.child(div().w(side(86.)).flex_none().opacity(0.6).child(label))
-                .child(div().flex_1().min_w_0().child(value))
-                .into_any_element()
+            line.child(
+                self.phone_look()
+                    .weaken(div(), 0.6)
+                    .w(side(86.))
+                    .flex_none()
+                    .child(label),
+            )
+            .child(div().flex_1().min_w_0().child(value))
+            .into_any_element()
         });
         lines.collect()
     }
@@ -544,7 +556,7 @@ impl Desktop {
         others.extend(steppers.map(|stepper| self.phone_stepper(screen, stepper, cx).into_any_element()));
         if !lines.is_empty() && !others.is_empty() {
             let line = div().flex_none().h(px(1.)).mx(screen.dp(16.)).my(screen.dp(4.));
-            lines.push(line.bg(white().opacity(0.1)).into_any_element());
+            lines.push(line.bg(sheet_ink().opacity(0.1)).into_any_element());
         }
         lines.extend(others);
         lines
@@ -560,8 +572,12 @@ impl Desktop {
         screen: &Screen,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let heading = self.phone_heading(video, kind, now, state, screen, cx);
-        let lines = self.phone_sheet_lines(video, kind, now, state, screen, cx);
+        let has_more = matches!(kind, STATS | "Queue") || !video.steppers(kind, now, state).is_empty();
+        let _menu = look::in_menu(!has_more);
+        let (heading, lines) = self.phone_draw_on(Under::Sheet, || {
+            let heading = self.phone_heading(video, kind, now, state, screen, cx);
+            (heading, self.phone_sheet_lines(video, kind, now, state, screen, cx))
+        });
         let drawer = &video.phone.drawer;
         self.phone_panel(
             screen,
@@ -611,9 +627,19 @@ impl Desktop {
             move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| place.set(bounds - point(px(0.), pulled)),
             |_, _, _, _| (),
         );
-        let mut panel = self.phone_over(div().bg(rgb(GROUND)), LOOK, rgb(GROUND));
+        let mut panel = div().bg(rgb(GROUND)).text_color(white());
         let corners = side(20.);
         panel = panel.rounded_none().rounded_tl(corners).rounded_tr(corners);
+        // A sheet lies on a dark page or on a video, so nothing of them comes through.
+        let skin = skin_as(Part::Menu.at(look::Place::Home), |skin| {
+            let mut skin = skin.rounded_b_none();
+            let corners = &mut skin.style().corner_radii;
+            corners.top_left.get_or_insert(side(20.).into());
+            corners.top_right.get_or_insert(side(20.).into());
+            panel.style().corner_radii = corners.clone();
+            skin.when(!is_wide, |d| d.border_l_0().border_r_0()).border_b_0()
+        });
+        let panel = Part::MenuLine.font(panel.bg(look::page(GROUND))).children(skin);
         panel
             .absolute()
             .bottom(screen.keyboard - pulled)
@@ -634,7 +660,11 @@ impl Desktop {
 /// The upper end of a sheet, which a finger pulls down.
 pub(super) fn phone_handle(screen: &Screen) -> Div {
     let side = |side: f32| screen.dp(side);
-    let handle = div().w(side(36.)).h(side(4.)).rounded_full().bg(white().opacity(0.3));
+    let handle = div()
+        .w(side(36.))
+        .h(side(4.))
+        .rounded_full()
+        .bg(sheet_ink().opacity(0.3));
     div().h(side(HANDLE)).pt(side(8.)).flex().justify_center().child(handle)
 }
 
@@ -652,7 +682,8 @@ pub(super) fn phone_head(
             .pr(side(if buttons.is_empty() { 16. } else { 4. }))
             .children(back)
             .child(
-                div()
+                Part::MenuHeading
+                    .font(div())
                     .flex_1()
                     .min_w_0()
                     .truncate()

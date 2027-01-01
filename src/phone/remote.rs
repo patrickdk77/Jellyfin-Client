@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     Desktop,
+    look::{self, Part},
     player::{jump_icon, step_icon, timestamp},
     remote,
     tv::{self, Shape},
@@ -109,7 +110,11 @@ impl Desktop {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.clone()),
             )
-            .child(words(side(12.), 1.35).text_color(look.bright()).child(place.clone()));
+            .child(
+                words(side(12.), 1.35)
+                    .text_color(look.on(Part::Bar, Part::BarText).bright())
+                    .child(place.clone()),
+            );
         let line = div()
             .id("target")
             .role(Role::Button)
@@ -189,7 +194,14 @@ impl Desktop {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(target.name.clone()),
             );
-        let top = div().flex_none().h(side(48.)).px(side(4.)).flex().items_center();
+        let ground = (!look::now().is_plain()).then(|| self.phone_ground(Point::default(), screen));
+        let top = div()
+            .relative()
+            .flex_none()
+            .h(side(48.))
+            .px(side(4.))
+            .flex()
+            .items_center();
         let top = top.child(close).child(names).child(cast);
         let page = div()
             .absolute()
@@ -197,6 +209,7 @@ impl Desktop {
             .occlude()
             .bg(look.paper)
             .text_color(look.ink)
+            .children(ground)
             .pt(screen.safe.top)
             .pb(screen.safe.bottom)
             .pl(screen.safe.left)
@@ -217,7 +230,7 @@ impl Desktop {
         let [title, second] = tv::caption(item, None, false);
         let area = [side(picture), side(Shape::Wide.height(picture))];
         let image = self.phone_art(item, Shape::Wide, area[0], 0., window);
-        let art = self.phone_frame_of(image, tv::icon(item), Shape::Wide, area, look, screen);
+        let art = self.phone_frame_of(image, tv::icon(item), area, look, screen);
         let title = div()
             .child(
                 div()
@@ -227,16 +240,21 @@ impl Desktop {
                     .line_clamp(2)
                     .child(title),
             )
-            .child(words(side(14.), 1.35).mt(side(2.)).opacity(0.72).child(second));
+            .child(look.weaken(words(side(14.), 1.35), 0.72).mt(side(2.)).child(second));
         let total = item.duration().unwrap_or_default();
         let times = [
             timestamp(target.position),
             format!("-{}", timestamp((total - target.position).max(0.))),
         ];
+        let accent = if look::now().is_plain() {
+            look.accent
+        } else {
+            look.bright()
+        };
         let seek = Slider::new(&target.seek)
             .disabled(target.state["CanSeek"] != true)
-            .bg(look.accent)
-            .text_color(look.accent)
+            .bg(accent)
+            .text_color(accent)
             .accessibility_label(t!("Position"));
         let times = div()
             .flex()
@@ -249,7 +267,7 @@ impl Desktop {
         let name = t!("Stop on %{device}", device = target.name);
         let stop = self.phone_wide_button(screen, "remote-stop", name, Some(square), Kind::Plain);
         let stop = stop
-            .bg(look.ink.opacity(0.12))
+            .when(look::now().is_plain(), |d| d.bg(look.ink.opacity(0.12)))
             .on_click(cx.listener(|app, _, _, _| app.phone_command("Playing/Stop")));
         let controls = div()
             .flex()
@@ -322,7 +340,12 @@ impl Desktop {
                 .justify_center()
                 .cursor_pointer()
                 .child(icon);
-            let button = button.when(key == "space", |d| d.bg(look.ink).text_color(look.paper));
+            let [ground, sign] = if look::now().is_plain() {
+                [look.ink, look.paper]
+            } else {
+                look.chosen()
+            };
+            let button = button.when(key == "space", |d| d.bg(ground).text_color(sign));
             button.on_click(cx.listener(move |app, _, _, cx| match key {
                 "previous" => app.phone_command("Playing/PreviousTrack"),
                 "next" => app.phone_command("Playing/NextTrack"),

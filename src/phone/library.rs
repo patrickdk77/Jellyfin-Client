@@ -12,6 +12,7 @@ use crate::{
     Desktop,
     browse::{LibraryOptions, Page},
     grid::Shown,
+    look,
     tv::{self, Shape},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
@@ -192,7 +193,7 @@ impl Desktop {
         id: impl Into<ElementId>,
         name: impl Into<SharedString>,
         icon: Option<IconName>,
-        [ground, ink]: [Hsla; 2],
+        (is_on, [ground, ink]): (Option<bool>, [Hsla; 2]),
     ) -> Stateful<Div> {
         let side = |side: f32| screen.dp(side);
         let name = name.into();
@@ -210,7 +211,12 @@ impl Desktop {
             .text_size(side(13.))
             .line_height(side(18.))
             .font_weight(FontWeight::MEDIUM)
-            .whitespace_nowrap()
+            .whitespace_nowrap();
+        let pill = match is_on {
+            Some(is_on) => super::parts::pill(pill, is_on, &self.phone_look()),
+            None => pill,
+        };
+        let pill = pill
             .child(name.clone())
             .children(icon.map(|icon| Icon::new(icon).size(side(15.))));
         div()
@@ -247,7 +253,7 @@ impl Desktop {
             } else {
                 [look.rule(), look.ink]
             };
-            self.phone_filter_pill(screen, ("tab", n), t(name), None, colors)
+            self.phone_filter_pill(screen, ("tab", n), t(name), None, (Some(n == open), colors))
                 .role(Role::Tab)
                 .aria_selected(n == open)
                 .on_click(cx.listener(move |app, _, _, cx| app.phone_open_tab(n, cx)))
@@ -292,17 +298,24 @@ impl Desktop {
             return None;
         }
         let side = |side: f32| screen.dp(side);
-        let colors = [look.accent.opacity(0.24), look.bright()];
+        let ground = look.accent.opacity(0.24);
+        let ink = look::legible(look.bright(), look.paper.blend(ground));
         let pills = filters.into_iter().enumerate().map(|(n, (filter, name))| {
             let label = t!("Remove %{filter}", filter = name);
-            self.phone_filter_pill(screen, ("filter", n), name, Some(IconName::Close), colors)
-                .aria_label(label)
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.phone_change_view(cx, |options| match filter {
-                        Filter::Show => options.filter = 0,
-                        Filter::Facet(facet) => options.facets[facet].clear(),
-                    });
-                }))
+            self.phone_filter_pill(
+                screen,
+                ("filter", n),
+                name,
+                Some(IconName::Close),
+                (None, [ground, ink]),
+            )
+            .aria_label(label)
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.phone_change_view(cx, |options| match filter {
+                    Filter::Show => options.filter = 0,
+                    Filter::Facet(facet) => options.facets[facet].clear(),
+                });
+            }))
         });
         let pills = div()
             .id("filters")

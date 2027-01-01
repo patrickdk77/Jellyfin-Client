@@ -8,8 +8,9 @@ use super::{
 };
 use crate::{
     Desktop, browse, downloads,
+    look::{self, Part},
     player::timestamp,
-    tv::{self, SUBTITLE, Shape, TITLE},
+    tv::{self, Shape},
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use jfc_core::api::Item;
@@ -119,7 +120,7 @@ impl Desktop {
     ) -> Div {
         let size = strip.picture.map(|side| screen.dp(side));
         let image = self.phone_art(item, strip.shape, size[0], 0., window);
-        let picture = self.phone_frame_of(image, tv::icon(item), strip.shape, size, look, screen);
+        let picture = self.phone_frame_of(image, tv::icon(item), size, look, screen);
         let marks = has_marks.then(|| self.phone_marks(item, &strip.shelf(), look, screen));
         picture.children(marks.into_iter().flatten())
     }
@@ -127,14 +128,13 @@ impl Desktop {
     /// The name of a title and the lines below it.
     pub(super) fn phone_line_words(&self, item: &Item, strip: &Strip, look: &Look, screen: &Screen) -> Div {
         let side = |side: f32| screen.dp(side);
-        let shape = strip.shape as usize;
         let name = words(side(15.), 1.35).font_weight(FontWeight::SEMIBOLD);
-        let name = self.phone_themed(name.child(browse::card_name(item)), TITLE[shape], look);
+        let name = self.phone_card_words(name.child(browse::card_name(item)), Part::CardText, look);
         let facts = words(side(12.), 1.35).text_color(look.low()).child(facts(item));
-        let facts = self.phone_themed(facts, SUBTITLE[shape], look);
+        let facts = self.phone_card_words(facts, Part::CardMore, look);
         let heart = item.user_data.is_favorite.then(|| {
             let heart = filled(IconName::Heart, "stroke-width=\"2\"").size(side(11.));
-            div().flex_none().text_color(rgb(HEART)).child(heart)
+            div().flex_none().text_color(look::signal(HEART)).child(heart)
         });
         // Without the server everything on the page is here.
         let mark = self.mark_of(&item.id).filter(|_| !self.is_away());
@@ -152,7 +152,7 @@ impl Desktop {
                 .mt(side(4.))
                 .text_size(side(13.))
                 .line_height(side(17.))
-                .text_color(look.ink.opacity(0.72))
+                .text_color(look.soft(0.72))
                 .line_clamp(2)
                 .text_ellipsis()
                 .child(plot)
