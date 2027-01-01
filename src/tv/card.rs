@@ -543,7 +543,6 @@ impl Desktop {
         let data = &item.user_data;
         match data.unplayed_item_count.filter(|count| *count > 0) {
             _ if !is_watchable(item) => None,
-            Some(_) if self.page == Page::Home => None,
             // The server counts photos as videos that nobody has watched.
             Some(_) if item.kind == "Folder" && (self.content.albums.is_some() || self.tv_has_photos()) => None,
             Some(100..) => Some(Mark::Count("99+".into())),
