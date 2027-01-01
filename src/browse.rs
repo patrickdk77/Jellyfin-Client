@@ -1484,6 +1484,7 @@ impl Page {
                     "Person" => (texts!("Appears in"), client.items_by_person(id)?.items),
                     "MusicAlbum" => (texts!("Tracks"), client.album_tracks(id)?),
                     "MusicArtist" => (texts!("Albums"), client.albums(Some(id), &ItemsQuery::default())?.items),
+                    "Genre" | "MusicGenre" | "Studio" | "Year" => (texts!("Items"), titles_with(client, &item)?),
                     _ if item.is_folder || item.kind == "BoxSet" => (texts!("Items"), titles(client, id)?),
                     _ => {
                         let is_book = item.media_type == "Book";
@@ -1847,6 +1848,32 @@ pub fn titles(client: &Client, id: &str) -> Result<Vec<Item>> {
         sort_by: vec!["SortName".into()],
         ..Default::default()
     };
+    Ok(client.items(&query)?.items)
+}
+
+/// The titles of all libraries with this genre, this studio or from this year.
+fn titles_with(client: &Client, item: &Item) -> Result<Vec<Item>> {
+    let kinds = [
+        "Movie",
+        "Series",
+        "MusicAlbum",
+        "MusicVideo",
+        "Video",
+        "Book",
+        "AudioBook",
+    ];
+    let mut query = ItemsQuery {
+        types: kinds.map(str::to_owned).into(),
+        sort_by: vec!["SortName".into()],
+        recursive: true,
+        ..Default::default()
+    };
+    match item.kind.as_str() {
+        "Studio" => query.studio_ids.push(item.id.clone()),
+        // Without a number it would be everything.
+        "Year" => query.years.push(item.name.parse().unwrap_or_default()),
+        _ => query.genre_ids.push(item.id.clone()),
+    }
     Ok(client.items(&query)?.items)
 }
 
@@ -2287,6 +2314,28 @@ pub(crate) mod tests {
         let people = |start| super::results(&client, "har", super::PEOPLE, start).unwrap();
         assert_eq!(people(0).len(), 67);
         assert!(people(67).is_empty());
+    }
+
+    #[test]
+    fn a_genre_a_studio_and_a_year_show_their_titles() {
+        let client = serve(|request, _| {
+            let is_right = request.contains("recursive=true") && request.contains("includeItemTypes=Movie%2CSeries%2C");
+            let title = match request {
+                _ if !is_right => "",
+                _ if request.contains("genreIds=1") => r#"{"Id":"genre"}"#,
+                _ if request.contains("studioIds=1") => r#"{"Id":"studio"}"#,
+                _ if request.contains("years=2019") => r#"{"Id":"year"}"#,
+                _ => "",
+            };
+            ("200 OK", format!(r#"{{"Items":[{title}]}}"#))
+        });
+        let shown = |kind: &str, name: &str| {
+            let item = serde_json::from_value(json!({"Id": "1", "Name": name, "Type": kind})).unwrap();
+            let titles = super::titles_with(&client, &item).unwrap();
+            titles.first().map(|title| title.id.clone()).unwrap_or_default()
+        };
+        assert_eq!([shown("Genre", "Drama"), shown("MusicGenre", "Jazz")], ["genre"; 2]);
+        assert_eq!([shown("Studio", "Toei"), shown("Year", "2019")], ["studio", "year"]);
     }
 
     #[test]
