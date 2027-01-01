@@ -49,7 +49,9 @@ Every user who is signed in has one WebSocket to the server. The server announce
 
 A program ends while its card is on the screen. Once a minute `src/on_now.rs` looks for channels on Home and on the page with the channels whose program is over, and asks for all of them in one request. The player asks for the program of its channel in the same way. The guide has the times of its programs and only draws again. So does the page with the channels on a phone, which shows how much of a program is over. An open guide starts at the present again when its time is over, on every version. A user who has gone back to an earlier time stays there.
 
-When a recording ends, the server sends no message. The app then asks for the open page with the recordings or the schedule again, once for each end and 10 to 70 seconds after it. A phone also draws the schedule, the recordings and an open sheet about a program again every minute.
+When a recording ends, the server sends no message. The app then asks for the open page with the recordings or the schedule again, once for each end and 10 to 70 seconds after it. A phone also draws the schedule, the recordings and an open sheet about a program again every minute. If the server records longer than the program, it says later that the file has changed, and the app asks then (`records_longer`).
+
+`Show::state` has the words for a program and `Show::orders` its buttons. Both end with the program. When somebody cancels a recording on another device, the message has an id that no program knows. If the list or the sheet of a program is open that is recorded, `tv_follow_timers` asks for the planned recordings and takes the mark away.
 
 ## Settings
 

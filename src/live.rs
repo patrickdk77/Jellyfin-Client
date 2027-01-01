@@ -229,17 +229,14 @@ fn lists_titles(page: &Page) -> bool {
                 | Page::Details(_)
                 | Page::Extras(..)
                 | Page::LiveTv
-                | Page::Guide(_)
-                | Page::Recordings
         ),
     }
 }
 
-/// The pages with planned recordings. The desktop asks on them whether the user is sure, and forgets that with a new
-/// answer. On a phone the menu of a channel says whether its program is recorded.
+/// The pages with recordings. On a phone the menu of a channel says whether its program is recorded.
 fn lists_recordings(page: &Page) -> bool {
     let is_menu = phone::is_phone() && *page == Page::LiveTv;
-    is_menu || (has_long_guide() && matches!(page, Page::Guide(_) | Page::Timers(_)))
+    is_menu || matches!(page, Page::Guide(_) | Page::Timers(_) | Page::Recordings)
 }
 
 /// The administration has nothing to edit on a TV, and on a phone in the parts that say what the server does.
@@ -261,6 +258,7 @@ impl Desktop {
         if self.live.slept(SystemTime::now()) {
             self.live_return(cx);
         }
+        self.tv_follow_timers(cx);
         if shows_server(&self.page) && self.screensaver_view(window).is_none() {
             self.live.grow_old(Instant::now());
         }
@@ -334,14 +332,19 @@ impl Desktop {
             SocketEvent::LibraryChanged(change) => {
                 self.news_library(&change);
                 let item = self.content.item.as_ref().or(self.tv.known.as_ref());
-                if shows_titles(&self.page, item, &change) {
+                if shows_titles(&self.page, item, &change) || self.records_longer() {
                     self.live.message(Instant::now());
                 }
             }
             SocketEvent::UserDataChanged(marks) => self.live_marks(marks),
-            // "TimerCreated", "SeriesTimerCancelled" and the like. A TV and a phone mark what will be recorded in the guide.
-            SocketEvent::Other { kind, .. } if kind.contains("Timer") && lists_recordings(&self.page) => {
-                self.live.message(Instant::now());
+            // "TimerCreated", "SeriesTimerCancelled" and the like.
+            SocketEvent::Other { kind, .. } if kind.contains("Timer") => {
+                if kind == "TimerCancelled" {
+                    self.tv_note_canceled();
+                }
+                if lists_recordings(&self.page) || self.recordings().next().is_some() {
+                    self.live.message(Instant::now());
+                }
             }
             _ => {}
         }

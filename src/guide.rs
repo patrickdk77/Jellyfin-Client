@@ -237,7 +237,7 @@ impl Desktop {
                     )))
                     .when(live, |d| d.child(div().text_sm().child(t!("Live"))))
                     .child(div().flex_1().truncate().child(p.name.clone()))
-                    .when(timer.is_some(), |d| d.child(t!("Scheduled")));
+                    .when(timer.is_some() && end > now, |d| d.child(t!("Scheduled")));
                 title = title
                     .child(if expanded { t!("Hide") } else { t!("Details") })
                     .on_click(cx.listener(move |app, _, _, cx| {
