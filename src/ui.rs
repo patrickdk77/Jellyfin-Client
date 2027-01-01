@@ -829,17 +829,19 @@ impl Desktop {
         let Some(media) = titles.find(|item| item.id == id).cloned() else {
             return;
         };
-        let settings = self.store.get();
-        let start = if settings.ui.resume_quick_play {
-            settings.playback.resume_from(media.resume_position().max(0.))
-        } else {
-            0.
-        };
-        let options = PlayOptions {
-            start,
-            ..Default::default()
-        };
-        self.play_queue(vec![media], options, window, cx);
+        self.with_marks(media, window, cx, |app, media, window, cx| {
+            let settings = app.store.get();
+            let start = if settings.ui.resume_quick_play {
+                settings.playback.resume_from(media.resume_position().max(0.))
+            } else {
+                0.
+            };
+            let options = PlayOptions {
+                start,
+                ..Default::default()
+            };
+            app.play_queue(vec![media], options, window, cx);
+        });
     }
 
     pub(super) fn picture(&mut self, item: &Item, wide: bool, card: Option<(usize, usize, &mut Context<Self>)>) -> Div {
@@ -1114,6 +1116,15 @@ impl Desktop {
 
     /// Plays a title with the version and the tracks that are chosen on its page.
     pub(super) fn play_title(&mut self, item: &Item, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !restart && browse::lacks_marks(item) {
+            return self.with_marks(item.clone(), window, cx, |app, item, window, cx| {
+                app.start_title(&item, false, window, cx);
+            });
+        }
+        self.start_title(item, restart, window, cx);
+    }
+
+    fn start_title(&mut self, item: &Item, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
         let versions = item.media_sources.iter().filter(|s| !s.id.is_empty()).count();
         let source = self.opened_source(item).filter(|_| versions > 1);
         let resumed = self.store.get().playback.resume_from(item.resume_position().max(0.));

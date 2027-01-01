@@ -198,11 +198,12 @@ impl Client {
         if stopped.is_disconnected() {
             return Closed::Stopped;
         }
-        if remote_control {
-            let _ = self.post_capabilities();
-        }
+        // From here on no message gets lost, and the next request can take a slow server a while.
         if sender.send(SocketEvent::Connected).is_err() {
             return Closed::Stopped;
+        }
+        if remote_control {
+            let _ = self.post_capabilities();
         }
         let mut keep_alive = Duration::from_secs(30);
         let mut last_sent = Instant::now();

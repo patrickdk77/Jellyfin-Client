@@ -9,6 +9,11 @@ use super::*;
 /// `Trickplay` is not here, because the server needs as long for it as for the rest of a list.
 const FIELDS: &str = "Overview,Genres,Tags,Studios,PrimaryImageAspectRatio,DateCreated,OriginalTitle,SortName,ParentId,ChildCount,RecursiveItemCount,ProviderIds,ChannelInfo,CanDelete,Width,Height";
 
+/// `FIELDS` without the ones for which the server counts titles.
+fn light_fields() -> String {
+    FIELDS.replace("ChildCount,RecursiveItemCount,", "")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stream {
     pub url: String,
@@ -41,6 +46,9 @@ pub struct ItemsQuery {
     pub start: usize,
     pub limit: Option<usize>,
     pub extra: Vec<(String, String)>,
+    /// Without the marks of the user and the number of titles in each one. For a list of shows the server needs ten
+    /// times as long with them.
+    pub is_light: bool,
 }
 
 impl ItemsQuery {
@@ -48,6 +56,7 @@ impl ItemsQuery {
         let years: Vec<_> = self.years.iter().map(i32::to_string).collect();
         // This count takes the server long for a playlist, and nobody asks for it. `ChildCount` has the titles in it.
         let fields = match self.types.as_slice() {
+            _ if self.is_light => light_fields(),
             [kind] if kind == "Playlist" => FIELDS.replace("RecursiveItemCount,", ""),
             _ => FIELDS.to_owned(),
         };
@@ -100,6 +109,9 @@ impl ItemsQuery {
         }
         if let Some(limit) = self.limit {
             pairs.push(("limit", limit.to_string()));
+        }
+        if self.is_light {
+            pairs.push(("enableUserData", "false".to_owned()));
         }
         pairs.extend(self.extra.iter().map(|(key, value)| (key.as_str(), value.clone())));
         pairs
@@ -408,14 +420,17 @@ impl Client {
         Ok(self.get::<ItemsPage>("Items", &query)?.items)
     }
 
-    pub fn latest(&self, view_id: &str, limit: usize) -> Result<Vec<Item>> {
+    /// See `ItemsQuery::is_light`.
+    pub fn latest(&self, view_id: &str, limit: usize, is_light: bool) -> Result<Vec<Item>> {
         let (user, limit) = (self.user_id()?, limit.to_string());
-        let query = [
+        let fields = if is_light { light_fields() } else { FIELDS.to_owned() };
+        let mut query = vec![
             ("userId", user.as_str()),
             ("parentId", view_id),
             ("limit", &limit),
-            ("fields", FIELDS),
+            ("fields", &fields),
         ];
+        query.extend(is_light.then_some(("enableUserData", "false")));
         self.get("Items/Latest", &query)
     }
 
@@ -488,9 +503,14 @@ impl Client {
         self.get(&format!("Items/{id}/Ancestors"), &[("userId", &self.user_id()?)])
     }
 
-    pub fn seasons(&self, series_id: &str) -> Result<Vec<Item>> {
-        let query = [("userId", self.user_id()?), ("fields", FIELDS.to_owned())];
-        let query = query.each_ref().map(|(key, value)| (*key, value.as_str()));
+    /// See `ItemsQuery::is_light`.
+    pub fn seasons(&self, series_id: &str, is_light: bool) -> Result<Vec<Item>> {
+        let (user, fields) = (
+            self.user_id()?,
+            if is_light { light_fields() } else { FIELDS.to_owned() },
+        );
+        let mut query = vec![("userId", user.as_str()), ("fields", fields.as_str())];
+        query.extend(is_light.then_some(("enableUserData", "false")));
         Ok(self
             .get::<ItemsPage>(&format!("Shows/{series_id}/Seasons"), &query)?
             .items)
@@ -534,8 +554,9 @@ impl Client {
         self.page("Persons", query)
     }
 
-    pub fn items_by_person(&self, person_id: &str) -> Result<ItemsPage> {
+    pub fn items_by_person(&self, person_id: &str, is_light: bool) -> Result<ItemsPage> {
         self.items(&ItemsQuery {
+            is_light,
             person_ids: vec![person_id.to_owned()],
             types: ["Movie", "Series", "Episode", "MusicVideo"].map(str::to_owned).to_vec(),
             sort_by: ["PremiereDate", "SortName"].map(str::to_owned).to_vec(),
@@ -559,24 +580,42 @@ impl Client {
 
     pub fn item_collections(&self, id: &str) -> Result<Vec<Item>> {
         let user = self.user_id()?;
-        if let Some(index) = self.inner.collections.load_full()
-            && index.user == user
-            && index.created.elapsed() < Duration::from_secs(900)
-        {
-            return Ok(index.items.get(id).cloned().unwrap_or_default());
+        let edits = self.inner.collection_edits.load(Ordering::Acquire);
+        let is_good = |index: &CollectionIndex| {
+            index.user == user && index.edits == edits && index.created.elapsed() < Duration::from_secs(900)
+        };
+        let known = || self.inner.collections.load_full().filter(|index| is_good(index));
+        let of = |index: &CollectionIndex| index.items.get(id).cloned().unwrap_or_default();
+        if let Some(index) = known() {
+            return Ok(of(&index));
         }
         match self.page(&format!("Items/{id}/Collections"), &ItemsQuery::default()) {
             Ok(page) => return Ok(page.items),
             Err(Error::NotFound) => {}
             Err(err) => return Err(err),
         }
-        let mut index = CollectionIndex {
-            user,
-            created: std::time::Instant::now(),
-            items: Default::default(),
+        let mut unfinished = self.inner.unfinished.lock().unwrap();
+        if let Some(index) = known() {
+            return Ok(of(&index));
+        }
+        let mut index = match unfinished.take().filter(is_good) {
+            Some(index) => index,
+            None => CollectionIndex {
+                user: user.clone(),
+                edits,
+                created: std::time::Instant::now(),
+                items: Default::default(),
+                // The last one is taken first.
+                left: self
+                    .collections(&ItemsQuery::default())?
+                    .items
+                    .into_iter()
+                    .rev()
+                    .collect(),
+            },
         };
-        for collection in self.collections(&ItemsQuery::default())?.items {
-            let children: ItemsPage = self.get(
+        while let Some(collection) = index.left.last() {
+            let children: Result<ItemsPage> = self.get(
                 "Items",
                 &[
                     ("parentId", &collection.id),
@@ -585,8 +624,16 @@ impl Client {
                     ("enableUserData", "false"),
                     ("enableTotalRecordCount", "false"),
                 ],
-            )?;
-            for child in children.items {
+            );
+            let children = match children {
+                Ok(children) => children.items,
+                Err(error) => {
+                    *unfinished = Some(index);
+                    return Err(error);
+                }
+            };
+            let collection = index.left.pop().unwrap();
+            for child in children {
                 index
                     .items
                     .entry(child.id.clone())
@@ -594,7 +641,7 @@ impl Client {
                     .push(collection.clone());
             }
         }
-        let result = index.items.get(id).cloned().unwrap_or_default();
+        let result = of(&index);
         self.inner.collections.store(Some(Arc::new(index)));
         Ok(result)
     }
@@ -745,7 +792,7 @@ impl Client {
     }
 
     pub fn create_collection(&self, name: &str, item_ids: &[String]) -> Result<()> {
-        self.inner.collections.store(None);
+        self.forget_collections();
         self.call(
             Method::POST,
             "Collections",
@@ -756,7 +803,7 @@ impl Client {
     }
 
     pub fn change_collection(&self, id: &str, item_ids: &[String], add: bool) -> Result<()> {
-        self.inner.collections.store(None);
+        self.forget_collections();
         self.call(
             if add { Method::POST } else { Method::DELETE },
             &format!("Collections/{id}/Items"),

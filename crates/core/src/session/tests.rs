@@ -1933,7 +1933,7 @@ fn demo_server_answers_every_read() {
     check!("quick connect", client.quick_connect_enabled(), |on: &bool| *on);
     let views = check!("views", client.views(), list).unwrap_or_default();
     for view in &views {
-        check!("latest", client.latest(&view.id, 3), list);
+        check!("latest", client.latest(&view.id, 3, false), list);
     }
     check!("resume", client.resume("Video", 3), list);
     check!("next up", client.next_up(None, 3, &[]), list);
@@ -1963,7 +1963,7 @@ fn demo_server_answers_every_read() {
         check!("theme songs", client.theme_songs(&movie.id), list);
         check!("segments", client.segments(&movie.id), Vec::len);
         if let Some(person) = movie.people.first() {
-            check!("items by person", client.items_by_person(&person.id), page);
+            check!("items by person", client.items_by_person(&person.id, false), page);
         }
         if let Some(tag) = movie.image_tags.get("Primary") {
             let options = api::ImageOptions {
@@ -1989,7 +1989,7 @@ fn demo_server_answers_every_read() {
     }
     let shows = check!("series", client.items(&query("Series")), page).unwrap_or_default();
     if let Some(show) = shows.items.first() {
-        let seasons = check!("seasons", client.seasons(&show.id), list).unwrap_or_default();
+        let seasons = check!("seasons", client.seasons(&show.id, false), list).unwrap_or_default();
         check!(
             "episodes",
             client.episodes(&show.id, seasons.first().map(|s| s.id.as_str())),

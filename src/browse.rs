@@ -428,6 +428,15 @@ impl LibraryOptions {
         }
     }
 
+    /// Whether the server counts the titles in each one of the list, see `ItemsQuery::is_light`.
+    fn has_counts(&self) -> bool {
+        match self.tab() {
+            "Shows" | "Albums" | "Album artists" | "Artists" | "Collections" => true,
+            "" => matches!(self.kind.as_str(), "" | "boxsets"),
+            _ => false,
+        }
+    }
+
     pub fn item_kind(&self) -> Option<&'static str> {
         match self.tab() {
             "Movies" => Some("Movie"),
@@ -530,8 +539,8 @@ pub struct Content {
     pub has_photos: bool,
     /// The rows that an error has kept away. While Home loads, also the ones that are still on their way.
     pub lost: Vec<Lost>,
-    /// While Home loads: how many rows from the first one on are there, with nothing that comes between them later.
-    pub ready: Option<usize>,
+    /// Home still loads, and the rows that are on their way are empty.
+    pub has_gaps: bool,
     /// The open season of a show on a TV, and its episodes. Only a refresh brings them.
     pub season: Option<(String, Vec<Item>)>,
     /// The rows of Home are from the downloads. They stay until the server has sent others.
@@ -554,7 +563,22 @@ struct Row {
     /// The section or the library.
     id: String,
     name: String,
-    answer: Option<Result<(Vec<Item>, bool)>>,
+    answer: Option<Titles>,
+    /// Whether nothing comes after this answer.
+    is_done: bool,
+}
+
+/// Rows with their names.
+type Rows = Vec<(String, Vec<Item>)>;
+
+/// The titles of a row of Home, and whether they have their details.
+type Titles = Result<(Vec<Item>, bool)>;
+
+/// What Home asks the server for.
+enum Ask {
+    Section(String),
+    /// The new titles of a library, and whether they come without their marks first.
+    Latest(String, bool),
 }
 
 impl Row {
@@ -563,6 +587,7 @@ impl Row {
             id: id.into(),
             name,
             answer: None,
+            is_done: false,
         }
     }
 }
@@ -572,30 +597,51 @@ impl Content {
     fn take_rows(&mut self, rows: &[Row]) {
         self.rows.truncate(1);
         self.lost.clear();
-        self.ready = None;
+        self.has_gaps = true;
         for row in rows {
             match &row.answer {
                 Some(Ok((items, is_whole))) => drop(self.add_latest(&row.name, Ok((items.clone(), *is_whole)))),
                 Some(Err(Error::Forbidden)) => {}
                 Some(Err(_)) => self.lose(&row.name, false),
                 None => {
-                    self.ready.get_or_insert(self.rows.len());
                     self.lose(&row.name, true);
                     self.rows.push((row.name.clone(), Vec::new()));
                 }
             }
         }
-        self.ready.get_or_insert(self.rows.len());
     }
 
-    /// The rows that nothing moves any more, for a page that has none yet.
+    /// The rows that are here, for a page that has none yet. The others come between them later.
     pub fn without_gaps(&self) -> Self {
         let mut content = self.clone();
-        if let Some(ready) = content.ready.take() {
-            content.rows.truncate(ready);
+        if std::mem::take(&mut content.has_gaps) {
+            let mut is_first = true;
+            content
+                .rows
+                .retain(|(_, items)| std::mem::take(&mut is_first) || !items.is_empty());
             content.lost.clear();
         }
         content
+    }
+
+    /// Whether nothing goes from the page when it takes this in place of `shown`. The people and the episodes of a phone
+    /// and a TV do not come with the page.
+    pub fn has_rows_of(&self, shown: &Self) -> bool {
+        let has = |name: &str| self.rows.iter().any(|(other, _)| other == name);
+        let mut names = shown.rows.iter().map(|(name, _)| name.as_str());
+        names.all(|name| matches!(name, "Cast & Crew" | "Episodes") || has(name))
+    }
+
+    /// The titles that came without their marks. People have none, and the card of the trailers has the id of its page.
+    pub fn unmarked(&self) -> impl Iterator<Item = &Item> {
+        let titles = self.rows.iter().flat_map(|(_, items)| items);
+        titles.filter(|item| lacks_marks(item) && !matches!(item.kind.as_str(), "Person" | "Extras" | "RemoteTrailer"))
+    }
+
+    /// Takes the marks of titles that came without them from a page that has these titles too.
+    pub fn take_marks(&mut self, old: &Self) {
+        let marked = old.rows.iter().flat_map(|(_, items)| items);
+        fill(self.rows.iter_mut().flat_map(|(_, items)| items), marked);
     }
 
     /// Whether there is still a card in the place of every card when `next` is shown instead.
@@ -629,6 +675,16 @@ impl Content {
             items
         });
         self.add(name, answer)
+    }
+
+    /// Notes that the titles of this row lack their marks.
+    fn lose_marks(&mut self, row: usize) {
+        let name = self.rows[row].0.clone();
+        self.lost.push(Lost {
+            nth: self.rows[..row].iter().filter(|(other, _)| *other == name).count(),
+            name,
+            is_part: true,
+        });
     }
 
     /// Notes a row that is missing at this place, or a part of the one that comes next.
@@ -1135,7 +1191,9 @@ fn has_latest(view: &Item) -> bool {
     !matches!(kind, Some("playlists" | "livetv" | "boxsets" | "channels" | "folders"))
 }
 
-fn latest_shows(items: Vec<Item>, fetch: impl FnOnce(Vec<String>) -> Vec<Item>) -> Vec<Item> {
+/// The titles with their shows in place of the episodes and seasons. An episode knows only the name and the picture of its
+/// show.
+fn latest_shows(items: Vec<Item>) -> Vec<Item> {
     let series_id = |item: &Item| {
         match item.kind.as_str() {
             "Episode" => item.series_id.clone(),
@@ -1144,26 +1202,74 @@ fn latest_shows(items: Vec<Item>, fetch: impl FnOnce(Vec<String>) -> Vec<Item>) 
         }
         .filter(|id| !id.is_empty())
     };
-    let mut ids = Vec::new();
-    for id in items.iter().filter_map(series_id) {
-        if !ids.contains(&id) {
-            ids.push(id);
+    let is_show = |item: &&Item| item.kind == "Series";
+    let shows: HashMap<_, _> = items
+        .iter()
+        .filter(is_show)
+        .map(|show| (show.id.clone(), show.clone()))
+        .collect();
+    let mut seen = HashSet::new();
+    let titles = items.into_iter().filter_map(|item| {
+        let title = if matches!(item.kind.as_str(), "Episode" | "Season") {
+            let id = series_id(&item)?;
+            match shows.get(&id) {
+                Some(show) => show.clone(),
+                None => {
+                    let picture = item.series_primary_image_tag.as_deref().unwrap_or_default();
+                    let show = json!({"Type": "Series", "IsFolder": true, "Name": item.series_name, "Id": id,
+                        "ImageTags": {"Primary": picture}});
+                    serde_json::from_value(show).ok()?
+                }
+            }
+        } else {
+            item
+        };
+        seen.insert(title.id.clone()).then_some(title)
+    });
+    titles.collect()
+}
+
+/// Whether the server was not asked for the marks of the user, see `ItemsQuery::is_light`.
+pub(crate) fn lacks_marks(item: &Item) -> bool {
+    item.raw.get("UserData").is_none()
+}
+
+/// Puts the titles of `whole` in the place of the same ones without marks.
+pub(crate) fn fill<'a>(items: impl Iterator<Item = &'a mut Item>, whole: impl Iterator<Item = &'a Item>) {
+    let mut light = items.filter(|item| lacks_marks(item)).peekable();
+    if light.peek().is_none() {
+        return;
+    }
+    let whole = whole.filter(|item| !lacks_marks(item));
+    let whole: HashMap<_, _> = whole.map(|item| (item.id.as_str(), item)).collect();
+    for item in light {
+        if let Some(whole) = whole.get(item.id.as_str()) {
+            *item = (*whole).clone();
         }
     }
-    let shows = if ids.is_empty() { Vec::new() } else { fetch(ids) };
-    let mut seen = std::collections::HashSet::new();
-    items.into_iter().filter_map(|item| {
-        let entry = if matches!(item.kind.as_str(), "Episode" | "Season") {
-            let id = series_id(&item)?;
-            if let Some(show) = shows.iter().find(|s| s.id == id) {
-                show.clone()
-            } else {
-                let name = item.series_name.as_ref().filter(|n| !n.is_empty())?;
-                serde_json::from_value(serde_json::json!({"Type":"Series","IsFolder":true,"Name":name,"Id":id,"ImageTags":{"Primary":item.series_primary_image_tag.as_deref().unwrap_or_default()}})).ok()?
-            }
-        } else { item };
-        seen.insert(entry.id.clone()).then_some(entry)
-    }).collect()
+}
+
+/// The titles of these pages come without their marks at first, and `Desktop::load_marks` asks for them.
+pub(crate) fn marks_come_later(page: &Page, item: Option<&Item>) -> bool {
+    match page {
+        Page::Library(_, _, options) => options.has_counts(),
+        Page::Details(_) => item.is_some_and(|item| {
+            matches!(
+                item.kind.as_str(),
+                "Person" | "MusicArtist" | "Genre" | "MusicGenre" | "Studio" | "Year" | "BoxSet"
+            )
+        }),
+        _ => false,
+    }
+}
+
+pub(crate) fn by_id(client: &Client, ids: Vec<String>) -> Result<Vec<Item>> {
+    let query = ItemsQuery {
+        ids,
+        recursive: true,
+        ..Default::default()
+    };
+    Ok(client.items(&query)?.items)
 }
 
 fn channels(ui: &Ui, start: usize, limit: usize) -> ItemsQuery {
@@ -1215,19 +1321,71 @@ pub fn next_up_limits(ui: &Ui) -> Vec<(String, String)> {
     limits
 }
 
-/// Also says whether the details of the shows are here.
-fn latest(client: &Client, id: &str) -> Result<(Vec<Item>, bool)> {
+/// Whether the new titles of such a library are shows or albums, whose titles the server counts.
+fn counts_new(kind: Option<&str>) -> bool {
+    matches!(kind, None | Some("" | "tvshows" | "music"))
+}
+
+/// The new titles of a library, and whether their details are here. `tell` gets the shows while the server still counts
+/// their episodes.
+fn latest(client: &Client, id: &str, is_light: bool, tell: impl FnOnce(Vec<Item>)) -> Titles {
+    let mut items = latest_shows(client.latest(id, 16, is_light)?);
+    let light = items.iter().filter(|item| lacks_marks(item));
+    let ids: Vec<_> = light.map(|item| item.id.clone()).collect();
     let mut is_whole = true;
-    let items = latest_shows(client.latest(id, 16)?, |ids| {
-        let shows = client.items(&ItemsQuery {
-            ids,
-            recursive: true,
-            ..Default::default()
-        });
-        is_whole = shows.is_ok();
-        shows.map(|r| r.items).unwrap_or_default()
-    });
+    if !ids.is_empty() {
+        // An episode does not always know the name of its show.
+        let is_known = |item: &Item| !(item.name.is_empty() && lacks_marks(item));
+        tell(items.iter().filter(|item| is_known(item)).cloned().collect());
+        match by_id(client, ids) {
+            Ok(whole) => fill(items.iter_mut(), whole.iter()),
+            Err(_) => is_whole = false,
+        }
+        items.retain(is_known);
+    }
     Ok((items, is_whole))
+}
+
+/// What the server recommends in a library with films.
+fn recommendations(client: &Client, id: &str) -> Result<Rows> {
+    let query = [
+        ("userId", "{userId}"),
+        ("parentId", id),
+        ("categoryLimit", "6"),
+        ("itemLimit", "16"),
+    ]
+    .map(|(key, value)| (key.to_owned(), value.to_owned()));
+    let groups = client.request("GET", "Movies/Recommendations", &query, None)?;
+    let row = |group: &Value| {
+        let name = group["BaselineItemName"].as_str().unwrap_or(t!("Unknown"));
+        let title = match group["RecommendationType"].as_str().unwrap_or_default() {
+            "SimilarToLikedItem" => t!("Because you like %{name}", name = name),
+            "HasDirectorFromRecentlyPlayed" | "HasLikedDirector" => t!("Directed by %{name}", name = name),
+            "HasActorFromRecentlyPlayed" | "HasLikedActor" => t!("Starring %{name}", name = name),
+            _ => t!("Because you watched %{name}", name = name),
+        };
+        (
+            title,
+            serde_json::from_value(group["Items"].clone()).unwrap_or_default(),
+        )
+    };
+    Ok(groups.as_array().into_iter().flatten().map(row).collect())
+}
+
+/// The titles of a row of Home.
+fn section(client: &Client, ui: &Ui, name: &str) -> Result<Vec<Item>> {
+    match name {
+        "resume" => client.resume("Video", 16),
+        "resume_audio" => client.resume("Audio", 16),
+        "resume_book" => client.resume("Book", 16),
+        "live_tv" => {
+            let mut channels = channels_now(client, ui, 0, 16)?.items;
+            channels.retain(|channel| channel.current_program.is_some());
+            Ok(channels)
+        }
+        "next_up" => client.next_up(None, 16, &next_up_limits(ui)),
+        _ => client.active_recordings(16),
+    }
 }
 
 impl Page {
@@ -1267,6 +1425,19 @@ impl Page {
         client: &Client,
         start: usize,
         ui: &Ui,
+        publish: impl FnMut(&Content) -> bool,
+    ) -> Result<Content> {
+        self.load_as(client, start, ui, false, publish)
+    }
+
+    /// With `is_light` a list comes without the marks of its titles, if they take the server long. See
+    /// `marks_come_later`.
+    pub fn load_as(
+        &self,
+        client: &Client,
+        start: usize,
+        ui: &Ui,
+        is_light: bool,
         mut publish: impl FnMut(&Content) -> bool,
     ) -> Result<Content> {
         let mut content = Content::default();
@@ -1275,41 +1446,54 @@ impl Page {
             Self::Home => {
                 std::thread::scope(|scope| -> Result<()> {
                     let (tell, answers) = flume::unbounded();
-                    // Says whether the section is a row that the server is asked for.
-                    let fetch = |section: &str| {
-                        let ask: Box<dyn FnOnce() -> Result<Vec<Item>> + Send> = match section {
-                            "resume" => Box::new(|| client.resume("Video", 16)),
-                            "resume_audio" => Box::new(|| client.resume("Audio", 16)),
-                            "resume_book" => Box::new(|| client.resume("Book", 16)),
-                            "live_tv" => Box::new(|| {
-                                let mut channels = channels_now(client, ui, 0, 16)?.items;
-                                channels.retain(|channel| channel.current_program.is_some());
-                                Ok(channels)
-                            }),
-                            "next_up" => Box::new(|| client.next_up(None, 16, &next_up_limits(ui))),
-                            "active_recordings" => Box::new(|| client.active_recordings(16)),
-                            _ => return false,
-                        };
-                        let (tell, id) = (tell.clone(), section.to_owned());
-                        scope.spawn(move || tell.send((id, ask().map(|items| (items, true)))));
-                        true
+                    let (work, jobs) = flume::unbounded();
+                    // Not all rows at once, so that a slow server has the libraries and the first rows done early.
+                    for _ in 0..3 {
+                        let (jobs, tell) = (jobs.clone(), tell.clone());
+                        scope.spawn(move || {
+                            for ask in jobs {
+                                if tell.is_disconnected() {
+                                    break;
+                                }
+                                let (id, answer) = match ask {
+                                    Ask::Section(name) => {
+                                        let answer = section(client, ui, &name);
+                                        (name, answer.map(|items| (items, true)))
+                                    }
+                                    Ask::Latest(id, is_light) => {
+                                        let light = |items| _ = tell.send((id.clone(), Ok((items, false)), false));
+                                        let answer = latest(client, &id, is_light, light);
+                                        (id, answer)
+                                    }
+                                };
+                                let _ = tell.send((id, answer, true));
+                            }
+                        });
+                    }
+                    drop((jobs, tell));
+                    let mut asked = HashSet::new();
+                    let mut ask = |sections: &[String]| {
+                        for name in sections {
+                            let is_row = !matches!(name.as_str(), "views" | "latest");
+                            if is_row && HOME_SECTIONS.iter().any(|(key, _)| key == name) && asked.insert(name.clone())
+                            {
+                                let _ = work.send(Ask::Section(name.clone()));
+                            }
+                        }
                     };
                     let preferences = scope.spawn(|| client.display_preferences("usersettings", "emby"));
                     let user = scope.spawn(|| client.me());
                     let app = scope.spawn(|| client.display_preferences("usersettings", PREFERENCES));
-                    let mut asked: HashMap<_, _> = ui.home_sections.iter().map(|s| (s.clone(), fetch(s))).collect();
+                    ask(&ui.home_sections);
                     let views = client.views()?;
                     let preferences = preferences.join().ok().and_then(Result::ok);
                     content.sections = preferences.as_ref().map(home_sections);
                     let sections = content.sections.clone().unwrap_or_else(|| ui.home_sections.clone());
-                    for section in &sections {
-                        asked.entry(section.clone()).or_insert_with(|| fetch(section));
-                    }
+                    ask(&sections);
                     content.rows.push((texts!("My Media").into(), views));
                     if !publish(&content) {
                         return Ok(());
                     }
-                    let (work, jobs) = flume::unbounded();
                     let user = user.join().ok().and_then(Result::ok);
                     let app = app.join().ok().and_then(Result::ok).map(|app| app.custom_prefs);
                     if let Some((user, preferences)) = user.as_ref().zip(preferences.as_ref()) {
@@ -1327,35 +1511,25 @@ impl Page {
                                 has_latest(view) && !user.configuration.latest_items_excludes.contains(&view.id)
                             });
                             for view in views {
-                                work.send(view.id.clone()).unwrap();
+                                let _ = work.send(Ask::Latest(
+                                    view.id.clone(),
+                                    counts_new(view.collection_type.as_deref()),
+                                ));
                                 rows.push(Row::new(&view.id, format!("Latest {}", view.name)));
                             }
-                        } else if asked[section]
+                        } else if section != "views"
                             && let Some((_, name)) = HOME_SECTIONS.iter().find(|(key, _)| key == section)
                         {
                             rows.push(Row::new(section, (*name).into()));
                         }
                     }
                     drop(work);
-                    for _ in 0..jobs.len().min(4) {
-                        let (jobs, tell) = (jobs.clone(), tell.clone());
-                        scope.spawn(move || {
-                            for id in jobs {
-                                if tell.is_disconnected() {
-                                    break;
-                                }
-                                let answer = latest(client, &id);
-                                let _ = tell.send((id, answer));
-                            }
-                        });
-                    }
-                    drop(tell);
-                    while rows.iter().any(|row| row.answer.is_none())
+                    while rows.iter().any(|row| !row.is_done)
                         && let Ok(first) = answers.recv()
                     {
-                        for (id, answer) in std::iter::once(first).chain(answers.try_iter()) {
-                            if let Some(row) = rows.iter_mut().find(|row| row.id == id && row.answer.is_none()) {
-                                row.answer = Some(answer);
+                        for (id, answer, is_done) in std::iter::once(first).chain(answers.try_iter()) {
+                            if let Some(row) = rows.iter_mut().find(|row| row.id == id && !row.is_done) {
+                                (row.answer, row.is_done) = (Some(answer), is_done);
                             }
                         }
                         content.take_rows(&rows);
@@ -1363,7 +1537,7 @@ impl Page {
                             return Ok(());
                         }
                     }
-                    content.ready = None;
+                    content.has_gaps = false;
                     Ok(())
                 })?;
             }
@@ -1405,6 +1579,28 @@ impl Page {
                 }
                 let (title, items) = match item.kind.as_str() {
                     "Series" | "Movie" => {
+                        let mut seasons_at = None;
+                        if item.kind == "Series" {
+                            let (next, mut seasons) = std::thread::scope(|scope| {
+                                let next = scope.spawn(|| client.next_up(Some(id), 1, &[]));
+                                let seasons = client.seasons(id, true);
+                                (next.join().unwrap(), seasons)
+                            });
+                            of_series(seasons.iter_mut().flatten(), &item);
+                            // A TV asks for them itself, because the user picks the season there.
+                            let episodes = (!is_tv()).then(|| open_episodes(client, id, &next, &seasons));
+                            content.add(texts!("Next Up"), next);
+                            match episodes {
+                                Some(Some(episodes)) => drop(content.add(texts!("Episodes"), episodes)),
+                                Some(None) => content.lose(texts!("Episodes"), false),
+                                None => {}
+                            }
+                            let is_there = content.add(texts!("Seasons"), seasons);
+                            seasons_at = is_there.then(|| content.rows.len() - 1);
+                            if !publish(&content) {
+                                return Ok(content);
+                            }
+                        }
                         std::thread::scope(|scope| {
                             let trailers =
                                 (item.local_trailer_count > 0).then(|| scope.spawn(|| client.local_trailers(id)));
@@ -1412,27 +1608,14 @@ impl Page {
                                 (item.special_feature_count > 0).then(|| scope.spawn(|| client.special_features(id)));
                             let similar = scope.spawn(|| client.similar(id, 16, false));
                             let collections = scope.spawn(|| client.item_collections(id));
-                            if item.kind == "Series" {
-                                let next = scope.spawn(|| client.next_up(Some(id), 1, &[]));
-                                let mut seasons = client.seasons(id);
-                                for season in seasons.iter_mut().flatten() {
-                                    season.series_id = Some(id.clone());
-                                    season.series_primary_image_tag = item.image_tags.get("Primary").cloned();
-                                }
-                                if let Ok(next) = next.join() {
-                                    // A TV asks for them itself, because the user picks the season there.
-                                    let episodes = (!is_tv()).then(|| open_episodes(client, id, &next, &seasons));
-                                    content.add(texts!("Next Up"), next);
-                                    match episodes {
-                                        Some(Some(episodes)) => drop(content.add(texts!("Episodes"), episodes)),
-                                        Some(None) => content.lose(texts!("Episodes"), false),
-                                        None => {}
+                            if let Some(row) = seasons_at {
+                                match client.seasons(id, false) {
+                                    Ok(mut whole) => {
+                                        of_series(&mut whole, &item);
+                                        fill(content.rows[row].1.iter_mut(), whole.iter());
                                     }
+                                    Err(_) => content.lose_marks(row),
                                 }
-                                content.add(texts!("Seasons"), seasons);
-                            }
-                            if !publish(&content) {
-                                return;
                             }
                             let mut groups = Vec::new();
                             for (label, task, remote) in [
@@ -1461,6 +1644,9 @@ impl Page {
                             if !groups.is_empty() {
                                 content.rows.push((texts!("Extras").into(), groups));
                             }
+                            if !publish(&content) {
+                                return;
+                            }
                             let last = content.rows.len();
                             if let Ok(answer) = similar.join()
                                 && content.add(texts!("More Like This"), answer)
@@ -1481,11 +1667,24 @@ impl Page {
                         (texts!("Episodes"), season_episodes(client, series, id)?)
                     }
                     "Playlist" => (texts!("Playlist"), client.playlist_items(id)?),
-                    "Person" => (texts!("Appears in"), client.items_by_person(id)?.items),
+                    "Person" => (texts!("Appears in"), client.items_by_person(id, is_light)?.items),
                     "MusicAlbum" => (texts!("Tracks"), client.album_tracks(id)?),
-                    "MusicArtist" => (texts!("Albums"), client.albums(Some(id), &ItemsQuery::default())?.items),
-                    "Genre" | "MusicGenre" | "Studio" | "Year" => (texts!("Items"), titles_with(client, &item)?),
-                    _ if item.is_folder || item.kind == "BoxSet" => (texts!("Items"), titles(client, id)?),
+                    "MusicArtist" => {
+                        let query = ItemsQuery {
+                            is_light,
+                            ..Default::default()
+                        };
+                        (texts!("Albums"), client.albums(Some(id), &query)?.items)
+                    }
+                    "Genre" | "MusicGenre" | "Studio" | "Year" | "BoxSet" => {
+                        let query = match item.kind.as_str() {
+                            "BoxSet" => inside(id),
+                            _ => with(&item),
+                        };
+                        let query = ItemsQuery { is_light, ..query };
+                        (texts!("Items"), client.items(&query)?.items)
+                    }
+                    _ if item.is_folder => (texts!("Items"), titles(client, id)?),
                     _ => {
                         let is_book = item.media_type == "Book";
                         let similar = client.similar(id, 16, is_book).unwrap_or_else(|_| {
@@ -1720,52 +1919,66 @@ impl Page {
                     "tvshows" => &[(texts!("Continue Watching"), "Episode", "IsResumable", "DatePlayed")],
                     _ => &[(texts!("Continue Watching"), "Movie", "IsResumable", "DatePlayed")],
                 };
+                let (tell, answers) = flume::unbounded();
+                let mut asks: Vec<Box<dyn FnOnce() -> Result<Rows> + Send>> = Vec::new();
                 for &(title, kind, filter, sort) in lists {
-                    let page = client.items(&ItemsQuery {
+                    let query = ItemsQuery {
                         types: vec![kind.into()],
                         filters: vec![filter.into()],
                         sort_by: vec![sort.into()],
                         ..query.clone()
-                    })?;
-                    content.rows.push((title.into(), page.items));
+                    };
+                    asks.push(Box::new(move || Ok(vec![(title.into(), client.items(&query)?.items)])));
                 }
-                content.add_latest("Latest", Ok(latest(client, id)?));
+                let (slot, early) = (asks.len(), tell.clone());
+                asks.push(Box::new(move || {
+                    let row = |shows| vec![("Latest".into(), shows)];
+                    let light = |shows| _ = early.send((slot, Ok(row(shows))));
+                    Ok(row(latest(client, id, counts_new(Some(&options.kind)), light)?.0))
+                }));
                 if options.kind == "tvshows" {
-                    let next = client.page(
-                        "Shows/NextUp",
-                        &ItemsQuery {
+                    asks.push(Box::new(|| {
+                        let query = ItemsQuery {
                             parent_id: Some(id.clone()),
                             limit: Some(16),
                             extra: next_up_limits(ui),
                             ..Default::default()
-                        },
-                    )?;
-                    content.rows.push((texts!("Next Up").into(), next.items));
+                        };
+                        let next = client.page("Shows/NextUp", &query)?.items;
+                        Ok(vec![(texts!("Next Up").into(), next)])
+                    }));
                 }
                 if options.kind == "movies" {
-                    let query = [
-                        ("userId", "{userId}"),
-                        ("parentId", id),
-                        ("categoryLimit", "6"),
-                        ("itemLimit", "16"),
-                    ]
-                    .map(|(key, value)| (key.to_owned(), value.to_owned()));
-                    let groups = client.request("GET", "Movies/Recommendations", &query, None)?;
-                    for group in groups.as_array().into_iter().flatten() {
-                        let name = group["BaselineItemName"].as_str().unwrap_or(t!("Unknown"));
-                        let title = match group["RecommendationType"].as_str().unwrap_or_default() {
-                            "SimilarToLikedItem" => t!("Because you like %{name}", name = name),
-                            "HasDirectorFromRecentlyPlayed" | "HasLikedDirector" => {
-                                t!("Directed by %{name}", name = name)
-                            }
-                            "HasActorFromRecentlyPlayed" | "HasLikedActor" => t!("Starring %{name}", name = name),
-                            _ => t!("Because you watched %{name}", name = name),
-                        };
-                        let items = serde_json::from_value(group["Items"].clone()).unwrap_or_default();
-                        content.rows.push((title, items));
-                    }
+                    asks.push(Box::new(|| recommendations(client, id)));
                 }
-                content.rows.retain(|(_, items)| !items.is_empty());
+                let mut slots = vec![Rows::new(); asks.len()];
+                std::thread::scope(|scope| {
+                    for (slot, ask) in asks.into_iter().enumerate() {
+                        let tell = tell.clone();
+                        scope.spawn(move || tell.send((slot, ask())));
+                    }
+                    drop(tell);
+                    let mut answer = Ok(());
+                    while let Ok((slot, rows)) = answers.recv() {
+                        match rows {
+                            Ok(rows) => slots[slot] = rows,
+                            Err(error) => {
+                                answer = Err(error);
+                                continue;
+                            }
+                        }
+                        let rows = slots.iter().flatten().filter(|(_, items)| !items.is_empty());
+                        content.rows = rows.cloned().collect();
+                        if !content.rows.is_empty() && !publish(&content) {
+                            break;
+                        }
+                    }
+                    answer
+                })?;
+                let lacks = |(name, items): &(String, Vec<Item>)| name == "Latest" && items.iter().any(lacks_marks);
+                if let Some(row) = content.rows.iter().position(lacks) {
+                    content.lose_marks(row);
+                }
                 if content.rows.is_empty() {
                     content.rows.push((texts!("Suggestions").into(), Vec::new()));
                 }
@@ -1787,6 +2000,7 @@ impl Page {
                 let title = match self {
                     Self::Library(id, name, options) => {
                         query = options.query(id, start);
+                        query.is_light = is_light && options.has_counts();
                         path = options.path();
                         let name = if options.tab == 0 { name } else { t(options.tab()) };
                         [name, &options.facets[0], &options.facets[4]]
@@ -1841,18 +2055,29 @@ impl Page {
     }
 }
 
-/// The titles in a collection or a folder.
-pub fn titles(client: &Client, id: &str) -> Result<Vec<Item>> {
-    let query = ItemsQuery {
+/// Seasons do not say to which show they belong when they stand alone.
+fn of_series<'a>(seasons: impl IntoIterator<Item = &'a mut Item>, show: &Item) {
+    for season in seasons {
+        season.series_id = Some(show.id.clone());
+        season.series_primary_image_tag = show.image_tags.get("Primary").cloned();
+    }
+}
+
+fn inside(id: &str) -> ItemsQuery {
+    ItemsQuery {
         parent_id: Some(id.to_owned()),
         sort_by: vec!["SortName".into()],
         ..Default::default()
-    };
-    Ok(client.items(&query)?.items)
+    }
+}
+
+/// The titles in a collection or a folder.
+pub fn titles(client: &Client, id: &str) -> Result<Vec<Item>> {
+    Ok(client.items(&inside(id))?.items)
 }
 
 /// The titles of all libraries with this genre, this studio or from this year.
-fn titles_with(client: &Client, item: &Item) -> Result<Vec<Item>> {
+fn with(item: &Item) -> ItemsQuery {
     let kinds = [
         "Movie",
         "Series",
@@ -1874,7 +2099,7 @@ fn titles_with(client: &Client, item: &Item) -> Result<Vec<Item>> {
         "Year" => query.years.push(item.name.parse().unwrap_or_default()),
         _ => query.genre_ids.push(item.id.clone()),
     }
-    Ok(client.items(&query)?.items)
+    query
 }
 
 fn search(client: &Client, term: &str, content: &mut Content, publish: impl FnMut(&Content) -> bool) -> Result<()> {
@@ -2224,15 +2449,90 @@ pub(crate) mod tests {
     #[test]
     fn latest_shows_keep_update_order_and_group_seasons_with_episodes() {
         let items = serde_json::from_str(r#"[{"Type":"Episode","Id":"e","SeriesId":"b"},{"Type":"Movie","Id":"m"},{"Type":"Season","Id":"s","ParentId":"a"},{"Type":"Episode","Id":"e2","SeriesId":"a"},{"Type":"Series","Id":"b"}]"#).unwrap();
-        let result = latest_shows(items, |ids| {
-            assert_eq!(ids, ["b", "a"]);
-            serde_json::from_str(r#"[{"Id":"a","Type":"Series"},{"Id":"b","Type":"Series"}]"#).unwrap()
-        });
+        let result = latest_shows(items);
         assert_eq!(
             result.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
             ["b", "m", "a"]
         );
         assert_eq!(result[0].kind, "Series");
+    }
+
+    #[test]
+    fn a_list_of_shows_does_not_wait_until_the_server_has_counted() {
+        let (tx, asked) = flume::unbounded();
+        let client = serve(move |request, _| {
+            let is_light = request.contains("enableUserData=false") && !request.contains("RecursiveItemCount");
+            if request.contains("enableTotalRecordCount") {
+                tx.send(is_light).unwrap();
+            }
+            let title = |n: usize| {
+                let mut title = json!({"Id": n.to_string(), "Type": "Series"});
+                if !is_light {
+                    title["UserData"] = json!({});
+                }
+                title
+            };
+            let titles: Vec<_> = (0..3).map(title).collect();
+            let body = json!({"Id": "a", "Type": "Studio", "Items": titles, "TotalRecordCount": 3});
+            ("200 OK", body.to_string())
+        });
+        let library = |tab: &str| {
+            let mut options = LibraryOptions {
+                kind: "tvshows".into(),
+                ..Default::default()
+            };
+            options.tab = options.tabs().iter().position(|name| *name == tab).unwrap();
+            Page::Library("a".into(), "A".into(), options)
+        };
+        let load = |page: &Page, is_light: bool| {
+            let content = page.load_as(&client, 0, &Ui::default(), is_light, |_| true).unwrap();
+            let unmarked = content.unmarked().count();
+            // The page asks for the marks of every list that comes without them.
+            assert!(unmarked == 0 || super::marks_come_later(page, content.item.as_ref()));
+            (content.rows[0].1.len(), unmarked, asked.drain().collect::<Vec<_>>())
+        };
+        for page in [library("Shows"), Page::Details("a".into())] {
+            assert_eq!(load(&page, true), (3, 3, vec![true]));
+            // A refresh stays behind the page, so it can wait for everything.
+            assert_eq!(load(&page, false), (3, 0, vec![false]));
+        }
+        // The server has nothing to count for a list of episodes.
+        assert_eq!(load(&library("Episodes"), true), (3, 0, vec![false]));
+    }
+
+    #[test]
+    fn a_page_takes_only_what_has_its_rows() {
+        let page = |names: &[&str]| Content {
+            rows: names.iter().map(|name| ((*name).to_owned(), Vec::new())).collect(),
+            ..Default::default()
+        };
+        // A phone adds the people and the episodes itself.
+        let shown = page(&["Next Up", "Seasons", "Cast & Crew", "Episodes"]);
+        assert!(!page(&[]).has_rows_of(&shown) && !page(&["Seasons"]).has_rows_of(&shown));
+        assert!(page(&["Next Up", "Seasons", "More Like This"]).has_rows_of(&shown));
+    }
+
+    #[test]
+    fn titles_without_marks_take_them_from_the_page() {
+        let page = |titles: &[(&str, Option<i64>)]| {
+            let title = |(id, position): &(&str, Option<i64>)| {
+                let mut title = json!({"Id": id});
+                if let Some(position) = position {
+                    title["UserData"] = json!({"PlaybackPositionTicks": position});
+                }
+                serde_json::from_value(title).unwrap()
+            };
+            Content {
+                rows: vec![("A".into(), titles.iter().map(title).collect())],
+                ..Default::default()
+            }
+        };
+        let mut content = page(&[("new", None), ("a", None), ("b", Some(2)), ("c", None)]);
+        content.take_marks(&page(&[("a", Some(1)), ("b", Some(7)), ("c", None)]));
+        let titles = content.rows[0].1.iter();
+        let marks: Vec<_> = titles.map(|title| title.user_data.playback_position_ticks).collect();
+        // The marks of the server are newer than the ones on the page.
+        assert_eq!(marks, [0, 1, 2, 0]);
     }
 
     #[test]
@@ -2331,11 +2631,41 @@ pub(crate) mod tests {
         });
         let shown = |kind: &str, name: &str| {
             let item = serde_json::from_value(json!({"Id": "1", "Name": name, "Type": kind})).unwrap();
-            let titles = super::titles_with(&client, &item).unwrap();
+            let titles = client.items(&super::with(&item)).unwrap().items;
             titles.first().map(|title| title.id.clone()).unwrap_or_default()
         };
         assert_eq!([shown("Genre", "Drama"), shown("MusicGenre", "Jazz")], ["genre"; 2]);
         assert_eq!([shown("Studio", "Toei"), shown("Year", "2019")], ["studio", "year"]);
+    }
+
+    #[test]
+    fn suggestions_do_not_wait_for_each_other() {
+        let client = serve(|request, _| {
+            let title = |id: &str| json!([{"Id": id, "Name": id, "Type": "Movie", "UserData": {}}]);
+            let body = match request {
+                _ if request.contains("/Latest") => title("new"),
+                _ if request.contains("/Recommendations") => json!([
+                    {"BaselineItemName": "A", "RecommendationType": "SimilarToRecentlyPlayed", "Items": title("like")},
+                    {"BaselineItemName": "B", "Items": []}
+                ]),
+                _ => return ("500 Internal Server Error", String::new()),
+            };
+            ("200 OK", body.to_string())
+        });
+        let options = LibraryOptions {
+            kind: "movies".into(),
+            tab: 1,
+            ..Default::default()
+        };
+        let mut shown = Vec::new();
+        let page = Page::Library("a".into(), "A".into(), options);
+        let answer = page.load(&client, 0, &Ui::default(), |content| {
+            shown.push(content.names().into_iter().map(|(name, _)| name).collect::<Vec<_>>());
+            true
+        });
+        // The rows that are here stay, and the app says that something is missing.
+        assert!(answer.is_err());
+        assert_eq!(shown.last().unwrap(), &["Latest", "Because you watched A"]);
     }
 
     #[test]
@@ -2936,7 +3266,7 @@ pub(crate) mod tests {
                         r#"{"Items":[{"Id":"a","Name":"A","CollectionType":"movies"},{"Id":"b","Name":"B"},
                         {"Id":"c","Name":"C","CollectionType":"boxsets"},{"Id":"d","Name":"D"}]}"#
                     }
-                    "/Items/Latest" => r#"[{"Id":"new","Type":"Movie"}]"#,
+                    "/Items/Latest" => r#"[{"Id":"new","Type":"Movie","Name":"New","UserData":{}}]"#,
                     _ => r#"{"Items":[{"Id":"item","CurrentProgram":{}}]}"#,
                 };
                 ("200 OK", body.into())
@@ -2951,10 +3281,13 @@ pub(crate) mod tests {
                 true
             });
             let content = content.unwrap();
-            // A page that has no rows yet gets them one below the other.
+            // A page that has no rows yet gets each one as soon as it is here, at its place.
             assert_eq!(shown[0].len(), 1);
-            assert!(shown.iter().all(|rows| content.names().starts_with(rows)));
-            assert!(shown.last() == Some(&content.names()) && content.ready.is_none());
+            for rows in &shown {
+                let mut names = content.names().into_iter();
+                assert!(rows.iter().all(|row| names.any(|name| name == *row)));
+            }
+            assert!(shown.last() == Some(&content.names()) && !content.has_gaps);
             assert_eq!(content.settings.is_empty(), preferences.is_none());
             assert!(content.app_preferences.is_some());
             let rows = content.rows.into_iter().map(|row| row.0).collect::<Vec<_>>();
@@ -3107,14 +3440,14 @@ pub(crate) mod tests {
         let mut asked = [watching, next, films, films].map(|name| Row::new(name, name.into()));
         let mut content = page(&[(views, "v2")]);
         // The answers come from the last one to the first one, and every row has its place at once.
-        for (n, id, shown) in [
-            (3, "b2", ["v2", "w", "", "a", "b2"]),
-            (1, "n2", ["v2", "w", "n2", "a", "b2"]),
-            (2, "a2", ["v2", "w", "n2", "a2", "b2"]),
+        for (n, id, shown, here) in [
+            (3, "b2", ["v2", "w", "", "a", "b2"], &["v2", "b2"][..]),
+            (1, "n2", ["v2", "w", "n2", "a", "b2"], &["v2", "n2", "b2"]),
+            (2, "a2", ["v2", "w", "n2", "a2", "b2"], &["v2", "n2", "a2", "b2"]),
         ] {
             asked[n].answer = Some(Ok((rows(&[("", id)]).remove(0).1, true)));
             content.take_rows(&asked);
-            assert_eq!(ids(&content.without_gaps()), ["v2"]);
+            assert_eq!(ids(&content.without_gaps()), here);
             let mut page = content.clone();
             page.keep_lost(&old);
             let shown: Vec<_> = shown.into_iter().filter(|id| !id.is_empty()).collect();
@@ -3127,7 +3460,7 @@ pub(crate) mod tests {
         ] {
             asked[0].answer = Some(answer);
             content.take_rows(&asked);
-            assert_eq!(content.ready, Some(content.rows.len()));
+            assert!(content.has_gaps);
             let mut page = content.clone();
             page.keep_lost(&old);
             let shown: Vec<_> = ["v2"].into_iter().chain(first).chain(["n2", "a2", "b2"]).collect();
@@ -3150,8 +3483,10 @@ pub(crate) mod tests {
                     ("500 Internal Server Error", String::new())
                 }
             });
-            let (items, is_whole) = super::latest(&client, "shows").unwrap();
+            let mut early = Vec::new();
+            let (items, is_whole) = super::latest(&client, "shows", true, |shows| early = shows).unwrap();
             assert_eq!((items[0].id.as_str(), is_whole), ("s", has_details));
+            assert_eq!((early[0].name.as_str(), early.len()), ("S", 1));
         }
     }
 

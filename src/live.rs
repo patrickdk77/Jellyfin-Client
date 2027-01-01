@@ -13,8 +13,9 @@ pub(super) const AGAIN: [Duration; 3] = [
     Duration::from_secs(30),
     Duration::from_secs(60),
 ];
-/// A first connection later than this has missed what came after the page.
-const LATE: Duration = Duration::from_secs(5);
+/// A first connection later than this can have missed what came after the page. A slow server needs a while for the
+/// connection too, and to load Home twice at every start is worse for it than a change that shows a little later.
+const LATE: Duration = Duration::from_secs(30);
 /// The time without a tick that says that the computer was asleep. Only the clock on the wall runs then.
 const ASLEEP: Duration = Duration::from_secs(30);
 /// How long the message about a video that was played here can take. The page waits for the server as long.
@@ -110,6 +111,11 @@ impl Live {
         self.marks.clear();
     }
 
+    /// The connection is closed for another one at once, so no message is missing.
+    pub(super) fn reconnect(&mut self) {
+        self.was_connected = false;
+    }
+
     /// There is a connection, and this says whether messages can be missing.
     fn connect(&mut self, now: Instant) -> bool {
         let is_late = self.loaded.is_some_and(|at| now - at > LATE);
@@ -117,7 +123,7 @@ impl Live {
     }
 
     /// A message that came meanwhile has set its own time.
-    fn fail(&mut self, now: Instant) {
+    pub(super) fn fail(&mut self, now: Instant) {
         if self.due.is_none() {
             self.due = AGAIN.get(self.failed).map(|wait| now + *wait);
             self.failed += 1;
@@ -387,6 +393,7 @@ impl Desktop {
     /// Changes the marks everywhere, also on the pages that the user can go back to.
     pub(super) fn set_marks(&mut self, marks: Vec<UserData>) {
         self.news_marks(&marks);
+        self.marks.note(&marks);
         let photos = self.photos.iter_mut().flat_map(|photos| &mut photos.items);
         let next = self.next.iter_mut().flat_map(|next| &mut next.content);
         let track = self.video.iter_mut().filter_map(|video| video.track.as_mut());
@@ -432,7 +439,7 @@ impl Desktop {
         let task = cx.background_spawn(async move {
             let is_open = || generation.load(Ordering::Relaxed) == epoch;
             let publish = |content: &Content| {
-                if content.ready.is_some() {
+                if content.has_gaps {
                     let _ = tx.send(content.clone());
                 }
                 is_open()
@@ -636,7 +643,7 @@ fn load(
 }
 
 /// The menu of a card belongs to a place on the page and not to a title.
-fn has_menu(window: &Window) -> bool {
+pub(super) fn has_menu(window: &Window) -> bool {
     let mut stack = window.context_stack().into_iter();
     stack.any(|context| context.contains("PopupMenu"))
 }
@@ -853,8 +860,11 @@ mod tests {
         let mut live = Live::default();
         live.load();
         let loaded = live.loaded.unwrap();
-        assert!(!live.connect(loaded + Duration::from_secs(1)));
-        assert!(live.connect(loaded + Duration::from_secs(2)));
+        assert!(!live.connect(loaded + Duration::from_secs(10)));
+        assert!(live.connect(loaded + Duration::from_secs(11)));
+        // The profile says that nobody controls this device, so the connection is another one now.
+        live.reconnect();
+        assert!(!live.connect(loaded + Duration::from_secs(12)));
         let mut live = Live::default();
         live.load();
         assert!(live.connect(live.loaded.unwrap() + LATE + Duration::from_secs(1)));
