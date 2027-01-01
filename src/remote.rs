@@ -182,6 +182,33 @@ impl Target {
     }
 }
 
+/// What another device has sent to be played here.
+enum Sent {
+    /// They open in the viewer, with this one first.
+    Photos(Vec<Item>, String),
+    Book(Box<Item>),
+    Queue(Vec<Item>, usize),
+}
+
+impl Sent {
+    fn new(mut items: Vec<Item>, index: usize) -> Self {
+        let first = &items[index];
+        match first.kind.as_str() {
+            "Photo" => {
+                let id = first.id.clone();
+                Self::Photos(items, id)
+            }
+            "Book" => Self::Book(Box::new(items.swap_remove(index))),
+            _ => {
+                let is_played = |item: &Item| !matches!(item.kind.as_str(), "Photo" | "Book");
+                let index = items[..index].iter().filter(|item| is_played(item)).count();
+                items.retain(is_played);
+                Self::Queue(items, index)
+            }
+        }
+    }
+}
+
 pub(super) struct Remote {
     /// Whether other devices may start and stop videos here.
     is_controlled: bool,
@@ -512,15 +539,18 @@ impl Desktop {
                     if index >= items.len() {
                         continue;
                     }
+                    let sent = Sent::new(items, index);
                     let next = play.play_command == "PlayNext";
                     if (next || play.play_command == "PlayLast")
                         && let Some(session) = self.video.as_ref().and_then(|v| v.session.as_ref())
                     {
-                        session.edit_queue(|q| if next { q.play_next(items) } else { q.append(items) });
+                        // Photos and books have no place in the queue.
+                        if let Sent::Queue(items, _) = sent {
+                            session.edit_queue(|q| if next { q.play_next(items) } else { q.append(items) });
+                        }
                     } else if matches!(play.play_command.as_str(), "PlayNow" | "PlayNext" | "PlayLast" | "") {
-                        self.play_from(
-                            items,
-                            index,
+                        self.play_sent(
+                            sent,
                             PlayOptions {
                                 start: play.start_position_ticks.unwrap_or_default().max(0) as f64 / 10_000_000.,
                                 media_source_id: play.media_source_id,
@@ -573,7 +603,7 @@ impl Desktop {
                             cx,
                         ),
                         "DisplayContent" if !self.watching() && !arg("ItemId").is_empty() => {
-                            self.open(arg("ItemId").into(), cx)
+                            self.open_shown(arg("ItemId").into(), cx)
                         }
                         name => {
                             let Some(video) = &mut self.video else { continue };
@@ -617,5 +647,52 @@ impl Desktop {
             }
             cx.notify();
         }
+    }
+
+    /// Plays a queue, shows photos as a slideshow if there are more than one, and opens a book.
+    fn play_sent(&mut self, sent: Sent, options: PlayOptions, window: &mut Window, cx: &mut Context<Self>) {
+        if let Sent::Queue(items, index) = sent {
+            return self.play_from(items, index, options, window, cx);
+        }
+        // A song goes on.
+        if let Some(video) = self.video.as_mut().filter(|video| !video.minimized) {
+            video.key("stop", window);
+        }
+        self.close_screensaver(window, cx);
+        self.close_photos(cx);
+        self.close_reader(cx);
+        match sent {
+            Sent::Photos(photos, first) => self.open_photos(photos, &first, true, window, cx),
+            Sent::Book(book) => self.open_reader(*book, false, window, cx),
+            Sent::Queue(..) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Item, Sent};
+    use serde_json::json;
+
+    #[test]
+    fn photos_and_books_from_another_device_are_not_played() {
+        let item = |text: &str| -> Item {
+            let (kind, id) = text.split_once(' ').unwrap();
+            serde_json::from_value(json!({"Id": id, "Type": kind})).unwrap()
+        };
+        let sent = |texts: &[&str], index| {
+            let ids = |items: Vec<Item>| items.into_iter().map(|item| item.id.clone()).collect::<String>();
+            match Sent::new(texts.iter().copied().map(item).collect(), index) {
+                Sent::Photos(items, first) => format!("photos {} from {first}", ids(items)),
+                Sent::Book(book) => format!("book {}", book.id),
+                Sent::Queue(items, index) => format!("queue {} from {index}", ids(items)),
+            }
+        };
+        let album = ["Video a", "Photo b", "Photo c", "Video d"];
+        assert_eq!(sent(&album, 2), "photos abcd from c");
+        assert_eq!(sent(&album, 0), "queue ad from 0");
+        assert_eq!(sent(&album, 3), "queue ad from 1");
+        assert_eq!(sent(&["Book a", "Book b"], 1), "book b");
+        assert_eq!(sent(&["Audio a", "AudioBook b"], 1), "queue ab from 1");
     }
 }
