@@ -42,6 +42,7 @@ Every user who is signed in has one WebSocket to the server. The server announce
 - After a lost connection or after sleep nobody knows which messages are missing, so the app asks for the page again. `live_tick` sees sleep as a gap between two ticks. On Android the connection is closed while another app is in front, unless remote control is on, and coming back counts like sleep. All connections can be dead then without a sign of it, so the app takes new ones for everything.
 - The server sends a message to only one connection of a device. During SyncPlay that is the one of the group, so the app closes its own, and the group hands the messages on.
 - "Allow remote playback control" decides whether the server offers this device to others. When it is off, commands do nothing, and the app takes back what it has told the server about the device before.
+- After "Play on" the media keys are for the other device if nothing plays here. `order_for` in `src/keys.rs` says what each one does. The server has orders to rewind and to go forward, but they carry no length, so the app sends the new position. A device that cannot seek gets nothing.
 - `server_action` sends an order such as "Remove from collection" or "Restart server", also while the page still loads. `Orders` sends the next one when the one before it is done. Then the app asks for the page again if it is still the open one, and it shows an error on any page.
 
 ## What is on now

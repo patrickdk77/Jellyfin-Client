@@ -300,7 +300,7 @@ pub(super) struct Target {
 }
 
 /// A key that is down. Not every system says that a key only comes again because it is held.
-struct Held {
+pub(super) struct Held {
     key: String,
     pressed: Instant,
     /// When it came the last time.
@@ -320,6 +320,16 @@ impl Held {
             lasts,
             from: None,
         }
+    }
+
+    /// Notes a press in the key that is `held`. Says whether it is a new one.
+    pub(super) fn follow(held: &mut Option<Self>, key: &str, lasts: Duration) -> bool {
+        let now = Instant::now();
+        let is_new = !held.as_mut().is_some_and(|held| held.comes_again(key, now));
+        if is_new {
+            *held = Some(Self::new(key, now, lasts));
+        }
+        is_new
     }
 
     /// Whether this press is still the same one.
@@ -2066,12 +2076,7 @@ impl Video {
 
     /// Whether a key was pressed, and does not only come again while it is down.
     pub(super) fn is_new_press(&mut self, key: &str, lasts: Duration) -> bool {
-        let now = Instant::now();
-        let is_new = !self.held.as_mut().is_some_and(|held| held.comes_again(key, now));
-        if is_new {
-            self.held = Some(Held::new(key, now, lasts));
-        }
-        is_new
+        Held::follow(&mut self.held, key, lasts)
     }
 
     /// A key that goes back or forward is down. The first press moves its own distance, and `follow_key` goes on.
@@ -2319,7 +2324,7 @@ fn reach(held: f64, total: f64) -> f64 {
 }
 
 /// The position after a press. The end is not in reach, because the video would be over.
-fn moved(from: f64, by: f64, total: f64) -> f64 {
+pub(super) fn moved(from: f64, by: f64, total: f64) -> f64 {
     let end = total - (total * 0.01).clamp(0.5, 5.);
     (from + by).clamp(0., end.max(from))
 }

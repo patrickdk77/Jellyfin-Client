@@ -628,8 +628,12 @@ impl Desktop {
         }
         let Some(video) = &mut self.video else {
             let target = self.target.as_mut().filter(|target| target.item().is_some());
-            if let Some((target, order)) = target.zip(order_for(name)) {
-                return target.press(order);
+            if let Some((target, order)) = target.zip(order_for(name, &self.store.get().playback)) {
+                // A key that is down comes again and again.
+                if !is_key || target.is_new_press(pressed) {
+                    target.run(order);
+                }
+                return;
             }
             return self.shortcut(name, window, cx);
         };
@@ -737,19 +741,24 @@ impl Desktop {
     }
 }
 
-/// What the other device does for a key while nothing plays here.
-fn order_for(name: &str) -> Option<&'static str> {
+/// What the other device does for a key while nothing plays here. The server has orders to rewind too, but none of them
+/// says how far.
+fn order_for(name: &str, playback: &jfc_core::store::Playback) -> Option<remote::Order> {
+    use remote::Order::*;
     match name {
-        "Play or pause" => Some("Playing/PlayPause"),
-        "Previous" => Some("Playing/PreviousTrack"),
-        "Next" => Some("Playing/NextTrack"),
+        "Play or pause" => Some(Press("Playing/PlayPause")),
+        "Stop" => Some(Press("Playing/Stop")),
+        "Rewind" => Some(Move(-playback.seek_back)),
+        "Fast forward" => Some(Move(playback.seek_forward)),
+        "Previous" => Some(Press("Playing/PreviousTrack")),
+        "Next" => Some(Press("Playing/NextTrack")),
         _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{action, bound, next, order_for, stops};
+    use super::{action, bound, next, order_for, remote::Order::*, stops};
     use gpui_kit::{Bounds, ClickTarget, point, px, size};
     use std::collections::BTreeMap;
 
@@ -833,10 +842,19 @@ mod tests {
 
     #[test]
     fn the_keys_of_a_remote_reach_the_other_device() {
-        let order = |key| order_for(action(&BTreeMap::new(), key).unwrap());
-        assert_eq!(order("media pause"), Some("Playing/PlayPause"));
-        assert_eq!(order("media next"), Some("Playing/NextTrack"));
-        assert_eq!(order("media previous"), Some("Playing/PreviousTrack"));
+        let playback = jfc_core::store::Playback {
+            seek_back: 10.,
+            seek_forward: 45.,
+            ..Default::default()
+        };
+        let order = |key| order_for(action(&BTreeMap::new(), key).unwrap(), &playback);
+        assert_eq!(order("media pause"), Some(Press("Playing/PlayPause")));
+        assert_eq!(order("media next"), Some(Press("Playing/NextTrack")));
+        assert_eq!(order("media previous"), Some(Press("Playing/PreviousTrack")));
+        assert_eq!(order("media stop"), Some(Press("Playing/Stop")));
+        // As far as the buttons of the own player.
+        assert_eq!(order("media rewind"), Some(Move(-10.)));
+        assert_eq!(order("media fast forward"), Some(Move(45.)));
         // This one opens a page here.
         assert_eq!(order("search"), None);
     }
