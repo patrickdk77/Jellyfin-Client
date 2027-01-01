@@ -303,6 +303,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let Some(client) = self.client.clone() else { return };
+        self.stop_opening();
         self.close_photos(cx);
         self.tv.close_list();
         if is_tv() {

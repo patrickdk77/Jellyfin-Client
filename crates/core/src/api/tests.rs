@@ -136,6 +136,54 @@ fn item_collections_use_the_signed_in_user_and_cache_legacy_membership() {
 }
 
 #[test]
+fn a_page_goes_on_with_the_collections_that_another_one_has_begun() {
+    let stops = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let is_first = stops.clone();
+    let (base, base_log) = fake_server(move |line, _| {
+        if line.contains("/Collections?") {
+            return reply("404 Not Found", "");
+        }
+        if line.contains("parentId=b&") && is_first.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return reply("500 Internal Server Error", "");
+        }
+        if line.contains("parentId=") {
+            return reply("200 OK", r#"{"Items":[{"Id":"movie"}]}"#);
+        }
+        reply("200 OK", r#"{"Items":[{"Id":"a"},{"Id":"b"},{"Id":"c"}]}"#)
+    });
+    let client = signed_in(&base);
+    assert!(client.item_collections("movie").is_err());
+    let names = client
+        .item_collections("movie")
+        .unwrap()
+        .into_iter()
+        .map(|item| item.data.id);
+    assert_eq!(names.collect::<Vec<_>>(), ["a", "b", "c"]);
+    let log = base_log.lock().unwrap();
+    let asked = |text: &str| log.iter().filter(|line| line.contains(text)).count();
+    assert_eq!(
+        [asked("parentId=a&"), asked("parentId=b&"), asked("parentId=c&")],
+        [1, 2, 1]
+    );
+    assert_eq!(asked("includeItemTypes=BoxSet"), 1);
+    drop(log);
+
+    // Somebody changes a collection meanwhile, so what is known about them is wrong.
+    stops.store(true, std::sync::atomic::Ordering::Relaxed);
+    client.change_collection("a", &["movie".into()], false).unwrap();
+    assert!(client.item_collections("movie").is_err());
+    client.change_collection("a", &["movie".into()], true).unwrap();
+    assert_eq!(client.item_collections("movie").unwrap().len(), 3);
+    let log = base_log.lock().unwrap();
+    assert_eq!(
+        log.iter()
+            .filter(|line| line.contains("includeItemTypes=BoxSet"))
+            .count(),
+        3
+    );
+}
+
+#[test]
 fn filters_and_playlist_edits_use_library_and_entry_ids() {
     let (base, log) = fake_server(|line, _| {
         if line.contains("/Items/Filters?") {

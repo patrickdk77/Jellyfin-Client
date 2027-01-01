@@ -563,13 +563,14 @@ impl Desktop {
             self.remote = None;
             return;
         };
-        if self
-            .remote
-            .as_ref()
-            .is_none_or(|remote| remote.is_controlled != is_controlled)
-        {
-            self.remote = Some(Remote::new(client, is_controlled));
+        let is_same = |remote: &Remote| remote.is_controlled == is_controlled;
+        if self.remote.as_ref().is_some_and(is_same) {
+            return;
         }
+        if self.remote.is_some() {
+            self.live.reconnect();
+        }
+        self.remote = Some(Remote::new(client, is_controlled));
     }
 
     pub(super) fn remote_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {

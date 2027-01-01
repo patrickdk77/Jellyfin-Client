@@ -38,7 +38,7 @@ Every user who is signed in has one WebSocket to the server. The server announce
 - This refresh is not `load`. The user can be in the middle of something, so it leaves the selection, the scroll position, dialogs and chosen tracks alone, and plugins get no event. While a video, a photo, a book or a menu is open, the refresh waits. An answer that comes when a menu has just opened is thrown away, because the menu belongs to a place on the page.
 - After an error the page or the row stays as it is, and nobody sees a message. The app tries again after 10, 30 and 60 seconds, and then waits for the next message.
 - When a page loads and the server does not send one of its rows, the old one stays too, also in the copy on the disk, and the app asks again. If Home never had that row, a message names it until it comes.
-- A row of Home does not wait for the others. While Home loads, a row that is still on its way is empty in `Content::rows` and noted in `Content::lost`, so `keep_lost` puts the old one there. A Home that has no rows yet gets them from the top down, up to `Content::ready`, because a row that comes later would move the ones below it. While a finger moves the page or a row, new rows wait (`rests`).
+- A row of Home does not wait for the others. While Home loads, a row that is still on its way is empty in `Content::rows` and noted in `Content::lost`, so `keep_lost` puts the old one there. A Home that has no rows yet shows each one when it comes, and a later one goes between them, but not while a menu is open. The app asks for three rows at the same time, from the top down. While a finger moves the page or a row, new rows wait (`rests`).
 - The refresh uses `client`, not `loader`, so that opening something does not cut it off. It waits for a part that is on its way and drops the one that "Next" would show, because its titles are as old as the page.
 - After a lost connection or after sleep nobody knows which messages are missing, so the app asks for the page again. `live_tick` sees sleep as a gap between two ticks. On Android the connection is closed while another app is in front, unless remote control is on, and coming back counts like sleep. All connections can be dead then without a sign of it, so the app takes new ones for everything.
 - The server sends a message to only one connection of a device. During SyncPlay that is the one of the group, so the app closes its own, and the group hands the messages on.
@@ -96,19 +96,34 @@ Server tokens, plugins and their settings stay in `settings.json` and the plugin
 The rows "Latest ..." of Home have one line below the name of a show. It says which episode the user is in or which one comes next. Only a show without a next episode, because the user has watched it, says what is new. `Items/Latest` knows neither. So `src/news.rs` asks, and `crates/core/src/news.rs` finds out what is new.
 
 - `News::read` takes the episodes in the rows "Continue Watching" and "Next Up" of the same page. Nobody asks for these shows.
-- The others get a question of their own, `AT_ONCE` of them at the same time, and each line shows when its answer comes. The ones on the screen come first. This starts with the first rows, also with the ones from the disk, because a slow server can need a minute for its last row.
+- The others get a question of their own, `AT_ONCE` of them at the same time, and each line shows when its answer comes. The ones on the screen come first. This starts with the first rows, also with the ones from the disk, because a slow server can need a minute for its last row. A show whose marks are still on their way has to wait, because only they say whether the user has begun it.
 - A show without a next episode gets a second question, about its episodes. A show that nobody has begun starts with season 1, also when the server names a special before it.
 - New is what came to the server in the 24 hours before the newest episode of the show, and that episode. If the first episodes of a season are new, the app asks for all episodes of the show, because only these say whether the season is whole.
 - `News::fresh` has the shows whose words are right. A message of the live connection takes out the shows of its titles, and only these get a new question. Without a live connection every visit to Home asks again.
 - The rows have the height of the line from the start. `home-news` next to the stored rows of Home keeps the words for the next start, for 30 days like the rows.
 - On a TV the words at the top of Home have the same line, where the years of a show were.
 
+## Slow servers
+
+Some answers take a weak server half a minute, and nobody waits that long for a page. So a page shows what is here, and asks for the rest behind it. `Page::load` hands each part to `publish`, and `src/browse.rs` has the code.
+
+- Names and pictures of 100 shows are ready 12 times sooner than the same list with `UserData`, `ChildCount` and `RecursiveItemCount`, because for these the server counts the episodes of each show. `ItemsQuery::is_light` leaves them out. A library with shows, albums or collections loads like this, and so do the titles of a person, an artist, a genre, a studio, a year and a collection.
+- `marks_come_later` names these pages. `Desktop::load_marks` asks for the marks as soon as the titles are there, in small parts, from the upper end of the window on. After an error it asks again. When all marks are here, `save_marked` puts the library on the disk.
+- The list itself comes as a whole, because "Play All" and a slideshow take the titles from the page.
+- A film can be in such a list too. Without its marks it would start at the beginning and lose its place, so `with_marks` gets them before it plays.
+- The seasons of a show and the rows "Latest ..." also come without marks first. `Page::load` hands them to `publish` and brings the marks itself, because there are only a few.
+- For films, episodes and songs the counts cost nothing, so their libraries come in one go. A refresh too, because it stays behind the page.
+- A list from the disk keeps its old marks until the new ones are here (`Content::take_marks`).
+- The page of a show has its episodes and seasons first. The marks of the seasons, the extras, the similar titles and the collections come after that. Somebody who opens an episode and comes back finds what was there, and the page goes on from it (`has_rows_of`).
+- Each page has connections of its own (`start_page`). They close when the user leaves it before everything is here, so the next page has the server for itself.
+- With a slow server the live connection comes late too. Only after 30 seconds (`LATE`) the app takes it for one that has missed something, and asks for the page again.
+
 ## Loading ahead
 
 The server scales a picture when somebody asks for it the first time, and that can take seconds. So the app loads what comes next while the user looks at a page. The code is in `src/ahead.rs`.
 
 - It works the same on a desktop, a phone and a TV. Only what makes a screen differs. That is the window, or rows and cards on a TV.
-- Five threads load pictures, first the ones on the screen, then the ones of the next screen with the nearest first. The next screen is further down, and further to the right in rows that scroll. One thread always stays free for the screen.
+- Five threads load pictures, first the ones on the screen, then the ones of the next screen with the nearest first. The next screen is further down, and further to the right in rows that scroll. It waits until all pictures on this one are here. One thread always stays free for the screen, and only one loads ahead while the page itself still loads.
 - When the pictures on the screen are here, `load_part` loads the next part of a long list. In the TV guide, Live TV and the recordings on a desktop "Next" shows it at once, with its first pictures, and asks the server again.
 - In a library, in the favorites, in Live TV on a phone and in every list on a TV the part joins the list, before it or after it. The titles that are there keep their places, even when the list on the server has changed meanwhile. The app leaves out a title that is there already, and drops a part that does not touch the list, unless the selection has left the list. Loading the page again brings the other changes.
 - The next remote images in the image editor load the same way. "Next" shows them without another request.
@@ -152,7 +167,7 @@ A desktop, a phone and a TV search the same way. The code is in `src/tv/search.r
 - `RESULTS` has the rows and their kinds of titles, and every row is a request of its own. In a single list, hundreds of episodes would come before the first movie.
 - The rows of the word before stay until something is found for the new word, or until all answers are here and there is nothing.
 - A row starts with 60 titles on a TV and with 20 elsewhere. `tv_more_results` loads as many again when the user comes close to the end of the row, until the server has no more. The cards that are far from the screen are not built.
-- Every search has connections of its own. They close when the user types on or leaves the page before all of the results are here. When a search is over, `finder` keeps them for the next one.
+- Every search has connections of its own, like every page. They close when the user types on or leaves the page before all of the results are here. When a search is over, `finder` keeps them for the next page.
 - If a request fails, the other rows stay, and a message says that some are missing.
 - Going back to a search puts its word into the field again.
 - Only a phone shows suggestions of the server until somebody types, and a row with people. The server finds people under `Persons`, so `results` asks there.

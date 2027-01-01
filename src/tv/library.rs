@@ -1596,7 +1596,11 @@ mod tests {
             let part: Vec<_> = part.map(|n| json!({"Id": n.to_string()})).collect();
             ("200 OK", json!({"Items": part, "TotalRecordCount": total}).to_string())
         });
-        let page = Page::Library("films".into(), "Films".into(), Default::default());
+        let films = crate::browse::LibraryOptions {
+            kind: "movies".into(),
+            ..Default::default()
+        };
+        let page = Page::Library("films".into(), "Films".into(), films);
         let (start, ui) = (at.saturating_sub(50), Ui::default());
         let mut content = page.load(&client, start, &ui, |_| true).unwrap();
         let rest = Rest::Title {

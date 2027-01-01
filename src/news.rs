@@ -184,7 +184,8 @@ impl News {
         let mut seen = HashSet::new();
         let shows = rows
             .flat_map(|(_, items)| items)
-            .filter(|item| item.kind == "Series" && seen.insert(&item.id));
+            // Without its marks nobody knows whether the user has begun a show.
+            .filter(|item| item.kind == "Series" && !browse::lacks_marks(item) && seen.insert(&item.id));
         let mut shows: Vec<_> = shows
             .map(|show| Show {
                 id: show.id.clone(),
@@ -430,7 +431,7 @@ mod tests {
     }
 
     fn show(id: &str) -> Item {
-        item(json!({"Id": id, "Type": "Series"}))
+        item(json!({"Id": id, "Type": "Series", "UserData": {}}))
     }
 
     /// Half an hour long.
@@ -714,6 +715,8 @@ mod tests {
     fn only_the_shows_in_the_rows_with_new_titles_get_words() {
         let film = || item(json!({"Id": "film", "Type": "Movie"}));
         let begun = item(json!({"Id": "b", "Type": "Series", "UserData": {"PlayedPercentage": 40.0}}));
+        // The server still counts the episodes of this one.
+        let light = item(json!({"Id": "d", "Type": "Series"}));
         let content = Content {
             rows: vec![
                 ("My Media".into(), vec![show("view")]),
@@ -721,7 +724,7 @@ mod tests {
                 ("Latest Shows".into(), vec![show("a"), film(), begun]),
                 ("Latest Films".into(), vec![film()]),
                 // One can be in two libraries.
-                ("Latest More".into(), vec![show("a"), show("c")]),
+                ("Latest More".into(), vec![show("a"), show("c"), light]),
             ],
             ..Default::default()
         };

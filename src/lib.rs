@@ -208,6 +208,7 @@ struct Desktop {
     /// The connections of the last search, for the next one.
     finder: Option<Client>,
     searching: Option<ahead::Search>,
+    marks: ahead::Marks,
     remote: Option<remote::Remote>,
     live: live::Live,
     news: news::News,
@@ -625,6 +626,7 @@ impl Desktop {
             loader: None,
             finder: None,
             searching: None,
+            marks: Default::default(),
             remote: None,
             live: Default::default(),
             news: Default::default(),
@@ -1311,7 +1313,9 @@ impl Desktop {
         let is_empty = self.content.rows.is_empty() && self.content.item.is_none();
         // The results of a search come one kind after the other.
         let is_loading = self.loading && !matches!(self.page, Page::Search(_));
-        let is_ready = (!is_empty && !is_loading) || self.tv_is_usable();
+        // The rows at the end of a title take a slow server long, and the user goes on from the first ones.
+        let has_rows = matches!(self.page, Page::Details(_)) && !self.content.rows.is_empty();
+        let is_ready = (!is_empty && (!is_loading || has_rows)) || self.tv_is_usable();
         (is_settings || is_server || (is_list && is_ready)).then(|| {
             self.tv_come_back();
             View {
@@ -1481,6 +1485,7 @@ impl Desktop {
         }
         self.stop_loading();
         self.next = None;
+        self.marks = Default::default();
         self.fits = Default::default();
         let has_content = |view: &View| view.content.item.is_some() || !view.content.rows.is_empty();
         let is_shown = view.as_ref().is_some_and(has_content);
@@ -1506,6 +1511,12 @@ impl Desktop {
         let is_old = self.tv_has_old_results();
         self.tv.is_complete &= !is_old;
         let is_known = is_shown && !is_old;
+        // The user has left the page before all of its rows were here.
+        let has_rows = matches!(self.page, Page::Details(_) | Page::Library(..) | Page::Favorites) && !self.is_grid();
+        let goes_on = is_known && !self.tv.is_complete && has_rows;
+        // The app asks for the marks that are missing, and not for all of them at once.
+        let is_light = !is_known || !self.tv.is_complete || self.content.unmarked().next().is_some();
+        self.await_marks();
         self.notice.clear();
         self.loading = false;
         cx.notify();
@@ -1539,10 +1550,7 @@ impl Desktop {
         {
             return;
         }
-        let client = match page {
-            Page::Search(_) => self.start_search(&client),
-            _ => client,
-        };
+        let client = self.start_page(&client);
         let (offset, is_grid) = (self.tv_start().unwrap_or(self.offset), self.is_grid());
         let seen = self.seen();
         if let Some(item) = self.content.item.clone() {
@@ -1561,6 +1569,7 @@ impl Desktop {
             self.news.forget();
         }
         self.loading = !is_shown;
+        let is_home = page == Page::Home;
         let (tx, rx) = flume::unbounded();
         std::thread::spawn(move || {
             let snapshot = if is_known || offline.is_some() {
@@ -1582,10 +1591,10 @@ impl Desktop {
                 let _ = tx.send((Ok(content), true, false));
                 return;
             }
-            let mut result = page.load(&client, offset, &settings.ui, |content| {
-                if !cached {
+            let mut result = page.load_as(&client, offset, &settings.ui, is_light, |content| {
+                if !cached || goes_on {
                     tx.send((Ok(content.without_gaps()), false, false)).is_ok()
-                } else if content.ready.is_some() {
+                } else if content.has_gaps {
                     // Every row of Home takes the place of its old one when it is here.
                     tx.send((Ok(content.clone()), false, false)).is_ok()
                 } else {
@@ -1598,6 +1607,8 @@ impl Desktop {
             // A part from the middle of a list without pages is only there to refresh it.
             if let Ok(content) = &result
                 && (offset == 0 || !is_grid)
+                // `save_marked` does it when the marks are here.
+                && !(browse::marks_come_later(&page, None) && content.unmarked().next().is_some())
             {
                 cache::save_page(&dir, &page, offset, content);
             }
@@ -1611,8 +1622,23 @@ impl Desktop {
         });
         self.request = Some(cx.spawn(async move |this, cx| {
             while let Ok((result, done, is_lost)) = rx.recv_async().await {
-                if result.as_ref().is_ok_and(|content| content.ready.is_some()) {
+                if is_home {
                     live::rests(&this, cx).await;
+                    // The open menu belongs to a card, and a new row would move that. The next answer has this row too.
+                    let has_menu = |_: &mut Self, cx: &mut Context<Self>| {
+                        cx.with_window(cx.entity_id(), |window, _| live::has_menu(window))
+                    };
+                    let mut is_open = false;
+                    while this.update(cx, has_menu).ok().flatten().unwrap_or(false) {
+                        is_open = true;
+                        if !done {
+                            break;
+                        }
+                        cx.background_executor().timer(Duration::from_millis(200)).await;
+                    }
+                    if is_open && !done {
+                        continue;
+                    }
                 }
                 if this
                     .update(cx, |app, cx| {
@@ -1621,17 +1647,25 @@ impl Desktop {
                             search.is_done = done;
                         }
                         match result {
+                            Ok(content) if goes_on && !done && !content.has_rows_of(&app.content) => return,
                             Ok(mut content) => {
-                                if content.ready.is_some() {
+                                if content.has_gaps {
                                     content.keep_lost(&app.content);
                                 } else if done && !app.tv_has_old_results() {
                                     app.keep_lost(&mut content, true);
                                 }
+                                if browse::marks_come_later(&app.page, content.item.as_ref()) {
+                                    // Until then the titles keep the ones from the disk.
+                                    let ids = content.unmarked().map(|item| item.id.clone());
+                                    app.marks.left.extend(ids);
+                                }
+                                content.take_marks(&app.content);
                                 app.phone_fill_title(&mut content);
                                 if !app.tv_has_old_results() {
                                     app.keep_shelves(&content);
                                 }
                                 app.take(content, serial, (offset, asked), done, cx);
+                                app.await_marks();
                                 // The profile had other limits than this computer.
                                 if done
                                     && app.page == Page::Home
@@ -1649,6 +1683,11 @@ impl Desktop {
                                 app.tv.has_failed = true;
                                 if app.tv_has_old_results() {
                                     app.content.rows.clear();
+                                }
+                                if !app.content.rows.is_empty() {
+                                    // Only the rest is missing.
+                                    app.live.fail(Instant::now());
+                                    app.await_marks();
                                 }
                                 app.notice = if app.tv_lacks_results() {
                                     t!("Some results are missing. %{error}", error = e)
@@ -2072,6 +2111,7 @@ impl Desktop {
     }
 
     fn play_queue(&mut self, items: Vec<Item>, options: PlayOptions, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_opening();
         if let Some(group) = &self.group {
             if group.joined {
                 group.control.send(
@@ -2106,6 +2146,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let Some(client) = self.client.clone() else { return };
+        self.stop_opening();
         self.stop_loading();
         self.stop_theme(cx);
         self.close_photos(cx);

@@ -431,7 +431,17 @@ fn is_outside(url: &str) -> bool {
 
 impl Desktop {
     pub(super) fn open_reader(&mut self, item: Item, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if restart {
+            return self.start_reader(item, true, window, cx);
+        }
+        self.with_marks(item, window, cx, |app, item, window, cx| {
+            app.start_reader(item, false, window, cx);
+        });
+    }
+
+    fn start_reader(&mut self, item: Item, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
+        self.stop_opening();
         self.close_reader(cx);
         self.tv.close_list();
         if is_tv() {

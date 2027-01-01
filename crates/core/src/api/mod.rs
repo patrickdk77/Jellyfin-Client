@@ -12,7 +12,7 @@ use std::fmt;
 use std::io::Read;
 use std::net::UdpSocket;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -186,8 +186,12 @@ impl fmt::Debug for Session {
 
 struct CollectionIndex {
     user: String,
+    /// `Inner::collection_edits` when the app began to ask.
+    edits: usize,
     created: std::time::Instant,
     items: std::collections::HashMap<String, Vec<Item>>,
+    /// The collections whose titles are not in here yet.
+    left: Vec<Item>,
 }
 
 struct Inner {
@@ -196,6 +200,10 @@ struct Inner {
     device_name: ArcSwapOption<String>,
     session: ArcSwapOption<Session>,
     collections: ArcSwapOption<CollectionIndex>,
+    /// How many times the app has changed a collection. An index from before that is wrong.
+    collection_edits: AtomicUsize,
+    /// The one that a page has begun and that nobody has waited for. The next page goes on with it.
+    unfinished: Mutex<Option<CollectionIndex>>,
     // An edit reads the whole object and sends it back. Two at once would undo each other.
     editing: Mutex<()>,
     is_away: AtomicBool,
@@ -288,6 +296,8 @@ impl Client {
                 device_name: ArcSwapOption::empty(),
                 session: ArcSwapOption::empty(),
                 collections: ArcSwapOption::empty(),
+                collection_edits: Default::default(),
+                unfinished: Default::default(),
                 editing: Mutex::new(()),
                 is_away: AtomicBool::new(false),
                 disk: ArcSwapOption::empty(),
@@ -410,6 +420,11 @@ impl Client {
 
     pub fn set_session(&self, session: Option<Session>) {
         self.inner.session.store(session.map(Arc::new));
+        self.forget_collections();
+    }
+
+    fn forget_collections(&self) {
+        self.inner.collection_edits.fetch_add(1, Ordering::AcqRel);
         self.inner.collections.store(None);
     }
 
