@@ -34,28 +34,6 @@ impl Shape {
     }
 }
 
-/// Where a part of a card is in Jellyfin Web, for cards of every shape.
-macro_rules! part {
-    ($path:literal) => {
-        [
-            concat!("itemsContainer focuscontainer-x > card overflowPortraitCard portraitCard card-hoverable card-withuserdata > cardBox cardBox-bottompadded > ", $path),
-            concat!("itemsContainer focuscontainer-x > card overflowBackdropCard backdropCard card-hoverable card-withuserdata > cardBox cardBox-bottompadded > ", $path),
-            concat!("itemsContainer focuscontainer-x > card overflowSquareCard squareCard card-hoverable card-withuserdata > cardBox cardBox-bottompadded > ", $path),
-        ]
-    };
-}
-
-pub(crate) type Path = [&'static str; 3];
-
-pub(crate) const PICTURE: Path = part!("cardScalable > cardImageContainer coveredImage cardContent itemAction");
-pub(crate) const TITLE: Path = part!("cardText cardTextCentered cardText-first");
-pub(crate) const SUBTITLE: Path = part!("cardText cardTextCentered cardText-secondary");
-pub(crate) const PLAYED: Path = part!("cardScalable > cardIndicators > playedIndicator indicator");
-pub(crate) const COUNT: Path = part!("cardScalable > cardIndicators > countIndicator indicator");
-const FILL: Path = part!(
-    "cardScalable > cardImageContainer > innerCardFooter fullInnerCardFooter innerCardFooterClear > itemProgressBar > itemProgressBarForeground"
-);
-
 /// The icons that only the pages of a TV use.
 #[cfg(test)]
 pub(super) const ICONS: &[IconName] = &[
@@ -333,6 +311,13 @@ impl Desktop {
             .cloned()
     }
 
+    /// The picture of a title of Home, if a card has it already.
+    pub(crate) fn tv_known_picture(&self, item: &Item, is_wide: bool) -> Option<Arc<Image>> {
+        let shape = Shape::of(std::slice::from_ref(item), is_wide);
+        let url = self.art_of(item, shape == Shape::Wide, Cards::of(shape).width * self.tv.pixel)?;
+        self.images.get(&*url)?.clone()
+    }
+
     /// Draws a row in one go, without an element for every part of a card, because that takes most of the time.
     pub(super) fn tv_cards(&self, row: Row, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Row {
@@ -470,6 +455,56 @@ impl Desktop {
             let pictures: std::rc::Rc<[Picture]> = pictures.collect();
             move |_, _, cx| Self::tv_draw_pictures(pictures.clone(), step, (seat, left), cx)
         })
+    }
+
+    /// Cards for the small pages of a theme, which nobody can press. `kind` is the one of their titles.
+    pub(super) fn tv_sample_cards(
+        &self,
+        titles: &[crate::preview::Shown],
+        kind: Option<&str>,
+        selected: Option<usize>,
+        cards: Cards,
+    ) -> Div {
+        let place = if kind == Some("Person") {
+            look::Place::Title
+        } else {
+            look::Place::Home
+        };
+        let finish = self.tv.finishes.of(place, kind);
+        let blank = finish.blank.and_then(look::Spot::picture);
+        let pictures = titles.iter().enumerate().map(|(column, title)| Picture {
+            lines: finish.words([title.name.clone(), title.line.clone()], title.picture.is_some()),
+            is_chosen: false,
+            is_recording: false,
+            mark: None,
+            download: None,
+            progress: Some(title.progress).filter(|part| *part > 0.),
+            icon: title.picture.is_none().then_some(match kind {
+                Some("Person") => IconName::CircleUser,
+                Some(_) => IconName::Layers,
+                None => IconName::Clapperboard,
+            }),
+            image: title.picture.clone(),
+            small: None,
+            blank: blank.clone().filter(|_| title.picture.is_none()),
+            cards,
+            is_whole: false,
+            is_selected: selected == Some(column),
+            paint: self.tv.paint,
+            finish: finish.clone(),
+        });
+        let (pictures, step) = (pictures.collect::<Vec<_>>(), cards.width + cards.gap);
+        let paint = move |row: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+            let (base, step) = (window.text_style(), u(step).to_pixels(window.rem_size()));
+            for (column, picture) in pictures.iter().enumerate() {
+                picture.paint(row.origin + point(step * column as f32, px(0.)), &base, window, cx);
+            }
+        };
+        let size = (step * titles.len() as f32, cards.height());
+        div()
+            .w(u(size.0))
+            .h(u(size.1))
+            .child(canvas(|_, _, _| (), paint).size_full())
     }
 
     fn tv_draw_pictures(
@@ -714,11 +749,6 @@ impl Finish {
         let [name, detail] = lines;
         [words(first, name), words(second, detail)]
     }
-}
-
-/// The color of the progress on a card, which stands for the accent of the theme.
-pub(crate) fn accent(styles: &Styles) -> Option<Hsla> {
-    solid(&styles.look(StyleRefinement::default(), FILL[Shape::Poster as usize]))
 }
 
 /// Everything that a card shows. It is painted without an element for each part, because a page has many cards.

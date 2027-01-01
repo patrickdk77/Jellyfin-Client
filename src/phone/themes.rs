@@ -67,7 +67,7 @@ impl Desktop {
 
     fn phone_reload_line(&self, title: impl Into<SharedString>, screen: &Screen, cx: &mut Context<Self>) -> Top {
         let load = ("refresh", t!("Load the themes again"), IconName::RefreshCw);
-        self.phone_top_of(title, Some(load), |app, _, cx| app.styles.refresh(cx), screen, cx)
+        self.phone_top_of(title, Some(load), |app, _, _| app.styles.refresh(), screen, cx)
     }
 
     /// What went wrong with the themes that are on, and with the one that is shown.

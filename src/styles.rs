@@ -20,22 +20,16 @@ use jfc_core::{
 use jfc_css as css;
 use std::{
     borrow::Cow,
-    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     sync::Arc,
-    time::Duration,
 };
 
 pub struct Styles {
     store: Store,
     themes: ThemeStore,
     editor: Entity<TextareaState>,
-    engine: css::Engine,
-    cache: RefCell<css::StyleCache>,
-    native: RefCell<HashMap<&'static str, StyleRefinement>>,
-    styled: bool,
     env: css::Env,
     plugins: Vec<String>,
     dirty: bool,
@@ -64,7 +58,6 @@ pub struct Styles {
     pointed: Option<String>,
     /// How far the list of the themes is scrolled.
     list: ScrollHandle,
-    preview: Option<(String, Option<Arc<Image>>)>,
     pub(super) pickers: std::collections::HashMap<&'static str, Entity<ColorPickerState>>,
     active: String,
     pub elegant: bool,
@@ -76,8 +69,8 @@ pub struct Styles {
 /// The window, the size of a pixel of the web page and the colors of the user.
 type Looked = (css::Env, f32, Own);
 
-/// The style sheets alone, the themes of the user, the variables for the plugins, and whether there is any style sheet.
-type Compiled = (css::Engine, Vec<themes::ThemeInfo>, BTreeMap<String, String>, bool);
+/// The themes of the user, and the variables for the plugins.
+type Compiled = (Vec<themes::ThemeInfo>, BTreeMap<String, String>);
 
 mod trial;
 pub use trial::State;
@@ -113,7 +106,6 @@ impl Styles {
                 .map_or_else(|| KASAFIN.into(), |(t, _)| t.id.clone()),
             pointed: None,
             list: Default::default(),
-            preview: None,
             active: String::new(),
             pickers: Default::default(),
             scale: 1.,
@@ -122,10 +114,6 @@ impl Styles {
             store,
             themes,
             editor,
-            engine: css::Engine::compile(&[]),
-            cache: RefCell::default(),
-            native: Default::default(),
-            styled: false,
             env: css::Env::default(),
             plugins: vec![],
             dirty: true,
@@ -154,13 +142,9 @@ impl Styles {
 
     pub fn frame(&mut self, window: &Window, cx: &mut Context<Desktop>) {
         let size = window.viewport_size();
-        let previous = (self.env, self.scale);
         self.scale = window.rem_size() / px(16.);
         self.env.width = f32::from(size.width) / self.scale;
         self.env.height = f32::from(size.height) / self.scale;
-        if previous != (self.env, self.scale) {
-            self.native.get_mut().clear();
-        }
         look::set_density(window.scale_factor());
         self.follow_window(cx);
         self.end_trial(cx);
@@ -231,12 +215,9 @@ impl Styles {
             };
             let _ = this.update(cx, |app, cx| {
                 app.styles.compiling = false;
-                if let Some((engine, local, tokens, styled)) = compiled {
+                if let Some((local, tokens)) = compiled {
                     app.plugins.engine.post(jfc_plugins::Event::ThemeChanged { tokens });
-                    app.styles.native.get_mut().clear();
-                    app.styles.styled = styled;
                     app.styles.revision += 1;
-                    app.styles.engine = engine;
                     app.styles.local = local;
                 }
                 cx.notify();
@@ -245,9 +226,9 @@ impl Styles {
         .detach();
     }
 
-    /// The style sheets alone, for the plugins and for what is not a part yet, and the themes in the folder of the user.
+    /// The variables of the style sheets, for the plugins, and the themes in the folder of the user.
     fn compile(&self, loaded: Arc<themes::Styles>, cx: &App) -> Task<Compiled> {
-        let (themes, plugins, elegant, env) = (self.themes.clone(), self.plugins.clone(), self.elegant, self.env);
+        let (themes, plugins, env) = (self.themes.clone(), self.plugins.clone(), self.env);
         cx.background_executor().spawn(async move {
             let mut sheets = vec![css::Sheet {
                 css: "html {color:white}",
@@ -268,21 +249,14 @@ impl Styles {
                     sheets.push(src);
                 }
             }
-            if elegant {
-                sheets.push(css::Sheet {
-                    css: ".skinHeader .emby-tab-button-active, #itemDetailPage .btnPlay { background: #e0e6ed !important; color: #121926 !important; border-color: transparent !important; }",
-                    ..Default::default()
-                });
-            }
             sheets.extend(plugins.iter().map(|css| css::Sheet {
                 css,
                 origin: css::Origin::Plugin,
                 ..Default::default()
             }));
             sheets.extend(quick);
-            let engine = css::Engine::compile(&sheets);
-            let tokens = engine.root_variables(&env);
-            (engine, themes.local_themes(), tokens, sheets.len() > 1)
+            let tokens = css::Engine::compile(&sheets).root_variables(&env);
+            (themes.local_themes(), tokens)
         })
     }
 
@@ -492,158 +466,6 @@ impl Styles {
             .map(rgba)
     }
 
-    /// Takes the colors, fonts, corners, borders and shadows of a theme, but nothing that moves the element or changes
-    /// its size.
-    pub fn look<T: Styled>(&self, el: T, classes: &'static str) -> T {
-        self.refine(el, classes)
-    }
-
-    /// The color of the text and the one behind everything.
-    pub fn page_colors(&self) -> (Hsla, Hsla) {
-        (look::ink(0xf6f6f6), look::page(0x101010))
-    }
-
-    fn refine<T: Styled>(&self, mut el: T, classes: &'static str) -> T {
-        if !self.styled {
-            return el;
-        }
-        let mut native = self.native.borrow_mut();
-        let refinement = native.entry(classes).or_insert_with(|| {
-            let mut el = StyleRefinement::default();
-            let mut cache = self.cache.borrow_mut();
-            let mut walker = css::Walker::new(&self.engine, &self.env, &mut cache);
-            let root = walker.enter(
-                &css::ElementInfo {
-                    tag: "html",
-                    classes: &[form_class(), "size-large"],
-                    ..Default::default()
-                },
-                css::SiblingInfo::ONLY,
-            );
-            let body = walker.enter(
-                &css::ElementInfo {
-                    tag: "body",
-                    classes: &[],
-                    ..Default::default()
-                },
-                css::SiblingInfo::ONLY,
-            );
-            let mut style = body.clone();
-            for node in classes.split('>') {
-                let words = || node.split_ascii_whitespace();
-                let classes: Vec<_> = words().filter(|s| !s.starts_with(['#', '<'])).collect();
-                let id = words().find_map(|s| s.strip_prefix('#')).unwrap_or("");
-                let tag = words().find_map(|s| s.strip_prefix('<'));
-                style = walker.enter(
-                    &css::ElementInfo {
-                        tag: tag.unwrap_or(
-                            if classes
-                                .iter()
-                                .any(|c| matches!(*c, "emby-tab-button" | "button-submit" | "emby-button"))
-                            {
-                                "button"
-                            } else {
-                                "div"
-                            },
-                        ),
-                        id,
-                        classes: &classes,
-                        ..Default::default()
-                    },
-                    css::SiblingInfo::ONLY,
-                );
-            }
-            let s = &*style;
-            let scaled = |n: f32| px(n * self.scale);
-            if s.color != css::Rgba::new(1., 1., 1., 1.) {
-                el = el.text_color(color(s.color))
-            }
-            if let Some(family) = s.font_family.first() {
-                el = el.font_family(family.to_string());
-            }
-            if s.font_weight != 400. {
-                el = el.font_weight(FontWeight(s.font_weight))
-            }
-            let mut background = s;
-            if classes == "backgroundContainer" {
-                for ancestor in [&*body, &*root] {
-                    if background.background_color.a == 0. && background.background_image.is_empty() {
-                        background = ancestor;
-                    }
-                }
-            }
-            if background.background_color.a > 0. {
-                el = el.bg(color(background.background_color))
-            }
-            if let Some(css::Image::LinearGradient { angle, stops, .. }) = background.background_image.first()
-                && let [first, .., last] = stops.as_slice()
-            {
-                el = el.bg(linear_gradient(
-                    angle.degrees(1., 1.),
-                    linear_color_stop(
-                        color(first.color),
-                        first.position.and_then(|p| p.resolve(1.)).unwrap_or(0.).clamp(0., 1.),
-                    ),
-                    linear_color_stop(
-                        color(last.color),
-                        last.position.and_then(|p| p.resolve(1.)).unwrap_or(1.).clamp(0., 1.),
-                    ),
-                ));
-            }
-            let r = s.border_radius;
-            if [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
-                .iter()
-                .any(|v| *v != css::Length::ZERO)
-            {
-                el = el
-                    .rounded_tl(scaled(r.top_left.resolve(100.).unwrap_or_default()))
-                    .rounded_tr(scaled(r.top_right.resolve(100.).unwrap_or_default()))
-                    .rounded_bl(scaled(r.bottom_left.resolve(100.).unwrap_or_default()))
-                    .rounded_br(scaled(r.bottom_right.resolve(100.).unwrap_or_default()));
-            }
-            if s.border_style.top != css::LineStyle::None {
-                el = el
-                    .border_color(color(s.border_color.top))
-                    .border_t(scaled(s.border_width.top));
-            }
-            if s.border_style.right != css::LineStyle::None {
-                el = el
-                    .border_color(color(s.border_color.right))
-                    .border_r(scaled(s.border_width.right));
-            }
-            if s.border_style.bottom != css::LineStyle::None {
-                el = el
-                    .border_color(color(s.border_color.bottom))
-                    .border_b(scaled(s.border_width.bottom));
-            }
-            if s.border_style.left != css::LineStyle::None {
-                el = el
-                    .border_color(color(s.border_color.left))
-                    .border_l(scaled(s.border_width.left));
-            }
-            if !s.box_shadow.is_empty() {
-                el.style().box_shadow = Some(
-                    s.box_shadow
-                        .iter()
-                        .map(|shadow| BoxShadow {
-                            offset: point(scaled(shadow.x), scaled(shadow.y)),
-                            blur_radius: scaled(shadow.blur),
-                            spread_radius: scaled(shadow.spread),
-                            color: color(shadow.color),
-                            inset: shadow.inset,
-                        })
-                        .collect(),
-                );
-            }
-            if !s.effects.backdrop_filter.is_empty() {
-                el = el.backdrop_filter(backdrop(&s.effects.backdrop_filter, self.scale))
-            }
-            el
-        });
-        el.style().refine(refinement);
-        el
-    }
-
     /// Does what a click on a variant or an addition of a theme or on a file of the user does.
     pub fn choose(&mut self, source: &str) {
         self.store
@@ -659,10 +481,7 @@ impl Styles {
     }
 
     /// Loads the themes from the Internet again.
-    pub fn refresh(&mut self, cx: &mut App) {
-        if let Some((_, Some(old))) = self.preview.take() {
-            old.remove_asset(cx);
-        }
+    pub fn refresh(&mut self) {
         self.themes.refresh();
         if let Some(trial) = &self.trial {
             trial.refresh();
@@ -678,48 +497,6 @@ impl Styles {
             .set_quick_css(&self.editor.read(cx).value())
             .err()
             .map(|e| e.to_string());
-    }
-
-    /// The picture of a theme, which is loaded when it is asked for the first time.
-    pub fn preview(&mut self, theme: &catalog::CatalogTheme, cx: &mut Context<Desktop>) -> Option<Arc<Image>> {
-        let url = theme.previews.first().and_then(|p| themes::normalize_link(p))?;
-        if self.preview.as_ref().is_none_or(|(key, _)| key != &url) {
-            if let Some((_, Some(old))) = self.preview.replace((url.clone(), None)) {
-                old.remove_asset(cx);
-            }
-            let request = url.clone();
-            let task = cx.background_spawn(async move {
-                let agent: ureq::Agent = ureq::Agent::config_builder()
-                    .https_only(true)
-                    .tls_config(jfc_core::api::tls_config())
-                    .timeout_global(Some(Duration::from_secs(12)))
-                    .build()
-                    .into();
-                let bytes = agent
-                    .get(&request)
-                    .call()
-                    .ok()?
-                    .body_mut()
-                    .with_config()
-                    .limit(12 * 1024 * 1024)
-                    .read_to_vec()
-                    .ok()?;
-                super::art_image(bytes)
-            });
-            cx.spawn(async move |this, cx| {
-                let image = task.await;
-                let _ = this.update(cx, |app, cx| {
-                    if let Some((key, preview)) = &mut app.styles.preview
-                        && *key == url
-                    {
-                        *preview = image;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
-        self.preview.as_ref()?.1.clone()
     }
 
     /// The name of the theme whose colors can be changed.
@@ -924,25 +701,6 @@ fn form() -> Form {
         (_, true) => Form::Phone,
         _ => Form::Desktop,
     }
-}
-
-/// The class by which a theme tells a TV, a phone and a desktop apart.
-fn form_class() -> &'static str {
-    match form() {
-        Form::Tv => "layout-tv",
-        Form::Phone => "layout-mobile",
-        Form::Desktop => "layout-desktop",
-    }
-}
-
-fn color(c: css::Rgba) -> Hsla {
-    Rgba {
-        r: c.r,
-        g: c.g,
-        b: c.b,
-        a: c.a,
-    }
-    .into()
 }
 
 pub(super) fn backdrop(filters: &[css::FilterFunction], scale: f32) -> BackdropFilter {

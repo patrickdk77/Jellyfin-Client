@@ -56,3 +56,5 @@ A theme cannot move parts to another place. Animations, `clip-path`, counters an
 On a TV the root element has the class `layout-tv` instead of `layout-desktop`. A theme changes colors, grounds, fonts, corners, borders and shadows on every page there. Sizes, positions and the space between cards stay as they are.
 
 What you select with the remote takes its colors from the rules for `:focus`, for example `.actionSheetMenuItem:focus` or `.detailButton.show-focus:focus`. The ring around a card takes the border or the shadow of `.card:focus`. If a theme has no such rule, the app takes the accent. It makes the color lighter or darker until it stands out from what is next to it by 3 to 1.
+
+Under **Settings > Themes** the small Home and the small page of a movie are at the right side. They show the line that is selected before you press OK.

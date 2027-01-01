@@ -5,7 +5,7 @@ use super::{
 };
 
 /// Where the selected row starts. The film that is selected in it fills the space above.
-const ROW: f32 = 474.;
+pub(super) const ROW: f32 = 474.;
 const GAP: f32 = 28.;
 /// How the title of a row starts that has the other episodes of a season.
 pub(super) const SEASON: &str = "More from ";
@@ -21,12 +21,12 @@ const BACKDROP: (f32, f32) = (1480., 832.);
 const BACKDROP_PIXELS: u32 = 1280;
 
 /// How the left and the lower side of a backdrop fade out: the opacity at three places from the left and from below.
-type Fade = [[(f32, f32); 3]; 2];
-const AT_SIDE: Fade = [
+pub(super) type Fade = [[(f32, f32); 3]; 2];
+pub(super) const AT_SIDE: Fade = [
     [(0., 0.), (0.28, 0.25), (0.7, 0.95)],
     [(0., 0.), (0.18, 0.15), (0.55, 1.)],
 ];
-const FULL: Fade = [
+pub(super) const FULL: Fade = [
     [(0., 0.04), (0.45, 0.14), (0.8, 0.9)],
     [(0., 0.), (0.28, 0.12), (0.65, 1.)],
 ];
@@ -297,7 +297,7 @@ pub(super) fn slide((at, first): (usize, usize), key: &str, len: usize, fitting:
 }
 
 /// Cuts the picture to 16:9 and lets its left and lower side fade out, so that it fits every background.
-fn faded(bytes: &[u8], fade: Fade) -> Option<Arc<RenderImage>> {
+pub(super) fn faded(bytes: &[u8], fade: Fade) -> Option<Arc<RenderImage>> {
     let picture = ::image::load_from_memory(bytes).ok()?;
     let (width, height) = (picture.width(), picture.height());
     let (wide, high) = (width.min(height * 16 / 9), height.min(width * 9 / 16));
@@ -791,7 +791,7 @@ impl Desktop {
     }
 
     /// The title of a row at this place, with this width.
-    fn tv_heading(&self, place: look::Place, name: SharedString, (x, y, width): (f32, f32, f32)) -> Div {
+    pub(super) fn tv_heading(&self, place: look::Place, name: SharedString, (x, y, width): (f32, f32, f32)) -> Div {
         let heading = Part::Heading.at(place);
         let title = div()
             .absolute()
@@ -804,6 +804,12 @@ impl Desktop {
             .font_weight(FontWeight::SEMIBOLD)
             .child(heading.words(name));
         marked(heading.on(title))
+    }
+
+    /// The picture behind the title that is selected on Home.
+    pub(super) fn tv_hero_picture(&self, picture: Arc<RenderImage>) -> Img {
+        let picture = img(picture).absolute().right_0().top_0();
+        picture.w(u(BACKDROP.0)).h(u(BACKDROP.1))
     }
 
     /// A click of a mouse on a card.
@@ -844,14 +850,7 @@ impl Desktop {
         let row = ROW.min(bottom - 606.).max(120.);
         self.tv_load_hero(false, cx);
         let picture = self.tv.hero.picture.clone().filter(|_| !self.tv.hero.is_full);
-        let picture = picture.map(|picture| {
-            img(picture)
-                .absolute()
-                .right_0()
-                .top_0()
-                .w(u(BACKDROP.0))
-                .h(u(BACKDROP.1))
-        });
+        let picture = picture.map(|picture| self.tv_hero_picture(picture));
         // Without room for the name there is only the picture.
         let selected = self.tv_selected().filter(|_| row >= 260.);
         let hero = selected.map(|item| {
@@ -949,7 +948,7 @@ impl Desktop {
         })
     }
 
-    fn tv_draw_words(&self, words: &Words, space: Space) -> Div {
+    pub(super) fn tv_draw_words(&self, words: &Words, space: Space) -> Div {
         /// Room for letters like g, which the line height would cut off.
         const TAIL: f32 = 14.;
         /// From the plot to the outside of the frame around it.

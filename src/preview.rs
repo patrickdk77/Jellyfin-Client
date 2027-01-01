@@ -93,7 +93,11 @@ impl Desktop {
             Shown {
                 name: browse::card_name(item),
                 line: item.production_year.map(|year| year.to_string()).unwrap_or_default(),
-                picture: url.as_ref().and_then(|url| self.sample_picture(url)),
+                picture: if is_tv() {
+                    self.tv_known_picture(item, wide)
+                } else {
+                    url.as_ref().and_then(|url| self.sample_picture(url))
+                },
                 url,
                 progress: item.user_data.played_percentage.unwrap_or_default() as f32 / 100.,
             }
