@@ -88,6 +88,8 @@ Server tokens, plugins and their settings stay in `settings.json` and the plugin
 - The age limit counts NC-17, X and titles marked as unrated as 18, above R and TV-MA, although the server gives some of them 17 or no number. Titles without any rating, with one the server does not know, or above 18 only appear with no limit.
 - The age limit uses the rating names from the server (`Localization/ParentalRatings`). `maxOfficialRating` with `hasParentalRating` lets unrated titles through on Jellyfin 10.11.
 - Artwork comes from the same library as what is open, from all libraries, or from one the user picks.
+- A movie or a show about a holiday only appears from a month before that day until a week after it. `src/holidays.rs` looks for the names of 23 holidays in the title and the description, in English and in the language of the app. A title with two holidays appears around both. If that is half of a library or more, the artwork comes from all libraries meanwhile. A server with nothing else shows them all year.
+- Each holiday has one date for all countries. Thanksgiving, Independence Day and the days for mothers and fathers are the American ones, and Easter is the western one. Holidays that follow the moon can be two days off, and Passover a month in 2043.
 - Its settings are in the Jellyfin profile.
 - On a TV the app keeps the device on, because it would go to sleep before the screensaver starts. "When the remote is not used" under Display turns that off. That setting stays on the device. Without a screensaver, and on the sign-in page, the TV may sleep.
 

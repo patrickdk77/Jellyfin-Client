@@ -14,6 +14,7 @@ mod grid;
 mod guide;
 #[cfg(target_os = "linux")]
 mod hdr;
+mod holidays;
 mod images;
 #[cfg(any(target_os = "android", test))]
 mod keeper;

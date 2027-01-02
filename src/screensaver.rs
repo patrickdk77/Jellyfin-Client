@@ -795,11 +795,19 @@ fn source(client: &Client, library: &str, open: Option<&Item>) -> Result<Source>
 fn titles(client: &Client, ui: &Ui, open: Option<&Item>) -> Result<Vec<Item>> {
     let source = source(client, &ui.screensaver_library, open)?;
     let ratings = client.parental_ratings()?;
-    let titles = source_titles(client, ui, &ratings, &source)?;
-    if titles.is_empty() && source != EVERYTHING {
-        return source_titles(client, ui, &ratings, &EVERYTHING);
+    let today = jiff::Zoned::now().date();
+    let load = |source: &Source| {
+        let titles = source_titles(client, ui, &ratings, source)?.into_iter();
+        let has_videos = source.types.iter().any(|kind| VIDEOS.contains(kind));
+        Ok(titles.partition(|title| !(has_videos && holidays::is_out_of_season(title, today))))
+    };
+    let (mut titles, mut waiting): (Vec<_>, Vec<_>) = load(&source)?;
+    // In a library about a holiday the few others would come again and again.
+    if titles.len() <= waiting.len() && source != EVERYTHING {
+        (titles, waiting) = load(&EVERYTHING)?;
     }
-    Ok(titles)
+    // Without any other title the screensaver would not start.
+    Ok(if titles.is_empty() { waiting } else { titles })
 }
 
 /// Movies and series with a poster. If "Artwork from" has none of them, they come from all libraries.
@@ -1490,6 +1498,53 @@ mod tests {
         assert_eq!(load(-1), "");
         let broken = serve(|_, _| ("500 Internal Server Error", String::new()));
         assert!(titles(&broken, &ui(10), None).is_err());
+    }
+
+    #[test]
+    fn a_title_about_a_holiday_waits_for_it() {
+        let client = serve(|request, _| {
+            let body = match request.contains("parentId=christmas") {
+                _ if request.contains("/Localization/") => "[]",
+                _ if request.contains("/UserViews") => r#"{"Items":[{"Id":"christmas","CollectionType":"movies"}]}"#,
+                true => r#"{"TotalRecordCount":1,"Items":[{"Id":"c","Name":"Christmas","Type":"Movie"}]}"#,
+                false => {
+                    r#"{"TotalRecordCount":3,"Items":[{"Id":"a","Name":"Harbor Street"},{"Id":"b","Name":"Home",
+                    "Overview":"A family on Independence Day."},{"Id":"c","Name":"Christmas"}]}"#
+                }
+            };
+            ("200 OK", body.into())
+        });
+        let ids = |library: &str| {
+            let ui = Ui {
+                screensaver_library: library.into(),
+                ..ui(10)
+            };
+            let titles = titles(&client, &ui, None).unwrap();
+            titles.iter().map(|title| title.id.clone()).collect::<Vec<_>>()
+        };
+        // No day of the year is close to both.
+        let all = ids("all");
+        assert!(all.contains(&"a".into()) && all.len() < 3, "{all:?}");
+        // If all titles of a library have to wait, they come from the others.
+        assert_eq!(ids("christmas").contains(&"a".into()), !all.contains(&"c".into()));
+    }
+
+    #[test]
+    fn holidays_come_early_if_there_is_nothing_else() {
+        let today = jiff::Zoned::now().date();
+        let movie = |name: &&str| json!({"Id": "a", "Name": name, "Type": "Movie"});
+        let is_far = |movie: &Value| super::holidays::is_out_of_season(&item(movie.clone()), today);
+        let movie = ["Christmas", "Independence Day"]
+            .iter()
+            .map(movie)
+            .find(is_far)
+            .unwrap();
+        let client = serve(move |request, _| {
+            let items = json!({"TotalRecordCount": 1, "Items": [movie]});
+            let is_list = request.contains("/Localization/");
+            ("200 OK", if is_list { "[]".into() } else { items.to_string() })
+        });
+        assert_eq!(titles(&client, &ui(10), None).unwrap().len(), 1);
     }
 
     #[test]

@@ -19,6 +19,7 @@ Change the value, never the key:
 - `Original_quality` is "Original" as the quality of a video. The word behind the underscore only says what is meant. `All_letters` is the first button of the narrow bar with A to Z and has room for five letters.
 - `%m/%d/%Y` and the other texts with a percent sign and a letter are dates. `%d` is the day, `%m` the month, `%Y` the year, `%B` the name of the month and `%a` the short name of the day. A minus, as in `%-d`, drops the leading zero.
 - The names of the months are one text with commas between them. Write them the way they appear in a full date.
+- `easter`, `mother's day*` and the other lists in small letters are words that the screensaver looks for in the title and the description of a movie. Nobody sees them. Write what the holiday is called in your language, with commas between the words. With a star the word may go on, so `christmas*` also finds "Christmastime". Accents and small or large letters make no difference, and the English words count in every language. Leave out a word that often means something else, like "natal" in "cidade natal". The list with `easter island` has what is not meant.
 - Texts for buttons and settings may get 40 % longer than the English ones. Letters of Chinese, Japanese and Korean take twice the room.
 
 The first translations come from [Jellyfin Web](https://github.com/jellyfin/jellyfin-web) 12.4, so the same thing has the same name in both. Dates, numbers and the names of languages come from [CLDR](https://cldr.unicode.org).
